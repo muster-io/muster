@@ -120,10 +120,9 @@ func (q *Queries) GetRules(ctx context.Context, arg GetRulesParams) (GetRulesRow
 }
 
 const getRulesUser = `-- name: GetRulesUser :one
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = $1 AND u.public_id = $2
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = $1 AND public_id = $2
 `
 
 type GetRulesUserParams struct {
@@ -132,11 +131,10 @@ type GetRulesUserParams struct {
 }
 
 type GetRulesUserRow struct {
-	ID             int64
-	PublicID       string
-	Name           string
-	Status         string
-	DirectMessages bool
+	ID       int64
+	PublicID string
+	Name     string
+	Status   string
 }
 
 // GetRulesUser reads a User an Admin names, deleted ones included.
@@ -148,16 +146,14 @@ func (q *Queries) GetRulesUser(ctx context.Context, arg GetRulesUserParams) (Get
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
-		&i.DirectMessages,
 	)
 	return i, err
 }
 
 const getRulesUserByID = `-- name: GetRulesUserByID :one
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = $1 AND u.id = $2
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = $1 AND id = $2
 `
 
 type GetRulesUserByIDParams struct {
@@ -166,11 +162,10 @@ type GetRulesUserByIDParams struct {
 }
 
 type GetRulesUserByIDRow struct {
-	ID             int64
-	PublicID       string
-	Name           string
-	Status         string
-	DirectMessages bool
+	ID       int64
+	PublicID string
+	Name     string
+	Status   string
 }
 
 // GetRulesUserByID reads the signed-in User.
@@ -182,7 +177,6 @@ func (q *Queries) GetRulesUserByID(ctx context.Context, arg GetRulesUserByIDPara
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
-		&i.DirectMessages,
 	)
 	return i, err
 }
@@ -234,11 +228,13 @@ func (q *Queries) InsertRuleRun(ctx context.Context, arg InsertRuleRunParams) (i
 }
 
 const listDirectLinks = `-- name: ListDirectLinks :many
-SELECT al.public_id, al.messenger, c.public_id AS connection_public_id, c.name AS connection_name,
+SELECT o.direct_messages, coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
+       coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
-FROM account_links al
-JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
-WHERE al.org_id = $1 AND al.user_id = $2
+FROM organizations o
+LEFT JOIN account_links al ON al.org_id = $1 AND al.user_id = $2
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = $1
 `
 
 type ListDirectLinksParams struct {
@@ -247,6 +243,7 @@ type ListDirectLinksParams struct {
 }
 
 type ListDirectLinksRow struct {
+	DirectMessages     bool
 	PublicID           string
 	Messenger          string
 	ConnectionPublicID string
@@ -254,7 +251,8 @@ type ListDirectLinksRow struct {
 	ConnectionDeleted  bool
 }
 
-// ListDirectLinks lists only the rule owner's Account links, even after a Connection was deleted.
+// ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
+// Without links the one row holds the setting and an empty public_id.
 func (q *Queries) ListDirectLinks(ctx context.Context, arg ListDirectLinksParams) ([]ListDirectLinksRow, error) {
 	rows, err := q.db.Query(ctx, listDirectLinks, arg.OrgID, arg.UserID)
 	if err != nil {
@@ -265,6 +263,7 @@ func (q *Queries) ListDirectLinks(ctx context.Context, arg ListDirectLinksParams
 	for rows.Next() {
 		var i ListDirectLinksRow
 		if err := rows.Scan(
+			&i.DirectMessages,
 			&i.PublicID,
 			&i.Messenger,
 			&i.ConnectionPublicID,
@@ -412,11 +411,10 @@ func (q *Queries) LockRuleRun(ctx context.Context, arg LockRuleRunParams) (LockR
 const lockRulesUser = `-- name: LockRulesUser :one
 
 
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = $1 AND u.id = $2
-FOR NO KEY UPDATE OF u
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = $1 AND id = $2
+FOR NO KEY UPDATE
 `
 
 type LockRulesUserParams struct {
@@ -425,11 +423,10 @@ type LockRulesUserParams struct {
 }
 
 type LockRulesUserRow struct {
-	ID             int64
-	PublicID       string
-	Name           string
-	Status         string
-	DirectMessages bool
+	ID       int64
+	PublicID string
+	Name     string
+	Status   string
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
@@ -446,7 +443,6 @@ func (q *Queries) LockRulesUser(ctx context.Context, arg LockRulesUserParams) (L
 		&i.PublicID,
 		&i.Name,
 		&i.Status,
-		&i.DirectMessages,
 	)
 	return i, err
 }

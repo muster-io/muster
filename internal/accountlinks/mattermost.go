@@ -347,9 +347,8 @@ func (s *Service) confirmMattermost(ctx context.Context, b MattermostBot, r Requ
 		if err != nil {
 			return err
 		}
-		if _, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: now, OrgID: s.cfg.OrgID,
-			ID: row.ID}); err != nil {
-			return fmt.Errorf("consume the link request: %w", err)
+		if err := s.consume(ctx, q, row.ID, now, &link); err != nil {
+			return err
 		}
 		return nil
 	})

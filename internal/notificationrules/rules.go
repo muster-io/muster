@@ -519,11 +519,10 @@ func New(cfg Config) *Service {
 
 // user is the User whose rules are read or changed.
 type user struct {
-	ID             int64
-	PublicID       string
-	Name           string
-	Status         string
-	DirectMessages bool
+	ID       int64
+	PublicID string
+	Name     string
+	Status   string
 }
 
 // stored are a User's rules as stored, or those of the Organization in the state organization.

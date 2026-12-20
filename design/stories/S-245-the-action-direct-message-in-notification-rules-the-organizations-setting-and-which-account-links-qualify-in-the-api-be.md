@@ -28,6 +28,11 @@ files_touched:
   - internal/accountlinks/accountlinks_test.go
   - internal/accountlinks/query.sql
   - internal/accountlinks/bridge.go
+  - internal/accountlinks/bridge_test.go
+  - internal/accountlinks/mattermost.go
+  - internal/accountlinks/telegram.go
+  - internal/accountlinks/slack_test.go
+  - internal/archlint/secretleak.go
   - internal/accountlinks/live_test.go
   - internal/bridge/links.go
   - internal/bridge/links_test.go
@@ -123,7 +128,9 @@ issue: 930
   `internal/accountlinks` call (accountlinks already depends on this package transitively, through `internal/messages`,
   `internal/routing` and `internal/organization`, so the direct import adds no cycle). Until
   S-250, a Bridge link never qualifies (`bridge_no_direct_messages`); a gateway-only Bridge Connection has no links
-  (C-18.FR-10).
+  (C-18.FR-10). Read the setting and the links in one statement after locking the User on update, even when
+  there are no links. Confirmation reads the current setting and Connection deletion together when consuming
+  the request, including a relink.
 - **Schema** (migration 0082, expand only, `schema.md` §4.2, Account links and §4.18):
   `organizations.direct_messages boolean NOT NULL DEFAULT true`. The default is the value of P-97 for the existing
   Organization. A nullable `account_links.bridge_inbound_bot_version` records a successful inbound token link for
@@ -139,7 +146,9 @@ issue: 930
 - **Account links** (`internal/accountlinks/accountlinks.go`, `query.sql`): `Link` gains its direct-message state,
   computed through `Qualify` on reads, confirmations and relinks. Pass the inbound Connection version from
   `internal/bridge/links.go` to `internal/accountlinks/bridge.go` so that evidence for S-250 is recorded only
-  for the current bot. S-250 reads this evidence alongside the Page support in the Connection's stored `info`.
+  for the current bot. A concurrent Connection change must leave the token and previous link intact on
+  rejection. Check the success, replay, unknown and expired token paths in the secret leak probe.
+  S-250 reads this evidence alongside the Page support in the Connection's stored `info`.
 - **API** (`internal/api/notificationrules.go`, `organization.go`, `accountlinks.go`): conversions only.
 - **CONTEXT.md**: the term **Direct message** as the PRD words it ("A message that Muster's bot sends to one person in a
   private chat of a messenger — to Page them, as their Notification rules say, or to answer an Account link; never a

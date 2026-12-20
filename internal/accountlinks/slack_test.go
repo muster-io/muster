@@ -78,6 +78,7 @@ type fakeSL struct {
 	sendErr    error
 	linkedErr  error
 	onFind     func()
+	onSession  func()
 }
 
 func newFakeSL() *fakeSL {
@@ -93,6 +94,9 @@ func (f *fakeSL) Session(ctx context.Context, id string, fn func(context.Context
 		return f.sessionErr
 	}
 	f.sessions = append(f.sessions, id)
+	if f.onSession != nil {
+		f.onSession()
+	}
 	return fn(ctx, f)
 }
 
@@ -604,5 +608,28 @@ func TestSlackConfirmConcurrentConflict(t *testing.T) {
 	delete(e.store.fail, "InsertAccountLink")
 	if l, err := e.s.ConfirmSlack(t.Context(), alice, st.RequestPublicID, code); err != nil || l.ExternalID != "U0DANA" {
 		t.Errorf("the kept request = %+v, %v", l, err)
+	}
+}
+
+// The Connection can disappear after the initial request lookup, while obtaining
+// the interactive limiter token. Its link then reads the same as the list.
+func TestSlackConfirmationAfterConnectionDeletion(t *testing.T) {
+	for _, relink := range []bool{false, true} {
+		e := newEnv(t)
+		if relink {
+			e.addLink(bobID, MessengerSlack, slID, "U0BOB", ptr("bob"))
+		}
+		st := e.startSL(t, bob, "bob")
+		e.sl.onSession = func() {
+			e.store.conns[slices.IndexFunc(e.store.conns, func(c fConn) bool { return c.id == slID })].deleted = true
+		}
+		link, err := e.s.ConfirmSlack(t.Context(), bob, st.RequestPublicID, e.sl.code(t))
+		if err != nil || link.DirectMessageReason != "connection_deleted" {
+			t.Fatalf("confirmed link (relinked %t): %+v, %v", relink, link, err)
+		}
+		links, err := e.s.List(t.Context(), bobID)
+		if err != nil || len(links) != 1 || links[0].DirectMessageReason != link.DirectMessageReason {
+			t.Fatalf("listed links: %+v, %v", links, err)
+		}
 	}
 }

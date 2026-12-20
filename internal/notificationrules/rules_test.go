@@ -119,7 +119,7 @@ func (f *fakeStore) user(name string, org, id int64) (fakeUser, error) {
 func (f *fakeStore) LockRulesUser(_ context.Context, arg dbgen.LockRulesUserParams) (dbgen.LockRulesUserRow, error) {
 	u, err := f.user("LockRulesUser", arg.OrgID, arg.ID)
 	f.locks = append(f.locks, arg.ID)
-	return dbgen.LockRulesUserRow{ID: arg.ID, PublicID: u.publicID, Name: u.name, Status: u.status, DirectMessages: f.directMessages}, err
+	return dbgen.LockRulesUserRow{ID: arg.ID, PublicID: u.publicID, Name: u.name, Status: u.status}, err
 }
 
 func (f *fakeStore) GetRulesUser(_ context.Context, arg dbgen.GetRulesUserParams) (dbgen.GetRulesUserRow, error) {
@@ -128,7 +128,7 @@ func (f *fakeStore) GetRulesUser(_ context.Context, arg dbgen.GetRulesUserParams
 	}
 	for id, u := range f.users {
 		if u.publicID == arg.PublicID && arg.OrgID == orgID {
-			return dbgen.GetRulesUserRow{ID: id, PublicID: u.publicID, Name: u.name, Status: u.status, DirectMessages: f.directMessages}, nil
+			return dbgen.GetRulesUserRow{ID: id, PublicID: u.publicID, Name: u.name, Status: u.status}, nil
 		}
 	}
 	return dbgen.GetRulesUserRow{}, pgx.ErrNoRows
@@ -137,7 +137,7 @@ func (f *fakeStore) GetRulesUser(_ context.Context, arg dbgen.GetRulesUserParams
 func (f *fakeStore) GetRulesUserByID(_ context.Context, arg dbgen.GetRulesUserByIDParams) (dbgen.GetRulesUserByIDRow,
 	error) {
 	u, err := f.user("GetRulesUserByID", arg.OrgID, arg.ID)
-	return dbgen.GetRulesUserByIDRow{ID: arg.ID, PublicID: u.publicID, Name: u.name, Status: u.status, DirectMessages: f.directMessages}, err
+	return dbgen.GetRulesUserByIDRow{ID: arg.ID, PublicID: u.publicID, Name: u.name, Status: u.status}, err
 }
 
 func (f *fakeStore) GetOrganizationRules(_ context.Context, org int64) (dbgen.GetOrganizationRulesRow, error) {
@@ -164,7 +164,14 @@ func (f *fakeStore) ListDirectLinks(_ context.Context, arg dbgen.ListDirectLinks
 	if arg.OrgID != orgID {
 		return nil, pgx.ErrNoRows
 	}
-	return f.links[arg.UserID], f.fail["ListDirectLinks"]
+	rows := f.links[arg.UserID]
+	if len(rows) == 0 {
+		rows = []dbgen.ListDirectLinksRow{{}}
+	}
+	for i := range rows {
+		rows[i].DirectMessages = f.directMessages
+	}
+	return rows, f.fail["ListDirectLinks"]
 }
 
 func (f *fakeStore) ListRuleGateways(_ context.Context, arg dbgen.ListRuleGatewaysParams) (

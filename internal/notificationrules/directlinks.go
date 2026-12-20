@@ -114,9 +114,13 @@ func (s *Service) check(ctx context.Context, q Queries, u user) (Check, error) {
 	if err != nil {
 		return Check{}, fmt.Errorf("list the account links for notification rules: %w", err)
 	}
-	links := make(DirectLinks, len(rows))
-	for i, row := range rows {
-		links[i] = DirectLink(row)
+	check := Check{Gateways: gws, Contacts: true}
+	for _, row := range rows {
+		check.DirectMessages = row.DirectMessages
+		if row.PublicID != "" {
+			check.DirectLinks = append(check.DirectLinks, DirectLink{PublicID: row.PublicID, Messenger: row.Messenger,
+				ConnectionPublicID: row.ConnectionPublicID, ConnectionName: row.ConnectionName, ConnectionDeleted: row.ConnectionDeleted})
+		}
 	}
-	return Check{Gateways: gws, Contacts: true, DirectLinks: links, DirectMessages: u.DirectMessages}, nil
+	return check, nil
 }

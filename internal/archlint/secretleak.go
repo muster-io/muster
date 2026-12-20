@@ -4575,8 +4575,11 @@ func (p *probeMMConn) Connection(context.Context, string) (mattermost.Connection
 // — a Bridge or a Slack one — the link requests and the links.
 type probeLinkStore struct {
 	accountlinks.Queries
-	reqs   []probeLinkRequest
-	bridge *alinkdb.GetLinkConnectionRow
+	reqs       []probeLinkRequest
+	bridge     *alinkdb.GetLinkConnectionRow
+	bridgeLink *alinkdb.InsertAccountLinkParams
+	remembered int
+	rejections []string
 }
 
 type probeLinkRequest struct {
@@ -4631,7 +4634,7 @@ func (s *probeLinkStore) NotifyOpenGroupUpdates(context.Context, string) error {
 func (s *probeLinkStore) InsertLinkRequest(_ context.Context, a alinkdb.InsertLinkRequestParams) (int64, error) {
 	id := int64(len(s.reqs) + 1)
 	s.reqs = append(s.reqs, probeLinkRequest{row: alinkdb.LockLinkRequestRow{ID: id, SecretHash: a.SecretHash,
-		ExpiresAt: a.ExpiresAt}, publicID: a.PublicID, messenger: a.Messenger, conn: a.ConnectionID,
+		ExpiresAt: a.ExpiresAt, BridgeBotVersion: a.BridgeBotVersion}, publicID: a.PublicID, messenger: a.Messenger, conn: a.ConnectionID,
 		method: a.Method, target: a.TargetExternalID, username: a.TargetUsername, display: a.TargetDisplayName,
 		created: a.CreatedAt})
 	return id, nil
@@ -4698,12 +4701,25 @@ func (s *probeLinkStore) VoidPendingBridgeCodeRequests(_ context.Context,
 
 func (s *probeLinkStore) LockLinkRequest(_ context.Context, a alinkdb.LockLinkRequestParams) (
 	alinkdb.LockLinkRequestRow, error) {
-	return s.req(a.ID).row, nil
+	row := s.req(a.ID).row
+	if s.bridge != nil {
+		row.ConnectionVersion = s.bridge.Version
+	}
+	return row, nil
 }
 
-func (s *probeLinkStore) ConsumeLinkRequest(_ context.Context, a alinkdb.ConsumeLinkRequestParams) (int64, error) {
-	s.req(a.ID).row.ConsumedAt = pgtype.Timestamptz{Time: a.Now, Valid: true}
+func (s *probeLinkStore) RememberBridgeBot(_ context.Context, a alinkdb.RememberBridgeBotParams) (int64, error) {
+	if s.bridgeLink == nil || s.bridgeLink.PublicID != a.PublicID || a.Version != s.bridge.Version ||
+		s.req(a.RequestID).row.BridgeBotVersion.Int64 != s.bridge.BridgeBotVersion {
+		return 0, nil
+	}
+	s.remembered++
 	return 1, nil
+}
+
+func (s *probeLinkStore) ConsumeLinkRequest(_ context.Context, a alinkdb.ConsumeLinkRequestParams) (alinkdb.ConsumeLinkRequestRow, error) {
+	s.req(a.ID).row.ConsumedAt = pgtype.Timestamptz{Time: a.Now, Valid: true}
+	return alinkdb.ConsumeLinkRequestRow{DirectMessages: true}, nil
 }
 
 func (s *probeLinkStore) RecordWrongCode(_ context.Context, a alinkdb.RecordWrongCodeParams) (int64, error) {
@@ -4769,21 +4785,38 @@ func (s *probeLinkStore) CountTargetCodeRequests(context.Context, alinkdb.CountT
 	return alinkdb.CountTargetCodeRequestsRow{}, nil
 }
 
-func (s *probeLinkStore) GetAccountLinkBySpace(context.Context, alinkdb.GetAccountLinkBySpaceParams) (
+func (s *probeLinkStore) GetAccountLinkBySpace(_ context.Context, a alinkdb.GetAccountLinkBySpaceParams) (
 	alinkdb.GetAccountLinkBySpaceRow, error) {
+	if l := s.bridgeLink; l != nil && l.ExternalID == a.ExternalID && a.IdentitySpace == accountlinks.SpaceBridge(l.ConnectionID) {
+		return alinkdb.GetAccountLinkBySpaceRow{ID: 1, PublicID: l.PublicID, UserID: l.UserID}, nil
+	}
 	return alinkdb.GetAccountLinkBySpaceRow{}, pgx.ErrNoRows
 }
 
-func (s *probeLinkStore) GetUserLinkInSpace(context.Context, alinkdb.GetUserLinkInSpaceParams) (
+func (s *probeLinkStore) GetUserLinkInSpace(_ context.Context, a alinkdb.GetUserLinkInSpaceParams) (
 	alinkdb.GetUserLinkInSpaceRow, error) {
+	if l := s.bridgeLink; l != nil && l.UserID == a.UserID && a.IdentitySpace == accountlinks.SpaceBridge(l.ConnectionID) {
+		return alinkdb.GetUserLinkInSpaceRow{ID: 1, PublicID: l.PublicID, Messenger: l.Messenger, ExternalID: l.ExternalID,
+			ConnectionPublicID: s.bridge.PublicID, Username: l.Username, DisplayName: l.DisplayName, CreatedAt: l.CreatedAt}, nil
+	}
 	return alinkdb.GetUserLinkInSpaceRow{}, pgx.ErrNoRows
 }
 
-func (s *probeLinkStore) InsertAccountLink(context.Context, alinkdb.InsertAccountLinkParams) (int64, error) {
+func (s *probeLinkStore) InsertAccountLink(_ context.Context, a alinkdb.InsertAccountLinkParams) (int64, error) {
+	if a.Messenger == accountlinks.MessengerBridge {
+		s.bridgeLink = &a
+	}
 	return 1, nil
 }
 
-func (s *probeLinkStore) InsertAuditEntry(context.Context, adb.InsertAuditEntryParams) error {
+func (s *probeLinkStore) InsertAuditEntry(_ context.Context, a adb.InsertAuditEntryParams) error {
+	if a.Action == accountlinks.ActionLinkRejected {
+		var details struct{ Reason string }
+		if err := json.Unmarshal(a.Details, &details); err != nil {
+			return err
+		}
+		s.rejections = append(s.rejections, details.Reason)
+	}
 	return nil
 }
 
@@ -4849,9 +4882,10 @@ func probeBridgeLinks(ctx context.Context, secrets []string, log io.Writer) erro
 	}
 	path := deliverytest.Unlimited(1, clocks)
 	random := append([]byte(secrets[0]), make([]byte, 32)...)[:32]
-	links := accountlinks.New(accountlinks.Config{OrgID: 1, Store: &probeLinkStore{bridge: &alinkdb.GetLinkConnectionRow{
-		ID: conn.ID, PublicID: conn.PublicID, Type: "bridge", Name: "probe",
-		LinkUrlTemplate: "http://127.0.0.1/bot?start={token}"}}, Audit: audit.NewWriter(logger, business),
+	linkStore := &probeLinkStore{bridge: &alinkdb.GetLinkConnectionRow{
+		ID: conn.ID, PublicID: conn.PublicID, Type: "bridge", Name: "probe", Version: conn.Version, BridgeBotVersion: 1,
+		LinkUrlTemplate: "http://127.0.0.1/bot?start={token}"}}
+	links := accountlinks.New(accountlinks.Config{OrgID: 1, Store: linkStore, Audit: audit.NewWriter(logger, business),
 		Business: business, Log: logger, Bridge: bridge.LinkBots{Conns: svc, Path: path},
 		Random: io.MultiReader(bytes.NewReader(random), rand.Reader)})
 	sess := auth.Session{ID: 1, PublicID: "SNAAAAAAAAAAA1", State: auth.StateActive,
@@ -4899,6 +4933,12 @@ func probeBridgeLinks(ctx context.Context, secrets []string, log io.Writer) erro
 			Type: bridge.TypeAccountLink, OccurredAt: time.Now().UTC(), Token: token,
 			User: bgen.Person{ExternalId: "u-bob", DisplayName: "Bob Brown",
 				Handle: nullable.NewNullableWithValue("bob@example.org")}}))
+	}
+	linkedText := messages.T(messages.LanguageEnglish, "accountLink.linkedBridge", messages.Args{"name": "Bob", "login": "bob"})
+	invalidText := messages.T(messages.LanguageEnglish, "accountLink.invalid", nil)
+	if linkStore.remembered != 1 || !slices.Equal(bot.answers(), []string{linkedText, linkedText, invalidText, invalidText}) ||
+		!slices.Equal(linkStore.rejections, []string{accountlinks.ReasonTokenUnknown, accountlinks.ReasonTokenExpired}) {
+		errs = append(errs, &probeIncomplete{"the Bridge did not link, replay, reject an unknown token and expire a token"})
 	}
 	codes, confirm := start+"/codes", start+"/confirmation"
 	handle := `{"connection_id":"` + conn.PublicID + `","handle":"bob@example.org"}`
@@ -4948,7 +4988,7 @@ type probeBridgeBot struct {
 	searched int
 	refused  []string
 	sent     []string
-	answered int
+	answered []string
 }
 
 // carries records the token of the event to be answered next, which the stand-in repeats in its refusals.
@@ -4975,10 +5015,16 @@ func (p *probeBridgeBot) allCodes() []string {
 	return append(slices.Clone(p.refused), p.sent...)
 }
 
+func (p *probeBridgeBot) answers() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.answered)
+}
+
 func (p *probeBridgeBot) counts() (refused, sent, answered, searched int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.refused), len(p.sent), p.answered, p.searched
+	return len(p.refused), len(p.sent), len(p.answered), p.searched
 }
 
 func (p *probeBridgeBot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -5021,7 +5067,9 @@ func (p *probeBridgeBot) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.WriteString(w, `{"message_id":"dm","replayed":false}`)
 		}
 	case "/v1/answers":
-		p.answered++
+		var answer bgen.AnswerInput
+		_ = json.Unmarshal(body, &answer)
+		p.answered = append(p.answered, answer.Text)
 		problem(http.StatusForbidden, "forbidden")
 	default:
 		problem(http.StatusNotFound, "gone")

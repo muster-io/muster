@@ -7,25 +7,22 @@
 -- LockRulesUser locks the User whose rules change, so that the rules of one User change one at a time and never after
 -- the User's deletion, which locks the row first.
 -- name: LockRulesUser :one
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = @org_id AND u.id = @id
-FOR NO KEY UPDATE OF u;
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = @org_id AND id = @id
+FOR NO KEY UPDATE;
 
 -- GetRulesUser reads a User an Admin names, deleted ones included.
 -- name: GetRulesUser :one
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = @org_id AND u.public_id = @public_id;
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = @org_id AND public_id = @public_id;
 
 -- GetRulesUserByID reads the signed-in User.
 -- name: GetRulesUserByID :one
-SELECT u.id, u.public_id, u.name, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = @org_id AND u.id = @id;
+SELECT id, public_id, name, status
+FROM users
+WHERE org_id = @org_id AND id = @id;
 
 -- GetOrganizationRules reads the Organization's default rules (organization.notification_rules) with the version of
 -- the organization resource, from which the ETag of the state organization comes.
@@ -54,13 +51,16 @@ FROM connections c
 WHERE c.org_id = @org_id AND c.type = 'bridge'
 ORDER BY lower(c.name), c.id;
 
--- ListDirectLinks lists only the rule owner's Account links, even after a Connection was deleted.
+-- ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
+-- Without links the one row holds the setting and an empty public_id.
 -- name: ListDirectLinks :many
-SELECT al.public_id, al.messenger, c.public_id AS connection_public_id, c.name AS connection_name,
+SELECT o.direct_messages, coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
+       coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
-FROM account_links al
-JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
-WHERE al.org_id = @org_id AND al.user_id = @user_id;
+FROM organizations o
+LEFT JOIN account_links al ON al.org_id = @org_id AND al.user_id = @user_id
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = @org_id;
 
 -- UpsertRules writes the rules of a User with a new version from the sequence.
 -- name: UpsertRules :one

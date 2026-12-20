@@ -12,10 +12,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const consumeLinkRequest = `-- name: ConsumeLinkRequest :execrows
-UPDATE account_link_requests
+const consumeLinkRequest = `-- name: ConsumeLinkRequest :one
+UPDATE account_link_requests r
 SET consumed_at = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND consumed_at IS NULL AND voided_at IS NULL
+FROM connections c
+JOIN organizations o ON o.id = c.org_id
+WHERE r.org_id = $2 AND c.org_id = $2 AND c.id = r.connection_id
+  AND r.id = $3 AND r.consumed_at IS NULL AND r.voided_at IS NULL
+RETURNING o.direct_messages, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 `
 
 type ConsumeLinkRequestParams struct {
@@ -24,12 +28,17 @@ type ConsumeLinkRequestParams struct {
 	ID    int64
 }
 
-func (q *Queries) ConsumeLinkRequest(ctx context.Context, arg ConsumeLinkRequestParams) (int64, error) {
-	result, err := q.db.Exec(ctx, consumeLinkRequest, arg.Now, arg.OrgID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type ConsumeLinkRequestRow struct {
+	DirectMessages    bool
+	ConnectionDeleted bool
+}
+
+// Read both parts of the confirmation's availability after the link was written.
+func (q *Queries) ConsumeLinkRequest(ctx context.Context, arg ConsumeLinkRequestParams) (ConsumeLinkRequestRow, error) {
+	row := q.db.QueryRow(ctx, consumeLinkRequest, arg.Now, arg.OrgID, arg.ID)
+	var i ConsumeLinkRequestRow
+	err := row.Scan(&i.DirectMessages, &i.ConnectionDeleted)
+	return i, err
 }
 
 const countTargetBridgeCodeRequests = `-- name: CountTargetBridgeCodeRequests :one
@@ -365,8 +374,7 @@ func (q *Queries) GetAccountLinkOfUser(ctx context.Context, arg GetAccountLinkOf
 }
 
 const getBridgeTokenRequestByHash = `-- name: GetBridgeTokenRequestByHash :one
-SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id,
-       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
+SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id
 FROM account_link_requests r
 JOIN users u ON u.org_id = r.org_id AND u.id = r.user_id
 JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
@@ -384,7 +392,6 @@ type GetBridgeTokenRequestByHashRow struct {
 	ConnectionID       int64
 	UserPublicID       string
 	ConnectionPublicID string
-	WrongBot           bool
 }
 
 // GetBridgeTokenRequestByHash reads the Bridge token request of a token, which an account_link event names by its hash
@@ -400,7 +407,6 @@ func (q *Queries) GetBridgeTokenRequestByHash(ctx context.Context, arg GetBridge
 		&i.ConnectionID,
 		&i.UserPublicID,
 		&i.ConnectionPublicID,
-		&i.WrongBot,
 	)
 	return i, err
 }
@@ -865,10 +871,13 @@ func (q *Queries) LockCodeTarget(ctx context.Context, arg LockCodeTargetParams) 
 }
 
 const lockLinkRequest = `-- name: LockLinkRequest :one
-SELECT id, secret_hash, attempts, expires_at, consumed_at, voided_at
-FROM account_link_requests
-WHERE org_id = $1 AND id = $2
-FOR UPDATE
+SELECT r.id, r.secret_hash, r.attempts, r.expires_at, r.consumed_at, r.voided_at,
+       r.bridge_bot_version, c.version AS connection_version, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted,
+       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
+FROM account_link_requests r
+JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
+WHERE r.org_id = $1 AND r.id = $2
+FOR UPDATE OF r
 `
 
 type LockLinkRequestParams struct {
@@ -877,12 +886,16 @@ type LockLinkRequestParams struct {
 }
 
 type LockLinkRequestRow struct {
-	ID         int64
-	SecretHash []byte
-	Attempts   int64
-	ExpiresAt  time.Time
-	ConsumedAt pgtype.Timestamptz
-	VoidedAt   pgtype.Timestamptz
+	ID                int64
+	SecretHash        []byte
+	Attempts          int64
+	ExpiresAt         time.Time
+	ConsumedAt        pgtype.Timestamptz
+	VoidedAt          pgtype.Timestamptz
+	BridgeBotVersion  pgtype.Int8
+	ConnectionVersion int64
+	ConnectionDeleted bool
+	WrongBot          bool
 }
 
 // LockLinkRequest locks a link request for checking its code or token, after its User (LockLinkUser).
@@ -896,16 +909,19 @@ func (q *Queries) LockLinkRequest(ctx context.Context, arg LockLinkRequestParams
 		&i.ExpiresAt,
 		&i.ConsumedAt,
 		&i.VoidedAt,
+		&i.BridgeBotVersion,
+		&i.ConnectionVersion,
+		&i.ConnectionDeleted,
+		&i.WrongBot,
 	)
 	return i, err
 }
 
 const lockLinkUser = `-- name: LockLinkUser :one
-SELECT u.id, u.public_id, u.login, u.name, u.language, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = $1 AND u.id = $2
-FOR NO KEY UPDATE OF u
+SELECT id, public_id, login, name, language, status
+FROM users
+WHERE org_id = $1 AND id = $2
+FOR NO KEY UPDATE
 `
 
 type LockLinkUserParams struct {
@@ -914,13 +930,12 @@ type LockLinkUserParams struct {
 }
 
 type LockLinkUserRow struct {
-	ID             int64
-	PublicID       string
-	Login          string
-	Name           string
-	Language       pgtype.Text
-	Status         string
-	DirectMessages bool
+	ID       int64
+	PublicID string
+	Login    string
+	Name     string
+	Language pgtype.Text
+	Status   string
 }
 
 // LockLinkUser locks the User a link is made for, so that the links of one User change one at a time.
@@ -934,7 +949,6 @@ func (q *Queries) LockLinkUser(ctx context.Context, arg LockLinkUserParams) (Loc
 		&i.Name,
 		&i.Language,
 		&i.Status,
-		&i.DirectMessages,
 	)
 	return i, err
 }
@@ -1060,7 +1074,7 @@ func (q *Queries) RecordWrongCode(ctx context.Context, arg RecordWrongCodeParams
 	return attempts, err
 }
 
-const rememberBridgeBot = `-- name: RememberBridgeBot :exec
+const rememberBridgeBot = `-- name: RememberBridgeBot :execrows
 UPDATE account_links al
 SET bridge_inbound_bot_version = c.bridge_bot_version
 FROM connections c
@@ -1079,14 +1093,17 @@ type RememberBridgeBotParams struct {
 
 // RememberBridgeBot binds proof of an inbound token to the bot the request was issued for.
 // A concurrent change of bot advances the Connection's bot version, invalidating this proof immediately.
-func (q *Queries) RememberBridgeBot(ctx context.Context, arg RememberBridgeBotParams) error {
-	_, err := q.db.Exec(ctx, rememberBridgeBot,
+func (q *Queries) RememberBridgeBot(ctx context.Context, arg RememberBridgeBotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rememberBridgeBot,
 		arg.OrgID,
 		arg.PublicID,
 		arg.RequestID,
 		arg.Version,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const touchAccountLink = `-- name: TouchAccountLink :exec

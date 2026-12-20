@@ -207,9 +207,8 @@ func (s *Service) linkTelegram(ctx context.Context, q Queries, a account, conn T
 	if err != nil {
 		return err
 	}
-	if _, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: s.now(), OrgID: s.cfg.OrgID,
-		ID: r.ID}); err != nil {
-		return fmt.Errorf("consume the link request: %w", err)
+	if err := s.consume(ctx, q, r.ID, s.now(), &l); err != nil {
+		return err
 	}
 	out.link, out.old, out.user = l, old, u.PublicID
 	out.reply = messages.T(lang, "accountLink.linkedTelegram", messages.Args{"name": u.Name, "login": u.Login})

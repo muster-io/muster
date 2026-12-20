@@ -213,12 +213,12 @@ type Queries interface {
 		dbgen.GetTelegramRequestByHashRow, error)
 	GetLinkRequest(ctx context.Context, arg dbgen.GetLinkRequestParams) (dbgen.GetLinkRequestRow, error)
 	LockLinkRequest(ctx context.Context, arg dbgen.LockLinkRequestParams) (dbgen.LockLinkRequestRow, error)
-	ConsumeLinkRequest(ctx context.Context, arg dbgen.ConsumeLinkRequestParams) (int64, error)
+	ConsumeLinkRequest(ctx context.Context, arg dbgen.ConsumeLinkRequestParams) (dbgen.ConsumeLinkRequestRow, error)
 	RecordWrongCode(ctx context.Context, arg dbgen.RecordWrongCodeParams) (int64, error)
 	VoidPendingMattermostRequests(ctx context.Context, arg dbgen.VoidPendingMattermostRequestsParams) (int64, error)
 	GetBridgeTokenRequestByHash(ctx context.Context, arg dbgen.GetBridgeTokenRequestByHashParams) (
 		dbgen.GetBridgeTokenRequestByHashRow, error)
-	RememberBridgeBot(ctx context.Context, arg dbgen.RememberBridgeBotParams) error
+	RememberBridgeBot(ctx context.Context, arg dbgen.RememberBridgeBotParams) (int64, error)
 	VoidPendingBridgeCodeRequests(ctx context.Context, arg dbgen.VoidPendingBridgeCodeRequestsParams) (int64, error)
 	CountUserBridgeCodeRequests(ctx context.Context, arg dbgen.CountUserBridgeCodeRequestsParams) (
 		dbgen.CountUserBridgeCodeRequestsRow, error)
@@ -592,6 +592,18 @@ func (s *Service) link(ctx context.Context, q Queries, u dbgen.LockLinkUserRow, 
 	return l, old, nil
 }
 
+// consume finishes a new or repeated link. Availability uses the setting and Connection
+// as of this statement, after waiting for the User and writing the link.
+func (s *Service) consume(ctx context.Context, q Queries, id int64, now time.Time, link *Link) error {
+	row, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: now, OrgID: s.cfg.OrgID, ID: id})
+	if err != nil {
+		return fmt.Errorf("consume the link request: %w", err)
+	}
+	link.DirectMessageReason = notificationrules.Qualify(&notificationrules.DirectLink{Messenger: link.Messenger,
+		ConnectionDeleted: row.ConnectionDeleted}, row.DirectMessages)
+	return nil
+}
+
 // insertLink deletes the link prev of the User u, if any, recorded as account_link.unlink with the reason replaced,
 // inserts the link of a, recorded as account_link.link, and sends the hint to u.
 func (s *Service) insertLink(ctx context.Context, q Queries, u dbgen.LockLinkUserRow, a account,
@@ -613,8 +625,7 @@ func (s *Service) insertLink(ctx context.Context, q Queries, u dbgen.LockLinkUse
 	now := s.now()
 	l := Link{PublicID: publicid.New(publicid.AccountLink), Messenger: a.messenger,
 		ConnectionPublicID: a.conn.publicID, ConnectionName: a.conn.name, ExternalID: a.external, Username: a.username,
-		DisplayName: a.displayName, CreatedAt: now,
-		DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: a.messenger}, u.DirectMessages)}
+		DisplayName: a.displayName, CreatedAt: now}
 	_, err := q.InsertAccountLink(ctx, dbgen.InsertAccountLinkParams{OrgID: s.cfg.OrgID, PublicID: l.PublicID,
 		UserID: u.ID, Messenger: a.messenger, ConnectionID: a.conn.id, ExternalID: a.external,
 		Username: optText(a.username), DisplayName: optText(a.displayName), CreatedAt: now})
@@ -656,8 +667,7 @@ func (s *Service) relink(ctx context.Context, q Queries, u dbgen.LockLinkUserRow
 	}
 	l := Link{PublicID: prev.PublicID, Messenger: a.messenger, ConnectionPublicID: a.conn.publicID,
 		ConnectionName: a.conn.name, ExternalID: a.external, Username: a.username, DisplayName: a.displayName,
-		LastUsedAt: timePtr(prev.LastUsedAt), CreatedAt: prev.CreatedAt.UTC(),
-		DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: a.messenger}, u.DirectMessages)}
+		LastUsedAt: timePtr(prev.LastUsedAt), CreatedAt: prev.CreatedAt.UTC()}
 	return l, nil, q.Notify(ctx, s.hint(u.PublicID, l.PublicID))
 }
 

@@ -45,11 +45,10 @@ ORDER BY type, lower(name), id;
 
 -- LockLinkUser locks the User a link is made for, so that the links of one User change one at a time.
 -- name: LockLinkUser :one
-SELECT u.id, u.public_id, u.login, u.name, u.language, u.status, o.direct_messages
-FROM users u
-JOIN organizations o ON o.id = u.org_id
-WHERE u.org_id = @org_id AND u.id = @id
-FOR NO KEY UPDATE OF u;
+SELECT id, public_id, login, name, language, status
+FROM users
+WHERE org_id = @org_id AND id = @id
+FOR NO KEY UPDATE;
 
 -- GetUserByPublicID reads a User named by an Admin, deleted ones included.
 -- name: GetUserByPublicID :one
@@ -136,8 +135,7 @@ WHERE r.org_id = @org_id AND r.messenger = 'telegram' AND r.secret_hash = @secre
 -- the User and then the request (LockLinkRequest), as the deletion of the User does, and reads the request's state from
 -- that lock.
 -- name: GetBridgeTokenRequestByHash :one
-SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id,
-       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
+SELECT r.id, r.user_id, r.connection_id, u.public_id AS user_public_id, c.public_id AS connection_public_id
 FROM account_link_requests r
 JOIN users u ON u.org_id = r.org_id AND u.id = r.user_id
 JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
@@ -145,7 +143,7 @@ WHERE r.org_id = @org_id AND r.messenger = 'bridge' AND r.method = 'token' AND r
 
 -- RememberBridgeBot binds proof of an inbound token to the bot the request was issued for.
 -- A concurrent change of bot advances the Connection's bot version, invalidating this proof immediately.
--- name: RememberBridgeBot :exec
+-- name: RememberBridgeBot :execrows
 UPDATE account_links al
 SET bridge_inbound_bot_version = c.bridge_bot_version
 FROM connections c
@@ -165,15 +163,23 @@ WHERE r.org_id = @org_id AND r.public_id = @public_id;
 
 -- LockLinkRequest locks a link request for checking its code or token, after its User (LockLinkUser).
 -- name: LockLinkRequest :one
-SELECT id, secret_hash, attempts, expires_at, consumed_at, voided_at
-FROM account_link_requests
-WHERE org_id = @org_id AND id = @id
-FOR UPDATE;
+SELECT r.id, r.secret_hash, r.attempts, r.expires_at, r.consumed_at, r.voided_at,
+       r.bridge_bot_version, c.version AS connection_version, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted,
+       coalesce(r.bridge_bot_version <> c.bridge_bot_version, false)::boolean AS wrong_bot
+FROM account_link_requests r
+JOIN connections c ON c.org_id = r.org_id AND c.id = r.connection_id
+WHERE r.org_id = @org_id AND r.id = @id
+FOR UPDATE OF r;
 
--- name: ConsumeLinkRequest :execrows
-UPDATE account_link_requests
+-- Read both parts of the confirmation's availability after the link was written.
+-- name: ConsumeLinkRequest :one
+UPDATE account_link_requests r
 SET consumed_at = @now::timestamptz
-WHERE org_id = @org_id AND id = @id AND consumed_at IS NULL AND voided_at IS NULL;
+FROM connections c
+JOIN organizations o ON o.id = c.org_id
+WHERE r.org_id = @org_id AND c.org_id = @org_id AND c.id = r.connection_id
+  AND r.id = @id AND r.consumed_at IS NULL AND r.voided_at IS NULL
+RETURNING o.direct_messages, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted;
 
 -- RecordWrongCode counts a wrong code; the attempt that reaches max_attempts voids the request (C-18.AC-2).
 -- name: RecordWrongCode :one

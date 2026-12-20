@@ -102,6 +102,7 @@ type fReq struct {
 	messenger              string
 	connID                 int64
 	method                 pgtype.Text
+	bridgeBotVersion       pgtype.Int8
 	hash                   []byte
 	target, targetUsername pgtype.Text
 	targetDisplayName      pgtype.Text
@@ -114,6 +115,7 @@ type fReq struct {
 // the named query fail.
 type fakeStore struct {
 	directMessages bool
+	botChanged     bool // the Connection changed after locking the request
 	users          []fUser
 	conns          []fConn
 	// infos are the stored infos of the Bridge Connections, by id; none is an info never read.
@@ -307,7 +309,7 @@ func (s *fakeStore) LockLinkUser(_ context.Context, a dbgen.LockLinkUserParams) 
 		return dbgen.LockLinkUserRow{}, pgx.ErrNoRows
 	}
 	return dbgen.LockLinkUserRow{ID: u.id, PublicID: u.publicID, Login: u.login, Name: u.name,
-		Language: text(u.language), Status: u.status, DirectMessages: s.directMessages}, nil
+		Language: text(u.language), Status: u.status}, nil
 }
 
 func (s *fakeStore) GetUserByPublicID(_ context.Context, a dbgen.GetUserByPublicIDParams) (
@@ -421,11 +423,11 @@ func (s *fakeStore) InsertAccountLink(_ context.Context, a dbgen.InsertAccountLi
 	return l.id, nil
 }
 
-func (s *fakeStore) RememberBridgeBot(_ context.Context, a dbgen.RememberBridgeBotParams) error {
-	if a.OrgID != org || s.req(a.RequestID) == nil || a.PublicID == "" {
-		return errors.New("missing Bridge request or Account link")
+func (s *fakeStore) RememberBridgeBot(_ context.Context, a dbgen.RememberBridgeBotParams) (int64, error) {
+	if a.OrgID != org || s.req(a.RequestID) == nil || a.PublicID == "" || s.botChanged {
+		return 0, nil
 	}
-	return s.err("RememberBridgeBot")
+	return 1, s.err("RememberBridgeBot")
 }
 
 func (s *fakeStore) UpdateAccountLink(_ context.Context, a dbgen.UpdateAccountLinkParams) error {
@@ -446,7 +448,7 @@ func (s *fakeStore) InsertLinkRequest(_ context.Context, a dbgen.InsertLinkReque
 		return 0, err
 	}
 	r := fReq{id: s.id(), publicID: a.PublicID, userID: a.UserID, messenger: a.Messenger, connID: a.ConnectionID,
-		method: a.Method, hash: a.SecretHash, target: a.TargetExternalID, targetUsername: a.TargetUsername,
+		method: a.Method, bridgeBotVersion: a.BridgeBotVersion, hash: a.SecretHash, target: a.TargetExternalID, targetUsername: a.TargetUsername,
 		targetDisplayName: a.TargetDisplayName, created: a.CreatedAt, expires: a.ExpiresAt}
 	s.reqs = append(s.reqs, r)
 	return r.id, nil
@@ -502,20 +504,20 @@ func (s *fakeStore) LockLinkRequest(_ context.Context, a dbgen.LockLinkRequestPa
 		return dbgen.LockLinkRequestRow{}, pgx.ErrNoRows
 	}
 	return dbgen.LockLinkRequestRow{ID: r.id, SecretHash: r.hash, Attempts: r.attempts, ExpiresAt: r.expires,
-		ConsumedAt: ts(r.consumed), VoidedAt: ts(r.voided)}, nil
+		ConsumedAt: ts(r.consumed), VoidedAt: ts(r.voided), BridgeBotVersion: r.bridgeBotVersion, ConnectionDeleted: s.conn(r.connID).deleted}, nil
 }
 
-func (s *fakeStore) ConsumeLinkRequest(_ context.Context, a dbgen.ConsumeLinkRequestParams) (int64, error) {
+func (s *fakeStore) ConsumeLinkRequest(_ context.Context, a dbgen.ConsumeLinkRequestParams) (dbgen.ConsumeLinkRequestRow, error) {
 	if err := s.err("ConsumeLinkRequest"); err != nil {
-		return 0, err
+		return dbgen.ConsumeLinkRequestRow{}, err
 	}
 	r := s.req(a.ID)
 	if r == nil || a.OrgID != org || r.consumed != nil || r.voided != nil {
-		return 0, nil
+		return dbgen.ConsumeLinkRequestRow{}, pgx.ErrNoRows
 	}
 	now := a.Now
 	r.consumed = &now
-	return 1, nil
+	return dbgen.ConsumeLinkRequestRow{DirectMessages: s.directMessages, ConnectionDeleted: s.conn(r.connID).deleted}, nil
 }
 
 func (s *fakeStore) RecordWrongCode(_ context.Context, a dbgen.RecordWrongCodeParams) (int64, error) {
