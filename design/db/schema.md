@@ -223,9 +223,11 @@
   [`0079_legacy_webhook_rise`](../../internal/db/migrations/0079_legacy_webhook_rise.up.sql)
   (a webhook reached again by an earlier replica, C-26.FR-4),
   [`0080_route_webhook_reach`](../../internal/db/migrations/0080_route_webhook_reach.up.sql)
-  (Route entry changes on existing webhook pairs, C-26.FR-6), and
+  (Route entry changes on existing webhook pairs, C-26.FR-6),
   [`0081_team_webhook_membership`](../../internal/db/migrations/0081_team_webhook_membership.up.sql)
-  (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6), in
+  (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6), and
+  [`0082_organization_direct_messages`](../../internal/db/migrations/0082_organization_direct_messages.up.sql)
+  (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -908,6 +910,8 @@ Serves C-02.FR-21–23, C-03.FR-20, C-10.FR-17, C-19.FR-7, C-20; [ADR-0003](../a
   API checks the rest ([4.18](#418-paging)). A call names its gateway by `public_id`, without a foreign key: one whose
   Connection was deleted stays. Every User without a row of `notification_rules` follows these rules, read at the
   moment they are needed, so that a change reaches them at once; a change touches no other table (journal D569).
+  `direct_messages` (migration 0082, C-43.FR-23) permits direct messages in a person's Notification rules,
+  true by default for existing and new Organizations. The Organization's own rules never allow the action.
 - **`outbound_policies`** — the outbound address policy (`standard` or `strict`) with its allowed and denied lists of
   networks, host names and domains, a resource with its own ETag (`organization/outbound-policy`). Rules that always
   apply (link-local, metadata, unspecified, multicast) are code, not data.
@@ -1239,6 +1243,14 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   (C-22.FR-16). S-102 writes `username` (the Slack account's `name`) for every Slack link and `display_name` when the
   account has one; a Mention and the footer write a User linked through a Slack Connection as `<@external_id>`
   (C-24.FR-6, C-12.FR-12).
+  For a Bridge link, only a successful inbound token records `bridge_inbound_bot_version` (migration 0082,
+  C-43.FR-2). It must equal the current `connections.bridge_bot_version` to prove the person wrote to this bot.
+  The token request stores the same bot version at creation. An event for an older Connection version or a
+  token issued for another bot cannot establish proof. An older request or link has null, meaning unknown.
+  `connections_change_bridge_bot` advances the bot version on a change of the token or Bridge base URL,
+  including a change back, while a rename, an info refresh and a Master key rotation keep it.
+  `account_links_clear_bridge_inbound_bot` clears the proof on a relink, including one by an earlier replica.
+  Only a new inbound token restores it. The proof contains no token or messenger account details.
 - **`account_link_requests`** — pending links started from the web session: the hashed Telegram token (looked up by
   hash alone when `/start` arrives, so it has a unique partial index) or the hashed Mattermost code with its target
   account and `attempts` (`account_link.mattermost_code`). Two indexes back the request limits per requesting User and
@@ -2432,7 +2444,9 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   the absence of a row, whose User follows `organizations.notification_rules` — and `normal` and `important`, JSON
   arrays of the actions as `organizations.notification_rules` stores them, the sequences in effect: those of `call` and
   `no_call` were computed from the Organization's rules when the User chose the state and do not follow a later change
-  of them (journal D569). `gateway_connection_id` is the Notification gateway of the state `call`, set exactly with it
+  of them (journal D569). A custom rule also takes `{"kind":"direct_message","account_link_id":"<Account link public_id>"}`
+  (C-43.FR-1 to FR-4). The stored id survives deletion of the Account link and cannot silently select a new one.
+  `gateway_connection_id` is the Notification gateway of the state `call`, set exactly with it
   (`notification_rules_gateway_check`); Connections are only soft-deleted, so the foreign key never acts, and the call
   of a deleted gateway stays in the rule and reads unavailable, as one whose User no longer has a confirmed contact
   there. `notification_rules_gateway_idx` on `(org_id, gateway_connection_id)` backs the foreign key. `version` comes

@@ -2766,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (81)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (82)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":81`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":82`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":81`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":82`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (81)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (82)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":81`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":82`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7518,6 +7518,12 @@ func TestIntegrationAttachmentRecovery(t *testing.T) {
 				WHERE ((tgrelid = 'routes'::regclass AND tgname = 'route_team_webhook_membership')
 				    OR (tgrelid = 'alert_group_teams'::regclass AND tgname = 'joined_team_webhook_membership'))
 				  AND tgfoid = to_regprocedure('sync_team_webhook_membership()') AND tgdeferrable AND tginitdeferred`},
+			{82, `SELECT (count(*) = 4 AND (SELECT count(*) FROM pg_trigger WHERE
+                  (tgrelid = 'connections'::regclass AND tgname = 'connections_change_bridge_bot')
+                  OR (tgrelid = 'account_links'::regclass AND tgname = 'account_links_clear_bridge_inbound_bot')) = 2)::int
+                FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name, column_name) IN
+                (('organizations','direct_messages'), ('connections','bridge_bot_version'),
+                 ('account_link_requests','bridge_bot_version'), ('account_links','bridge_inbound_bot_version'))`},
 		} {
 			for _, committed := range []bool{false, true} {
 				e.exec(t, fmt.Sprintf("UPDATE schema_migrations SET version = %d, dirty = true", step.version))
@@ -7537,6 +7543,52 @@ func TestIntegrationAttachmentRecovery(t *testing.T) {
 					t.Fatalf("recovery to %d: version %d, dirty %t, %v", step.version, v, dirty, err)
 				}
 			}
+		}
+	})
+}
+
+// TestIntegrationOrganizationDirectMessages upgrades an existing Organization and Bridge link.
+// Writes in the previous release's shape must not preserve proof for a different bot or relink.
+func TestIntegrationOrganizationDirectMessages(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 82))
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000PA', 'petr', 'petr', 'responder', 'local', 'active', created_at, updated_at
+			FROM organizations`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, bridge_base_url, bridge_event_delivery,
+			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at,
+			updated_at)
+			SELECT id, 'CN0000000000G1', 'bridge', 'br', 'http://br', 'poll', '\x00', 'k1', created_at, 1, 1,
+			created_at, updated_at FROM organizations`)
+		e.exec(t, `INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, created_at)
+			SELECT c.org_id, 'AK0000000000PA', u.id, 'bridge', c.id, 'petr', u.created_at
+			FROM users u JOIN connections c ON c.org_id = u.org_id`)
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM organizations WHERE direct_messages`) != 1 ||
+			e.count(t, `SELECT count(*) FROM account_links WHERE bridge_inbound_bot_version IS NULL`) != 1 {
+			t.Fatal("the upgrade must enable direct messages without assuming an earlier link was inbound")
+		}
+		e.exec(t, `UPDATE account_links SET bridge_inbound_bot_version = 1`)
+		e.exec(t, `UPDATE connections SET name = 'new', version = version + 1`)
+		e.exec(t, `UPDATE connections SET bot_token_ciphertext = '\x01', bot_token_key_id = 'k2'`)
+		if e.count(t, `SELECT bridge_bot_version FROM connections`) != 1 {
+			t.Fatal("renaming a Connection or rotating the Master key changed the bot")
+		}
+		e.exec(t, `UPDATE connections SET bot_token_ciphertext = '\x02', version = version + 1`)
+		e.exec(t, `UPDATE connections SET bridge_base_url = 'http://other', version = version + 1`)
+		e.exec(t, `UPDATE connections SET bridge_base_url = 'http://br', version = version + 1`)
+		if e.count(t, `SELECT bridge_bot_version FROM connections`) != 4 {
+			t.Fatal("a change of token or address kept the bot")
+		}
+		e.exec(t, `UPDATE account_links SET bridge_inbound_bot_version = 4`)
+		e.exec(t, `UPDATE account_links SET connection_id = connection_id, username = 'petr'`)
+		if e.count(t, `SELECT count(*) FROM account_links WHERE bridge_inbound_bot_version IS NULL`) != 1 {
+			t.Fatal("a relink by an earlier replica kept the proof")
+		}
+		e.step(t, -1)
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM account_links`) != 1 {
+			t.Fatal("down and up lost the Account link")
 		}
 	})
 }
