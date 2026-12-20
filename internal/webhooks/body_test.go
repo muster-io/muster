@@ -705,6 +705,8 @@ func TestBodyPageNotDelivered(t *testing.T) {
 		Gateway: &groups.PageGateway{ID: 7, PublicID: "CNAAAAAAAAAAG7", Name: "Example Gateway"},
 		Reason:  groups.PageCallRefused}
 	mention := &groups.Page{Users: call.Users, Reason: groups.PageCallUnknown}
+	direct := &groups.Page{Users: call.Users, DirectConnection: &groups.PageConnection{ID: 33, PublicID: "CN000000000033", Name: "Support", Type: "telegram"}}
+	unsupported := &groups.Page{Users: call.Users, DirectConnection: &groups.PageConnection{ID: 34, PublicID: "CN000000000034", Name: "Ops", Type: "bridge"}, Reason: groups.PageNoAccountLink}
 	for _, c := range []struct {
 		event groups.Event
 		page  *groups.Page
@@ -715,6 +717,12 @@ func TestBodyPageNotDelivered(t *testing.T) {
 			`"step":null,"importance":null}`},
 		{groups.EventPageNotDelivered, mention, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
 			`"gateway":null,"direct_connection":null,"reason":"call_unknown","chain":null,"step":null,"importance":null}`},
+		{groups.EventPaged, direct, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
+			`"gateway":null,"direct_connection":{"id":"CN000000000033","name":"Support","type":"telegram"},` +
+			`"reason":null,"chain":null,"step":null,"importance":null}`},
+		{groups.EventPageNotDelivered, unsupported, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
+			`"gateway":null,"direct_connection":{"id":"CN000000000034","name":"Ops","type":"bridge"},` +
+			`"reason":"no_account_link","chain":null,"step":null,"importance":null}`},
 		{groups.EventAlertsAdded, call, ``},
 	} {
 		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 6, Event: c.event, Loudness: groups.Quiet,

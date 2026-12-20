@@ -72,7 +72,7 @@ func TestDirectMessagePages(t *testing.T) {
 		return api.json(http.MethodPost, "/api/v1/escalation-chains", `{"name":"`+name+`","owning_team_id":"`+team+
 			`","steps":[`+steps+`]}`, http.StatusCreated)["id"].(string)
 	}
-	page := `{"kind":"page_on_call","schedule_id":"`+main+`","importance":"important"}`
+	page := `{"kind":"page_on_call","schedule_id":"` + main + `","importance":"important"}`
 	id := chain("direct", page)
 	routes := &removal{mm: e.mm}
 	for _, item := range api.json(http.MethodGet, "/api/v1/route-profiles", "", http.StatusOK)["items"].([]any) {
@@ -140,7 +140,7 @@ func TestDirectMessagePages(t *testing.T) {
 		if n := h.count(t, `SELECT count(*) FROM direct_messages d
 			JOIN alert_groups a ON a.id=d.alert_group_id JOIN timeline_entries t ON t.direct_page_id=d.page_id
 			WHERE a.public_id='`+g+`' AND d.public_id LIKE 'DM%' AND d.state='`+
-			map[string]string{"pending":"waiting", "not_delivered":"dropped"}[state]+`'`); n != int64(len(messengers)) {
+			map[string]string{"pending": "waiting", "not_delivered": "dropped"}[state]+`'`); n != int64(len(messengers)) {
 			t.Fatalf("%d queue rows joined to the Timeline of %s", n, g)
 		}
 	}
@@ -172,7 +172,7 @@ func TestDirectMessagePages(t *testing.T) {
 
 	save(telegram, mattermost, telegram)
 	check(fire("together"), "pending", "telegram", "mattermost", "telegram")
-	save(action{Kind:"mention"}, wait, telegram, wait, telegram, wait, mattermost, telegram)
+	save(action{Kind: "mention"}, wait, telegram, wait, telegram, wait, mattermost, telegram)
 	late := fire("late")
 	e.adv(600)
 	check(late, "pending", "telegram", "mattermost")
@@ -180,8 +180,8 @@ func TestDirectMessagePages(t *testing.T) {
 		t.Fatalf("Mention without a Root message: %v", got)
 	}
 	save(telegram)
-	(&runs{mm:e.mm}).putTeam(team, func(m map[string]any) {
-		m["team_mentions"] = []map[string]string{{"connection_id":e.mmConn,"group":"devops-oncall"}}
+	(&runs{mm: e.mm}).putTeam(team, func(m map[string]any) {
+		m["team_mentions"] = []map[string]string{{"connection_id": e.mmConn, "group": "devops-oncall"}}
 	})
 	teams := chain("teams", `{"kind":"page_team"},{"kind":"page_team","everyone":"here"}`)
 	routes.route("teams", []string{dest}, []string{teams}, nil)
@@ -204,7 +204,7 @@ func TestDirectMessagePages(t *testing.T) {
 
 	setEnabled := func(enabled bool) {
 		t.Helper()
-		if a := putOrganization(api, func(m map[string]any) {m["direct_messages"] = enabled}); a.status != http.StatusOK {
+		if a := putOrganization(api, func(m map[string]any) { m["direct_messages"] = enabled }); a.status != http.StatusOK {
 			t.Fatalf("update Organization: %d", a.status)
 		}
 	}

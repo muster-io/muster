@@ -314,3 +314,37 @@ func TestTimelineEscalationEntries(t *testing.T) {
 		t.Errorf("escalation_webhook %+v, %v", v, err)
 	}
 }
+
+func TestDirectMessageReadFields(t *testing.T) {
+	conn := &groups.PageConnection{PublicID: "CN000000000033", Name: "Support", Type: "telegram"}
+	for _, c := range []struct{ state, reason string }{{"pending", ""}, {"not_delivered", ""}, {"not_delivered", "no_account_link"}} {
+		page := escalationRunPageOf(escalation.RunPageView{Kind: groups.PageKindDirectMessage, DirectConnection: conn,
+			Outcome: c.state, Reason: c.reason})
+		if page.Kind != "direct_message" || string(page.Outcome) != c.state || page.DirectConnection.MustGet().Id != conn.PublicID ||
+			!page.Gateway.IsNull() || page.Reason.IsNull() != (c.reason == "") {
+			t.Errorf("run Page %+v", page)
+		}
+		e := groups.TimelineEntry{Kind: groups.KindEscalation, Event: "paged", DirectConnection: conn, DirectOutcome: c.state, Loudness: groups.Quiet}
+		if c.reason != "" {
+			e.Event = "page_not_delivered"
+			e.Reason = &c.reason
+		}
+		item, err := timelineEntryOf(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := item.AsTimelineEscalationEntry()
+		if err != nil || x.PageKind == nil || *x.PageKind != "direct_message" || x.Outcome == nil || string(*x.Outcome) != c.state ||
+			x.Reason.IsNull() != (c.reason == "") || x.DirectConnection.MustGet().Type != "telegram" || !x.Gateway.IsNull() {
+			t.Errorf("Timeline entry %+v: %v", x, err)
+		}
+	}
+	mention := escalationRunPageOf(escalation.RunPageView{Kind: groups.PageKindMention})
+	if !mention.DirectConnection.IsNull() {
+		t.Error("Mention with a direct Connection")
+	}
+	play := chainPlayEntryOf(escalation.PlayEntry{Kind: escalation.PlayDirectMessage, Action: "direct_message", Messenger: "telegram"})
+	if play.Kind != "direct_message" || play.Action.MustGet() != "direct_message" || play.Messenger.MustGet() != "telegram" {
+		t.Errorf("play %+v", play)
+	}
+}

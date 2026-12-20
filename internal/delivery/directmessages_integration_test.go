@@ -103,9 +103,9 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 		}
 		l.exec(t, `UPDATE users SET status='deleted',name='deleted-user-'||public_id,
 			login='deleted-user-'||public_id,deleted_at=$2 WHERE id=$1`, m.User, t0)
-		for _, asc := range []bool{true,false} {
+		for _, asc := range []bool{true, false} {
 			view, err := l.groups.Timeline(ctx, g.PublicID, groups.TimelineFilter{
-				Kinds: []groups.Kind{groups.KindEscalation}, Limit:10, Ascending:asc})
+				Kinds: []groups.Kind{groups.KindEscalation}, Limit: 10, Ascending: asc})
 			if err != nil || len(view.Entries) != 2 {
 				t.Fatalf("Timeline: %+v, %v", view, err)
 			}
@@ -113,7 +113,7 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 			if !asc {
 				slices.Reverse(want)
 			}
-			for i,e := range view.Entries {
+			for i, e := range view.Entries {
 				if e.DirectOutcome != want[i] || e.DirectConnection == nil || e.Reason != nil ||
 					len(e.PagedUsers) != 1 || e.PagedUsers[0].Login != "deleted-user-SRAAAAAAAAAAA1" {
 					t.Fatalf("Timeline entry %d, ascending %t: %+v, users %+v", i, asc, e, e.PagedUsers)

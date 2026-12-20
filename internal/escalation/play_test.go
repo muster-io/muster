@@ -1684,3 +1684,34 @@ func TestPlayOffersFailures(t *testing.T) {
 	e.player.targets = nil
 	diff(t, e.offers(t, "warning", routeInfra), []string{})
 }
+
+func TestPlayDirectMessages(t *testing.T) {
+	e := newPlayEnv(t)
+	chain := e.playable(1, "devops", false, people(21))
+	links := &directLinks{}
+	e.player.links = links
+	direct := func(id string) notificationrules.Action {
+		return notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: id}
+	}
+	e.rules.sets[21] = notificationrules.Set{Important: []notificationrules.Action{direct("tg"),
+		{Kind: notificationrules.KindWait, WaitSeconds: 180}, direct("mm"), direct("account_link_deleted"),
+		direct("connection_deleted"), direct("direct_messages_disabled"), direct("bridge")}}
+	in := PlayChain{Chain: chain, Route: routeInfra}
+	p := e.play(t, "warning", t0, in)
+	diff(t, lines(p), []string{
+		"+0 devops direct_message 1 important @petr direct_message",
+		"+3 devops direct_message 1 important @petr direct_message",
+		"+3 devops skipped 1 important @petr direct_message account_link_deleted",
+		"+3 devops skipped 1 important @petr direct_message connection_deleted",
+		"+3 devops skipped 1 important @petr direct_message direct_messages_disabled",
+		"+3 devops skipped 1 important @petr direct_message no_account_link",
+	})
+	if len(e.targets.asked) != 0 || p.Moments[0].Entries[0].Messenger != "telegram" ||
+		p.Moments[1].Entries[0].Messenger != "mattermost" {
+		t.Fatalf("unexpected direct-message play: %+v", p)
+	}
+	links.err = errors.New("link read")
+	if _, err := e.player.Play(t.Context(), PlayInput{Plays: []PlayChain{in}, Level: "warning", Start: t0}); !errors.Is(err, links.err) {
+		t.Errorf("link error: %v", err)
+	}
+}
