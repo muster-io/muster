@@ -9,8 +9,9 @@ covers: [C-43.FR-1, C-43.FR-2, C-43.FR-5, C-43.FR-9, C-43.FR-17, C-43.FR-18, C-4
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/db/migrations/00NN_direct_messages.up.sql
-  - internal/db/migrations/00NN_direct_messages.down.sql
+  - internal/db/migrations/0083_direct_messages.up.sql
+  - internal/db/migrations/0083_direct_messages.down.sql
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - design/db/schema.md
   - docs/install/versions.md
@@ -23,7 +24,11 @@ files_touched:
   - internal/escalation/directmessages.go
   - internal/escalation/directmessages_test.go
   - internal/escalation/pages.go
-  - internal/escalation/fake_test.go
+  - internal/escalation/query.sql
+  - internal/escalation/runs.go
+  - internal/groups/dispatcher.go
+  - internal/groups/events.go
+  - internal/groups/read.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/groups/escalation.go
@@ -32,17 +37,21 @@ files_touched:
   - internal/delivery/directmessages_test.go
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/query.sql
-  - internal/delivery/webhookevents.go
+  - internal/webhooks/body.go
+  - internal/webhooks/body_test.go
   - internal/delivery/webhookevents_test.go
   - internal/escalation/play.go
   - internal/escalation/play_test.go
   - docs/outgoing-webhooks/events.md
+  - internal/api/destinations.go
   - internal/api/alertgroups.go
   - internal/api/escalationchains.go
   - internal/api/escalationruns_test.go
   - internal/runtime/runtime.go
   - internal/logging/events.go
   - design/prd/l1/reference.md
+  - web/src/lib/chain-play.ts
+  - web/src/test/fixtures/chain-play.ts
   - web/src/test/fixtures/escalation-chains.tsx
   - web/src/test/fixtures/alert-groups.ts
   - test/e2e/direct_message_pages_test.go
@@ -57,7 +66,7 @@ acceptance:
   - "[C-43.FR-9, C-43.FR-24, C-43.AC-12] `direct_messages` rows have their `org_id` in every query (lint 1), are written only by `internal/delivery` and only in the dispatcher's transaction of their Page, hold no text, and go with their Page and their Alert Group (`ON DELETE CASCADE`); a deleted Account link sets `account_link_id` to null and a deleted User's Pages show the User pseudonymized as every Page does (`directmessages_integration_test.go`, `make lint-arch`)."
   - "[C-43.FR-18] Events-mode outgoing webhooks receive `paged` and `page_not_delivered` of a direct message with `page.direct_connection`, and no Thread reply is written for either; Outgoing webhooks → Events names `page.direct_connection` and the new reasons of `page_not_delivered` (`webhookevents_test.go`, `make docs-check`)."
   - "[C-42.FR-8] Playing a chain (S-235) shows a direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or as skipped with the reasons this story decides — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — through the same decision as `ruleDirect`, never as a Mention and never failing the play; the link's unreachable mark joins it with S-253 (`play_test.go`)."
-verify: "make ci test-integration e2e-go"
+verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
 issue: 931
 ---
@@ -88,13 +97,15 @@ issue: 931
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `EscalationRunPage.kind` gains `direct_message`, and
   `EscalationRunPage`, `TimelineEscalationEntry` and `WebhookPage` gain `direct_connection` (`ConnectionRef`, the
   Connection of a direct message, deleted ones included; null for the other kinds), as `gateway` names a call's
-  gateway; the descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
+  gateway. The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through
+  `timeline_entries.direct_page_id`. This nullable internal id, like the run id without a foreign key on the
+  partitioned Timeline, distinguishes even duplicate actions for one link at the same instant. The descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
   `account_link_deleted`, `connection_deleted` and `direct_messages_disabled`. `PageNotDeliveredReason` gains every
   reason of C-43.FR-17 — `account_link_deleted`, `connection_deleted`, `direct_messages_disabled`, `bot_blocked`,
   `account_unavailable`, `direct_messages_not_accepted`, `direct_refused`, `direct_unknown`, `direct_budget_used` —
   `no_account_link` being there already; each description says which kind gives it. `api/README.md` adds the prefix
   `DM` to its table.
-- **Schema** (a new migration, expand only; the number is assigned by the orchestrator at dispatch; `schema.md` §2,
+- **Schema** (a new migration, expand only; 0083; `schema.md` §2,
   §4.18 and §5; `docs/install/versions.md` gets its upgrade note):
   - `direct_messages` — `id`, `org_id`, `public_id` (prefix `DM`, `CHECK ~ '^DM[0-9A-HJKMNP-TV-Z]{12}$'`, added to
     `internal/publicid`), `page_id` (unique, `ON DELETE CASCADE`), `alert_group_id` (`ON DELETE CASCADE`), `user_id`,
@@ -103,16 +114,20 @@ issue: 931
     `critical` (the Alert Group's Severity level was critical when it was queued), `state` — `waiting`, `sending`,
     `sent`, `not_delivered` or `dropped` — with `reason` exactly when `not_delivered`
     (`direct_messages_reason_check`, the reasons of FR-17), `ended_at` exactly when ended, `chat_id` and `message_id`
-    exactly once sent, `next_attempt_at`, `lease_until`, `attempts`, `first_failed_at`, `last_error_class`,
+    exactly once sent, `next_attempt_at`, `lease_until`, `lease_owner`, `attempts`, `first_failed_at`, `last_error_class`,
     `last_error`, `created_at`, `sent_at`; and the one edit of S-248: `edit_state` (`none`, `due`, `edited` or
     `failed`), `edit_status` (`acknowledged`, `snoozed` or `resolved`, the state the edit shows), `edit_actor_user_id`
     or `edit_actor_service_account_id` (who made the change, neither for a system resolve), `edit_at` (when the change
     was made) and `edit_until` (the end of a Snooze), `edit_next_attempt_at`, `edit_attempts`, `edit_first_failed_at`
     and `edit_error`. `direct_messages_edit_check`: `edit_state` other than `none` only on a `sent` row, with
-    `edit_status`, `edit_at` and, for `snoozed`, `edit_until`; `edit_next_attempt_at` exactly while `due`; `edit_error`
+    `edit_status`, `edit_at` and an optional `edit_until` only for a timed Snooze. While a send is in
+    flight the first status change can already be saved with `edit_state = none`, so a later Reopen cannot replace it.
+    The edit becomes due only after a successful send. `edit_next_attempt_at` exactly while `due`; `edit_error`
     exactly when `failed`. The lease, `direct_messages_lease_check`: `lease_until` is set only while the row is sent
     (`state IN ('waiting', 'sending')`) or its edit is due (`edit_state = 'due'`), so one column leases both the send
-    and the edit, which never overlap. `UNIQUE (org_id, public_id)`, as every table with a `public_id`. Indexes:
+    and the edit, which never overlap. A lease always has a fresh owner per claim. Completion in
+    S-247 and S-248 must match the owner and unexpired lease. A partial unique index on
+    `(org_id, connection_id, user_id)` allows only one lease at a time across replicas, including during reclaim. `UNIQUE (org_id, public_id)`, as every table with a `public_id`. Indexes:
     `direct_messages_due_idx` on `(org_id, next_attempt_at) WHERE state IN ('waiting', 'sending')`,
     `direct_messages_edit_due_idx` on `(org_id, edit_next_attempt_at) WHERE edit_state = 'due'`, the claims of the
     sends and the edits; `direct_messages_person_idx` on `(org_id, connection_id, user_id, sent_at)`;
@@ -144,11 +159,13 @@ issue: 931
   counting nothing (`countPages` skips them). `PageKindDirectMessage`, the new reasons in `PageReasons` and the skip
   reasons in `escalation.go`.
 - **Queue and stop** (`internal/delivery/directmessages.go`): `QueueDirect` inserts the row in the dispatcher's
-  transaction; `DropForGroup`, called by the stop of the rule runs (`StopRules`) in the same transaction, drops the
-  `waiting` rows of the Alert Group whose rule run or chain run stopped, not leased ones, and returns their Pages. Lock
+  transaction; `DropForGroup`, called immediately after `StopRules` on a stop or start-over in the same transaction, drops the
+  `waiting` rows of the Alert Group whose rule run or chain run stopped, excluding leased ones, and returns their Pages. This includes queued
+  actions of finished rules and chains that ran out when the Alert Group stops escalating or changes generation.
+  Finishing a rule or running out of steps alone drops nothing. Lock
   order: the Alert Groups, the rule runs, then the rows of `direct_messages` by id (`schema.md` §5). A step "Page a
   whole Team" never reaches this code.
-- **Reads** (`internal/api/alertgroups.go`, `escalationchains.go`; `internal/delivery/webhookevents.go`):
+- **Reads** (`internal/api/alertgroups.go`, `escalationchains.go`; `internal/webhooks/body.go`):
   `direct_connection` in the Timeline, the runs' Pages and the webhook's `page`; `docs/outgoing-webhooks/events.md`
   names `page.direct_connection` and the new reasons of `page_not_delivered`.
 - **Play** (`internal/escalation/play.go`, S-235): from S-245 a rule may hold `direct_message`, and the play shows each
@@ -161,7 +178,8 @@ issue: 931
 - **reference.md**: the rows `paged` and `page_not_delivered` of the L2 lifecycle events name the direct message —
   Quiet, nothing in any Thread, the Timeline kind `escalation`.
 - **Web fixtures**: the builders of run Pages and Timeline entries (`web/src/test/fixtures/escalation-chains.tsx`,
-  `alert-groups.ts`) gain `direct_connection`, so the TypeScript check passes; no page changes.
+  `alert-groups.ts`) and the play fixture gain the new fields. Handle the enum additions in existing consumers
+  so intermediate builds pass. The Schedule warning change belongs to S-253, which adds its enum.
 
 ## Steps
 
@@ -179,35 +197,34 @@ issue: 931
 
 ## Verification
 
+Run the Go end-to-end suite against `muster dev`, including a second pass with two replicas.
+
 ```sh
-make dev > dev.log 2>&1 &
-API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock
-# As in S-157: a Route whose chain "devops" Pages the On-call ivan importantly; ivan's Telegram link and the rule of
-# S-245's check: Direct message, wait 3 minutes, Direct message. P: ivan's token, A: the Admin's.
-# a new Alert Group through the fake Alertmanager, as S-155 does; G its public_id
-curl -s "${A[@]}" $API/alert-groups/$G/timeline | jq -c '[.items[] | select(.event=="paged") | {c: .direct_connection.type, u: [.paged_users[].login]}]'
-# [{"c":"telegram","u":["ivan"]}]
-curl -s "${A[@]}" "$API/escalation-chains/$CHAIN/runs" | jq -c '.items[0].steps[0].pages[0] | {kind, outcome}'
-# {"kind":"direct_message","outcome":"pending"}
-psql "$MUSTER_DB" -Atc "select state, public_id ~ '^DM' from direct_messages order by id"          # waiting|t
-curl -s -X POST $CLK -d '{"advance_seconds": 180}'
-psql "$MUSTER_DB" -Atc "select count(*), count(*) filter (where state='waiting') from direct_messages"  # 2|2
-# acknowledge before the next one: queue a third Page on a new Alert Group H, then
-curl -s "${P[@]}" -X POST $API/alert-groups/$H/acknowledge > /dev/null
-psql "$MUSTER_DB" -Atc "select d.state, p.state, p.reason is null from direct_messages d join pages p on p.id = d.page_id where d.alert_group_id = (select id from alert_groups where public_id='$H')"
-# dropped|not_delivered|t
-curl -s "${A[@]}" $API/alert-groups/$H/timeline | jq '[.items[] | select(.event=="page_not_delivered")] | length'   # 0
-# the setting off: the next Page skips the action
-O=$(curl -s "${A[@]}" $API/organization)        # OrganizationInput requires every field: send the read back changed
-curl -s "${A[@]}" -H "If-Match: $(jq -r .etag <<<"$O")" -X PUT $API/organization -d "$(jq -c '.direct_messages = false' <<<"$O")" > /dev/null
-# a new Alert Group J:
-curl -s "${A[@]}" $API/alert-groups/$J/timeline | jq -c '[.items[] | select(.event=="escalation_step_skipped") | .skip_reason]'   # ["direct_messages_disabled"]
+make e2e-go
+E2E_REPLICAS=2 make e2e-go
 ```
 
-`test/e2e/direct_message_pages_test.go` repeats these through the generated client and adds: a deleted link
-(`account_link_deleted`), a deleted Connection (`connection_deleted`), two links at one moment, the overdue actions
-after the timers' workers were stopped and the clock advanced past three waits, a step "Page a whole Team", a Route
-without a Destination, and the deletion of an Alert Group removing its rows.
+`TestDirectMessagePages` uses the public API to set a person's important rule, start a chain through a real
+Snapshot, read the Timeline and the Pages of its run, advance the development clock and stop the run. Check
+`direct_connection.type`, `outcome` and `reason` in both reads. Two actions at one instant, a repeat after three
+minutes, an acknowledgement before that repeat, a disabled action and a Route without a Destination are covered.
+The test must see each distinct Page, no spurious `page_not_delivered` for a stop and no Thread reply.
+
+Use PostgreSQL integration tests for the queue state and public id, rollback, leases, the cascade and unlinking.
+Inspect the rows during the live check, scoped to the test Alert Group, with the development database role.
+
+```sql
+SELECT d.public_id, d.state, p.state, p.reason, u.outcome
+FROM direct_messages d
+JOIN pages p ON p.org_id = d.org_id AND p.id = d.page_id
+JOIN page_users u ON u.org_id = p.org_id AND u.page_id = p.id
+JOIN alert_groups g ON g.org_id = p.org_id AND g.id = p.alert_group_id
+WHERE g.public_id = :'alert_group' ORDER BY d.id;
+```
+
+Expect `waiting|pending||pending` before a stop and `dropped|not_delivered||pending` after it.
+A single advance past three waits exercises overdue actions without stopping a timer worker.
+Check the deleted link and Connection, a Team step and actions through two links in the focused tests too.
 
 ## Open questions
 
@@ -216,8 +233,8 @@ None.
 ## Notes
 
 - Suggested commit: `feat(escalation): queue pages by direct message from notification rules`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. The migration number
-  is assigned by the orchestrator at dispatch; it re-versions `pages_kind_check` (to `_v2`) and the reason CHECKs of
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0083
+  re-versions `pages_kind_check` (to `_v2`) and the reason CHECKs of
   `pages` and `page_users` (to `_v3`), in the order of section 4 of the README.
 - The interim on `edge` until S-247: rows stay `waiting`, their Pages `pending`, and nothing is sent; nobody becomes an
   Assignee by them. The capability ships whole.
