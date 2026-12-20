@@ -1156,13 +1156,13 @@ func (q *Queries) FindReopenableGroup(ctx context.Context, arg FindReopenableGro
 const firstRecordedPage = `-- name: FirstRecordedPage :one
 SELECT created_at
 FROM pages
-WHERE org_id = $1 AND outside_working_hours IS NOT NULL
+WHERE org_id = $1 AND kind IN ('mention', 'call') AND outside_working_hours IS NOT NULL
 ORDER BY created_at
 LIMIT 1
 `
 
-// FirstRecordedPage is the time of the Organization's earliest Page that records whether it was made outside Working
-// hours (migration 0061), from which the statistics of the people Paged count them; no row while none does.
+// FirstRecordedPage covers the same Page kinds as PageStatistics: the earliest Mention or call in the Organization
+// that records whether it was made outside Working hours (migration 0061), no row while none does.
 func (q *Queries) FirstRecordedPage(ctx context.Context, orgID int64) (time.Time, error) {
 	row := q.db.QueryRow(ctx, firstRecordedPage, orgID)
 	var created_at time.Time
@@ -7325,7 +7325,7 @@ WITH selected AS (
            count(*) FILTER (WHERE coalesce(p.outside_working_hours, false))::bigint AS outside_working_hours_count,
            count(*) FILTER (WHERE pu.outcome = 'not_delivered')::bigint AS not_reached_count
     FROM selected s
-    JOIN pages p ON p.org_id = $1 AND p.alert_group_id = s.id
+    JOIN pages p ON p.org_id = $1 AND p.alert_group_id = s.id AND p.kind IN ('mention', 'call')
     JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
     GROUP BY pu.user_id
 ), acknowledged AS (
