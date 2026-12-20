@@ -131,22 +131,22 @@ func TestEscalationChainRunsAPI(t *testing.T) {
 	gone := `{"deactivated":true,"id":"` + bobPublicID + `","login":"petr","name":"Petr"}`
 	ivan := `{"deactivated":false,"id":"` + ivanPublicID + `","login":"ivan","name":"Ivan"}`
 	for _, want := range []string{
-		`"pages":[{"destination_types":["mattermost","telegram"],"everyone":null,"gateway":null,"kind":"mention",` +
+		`"pages":[{"destination_types":["mattermost","telegram"],"direct_connection":null,"everyone":null,"gateway":null,"kind":"mention",` +
 			`"outcome":"delivered",` +
 			`"people":[{"outcome":"delivered","reason":null,"user":` + petr + `},` +
 			`{"outcome":"not_delivered","reason":"no_account_link","user":` + ivan + `}],` +
 			`"reason":null,"team":null,"users":[` + petr + `,` + ivan + `]},` +
-			`{"destination_types":[],"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered",` +
+			`{"destination_types":[],"direct_connection":null,"everyone":null,"gateway":null,"kind":"mention","outcome":"not_delivered",` +
 			`"people":[{"outcome":"not_delivered","reason":"no_account_link","user":` + gone + `}],` +
 			`"reason":"no_account_link","team":null,"users":[` + gone + `]},` +
-			`{"destination_types":[],"everyone":null,"gateway":{"id":"CN00000000GW01","name":"Example Gateway"},` +
+			`{"destination_types":[],"direct_connection":null,"everyone":null,"gateway":{"id":"CN00000000GW01","name":"Example Gateway"},` +
 			`"kind":"call","outcome":"not_delivered","people":[{"outcome":"not_delivered",` +
 			`"reason":"no_confirmed_contact","user":` + ivan + `}],"reason":"no_confirmed_contact","team":null,` +
 			`"users":[` + ivan + `]}],"reason":null,"severity_condition":"any","working_hours_only":false}`,
-		`"pages":[{"destination_types":[],"everyone":null,"gateway":null,"kind":"mention","outcome":"pending",` +
+		`"pages":[{"destination_types":[],"direct_connection":null,"everyone":null,"gateway":null,"kind":"mention","outcome":"pending",` +
 			`"people":[],"reason":null,` +
 			`"team":{"deleted":false,"id":"` + teamID + `","name":"Payments","slug":"payments"},"users":[]},` +
-			`{"destination_types":[],"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered",` +
+			`{"destination_types":[],"direct_connection":null,"everyone":"here","gateway":null,"kind":"mention","outcome":"delivered",` +
 			`"people":[],"reason":null,"team":null,"users":[]}],"reason":null,"severity_condition":null,` +
 			`"working_hours_only":null}`,
 		`"outcome":"skipped","pages":[],"reason":"severity","severity_condition":"critical","working_hours_only":true}`,
