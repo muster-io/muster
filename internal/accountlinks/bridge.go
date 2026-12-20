@@ -238,12 +238,9 @@ func (s *Service) LinkBridge(ctx context.Context, conn BridgeConnection, token s
 			return fmt.Errorf("read the connection %s: %w", conn.PublicID, err)
 		}
 		a.conn.name = c.Name
-		if c.ID != conn.ID || c.Version != conn.Version {
-			out.reason = ReasonWrongConnection
-			out.answer = messages.T(messages.LanguageEnglish, "accountLink.invalid", nil)
-			return s.reject(ctx, q, audit.System, audit.TransportBridge, noAddress, a, out.reason, "")
-		}
-		return s.linkBridge(ctx, q, a, conn, token, &out)
+		// Even a stale event needs the token's User for the Audit log and answer language.
+		stale := c.ID != conn.ID || c.Version != conn.Version
+		return s.linkBridge(ctx, q, a, conn, token, stale, &out)
 	})
 	if err != nil {
 		return BridgeLinked{}, err
@@ -264,7 +261,7 @@ func (s *Service) LinkBridge(ctx context.Context, conn BridgeConnection, token s
 // User's pending requests, so that a link and the deletion of its User do not deadlock; the request's state comes from
 // its locked row, and a request pruned in between is an unknown token.
 func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn BridgeConnection, token string,
-	out *bridgeOutcome) error {
+	stale bool, out *bridgeOutcome) error {
 	system := audit.System
 	invalid := func(lang string) string { return messages.T(lang, "accountLink.invalid", nil) }
 	unknown := func() error {
@@ -293,7 +290,7 @@ func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn Bri
 	lang := language(u.Language)
 	linked := messages.T(lang, "accountLink.linkedBridge", messages.Args{"name": u.Name, "login": u.Login})
 	switch {
-	case row.ConnectionDeleted || row.ConnectionVersion != conn.Version || row.WrongBot:
+	case stale || row.ConnectionDeleted || row.ConnectionVersion != conn.Version || row.WrongBot:
 		out.reason = ReasonWrongConnection
 	case row.ConsumedAt.Valid && r.ConnectionID == conn.ID && u.Status != statusDeleted:
 		mine, err := q.GetUserLinkInSpace(ctx, dbgen.GetUserLinkInSpaceParams{OrgID: s.cfg.OrgID, UserID: u.ID,

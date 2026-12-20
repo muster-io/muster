@@ -1608,6 +1608,39 @@ func TestLiveBridgeInboundBot(t *testing.T) {
 		conn.Version++
 		receive(old, false)
 		receive(fresh, true)
+
+		// A rename has already committed when a lagging poller delivers a known
+		// token. Resolve the owner for the refusal, leaving the original proof intact.
+		pending := start()
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE users SET language='ru' WHERE org_id=$1 AND id=$2`,
+			l.org, l.bobID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET name='Renamed', version=version+1
+			WHERE org_id=$1 AND id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+		from.DisplayName = "Robert"
+		out, err := svc.LinkBridge(ctx, conn, pending, from)
+		if err != nil || out.Answer != "Эта ссылка недействительна или устарела. Начните заново в своём профиле Muster." {
+			t.Fatalf("stale poller: %q, %v", out.Answer, err)
+		}
+		check(true)
+		var intact bool
+		if err := l.d.Pool.QueryRow(ctx, `SELECT al.display_name='Bob Brown' AND EXISTS (
+			SELECT FROM account_link_requests r WHERE r.org_id=al.org_id AND r.user_id=al.user_id
+			  AND r.consumed_at IS NULL AND r.voided_at IS NULL) AND EXISTS (
+			SELECT FROM audit_log WHERE org_id=al.org_id AND action='account_link.link_rejected'
+			  AND details->>'reason'='wrong_connection' AND details->>'user'=$3 AND details->>'display_name'='Robert')
+			FROM account_links al WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID, l.bob.UserPublicID).Scan(&intact); err != nil || !intact {
+			t.Fatalf("incorrect rejection or changed link: %v", err)
+		}
+		conn.Version++
+		out, err = svc.LinkBridge(ctx, conn, pending, from)
+		if err != nil || out.Answer != "Учётная запись связана с пользователем Muster Bob (bob)" {
+			t.Fatalf("retry after rename: %q, %v", out.Answer, err)
+		}
+		check(true)
 	})
 }
 

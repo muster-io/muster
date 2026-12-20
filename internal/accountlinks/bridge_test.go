@@ -793,3 +793,37 @@ func TestBridgeBotChangedDuringLink(t *testing.T) {
 		t.Fatalf("retry: %v", err)
 	}
 }
+
+// A stale poller must still look up the token. Only a known token supplies the
+// User for the rejection and the language of the answer.
+func TestLinkBridgeStaleConnection(t *testing.T) {
+	e := newEnv(t)
+	token := e.startBR(t, bob, brPID)
+	from := BridgeAccount{ExternalID: "u-bob", DisplayName: "Bob Brown"}
+	for _, stale := range []BridgeConnection{
+		{ID: brID, PublicID: brPID, Version: 1},
+		{ID: brID, PublicID: br2PID},
+	} {
+		out, err := e.s.LinkBridge(t.Context(), stale, token, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := e.lastEntry()
+		if out.Answer != "Эта ссылка недействительна или устарела. Начните заново в своём профиле Muster." ||
+			got.Action != ActionLinkRejected || got.Details["user"] != bobPID || got.Details["reason"] != ReasonWrongConnection ||
+			e.store.reqs[0].consumed != nil || len(e.store.links) != 0 {
+			t.Fatalf("known token: %q, %+v", out.Answer, got)
+		}
+		out, err = e.s.LinkBridge(t.Context(), stale, strings.Repeat("A", 43), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.lastEntry(); out.Answer != invalidText || got.Details["user"] != nil ||
+			got.Details["reason"] != ReasonTokenUnknown {
+			t.Fatalf("unknown token: %q, %+v", out.Answer, got)
+		}
+	}
+	if got := e.sendBR(t, brID, brPID, token, from, nil); got != "Учётная запись связана с пользователем Muster Bob (bob)" {
+		t.Fatalf("retry: %q", got)
+	}
+}
