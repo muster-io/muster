@@ -180,11 +180,13 @@ func TestDirectMessagePages(t *testing.T) {
 			api.json(http.MethodPost, userPath+"/enable", "", http.StatusOK)
 		}
 	}
+	// Earlier Snapshots can have gone stale during the eligibility checks.
+	mainGroup := fire("main")
 	ack, snooze, resolve, attached := fire("ack"), fire("snooze"), fire("resolve"), fire("attached")
 	e.command(ack, "acknowledge")
 	api.json(http.MethodPost, "/api/v1/alert-groups/"+snooze+"/snooze", `{"no_end":true}`, http.StatusOK)
 	e.command(resolve, "resolve")
-	api.json(http.MethodPost, "/api/v1/alert-groups/"+attached+"/attach", `{"main_alert_group_id":"`+g+`"}`, http.StatusOK)
+	api.json(http.MethodPost, "/api/v1/alert-groups/"+attached+"/attach", `{"main_alert_group_id":"`+mainGroup+`"}`, http.StatusOK)
 	e.adv(180)
 	for _, stopped := range []string{ack, snooze, resolve, attached} {
 		check(stopped, "not_delivered", "telegram")
