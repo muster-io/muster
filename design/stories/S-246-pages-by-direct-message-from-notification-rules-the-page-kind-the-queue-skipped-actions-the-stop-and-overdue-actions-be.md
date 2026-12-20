@@ -61,15 +61,15 @@ files_touched:
   - test/e2e/direct_message_pages_test.go
 acceptance:
   - "[C-43.FR-5, C-43.FR-17, C-43.FR-18, C-32.FR-19] When an Escalation step Pages a person whose rule of the step's importance starts with a direct-message action, the dispatcher's transaction records `paged` with the kind `direct_message` — Quiet, with no Mention, the Timeline kind `escalation`, nothing in any Thread — and writes, with it, one `pages` row of the kind `direct_message` naming the person in `page_users` and the link's Connection in `direct_connection_id`, and one `direct_messages` row per Page, person and Account link, `waiting`, with its `DM` `public_id`, the Alert Group, the person, the link, the Connection, the run of the chain and the rule run, and no text; the Page and its person read `pending`, `getAlertGroupTimeline` shows `paged` with `direct_connection` and `listEscalationChainRuns` the Page of the kind `direct_message` with `direct_connection` (`directmessages_test.go` of `escalation` and `delivery`, `pages_test.go`, `escalationruns_test.go`, `test/e2e/direct_message_pages_test.go`)."
-  - "[C-43.FR-1, C-43.FR-5, C-31.FR-3, C-43.AC-1] With the important rule \"Direct message\", wait 3 minutes, \"Direct message\", an important Page queues one direct message at once and, with the development clock advanced by 3 minutes, a second one as a new row and a new Page of the step, never touching the first; an Acknowledge, Snooze or Resolve before then, or a start-over of the chains, stops the rule run and queues nothing more (`runs_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_message_pages_test.go`)."
+  - "[C-43.FR-1, C-43.FR-5, C-31.FR-3, C-43.AC-1] With the important rule \"Direct message\", wait 3 minutes, \"Direct message\", an important Page queues one direct message at once and, with the development clock advanced by 3 minutes, a second one as a new row and a new Page of the step, never touching the first; an Acknowledge, Snooze or Resolve before then, or a start-over of the chains, stops the rule run and queues nothing more (`TestDirectMessageRuleRun`, `TestDirectMessagePages` in `test/e2e`)."
   - "[C-43.FR-5, C-43.AC-1] A direct message still `waiting` when its rule run or its chain's run stops — the Alert Group acknowledged, snoozed, resolved, kept back by a Maintenance window, attached to a main Alert Group (C-37.FR-4, through the stop of S-204) or its chains started over — ends `dropped` in the dispatcher's transaction, its Page ends `not_delivered` without a reason, its person stays `pending`, nothing is recorded in the Timeline and nothing is counted; a row leased by a send in flight is left to that send (`directmessages_integration_test.go`, `pages_test.go`, `test/e2e/direct_message_pages_test.go`)."
   - "[C-43.FR-5, C-43.FR-23, C-43.AC-9, C-43.AC-14] A direct-message action is skipped, with the person, as `escalation_step_skipped` with its reason (C-32.FR-14), and makes no Page and no row: `direct_messages_disabled` while `organization.direct_messages` is off, `account_link_deleted` when its link no longer exists, `connection_deleted` when the link's Connection was deleted; the rule's other actions run; turned on again, the next Page queues one (`directmessages_test.go` of `escalation`, `test/e2e/direct_message_pages_test.go`)."
-  - "[C-43.FR-17] A direct-message action whose link exists but no longer qualifies — a Bridge whose `info` stopped declaring the Page support — makes a Page that ends `not_delivered` at once with `no_account_link` and records `page_not_delivered` with the person and the reason, as a Page by Mention of a person without an Account link does; it queues no row (`directmessages_test.go` of `escalation`)."
-  - "[C-43.FR-2, C-43.FR-5, C-43.AC-14, C-43.AC-16] Two direct-message actions with no wait between them, through two links, queue two rows and two Pages at the same moment; after a pause of Muster in which three waits of a rule ran out, the direct-message actions that came due during it through one link queue one row and one Page when its timer fires, and those through two links two; actions due at the moment the run makes them are each queued, as FR-1 says (`runs_test.go`, `directmessages_integration_test.go`)."
+  - "[C-43.FR-17] A direct-message action whose link exists but no longer qualifies — a Bridge whose `info` stopped declaring the Page support — makes a Page that ends `not_delivered` at once with `no_account_link` and records `page_not_delivered` with the person and the reason, as a Page by Mention of a person without an Account link does; it queues no row (`TestDirectMessageActions`, `TestDirectMessagePages` in `internal/groups`)."
+  - "[C-43.FR-2, C-43.FR-5, C-43.AC-14, C-43.AC-16] Two direct-message actions with no wait between them, through two links, queue two rows and two Pages at the same moment; after a pause of Muster in which three waits of a rule ran out, the direct-message actions that came due during it through one link queue one row and one Page when its timer fires, and those through two links two; actions due at the moment the run makes them are each queued, as FR-1 says (`TestDirectMessageRuleRun`, `TestDirectMessagePages` in `test/e2e`)."
   - "[C-43.FR-21, C-43.AC-11] A step \"Page a whole Team or everyone in the chat\" and a Team mention never make a direct message; a repeat of a step starts a new rule run whose direct messages are new rows; a Route that names a chain and no Destination, whose On-call's rule is a direct message, queues it — its Mention Pages end `no_root_message` as before, the direct message needs no Root message (`directmessages_test.go` of `escalation`, `test/e2e/direct_message_pages_test.go`)."
   - "[C-43.FR-9, C-43.FR-24, C-43.AC-12] `direct_messages` rows have their `org_id` in every query (lint 1), are written only by `internal/delivery` and only in the dispatcher's transaction of their Page, hold no text, and go with their Page and their Alert Group (`ON DELETE CASCADE`); a deleted Account link sets `account_link_id` to null and a deleted User's Pages show the User pseudonymized as every Page does (`directmessages_integration_test.go`, `make lint-arch`)."
-  - "[C-43.FR-18] Events-mode outgoing webhooks receive `paged` and `page_not_delivered` of a direct message with `page.direct_connection`, and no Thread reply is written for either; Outgoing webhooks → Events names `page.direct_connection` and the new reasons of `page_not_delivered` (`webhookevents_test.go`, `make docs-check`)."
-  - "[C-42.FR-8] Playing a chain (S-235) shows a direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or as skipped with the reasons this story decides — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — through the same decision as `ruleDirect`, never as a Mention and never failing the play; the link's unreachable mark joins it with S-253 (`play_test.go`)."
+  - "[C-43.FR-18] Events-mode outgoing webhooks receive `paged` and `page_not_delivered` of a direct message with `page.direct_connection`, and no Thread reply is written for either; Outgoing webhooks → Events names `page.direct_connection` and the new reasons of `page_not_delivered` (`TestWebhookEventsDirectMessage`, `TestBodyPageNotDelivered`, `make docs-check`)."
+  - "[C-42.FR-8] Playing a chain (S-235) shows a direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or as skipped with the reasons this story decides — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — through the same decision as `ruleDirect`, never as a Mention and never failing the play; the link's unreachable mark joins it with S-253 (`TestPlayDirectMessages`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
 issue: 931
@@ -102,8 +102,9 @@ issue: 931
   `EscalationRunPage`, `TimelineEscalationEntry` and `WebhookPage` gain `direct_connection` (`ConnectionRef`, the
   Connection of a direct message, deleted ones included; null for the other kinds), as `gateway` names a call's
   gateway. The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through
-  `timeline_entries.direct_page_id`, with `page_kind = direct_message`. This nullable internal id, like the run id without a foreign key on the
-  partitioned Timeline, distinguishes even duplicate actions for one link at the same instant. The descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
+  `timeline_entries.direct_page_id`, with `page_kind = direct_message`. This nullable internal id, like the run id
+  without a foreign key on the partitioned Timeline, distinguishes even duplicate actions for one link at the same
+  instant. The descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
   `account_link_deleted`, `connection_deleted` and `direct_messages_disabled`. `PageNotDeliveredReason` gains every
   reason of C-43.FR-17 — `account_link_deleted`, `connection_deleted`, `direct_messages_disabled`, `bot_blocked`,
   `account_unavailable`, `direct_messages_not_accepted`, `direct_refused`, `direct_unknown`, `direct_budget_used` —
@@ -181,9 +182,10 @@ issue: 931
   id.
 - **reference.md**: the rows `paged` and `page_not_delivered` of the L2 lifecycle events name the direct message —
   Quiet, nothing in any Thread, the Timeline kind `escalation`.
-- **Web fixtures**: the builders of run Pages and Timeline entries (`web/src/test/fixtures/escalation-chains.tsx`,
-  and the play fixture) gain the new fields. The optional Timeline fields need no fixture changes. Handle the enum additions in existing consumers
-  so intermediate builds pass. The Schedule warning change belongs to S-253, which adds its enum.
+- **Web fixtures**: the builders of run Pages and play entries (`web/src/test/fixtures/escalation-chains.tsx`
+  and `web/src/test/fixtures/chain-play.ts`) gain the new fields. The optional Timeline fields need no fixture changes.
+  Handle the enum additions in existing consumers so intermediate builds pass. The Schedule warning change belongs to
+  S-253, which adds its enum.
 
 ## Steps
 
@@ -211,10 +213,15 @@ E2E_REPLICAS=2 make e2e-go
 `TestDirectMessagePages` uses the public API to set a person's important rule, start a chain through a real
 Snapshot, read the Timeline and the Pages of its run, advance the development clock and stop the run. Check
 `direct_connection.type`, `outcome` and `reason` in both reads. Two actions at one instant, a repeat after three
-minutes, an acknowledgement before that repeat, a disabled action and a Route without a Destination are covered.
-The test must see each distinct Page, no spurious `page_not_delivered` for a stop and no Thread reply.
+minutes and a repeat of the step each make new Pages. The test covers Acknowledge, indefinite Snooze, Resolve,
+Attach, a new generation after Unacknowledge and a Maintenance window. It exercises a Route without a Destination,
+a Team mention, everyone in the chat, disabling and re-enabling direct messages, a deleted Account link and a
+deleted Connection. Check that a stop leaves its person pending and adds no `page_not_delivered`. Check that
+a direct message on a Route with a Destination adds no Thread reply.
 
-Use PostgreSQL integration tests for the queue state and public id, rollback, leases, the cascade and unlinking.
+`TestIntegrationDirectMessagePages` checks the migration, including earlier writes and competing leases.
+`TestIntegrationDirectMessageStop` checks the queue state and public id, rollback, the cascade, unlinking, a
+pseudonymized User and both Timeline orders for duplicate actions with different outcomes.
 Inspect the rows during the live check, scoped to the test Alert Group, with the development database role.
 
 ```sql
@@ -227,8 +234,8 @@ WHERE g.public_id = :'alert_group' ORDER BY d.id;
 ```
 
 Expect `waiting|pending||pending` before a stop and `dropped|not_delivered||pending` after it.
-A single advance past three waits exercises overdue actions without stopping a timer worker.
-Check the deleted link and Connection, a Team step and actions through two links in the focused tests too.
+A single advance past three waits exercises overdue actions across two links without stopping a timer worker.
+`TestDirectMessageRuleRun` also checks that actions due at the current instant remain distinct from overdue ones.
 
 ## Open questions
 
@@ -238,8 +245,8 @@ None.
 
 - Suggested commit: `feat(escalation): queue pages by direct message from notification rules`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0083
-  re-versions `pages_kind_check` (to `_v2`) and the reason CHECKs of
-  `pages` and `page_users` (to `_v3`), in the order of section 4 of the README.
+  replaces `pages_kind_check` (with `_v2`) and the reason CHECKs of
+  `pages` and `page_users` (with `_v3`), in the order of section 4 of the README.
 - The interim on `edge` until S-247: rows stay `waiting`, their Pages `pending`, and nothing is sent; nobody becomes an
   Assignee by them. The capability ships whole.
 - Dropping at the stop, in the dispatcher's transaction, rather than at the next attempt makes "queued but not sent"
