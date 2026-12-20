@@ -15387,7 +15387,7 @@ components:
         `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE`
         Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN`
         Connection, `CR` check run, `DE` delivery
-        event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
+        event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
         access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service
         account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup
         table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses
@@ -16658,7 +16658,9 @@ components:
         `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is
         `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not
         delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as
-        on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that
+        on an acknowledgement, without one (C-30.FR-4). A direct message is `pending` until sent or ended,
+        `delivered` once sent, and `not_delivered` with a reason on failure or without one when dropped by a stop
+        before the send (C-43.FR-5, FR-17). `reason`, only with `not_delivered`: for a Page of people that
         ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed
         it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it
         ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.'
@@ -16746,7 +16748,8 @@ components:
         the Page did not reach them, as the `page_not_delivered` of the Timeline names them for it, such as
         `no_account_link`, `not_delivered` or, for a call, `no_confirmed_contact`; null for the person of a call that
         ended without a reason, as when it was not made because the chain or the rule that Paged stopped first
-        (C-30.FR-4).'
+        (C-30.FR-4). A direct message leaves its person `pending` until delivery ends, or indefinitely when a stop
+        dropped it before the attempt. The Page itself then reads `not_delivered` with no reason (C-43.FR-5).'
       required:
       - user
       - outcome
