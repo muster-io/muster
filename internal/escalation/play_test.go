@@ -1715,3 +1715,27 @@ func TestPlayDirectMessages(t *testing.T) {
 		t.Errorf("link error: %v", err)
 	}
 }
+
+func TestPlayMixedDirectMessageOrder(t *testing.T) {
+	e := newPlayEnv(t)
+	chain := e.playable(1, "devops", false, people(21))
+	e.player.links = &directLinks{}
+	dm := notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: "tg"}
+	call := notificationrules.Action{Kind: notificationrules.KindCall, GatewayID: gatewayOne}
+	mention := notificationrules.Action{Kind: notificationrules.KindMention}
+	e.rules.sets[21] = notificationrules.Set{Important: []notificationrules.Action{dm, call, mention, dm,
+		{Kind: notificationrules.KindWait, WaitSeconds: 60}, call, dm, mention}}
+	p := e.play(t, "warning", t0, PlayChain{Chain: chain, Route: routeInfra})
+	diff(t, lines(p), []string{
+		"+0 devops direct_message 1 important @petr direct_message",
+		"+0 devops skipped 1 important @petr call via Phone no_confirmed_contact",
+		"+0 devops page 1 important people@petr in payments-critical",
+		"+0 devops rule_action 1 important @petr mention in payments-critical",
+		"+0 devops not_reached 1 important @petr no_account_link",
+		"+0 devops direct_message 1 important @petr direct_message",
+		"+1 devops skipped 1 important @petr call via Phone no_confirmed_contact",
+		"+1 devops direct_message 1 important @petr direct_message",
+		"+1 devops rule_action 1 important @petr mention in payments-critical",
+		"+1 devops not_reached 1 important @petr no_account_link",
+	})
+}

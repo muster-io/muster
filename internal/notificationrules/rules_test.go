@@ -766,12 +766,12 @@ func TestRunWithDirectMessages(t *testing.T) {
 	r := runsOver(q, clock.NewManual(t0))
 	step := Start{Group: 9, Run: 501, Step: 1, Importance: "normal", Users: []int64{ivan}}
 	got, err := r.Start(t.Context(), nil, step)
-	if err != nil || len(got.Actions)!=1 || got.Actions[0].Action!=dm || len(got.Mentioned) != 0 || len(q.timers) != 0 || q.runs[0].State != RunDone {
+	if err != nil || len(got.Actions) != 1 || got.Actions[0].Action != dm || len(got.Mentioned) != 0 || len(q.timers) != 0 || q.runs[0].State != RunDone {
 		t.Fatalf("direct message alone = %+v, %v", got, err)
 	}
 	step.Importance = ImportanceImportant
 	got, err = r.Start(t.Context(), nil, step)
-	if err != nil || len(got.Actions)!=4 || got.Actions[0].Action!=dm || got.Actions[1].GatewayID != gwA || got.Actions[2].Action!=dm || got.Actions[3].Kind!=KindMention || len(got.Mentioned) != 1 || got.Mentioned[0] != ivan {
+	if err != nil || len(got.Actions) != 4 || got.Actions[0].Action != dm || got.Actions[1].GatewayID != gwA || got.Actions[2].Action != dm || got.Actions[3].Kind != KindMention || len(got.Mentioned) != 1 || got.Mentioned[0] != ivan {
 		t.Fatalf("mixed actions = %+v, %v", got, err)
 	}
 }

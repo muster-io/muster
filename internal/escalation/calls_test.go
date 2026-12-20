@@ -153,7 +153,7 @@ func TestRuleCalls(t *testing.T) {
 	rules := &fakeRuleRuns{calls: func(s notificationrules.Start) []notificationrules.RunAction {
 		var out []notificationrules.RunAction
 		for i, u := range s.Users {
-			out = append(out, notificationrules.RunAction{User: u, RuleRun: int64(70 + i), Action:notificationrules.Action{Kind:notificationrules.KindCall,GatewayID:testGatewayPublic}})
+			out = append(out, notificationrules.RunAction{User: u, RuleRun: int64(70 + i), Action: notificationrules.Action{Kind: notificationrules.KindCall, GatewayID: testGatewayPublic}})
 		}
 		return out
 	}}
@@ -195,7 +195,7 @@ func TestRuleCalls(t *testing.T) {
 	// A call after a wait, without a Mention, and with one.
 	rules.group = 9
 	rules.due = &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1, ChainPublicID: "EC000000000001",
-		Step: 3, Importance: ImportanceImportant, Actions:[]notificationrules.Action{{Kind:notificationrules.KindCall,GatewayID:testGatewayPublic}}}
+		Step: 3, Importance: ImportanceImportant, Actions: []notificationrules.Action{{Kind: notificationrules.KindCall, GatewayID: testGatewayPublic}}}
 	d := &fakeDispatcher{group: g}
 	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestRuleCalls(t *testing.T) {
 	if pg := d.progress[0].Pages; len(pg) != 1 || pg[0].Call == nil || pg[0].RuleRun != 70 || pg[0].Step != 3 {
 		t.Errorf("a call after a wait %+v", d.progress)
 	}
-	rules.due.Actions=append(rules.due.Actions,notificationrules.Action{Kind:notificationrules.KindMention})
+	rules.due.Actions = append(rules.due.Actions, notificationrules.Action{Kind: notificationrules.KindMention})
 	calls.contacts = nil
 	if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil {
 		t.Fatal(err)
@@ -235,9 +235,9 @@ func TestRuleCalls(t *testing.T) {
 func TestCallsOutsideWorkingHours(t *testing.T) {
 	calls := &fakeGatewayCalls{contacts: []int64{21}}
 	rules := &fakeRuleRuns{calls: func(s notificationrules.Start) []notificationrules.RunAction {
-		return []notificationrules.RunAction{{User: s.Users[0], RuleRun: 70, Action:notificationrules.Action{Kind:notificationrules.KindCall,GatewayID:testGatewayPublic}}}
+		return []notificationrules.RunAction{{User: s.Users[0], RuleRun: 70, Action: notificationrules.Action{Kind: notificationrules.KindCall, GatewayID: testGatewayPublic}}}
 	}, group: 9, due: &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1, OwningTeam: 7, Step: 3,
-		Importance: ImportanceImportant, Again:true,Actions:[]notificationrules.Action{{Kind:notificationrules.KindMention},{Kind:notificationrules.KindCall,GatewayID:testGatewayPublic}}}}
+		Importance: ImportanceImportant, Again: true, Actions: []notificationrules.Action{{Kind: notificationrules.KindMention}, {Kind: notificationrules.KindCall, GatewayID: testGatewayPublic}}}}
 	hours := &fakeRunHours{hours: berlinHours}
 	business := clock.NewManual(saturday0300)
 	p := NewPages(PagesConfig{OnCalls: &fakeOnCalls{onCall: map[string]int64{schedMain: 21}}, Rules: rules,

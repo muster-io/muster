@@ -427,11 +427,21 @@ describe("the timeline", () => {
   });
 
   test("renders direct messages and each reason for skipping one in English and Russian", async () => {
-    const direct = { person: person("ivan"), messenger: "telegram", action: "direct_message" } as const;
+    const direct = {
+      person: person("ivan"),
+      messenger: "telegram",
+      action: "direct_message",
+    } as const;
     const entries = () => [
       words("direct_message", direct),
-      ...(["account_link_deleted", "connection_deleted", "direct_messages_disabled", "no_account_link"] as const)
-        .map((reason) => words("skipped", { ...direct, reason })),
+      ...(
+        [
+          "account_link_deleted",
+          "connection_deleted",
+          "direct_messages_disabled",
+          "no_account_link",
+        ] as const
+      ).map((reason) => words("skipped", { ...direct, reason })),
     ];
     expect(entries()).toEqual([
       "devops · Step 1 · would send a direct message to @ivan in Telegram",

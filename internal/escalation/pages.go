@@ -172,13 +172,13 @@ func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, r
 	}
 	page.Importance = step.Importance
 	var made StepMade
-	for _,action:=range started.Actions {
-		pg:=page
-		if action.Kind==notificationrules.KindMention {
-			pg.People,pg.AgainSeconds=started.Mentioned,started.AgainSeconds
+	for _, action := range started.Actions {
+		pg := page
+		if action.Kind == notificationrules.KindMention {
+			pg.People, pg.AgainSeconds = started.Mentioned, started.AgainSeconds
 		}
-		if err:=p.ruleAction(ctx,tx,g,pg,action,&made);err!=nil {
-			return StepMade{},err
+		if err := p.ruleAction(ctx, tx, g, pg, action, &made); err != nil {
+			return StepMade{}, err
 		}
 	}
 	return made, nil
@@ -255,14 +255,14 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 			page.Sources = append(page.Sources, groups.PageSource{Kind: s.Kind, TeamID: s.TeamID})
 		}
 		var made StepMade
-		for _,a:=range due.Actions {
-			action:=notificationrules.RunAction{Action:a,User:due.User,RuleRun:due.RuleRun}
-			pg:=page
-			if a.Kind==notificationrules.KindDirectMessage {
-				pg.Again=true
+		for _, a := range due.Actions {
+			action := notificationrules.RunAction{Action: a, User: due.User, RuleRun: due.RuleRun}
+			pg := page
+			if a.Kind == notificationrules.KindDirectMessage {
+				pg.Again = true
 			}
-			if err:=p.ruleAction(ctx,tx,g,pg,action,&made);err!=nil {
-				return groups.ChainProgress{},err
+			if err := p.ruleAction(ctx, tx, g, pg, action, &made); err != nil {
+				return groups.ChainProgress{}, err
 			}
 		}
 		if p.hours != nil && len(made.Pages) > 0 {
@@ -279,16 +279,16 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 
 // ruleAction preserves the position of each Page among the skips of the same rule, both at
 // the start and after a wait. The engine adds the skips of preceding steps before dispatch.
-func (p *Pages) ruleAction(ctx context.Context, tx groups.DBTX,g *groups.Group, page groups.StepPage,
-	action notificationrules.RunAction,made *StepMade) error {
-	page.After=len(made.Skips)
+func (p *Pages) ruleAction(ctx context.Context, tx groups.DBTX, g *groups.Group, page groups.StepPage,
+	action notificationrules.RunAction, made *StepMade) error {
+	page.After = len(made.Skips)
 	switch action.Kind {
 	case notificationrules.KindMention:
-		made.Pages=append(made.Pages,page)
+		made.Pages = append(made.Pages, page)
 	case notificationrules.KindDirectMessage:
-		return p.ruleDirect(ctx,tx,g,page,action,made)
+		return p.ruleDirect(ctx, tx, g, page, action, made)
 	case notificationrules.KindCall:
-		return p.ruleCall(ctx,tx,g,page,action,made)
+		return p.ruleCall(ctx, tx, g, page, action, made)
 	}
 	return nil
 }

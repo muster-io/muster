@@ -31,9 +31,10 @@ func TestStoppedDirectMessagePerson(t *testing.T) {
 }
 
 type directLinks struct {
-	lock  bool
-	reads int
-	err   error
+	status, role string
+	lock         bool
+	reads        int
+	err          error
 }
 
 func (l *directLinks) DirectTarget(_ context.Context, _ notificationrules.DBTX, user int64, link string, lock bool) (
@@ -42,7 +43,7 @@ func (l *directLinks) DirectTarget(_ context.Context, _ notificationrules.DBTX, 
 	if user != 21 || l.lock != lock {
 		return notificationrules.DirectTarget{}, errors.New("wrong user or lock")
 	}
-	t := notificationrules.DirectTarget{ConnectionID: 33, ConnectionPublicID: "CN000000000033", Messenger: "telegram", LinkID: 40}
+	t := notificationrules.DirectTarget{UserStatus: l.status, UserRole: l.role, ConnectionID: 33, ConnectionPublicID: "CN000000000033", Messenger: "telegram", LinkID: 40}
 	switch link {
 	case "tg":
 	case "mm":
@@ -73,7 +74,7 @@ type directRules struct {
 func (r *directRules) Start(_ context.Context, _ notificationrules.DBTX, s notificationrules.Start) (notificationrules.Started, error) {
 	out := notificationrules.Started{}
 	for _, link := range r.links {
-		out.Actions=append(out.Actions,notificationrules.RunAction{User:s.Users[0],RuleRun:70, Action:notificationrules.Action{Kind:notificationrules.KindDirectMessage,AccountLinkID:link}})
+		out.Actions = append(out.Actions, notificationrules.RunAction{User: s.Users[0], RuleRun: 70, Action: notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: link}})
 	}
 	return out, nil
 }
@@ -123,7 +124,7 @@ func TestDirectMessageActions(t *testing.T) {
 		t.Errorf("a Team step: %+v, %v", team, err)
 	}
 	rules.group = 9
-	rules.due = &notificationrules.Due{User: 21, RuleRun: 70, Run: 501, Step: 1, OwningTeam: 7, Importance: "important", Actions:[]notificationrules.Action{{Kind:notificationrules.KindDirectMessage,AccountLinkID:"tg"},{Kind:notificationrules.KindDirectMessage,AccountLinkID:"mm"}}}
+	rules.due = &notificationrules.Due{User: 21, RuleRun: 70, Run: 501, Step: 1, OwningTeam: 7, Importance: "important", Actions: []notificationrules.Action{{Kind: notificationrules.KindDirectMessage, AccountLinkID: "tg"}, {Kind: notificationrules.KindDirectMessage, AccountLinkID: "mm"}}}
 	d := &fakeDispatcher{group: g}
 	if _, err := p.FireRule(ctx, d, nil, 70, saturday0300); err != nil || len(d.progress) != 1 || len(d.progress[0].Pages) != 2 {
 		t.Fatalf("rule timer %+v: %v", d.progress, err)
@@ -148,5 +149,43 @@ func TestDirectMessageActions(t *testing.T) {
 	p.links = nil
 	if _, err := makeStep(); err == nil {
 		t.Error("missing links")
+	}
+}
+
+func TestDirectMessageTimerOrder(t *testing.T) {
+	links := &directLinks{lock: true}
+	queue := &directQueue{}
+	calls := &fakeGatewayCalls{contacts: []int64{21}}
+	direct := notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: "tg"}
+	unlinked := notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: "account_link_deleted"}
+	call := notificationrules.Action{Kind: notificationrules.KindCall, GatewayID: testGatewayPublic}
+	mention := notificationrules.Action{Kind: notificationrules.KindMention}
+	rules := &fakeRuleRuns{group: 9, due: &notificationrules.Due{User: 21, RuleRun: 70, Run: 501, Step: 1,
+		Importance: "important", Actions: []notificationrules.Action{direct, unlinked, call, mention, direct}}}
+	p := NewPages(PagesConfig{Rules: rules, Calls: calls, Links: links, Directs: queue, Business: clock.NewManual(t0)})
+	d := &fakeDispatcher{group: &groups.Group{ID: 9, Status: groups.StatusFiring}}
+	fire := func() groups.ChainProgress {
+		t.Helper()
+		if _, err := p.FireRule(t.Context(), d, nil, 70, t0); err != nil {
+			t.Fatal(err)
+		}
+		return d.progress[len(d.progress)-1]
+	}
+	prog := fire()
+	if len(prog.Skips) != 1 || prog.Skips[0].Reason != "account_link_deleted" || len(prog.Pages) != 4 {
+		t.Fatalf("mixed actions %+v", prog)
+	}
+	if pages := prog.Pages; pages[0].Direct == nil || pages[0].After != 0 || pages[1].Call == nil || pages[1].After != 1 ||
+		pages[2].Call != nil || pages[2].Direct != nil || pages[2].After != 1 || pages[3].Direct == nil || pages[3].After != 1 {
+		t.Fatalf("Page order %+v", pages)
+	}
+	for _, tc := range []struct{ status, role, reason string }{{"disabled", "responder", "disabled"}, {"active", "viewer", "viewer"}} {
+		links.status, links.role = tc.status, tc.role
+		rules.due.Actions = []notificationrules.Action{direct}
+		prog = fire()
+		if len(prog.Pages) != 0 || len(prog.Skips) != 1 || prog.Skips[0].Reason != tc.reason || prog.Skips[0].Person == nil ||
+			prog.Skips[0].Person.ID != 21 || len(queue.rows) != 0 {
+			t.Errorf("ineligible after wait: %+v", prog)
+		}
 	}
 }

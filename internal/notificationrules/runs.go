@@ -114,7 +114,7 @@ type Started struct {
 // Mention, 0 for none.
 type made struct {
 	mentions int
-	actions []Action
+	actions  []Action
 	position int
 	next     time.Time
 	again    int
@@ -165,7 +165,7 @@ type Moment struct {
 	At       time.Time
 	Mentions int
 	Again    bool
-	Actions []Action
+	Actions  []Action
 }
 
 // Plan is what a run of the rule actions started at start makes when nothing stops it and nothing comes due late
@@ -269,7 +269,7 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 				before = false
 				continue
 			}
-			a := RunAction{Action:action, User:user, RuleRun:id}
+			a := RunAction{Action: action, User: user, RuleRun: id}
 			if before {
 				out.Actions = append(out.Actions, a)
 			} else {
@@ -286,7 +286,7 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 		}
 	}
 	if len(out.Mentioned) != 0 {
-		out.Actions = append(out.Actions, RunAction{Action:Action{Kind:KindMention}})
+		out.Actions = append(out.Actions, RunAction{Action: Action{Kind: KindMention}})
 	}
 	out.Actions = append(out.Actions, after...)
 	if timers {
@@ -339,7 +339,7 @@ type Source struct {
 // Due is what a rule run made after a wait (Advance): the person, the run of the chain with its chain, sources and
 // owning Team, the step with its importance and Schedule and the actions in order. Again marks a later Mention.
 type Due struct {
-	Actions []Action
+	Actions       []Action
 	Again         bool
 	RuleRun       int64
 	User          int64
@@ -402,7 +402,7 @@ func (r *Runs) Advance(ctx context.Context, tx DBTX, id int64, deadline time.Tim
 			return nil, fmt.Errorf("wake the timer workers: %w", err)
 		}
 	}
-	if len(m.actions)==0 {
+	if len(m.actions) == 0 {
 		return nil, nil
 	}
 	d := &Due{Actions: m.actions, RuleRun: run.ID, User: run.UserID, Run: run.EscalationRunID,

@@ -490,11 +490,11 @@ type personSkip struct {
 }
 
 // personSkipReason applies to the original step and each later direct-message action (C-32.FR-14).
-func personSkipReason(status,role string) string {
+func personSkipReason(status, role string) string {
 	switch {
-	case status==statusDisabled || status==statusDeleted:
+	case status == statusDisabled || status == statusDeleted:
 		return groups.SkipDisabled
-	case role==roleViewer:
+	case role == roleViewer:
 		return groups.SkipViewer
 	default:
 		return ""
@@ -513,7 +513,7 @@ func pageable(ids []int64, rows []dbgen.ListPeopleStatesRow) ([]int64, []personS
 	var skips []personSkip
 	for _, id := range ids {
 		u, found := byID[id]
-		reason := personSkipReason(u.Status,u.Role)
+		reason := personSkipReason(u.Status, u.Role)
 		if !found {
 			reason = groups.SkipDisabled
 		}

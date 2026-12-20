@@ -33,8 +33,8 @@ func directTarget(ctx context.Context, tx groups.DBTX, targets DirectTargets, us
 		return notificationrules.DirectTarget{}, errors.New("missing direct message target reader")
 	}
 	target, err := targets.DirectTarget(ctx, tx, user, link, lock)
-	if reason:=personSkipReason(target.UserStatus,target.UserRole); reason!="" {
-		target.Reason=reason
+	if reason := personSkipReason(target.UserStatus, target.UserRole); reason != "" {
+		target.Reason = reason
 	} else if target.Reason == notificationrules.ReasonBridgeNoDirectMessages {
 		target.Reason = groups.PageNoAccountLink
 	}

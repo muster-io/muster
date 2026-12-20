@@ -75,8 +75,8 @@ func (p *Pages) callStep(ctx context.Context, tx groups.DBTX, g *groups.Group, p
 		made.Skip = groups.SkipNoConfirmedContact
 	}
 	// A call step still records its skips before any Pages it made.
-	for i:=range made.Pages {
-		made.Pages[i].After=len(made.Skips)
+	for i := range made.Pages {
+		made.Pages[i].After = len(made.Skips)
 	}
 	return made, nil
 }

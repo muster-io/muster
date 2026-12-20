@@ -154,23 +154,31 @@ func TestDirectMessagePages(t *testing.T) {
 	}
 	// The run started for an eligible person. Losing the right to be Paged during the wait
 	// skips only the later action. The first Page remains, with no second queue row.
-	userPath := "/api/v1/users/"+ivan.id
+	userPath := "/api/v1/users/" + ivan.id
 	role := func(value string) {
 		t.Helper()
-		user:=api.do(http.MethodGet,userPath,"")
-		api.json(http.MethodPut,userPath,`{"name":"Ivan","role":"`+value+`"}`,http.StatusOK,"If-Match",user.header.Get("ETag"))
+		user := api.do(http.MethodGet, userPath, "")
+		api.json(http.MethodPut, userPath, `{"name":"Ivan","role":"`+value+`"}`, http.StatusOK, "If-Match", user.header.Get("ETag"))
 	}
-	for _,reason:=range []string{"viewer","disabled"} {
-		group:=fire("became-"+reason)
-		check(group,"pending","telegram")
-		if reason=="viewer" { role("viewer") } else { api.json(http.MethodPost,userPath+"/disable","",http.StatusOK) }
-		e.adv(180)
-		if got:=e.pageEntries(group,"paged","escalation_step_skipped"); !slices.Equal(got,[]string{
-			"paged/ivan","escalation_step_skipped/"+reason+"/ivan"}) {
-			t.Fatalf("became %s while waiting: %v",reason,got)
+	for _, reason := range []string{"viewer", "disabled"} {
+		group := fire("became-" + reason)
+		check(group, "pending", "telegram")
+		if reason == "viewer" {
+			role("viewer")
+		} else {
+			api.json(http.MethodPost, userPath+"/disable", "", http.StatusOK)
 		}
-		check(group,"pending","telegram")
-		if reason=="viewer" {role("responder")} else {api.json(http.MethodPost,userPath+"/enable","",http.StatusOK)}
+		e.adv(180)
+		if got := e.pageEntries(group, "paged", "escalation_step_skipped"); !slices.Equal(got, []string{
+			"paged/ivan", "escalation_step_skipped/" + reason + "/ivan"}) {
+			t.Fatalf("became %s while waiting: %v", reason, got)
+		}
+		check(group, "pending", "telegram")
+		if reason == "viewer" {
+			role("responder")
+		} else {
+			api.json(http.MethodPost, userPath+"/enable", "", http.StatusOK)
+		}
 	}
 	ack, snooze, resolve, attached := fire("ack"), fire("snooze"), fire("resolve"), fire("attached")
 	e.command(ack, "acknowledge")
@@ -192,36 +200,44 @@ func TestDirectMessagePages(t *testing.T) {
 
 	// The public Timeline must retain the relative order of different action kinds, including
 	// when a timer catches up on two expired waits in a single dispatch.
-	mention:=action{Kind:"mention"}
-	short:=action{Kind:"wait",WaitSeconds:new(60)}
-	order:=func(group string,want ...string) {
+	mention := action{Kind: "mention"}
+	short := action{Kind: "wait", WaitSeconds: new(60)}
+	order := func(group string, want ...string) {
 		t.Helper()
-		res,err:=client.GetAlertGroupTimelineWithResponse(ctx,group,&apiclient.GetAlertGroupTimelineParams{
-			Kind:&[]apiclient.TimelineKind{"escalation"},Order:new(apiclient.GetAlertGroupTimelineParamsOrder("asc"))})
-		if err!=nil || res.JSON200==nil {t.Fatalf("Timeline: %v, %v",res,err)}
+		res, err := client.GetAlertGroupTimelineWithResponse(ctx, group, &apiclient.GetAlertGroupTimelineParams{
+			Kind: &[]apiclient.TimelineKind{"escalation"}, Order: new(apiclient.GetAlertGroupTimelineParamsOrder("asc"))})
+		if err != nil || res.JSON200 == nil {
+			t.Fatalf("Timeline: %v, %v", res, err)
+		}
 		var sequence []string
-		for _,entry:=range res.JSON200.Items {
-			x,err:=entry.AsTimelineEscalationEntry()
-			if err!=nil {t.Fatal(err)}
-			if x.Event!="paged" {continue}
-			if x.PageKind!=nil && *x.PageKind=="direct_message" {
-				sequence=append(sequence,string(x.DirectConnection.MustGet().Type))
+		for _, entry := range res.JSON200.Items {
+			x, err := entry.AsTimelineEscalationEntry()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if x.Event != "paged" {
+				continue
+			}
+			if x.PageKind != nil && *x.PageKind == "direct_message" {
+				sequence = append(sequence, string(x.DirectConnection.MustGet().Type))
 			} else {
-				sequence=append(sequence,"mention")
+				sequence = append(sequence, "mention")
 			}
 		}
-		if !slices.Equal(sequence,want) {t.Fatalf("Timeline order: %v, want %v",sequence,want)}
+		if !slices.Equal(sequence, want) {
+			t.Fatalf("Timeline order: %v, want %v", sequence, want)
+		}
 	}
-	save(short,telegram,short,mention)
-	delayed:=e.fire("delayed","APIDown","published",true)
-	without:=fire("without")
+	save(short, telegram, short, mention)
+	delayed := e.fire("delayed", "APIDown", "published", true)
+	without := fire("without")
 	e.adv(180)
-	order(delayed,"telegram","mention")
-	if got:=e.pageEntries(without,"paged","page_not_delivered"); !slices.Equal(got,[]string{"paged/ivan","page_not_delivered/no_root_message/ivan"}) {
-		t.Fatalf("overdue action order without a Destination: %v",got)
+	order(delayed, "telegram", "mention")
+	if got := e.pageEntries(without, "paged", "page_not_delivered"); !slices.Equal(got, []string{"paged/ivan", "page_not_delivered/no_root_message/ivan"}) {
+		t.Fatalf("overdue action order without a Destination: %v", got)
 	}
-	save(telegram,mention,mattermost)
-	order(e.fire("ordered","APIDown","published",true),"telegram","mention","mattermost")
+	save(telegram, mention, mattermost)
+	order(e.fire("ordered", "APIDown", "published", true), "telegram", "mention", "mattermost")
 	save(telegram, mattermost, telegram)
 	check(fire("together"), "pending", "telegram", "mattermost", "telegram")
 	save(action{Kind: "mention"}, wait, telegram, wait, telegram, wait, mattermost, telegram)
@@ -277,8 +293,8 @@ func TestDirectMessagePages(t *testing.T) {
 	unlinked := fire("unlinked")
 	check(unlinked, "pending", "telegram")
 	skip(unlinked, "escalation_step_skipped/account_link_deleted/ivan")
-	if got:=e.pageEntries(unlinked,"paged","escalation_step_skipped"); !slices.Equal(got,[]string{"escalation_step_skipped/account_link_deleted/ivan","paged/ivan"}) {
-		t.Fatalf("skipped action order: %v",got)
+	if got := e.pageEntries(unlinked, "paged", "escalation_step_skipped"); !slices.Equal(got, []string{"escalation_step_skipped/account_link_deleted/ivan", "paged/ivan"}) {
+		t.Fatalf("skipped action order: %v", got)
 	}
 	api.json(http.MethodDelete, "/api/v1/connections/"+e.conn, "", http.StatusNoContent)
 	gone := fire("gone")
