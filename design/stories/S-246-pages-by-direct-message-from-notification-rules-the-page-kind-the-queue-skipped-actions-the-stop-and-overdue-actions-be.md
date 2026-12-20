@@ -37,6 +37,8 @@ files_touched:
   - internal/groups/read.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
+  - internal/groups/pagestatistics_test.go
+  - internal/groups/statistics_integration_test.go
   - internal/groups/escalation.go
   - internal/groups/query.sql
   - internal/delivery/directmessages.go
@@ -95,12 +97,16 @@ issue: 931
 - The skips of FR-5, the stop that drops what is still waiting, overdue actions after a pause, two links at one moment,
   steps that never make a direct message (C-43.FR-1, FR-2, FR-5, FR-21).
 - The reads: the Timeline, "How it went" and events-mode webhooks name the kind and the Connection.
+- Preserve the existing `getPageStatistics` contract through S-252. Record `outside_working_hours` on each direct
+  Page. Only Mentions and calls contribute people, counts and the earliest recorded Page to these statistics.
 
 **OUT**
 
 - Sending, the rank, the spacing, retries, Not delivered answers, Assignees and the metric: S-247 for Telegram,
   S-249 for Mattermost and Slack, S-250 for Bridges. Until S-247 merges every row stays `waiting` and its Page
   `pending`; the Notes name the interim.
+- Statistics for direct messages belong to S-253. It adds `direct_messages_count`, includes direct Pages in the
+  other counts and the earliest recorded Page, and updates the ordering of the people Paged.
 - The single edit and presses: S-248 to S-250. The unreachable mark of a link: S-253. The pages of the web UI: S-255.
 
 ## Contracts
@@ -229,6 +235,10 @@ Attach, a new generation after Unacknowledge and a Maintenance window. It exerci
 a Team mention, everyone in the chat, disabling and re-enabling direct messages, a deleted Account link and a
 deleted Connection. Check that a stop leaves its person pending and adds no `page_not_delivered`. Check that
 a direct message on a Route with a Destination adds no Thread reply.
+
+`TestPageStatisticsDirectMessages` and `TestIntegrationPageStatistics` check that an outside-hours direct Page
+keeps its record while pending and after a stop. It neither creates a statistics item nor changes the counts
+or the earliest recording time of Mentions and calls. The same applies to a direct Page that reached nobody.
 
 `TestIntegrationDirectMessagePages` checks the migration, including earlier writes and competing leases.
 `TestIntegrationDirectMessageStop` checks the queue state and public id, rollback, the cascade, unlinking, a
