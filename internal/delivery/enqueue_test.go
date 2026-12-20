@@ -44,11 +44,16 @@ var person = groups.Actor{Kind: audit.ActorUser, Transport: audit.TransportUI}
 // the end of an Alert Group published before, whose release publishes one never published instead, and nothing of its
 // own otherwise, as its release updates the Root messages or publishes them Quietly (C-34.FR-17 to FR-19) — and the
 // five of Attach and Detach of C-37.FR-15 — attached and detached a Root message edit and a Thread reply, the other
-// three a Root message update — complete the 54; a Loud row of the lifecycle event tables is always a new message and
+// three a Root message update — and the Quiet paged of a direct message complete the 55; a Loud row of the lifecycle event tables is always a new message and
 // an edit is always Quiet (C-11.FR-7). The loudness and Mentions are the event's, not delivery's: its table keeps only
 // the messenger form.
 func TestTableMatchesLifecycleEvents(t *testing.T) {
-	if len(delivery.Table) != 54 {
+	if i := slices.IndexFunc(delivery.Table, func(r delivery.Row) bool {
+		return r.Event == groups.EventPaged && r.Variant == groups.VariantDirectMessage
+	}); i < 0 || delivery.Table[i].Form != delivery.FormNothing {
+		t.Error("a direct message must never make a Thread reply")
+	}
+	if len(delivery.Table) != 55 {
 		t.Errorf("%d rows", len(delivery.Table))
 	}
 	for e, form := range map[groups.Event]delivery.Form{groups.EventAttached: delivery.FormReplyAndUpdate,

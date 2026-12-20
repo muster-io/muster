@@ -271,7 +271,7 @@ function pageWhat(t: TFunction, page: EscalationRunPage): string {
     return t("escalation.pages.mention", { people: peopleOf(page) });
   }
   // A kind a later version added shows as it is.
-  return String(page.kind);
+  return page.kind;
 }
 
 function PageLine({ page }: { page: EscalationRunPage }) {

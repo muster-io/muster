@@ -2348,3 +2348,24 @@ func TestWebhookEventsRetryBeforeAttachSupport(t *testing.T) {
 		t.Error("retry changed an earlier event's body or webhook-id")
 	}
 }
+
+// The direct message itself Pages the person. Neither lifecycle event asks for a Thread reply or a Mention.
+func TestWebhookEventsDirectMessage(t *testing.T) {
+	for _, kind := range []groups.Event{groups.EventPaged, groups.EventPageNotDelivered} {
+		m := &fakeMentioner{}
+		e := newEventsEnv(t, m)
+		ev := groups.Recorded{Seq: 3, Event: kind, Loudness: groups.Quiet,
+			Page: &groups.Page{ID: 1, Users: []groups.PagedUser{{ID: 4, Login: "ivan"}},
+				DirectConnection: &groups.PageConnection{ID: 7, Type: "telegram"}}}
+		if kind == groups.EventPaged {
+			ev.Variant = groups.VariantDirectMessage
+		} else {
+			ev.Page.Reason = groups.PageNoAccountLink
+		}
+		e.enqueue(t, e.group(groups.StatusFiring, "t"), groups.System, ev)
+		e.drain(t)
+		if len(e.sender.calls) != 1 || len(m.reqs) != 0 || len(e.db.webhookEvents) != 1 || e.db.webhookEvents[0].notify {
+			t.Fatalf("%s: calls %d, mentions %d, events %+v", kind, len(e.sender.calls), len(m.reqs), e.db.webhookEvents)
+		}
+	}
+}
