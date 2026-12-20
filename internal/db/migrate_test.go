@@ -2766,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (82)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (83)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":82`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":83`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":82`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":83`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (82)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (83)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":82`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":83`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7590,5 +7590,93 @@ func TestIntegrationOrganizationDirectMessages(t *testing.T) {
 		if e.count(t, `SELECT count(*) FROM account_links`) != 1 {
 			t.Fatal("down and up lost the Account link")
 		}
+	})
+}
+
+// TestIntegrationDirectMessagePages expands a populated schema. Earlier replicas can still write Pages.
+// Two identical actions can queue, but only one attempt may hold the person's lease.
+func TestIntegrationDirectMessagePages(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 83))
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at)
+			SELECT id, 'RT0000000000GP', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, '2026-11-18', '2026-11-18'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels, group_key_values,
+			group_key_sha256, title, common_labels, common_annotations, integration_ids, status, severity_level, urgent,
+			created_at, last_changed_at)
+			SELECT org_id, 'AG0000000000GP', 1, id, '{alertname}', '{}', sha256('g'), 't', '{}', '{}', '{}', 'firing',
+				'critical', false, '2026-11-18', '2026-11-18'
+			FROM routes`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000PE', 'petr', 'Petr', 'responder', 'local', 'active', '2026-11-18', '2026-11-18'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, bridge_base_url, bridge_event_delivery,
+			bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds,
+			bridge_info, created_at, updated_at)
+			SELECT id, 'CN0000000000GW', 'bridge', 'gw', 'http://gw', 'poll', '\x00', 'k1', '2026-11-18', 1, 1,
+				'{"roles":["gateway"]}', '2026-11-18', '2026-11-18' FROM organizations`)
+		e.exec(t, `INSERT INTO escalation_runs (org_id, public_id, alert_group_id, chain_name, sources, steps, state,
+			generation, started_at)
+			SELECT org_id, 'ER0000000000GP', id, 'payments', '[{"kind":"route"}]', '[]', 'running', 1, '2026-11-18'
+			FROM alert_groups`)
+		e.exec(t, `INSERT INTO notification_rule_runs (org_id, alert_group_id, escalation_run_id, step_number, user_id,
+			importance, actions, state, started_at)
+			SELECT r.org_id, r.alert_group_id, r.id, 3, u.id, 'important', '[]', 'running', '2026-11-18'
+			FROM escalation_runs r, users u`)
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, step_number, kind, importance, state,
+			created_at)
+			SELECT org_id, alert_group_id, id, 1, 'mention', 'normal', 'pending', '2026-11-18' FROM escalation_runs`)
+		before := e.constraints(t, []string{"pages", "page_users"}, "")
+		e.step(t, 1)
+		constraints := e.constraints(t, []string{"pages", "page_users", "direct_messages"}, "")
+		if strings.Contains(constraints, ":false") || !strings.Contains(constraints, "pages.pages_kind_v2_check:true") ||
+			!strings.Contains(constraints, "page_users.page_users_reason_v3_check:true") ||
+			!strings.Contains(constraints, "pages.pages_reason_v3_check:true") {
+			t.Fatal(constraints)
+		}
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, state, created_at)
+			SELECT org_id, id, 1, 'mention', 'pending', created_at FROM alert_groups`)
+		refusedBy := func(t *testing.T, sql, constraint string) {
+			t.Helper()
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			var pe *pgconn.PgError
+			if !errors.As(err, &pe) || pe.ConstraintName != constraint {
+				t.Errorf("%s: refused by %v, want %s", sql, err, constraint)
+			}
+		}
+		refusedBy(t, `UPDATE pages SET kind = 'direct_message'`, "pages_direct_check")
+		e.exec(t, `INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id,
+			step_number, kind, direct_connection_id, state, created_at)
+			SELECT r.org_id, r.alert_group_id, r.escalation_run_id, r.id, 3, 'direct_message', c.id, 'pending', r.started_at
+			FROM notification_rule_runs r, connections c, generate_series(1, 2)`)
+		e.exec(t, `INSERT INTO direct_messages (org_id, public_id, page_id, alert_group_id, user_id, connection_id,
+			escalation_run_id, notification_rule_run_id, critical, state, next_attempt_at, created_at)
+			SELECT p.org_id, 'DM' || lpad(p.id::text, 12, '0'), p.id, p.alert_group_id, r.user_id, p.direct_connection_id,
+				p.escalation_run_id, r.id, true, 'waiting', p.created_at, p.created_at
+			FROM pages p JOIN notification_rule_runs r ON r.id = p.notification_rule_run_id`)
+		refusedBy(t, `UPDATE direct_messages SET state = 'not_delivered', ended_at = created_at`, "direct_messages_reason_check")
+		refusedBy(t, `UPDATE direct_messages SET reason = 'direct_refused'`, "direct_messages_reason_check")
+		refusedBy(t, `UPDATE direct_messages SET lease_owner = 'a'`, "direct_messages_lease_check")
+		refusedBy(t, `UPDATE direct_messages SET lease_owner = 'a', lease_until = created_at`, "direct_messages_lease_key")
+		refusedBy(t, `UPDATE direct_messages SET edit_status = 'resolved', edit_at = created_at`, "direct_messages_edit_check")
+		e.exec(t, `UPDATE direct_messages SET state = 'sending', lease_owner = 'a', lease_until = created_at,
+			edit_status = 'snoozed', edit_at = created_at WHERE id = (SELECT min(id) FROM direct_messages)`)
+		e.exec(t, `UPDATE direct_messages SET state = 'sent', sent_at = created_at, ended_at = created_at,
+			chat_id = 'chat', message_id = 'message', lease_until = NULL, lease_owner = NULL, edit_state = 'due',
+			edit_next_attempt_at = created_at WHERE state = 'sending'`)
+		refusedBy(t, `UPDATE direct_messages SET message_id = NULL WHERE state = 'sent'`, "direct_messages_sent_check")
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state = 'due' AND edit_until IS NULL`) != 1 {
+			t.Fatal("lost the indefinite Snooze captured during the send")
+		}
+		e.step(t, -1)
+		if got := e.constraints(t, []string{"pages", "page_users"}, ""); got != before ||
+			e.count(t, `SELECT count(*) FROM pages WHERE kind = 'mention'`) != 2 {
+			t.Fatalf("earlier schema or Pages lost after down: %s", got)
+		}
+		e.step(t, 1)
 	})
 }
