@@ -86,7 +86,8 @@ recorded on an attached Alert Group, whatever its row, is Quiet and carries no M
 | `destination_joined` | the same, while it is acknowledged or snoozed | Quiet | — | `system` | new Root message in that Destination | C-26 |
 | `paged` | an Escalation step, or an action of a Notification rule, Pages people, a Team or everyone in the chat by Mention (C-32.FR-9) | Loud | `paged` (the people), or the Team mention or token of the step | `escalation` | Thread reply in the Threads of the chain (C-32.FR-8) | C-32 |
 | `paged` | the same by a call through a Notification gateway (C-30.FR-4) | Quiet | — | `escalation` | nothing; the gateway calls | C-30, C-32 |
-| `page_not_delivered` | a Page reached its person nowhere (C-32.FR-10), or a call ended Not delivered (C-30.FR-7) | Quiet | — | `escalation` | nothing; the Thread reply of the Page already names the person where it could | C-30, C-32 |
+| `paged` | a Notification rule Pages a person by direct message (C-43.FR-18) | Quiet | — | `escalation` | nothing in any Thread | C-43 |
+| `page_not_delivered` | a Page by Mention reached its person nowhere (C-32.FR-10), or a call or direct message ended Not delivered (C-30.FR-7, C-43.FR-17) | Quiet | — | `escalation` | nothing in any Thread | C-30, C-32, C-43 |
 | `escalation_step_skipped` | a step is skipped, with its reason (C-32.FR-14) | Quiet | — | `escalation` | nothing | C-32 |
 | `assignees_changed` | the Assignees change (C-32.FR-12) | Quiet | — | `escalation` | Root message update | C-32 |
 | `escalation_webhook` | a step sends to an outgoing webhook (C-32.FR-13) | Quiet | — | `escalation` | nothing; sent only to the outgoing webhook Destination of the step | C-32 |

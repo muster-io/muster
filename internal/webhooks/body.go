@@ -49,12 +49,13 @@ type Body struct {
 // a call, null for a Page by Mention, the reason, null on paged, and the chain and the step that made it and its
 // importance, each null when it has none.
 type Page struct {
-	Users      []User    `json:"users"`
-	Gateway    *RouteRef `json:"gateway"`
-	Reason     *string   `json:"reason"`
-	Chain      *RouteRef `json:"chain"`
-	Step       *int      `json:"step"`
-	Importance *string   `json:"importance"`
+	Users            []User         `json:"users"`
+	Gateway          *RouteRef      `json:"gateway"`
+	DirectConnection *ConnectionRef `json:"direct_connection"`
+	Reason           *string        `json:"reason"`
+	Chain            *RouteRef      `json:"chain"`
+	Step             *int           `json:"step"`
+	Importance       *string        `json:"importance"`
 }
 
 // EscalationStep is the step of an escalation_step_skipped or an escalation_webhook (WebhookEscalationStep): its chain,
@@ -65,6 +66,13 @@ type EscalationStep struct {
 	Step   int       `json:"step"`
 	Reason *string   `json:"reason"`
 	Users  []User    `json:"users"`
+}
+
+// ConnectionRef names the Connection of a Page by direct message.
+type ConnectionRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
 }
 
 // DestinationRef names the Destination of a destination_joined or an escalation_webhook (WebhookDestinationRef).
@@ -284,6 +292,9 @@ func pageOf(p *groups.Page, c *groups.ChainEntry) *Page {
 	out := &Page{Users: make([]User, len(p.Users))}
 	for i, u := range p.Users {
 		out.Users[i] = User{ID: u.PublicID, Name: u.Name, Login: u.Login}
+	}
+	if conn := p.DirectConnection; conn != nil {
+		out.DirectConnection = &ConnectionRef{ID: conn.PublicID, Name: conn.Name, Type: conn.Type}
 	}
 	if g := p.Gateway; g != nil {
 		out.Gateway = &RouteRef{ID: g.PublicID, Name: g.Name}

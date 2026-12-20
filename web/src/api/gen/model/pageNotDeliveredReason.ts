@@ -4,7 +4,7 @@
  */
 
 /**
- * Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+ * Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`), lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be unavailable (`account_unavailable`), or the messenger may reject direct messages (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
  * @nullable
  */
 export type PageNotDeliveredReason = typeof PageNotDeliveredReason[keyof typeof PageNotDeliveredReason] | null;
@@ -20,4 +20,13 @@ export const PageNotDeliveredReason = {
   no_root_message: 'no_root_message',
   no_account_link: 'no_account_link',
   not_delivered: 'not_delivered',
+  account_link_deleted: 'account_link_deleted',
+  connection_deleted: 'connection_deleted',
+  direct_messages_disabled: 'direct_messages_disabled',
+  bot_blocked: 'bot_blocked',
+  account_unavailable: 'account_unavailable',
+  direct_messages_not_accepted: 'direct_messages_not_accepted',
+  direct_refused: 'direct_refused',
+  direct_unknown: 'direct_unknown',
+  direct_budget_used: 'direct_budget_used',
 } as const;

@@ -161,7 +161,7 @@ const (
 type Variant string
 
 // The variants of the rows of C-09.FR-22 and C-10.FR-15; VariantAny is an event with a single row. unacknowledged
-// has two: by the Command Unacknowledge, and when its Owner is disabled or deleted. paged has two: by Mention, and by a
+// has two: by the Command Unacknowledge, and when its Owner is disabled or deleted. paged may be by Mention, by direct message or by a
 // call through a Notification gateway (VariantCall). alerts_added has VariantRemoves for new Alerts that removed the
 // acknowledgement where the Route says so (C-36.FR-6), as urgency_raised has it for a rise that removed one.
 const (
@@ -174,6 +174,7 @@ const (
 	VariantCommand       Variant = "command"
 	VariantOwnerReleased Variant = "owner_released"
 	VariantCall          Variant = "call"
+	VariantDirectMessage Variant = "direct_message"
 	// VariantResolved is the row of maintenance_ended of an Alert Group that resolved while it was kept back.
 	VariantResolved Variant = "resolved"
 )
@@ -234,6 +235,7 @@ var Table = []Row{
 	{EventNoticesMissed, VariantAny, KindTimers, Loud, nil},
 	{EventPaged, VariantAny, KindEscalation, Loud, []Mention{MentionPaged}},
 	{EventPaged, VariantCall, KindEscalation, Quiet, nil},
+	{EventPaged, VariantDirectMessage, KindEscalation, Quiet, nil},
 	{EventPageNotDelivered, VariantAny, KindEscalation, Quiet, nil},
 	{EventEscalationStepSkipped, VariantAny, KindEscalation, Quiet, nil},
 	{EventEscalationWebhook, VariantAny, KindEscalation, Quiet, nil},

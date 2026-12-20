@@ -1091,10 +1091,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		notificationrules.RunsConfig{Business: p.clocks.Business, TimersChannel: groups.TimersChannel})
 	p.calls = gateways.NewCalls(orgID, p.clocks.Business, p.log)
 	p.pages = escalation.NewPages(escalation.PagesConfig{OnCalls: p.schedules, Rules: p.ruleRuns,
-		Targets: p.delivery, Calls: p.calls, Hours: p.chains, Business: p.clocks.Business})
+		Targets: p.delivery, Calls: p.calls, Hours: p.chains, Business: p.clocks.Business,
+		Links: p.ruleRuns, Directs: p.delivery})
 	p.groups.SetPageTargets(p.delivery)
 	p.chainRuns = p.chains.Runs(escalation.RunsConfig{DB: p.db.AccountLinksDB(), Groups: p.groups,
-		OnCalls: p.schedules, Pages: p.pages, Log: p.log})
+		OnCalls: p.schedules, Pages: p.pages, Directs: p.delivery, Log: p.log})
 	p.groups.SetChainRuns(p.chainRuns)
 	p.groups.SetReminderReached(p.delivery.ReminderReached)
 	// Destinations that a change of a Route's or a Team's Destination entries adds to the reach of the open Alert
@@ -1241,7 +1242,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// and gateway contacts in one read-only transaction of the main pool, by the decisions of the running engine, and
 	// writes, sends and counts nothing (C-42.FR-8, FR-9).
 	p.chainPlays = p.chains.Player(escalation.PlayerConfig{DB: p.db.AccountLinksDB(), OnCalls: p.schedules,
-		Calls: p.calls, Targets: p.delivery, Rules: p.ruleRuns})
+		Calls: p.calls, Targets: p.delivery, Rules: p.ruleRuns, Links: p.ruleRuns})
 	if p.opts.Development {
 		if err := conns.EnsureDemo(ctx, devmode.ConnectionDemo()); err != nil {
 			return nil, fmt.Errorf("the demo connection: %w", err)

@@ -556,3 +556,38 @@ func TestEffectiveAt(t *testing.T) {
 		t.Errorf("a failed read: %v", err)
 	}
 }
+
+func TestDirectMessageRuleRun(t *testing.T) {
+	const a, b = "AK0000000000A1", "AK0000000000B2"
+	first := Action{Kind: KindDirectMessage, AccountLinkID: a}
+	second := Action{Kind: KindDirectMessage, AccountLinkID: b}
+	wait := Action{Kind: KindWait, WaitSeconds: 60}
+	actions := []Action{first, first, wait, first, wait, first, second, wait, first, first}
+	plan := Plan(actions, runsT0)
+	if len(plan) != 4 || !slices.Equal(plan[2].Directs, []string{a, b}) || !slices.Equal(plan[3].Directs, []string{a, a}) {
+		t.Fatalf("play: %+v", plan)
+	}
+	for _, tc := range []struct {
+		advance time.Duration
+		want    []string
+	}{
+		{time.Minute, []string{a}},
+		{3 * time.Minute, []string{a, b, a, a}},
+		{4 * time.Minute, []string{a, b}},
+	} {
+		c := clock.NewManual(runsT0)
+		q := newFakeRunQueries()
+		q.rules[21] = dbgen.GetRulesRow{State: StateCustom, Important: ruleJSON(actions), Normal: ruleJSON([]Action{first})}
+		r := runsOver(q, c)
+		got, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: ImportanceImportant, Users: []int64{21}})
+		d := Direct{User: 21, RuleRun: 70, Link: a}
+		if err != nil || len(got.Mentioned) != 0 || !slices.Equal(got.Directs, []Direct{d, d}) {
+			t.Fatalf("start: %+v %v", got, err)
+		}
+		c.Advance(tc.advance)
+		due, err := r.Advance(t.Context(), nil, 70, runsT0.Add(time.Minute), true)
+		if err != nil || due == nil || due.Mention || !slices.Equal(due.Directs, tc.want) {
+			t.Fatalf("after %s: %+v %v", tc.advance, due, err)
+		}
+	}
+}

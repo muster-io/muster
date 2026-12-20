@@ -51,13 +51,14 @@ import (
 
 // The kinds of an entry of a play's timeline (ChainPlayEntry).
 const (
-	PlayPage       = "page"
-	PlayRuleAction = "rule_action"
-	PlayCall       = "call"
-	PlaySkipped    = "skipped"
-	PlayNotReached = "not_reached"
-	PlayWebhook    = "webhook"
-	PlayRepeats    = "repeats"
+	PlayPage          = "page"
+	PlayRuleAction    = "rule_action"
+	PlayCall          = "call"
+	PlayDirectMessage = "direct_message"
+	PlaySkipped       = "skipped"
+	PlayNotReached    = "not_reached"
+	PlayWebhook       = "webhook"
+	PlayRepeats       = "repeats"
 )
 
 // The kinds of whom a Page of a play names, and the actions of a Notification rule.
@@ -169,6 +170,7 @@ type PlayEntry struct {
 	Destinations []PlayDestination
 	Person       *UserRef
 	Action       string
+	Messenger    string
 	Gateway      *GatewayRef
 	Reason       string
 	Count        int
@@ -230,6 +232,7 @@ type Player struct {
 	calls   CallTargets
 	targets PlayTargets
 	rules   RuleSets
+	links   DirectTargets
 }
 
 // PlayerConfig is what a play reads: the main pool, in whose read-only transaction it reads everything, the On-call of
@@ -242,12 +245,13 @@ type PlayerConfig struct {
 	Calls   CallTargets
 	Targets PlayTargets
 	Rules   RuleSets
+	Links   DirectTargets
 }
 
 // Player returns the plays of the chains of s.
 func (s *Service) Player(cfg PlayerConfig) *Player {
 	return &Player{s: s, read: readOnlyOn(cfg.DB), onCalls: cfg.OnCalls, calls: cfg.Calls, targets: cfg.Targets,
-		rules: cfg.Rules}
+		rules: cfg.Rules, links: cfg.Links}
 }
 
 // readOnlyOn runs f in a transaction of b made read-only before its first read, so that a write fails it, and
@@ -1087,6 +1091,19 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 					page = solo
 				}
 				c.mention(st, x, dests, page, m.At)
+			}
+			for _, link := range m.Directs {
+				t, err := directTarget(ctx, c.r.tx, c.r.p.links, x.id, link, false)
+				if err != nil {
+					return err
+				}
+				e := c.entry(st, PlayDirectMessage)
+				who := x.ref
+				e.Importance, e.Person, e.Action, e.Messenger = st.Importance, &who, notificationrules.KindDirectMessage, t.Messenger
+				if t.Reason != "" {
+					e.Kind, e.Reason = PlaySkipped, t.Reason
+				}
+				c.add(m.At, e)
 			}
 			for _, gw := range m.Calls {
 				if err := c.ruleCall(ctx, st, x, gw, m.At); err != nil {

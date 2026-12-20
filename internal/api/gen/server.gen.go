@@ -610,15 +610,18 @@ func (e ButtonSetItemButton) Valid() bool {
 
 // Defines values for ChainPlayEntryAction.
 const (
-	ChainPlayEntryActionCall        ChainPlayEntryAction = "call"
-	ChainPlayEntryActionLessThannil ChainPlayEntryAction = "<nil>"
-	ChainPlayEntryActionMention     ChainPlayEntryAction = "mention"
+	ChainPlayEntryActionCall          ChainPlayEntryAction = "call"
+	ChainPlayEntryActionDirectMessage ChainPlayEntryAction = "direct_message"
+	ChainPlayEntryActionLessThannil   ChainPlayEntryAction = "<nil>"
+	ChainPlayEntryActionMention       ChainPlayEntryAction = "mention"
 )
 
 // Valid indicates whether the value is a known member of the ChainPlayEntryAction enum.
 func (e ChainPlayEntryAction) Valid() bool {
 	switch e {
 	case ChainPlayEntryActionCall:
+		return true
+	case ChainPlayEntryActionDirectMessage:
 		return true
 	case ChainPlayEntryActionLessThannil:
 		return true
@@ -631,19 +634,22 @@ func (e ChainPlayEntryAction) Valid() bool {
 
 // Defines values for ChainPlayEntryKind.
 const (
-	ChainPlayEntryKindCall       ChainPlayEntryKind = "call"
-	ChainPlayEntryKindNotReached ChainPlayEntryKind = "not_reached"
-	ChainPlayEntryKindPage       ChainPlayEntryKind = "page"
-	ChainPlayEntryKindRepeats    ChainPlayEntryKind = "repeats"
-	ChainPlayEntryKindRuleAction ChainPlayEntryKind = "rule_action"
-	ChainPlayEntryKindSkipped    ChainPlayEntryKind = "skipped"
-	ChainPlayEntryKindWebhook    ChainPlayEntryKind = "webhook"
+	ChainPlayEntryKindCall          ChainPlayEntryKind = "call"
+	ChainPlayEntryKindDirectMessage ChainPlayEntryKind = "direct_message"
+	ChainPlayEntryKindNotReached    ChainPlayEntryKind = "not_reached"
+	ChainPlayEntryKindPage          ChainPlayEntryKind = "page"
+	ChainPlayEntryKindRepeats       ChainPlayEntryKind = "repeats"
+	ChainPlayEntryKindRuleAction    ChainPlayEntryKind = "rule_action"
+	ChainPlayEntryKindSkipped       ChainPlayEntryKind = "skipped"
+	ChainPlayEntryKindWebhook       ChainPlayEntryKind = "webhook"
 )
 
 // Valid indicates whether the value is a known member of the ChainPlayEntryKind enum.
 func (e ChainPlayEntryKind) Valid() bool {
 	switch e {
 	case ChainPlayEntryKindCall:
+		return true
+	case ChainPlayEntryKindDirectMessage:
 		return true
 	case ChainPlayEntryKindNotReached:
 		return true
@@ -682,26 +688,35 @@ func (e ChainPlayOriginKind) Valid() bool {
 
 // Defines values for ChainPlayReason.
 const (
-	ChainPlayReasonDestinationDeleted    ChainPlayReason = "destination_deleted"
-	ChainPlayReasonDisabled              ChainPlayReason = "disabled"
-	ChainPlayReasonGatewayDeleted        ChainPlayReason = "gateway_deleted"
-	ChainPlayReasonLessThannil           ChainPlayReason = "<nil>"
-	ChainPlayReasonNoAccountLink         ChainPlayReason = "no_account_link"
-	ChainPlayReasonNoConfirmedContact    ChainPlayReason = "no_confirmed_contact"
-	ChainPlayReasonNoMentionPossible     ChainPlayReason = "no_mention_possible"
-	ChainPlayReasonNoRootMessage         ChainPlayReason = "no_root_message"
-	ChainPlayReasonNotDelivered          ChainPlayReason = "not_delivered"
-	ChainPlayReasonOutsideWorkingHours   ChainPlayReason = "outside_working_hours"
-	ChainPlayReasonScheduleGap           ChainPlayReason = "schedule_gap"
-	ChainPlayReasonSeverity              ChainPlayReason = "severity"
-	ChainPlayReasonViewer                ChainPlayReason = "viewer"
-	ChainPlayReasonWebhookEventsRequired ChainPlayReason = "webhook_events_required"
+	ChainPlayReasonAccountLinkDeleted     ChainPlayReason = "account_link_deleted"
+	ChainPlayReasonConnectionDeleted      ChainPlayReason = "connection_deleted"
+	ChainPlayReasonDestinationDeleted     ChainPlayReason = "destination_deleted"
+	ChainPlayReasonDirectMessagesDisabled ChainPlayReason = "direct_messages_disabled"
+	ChainPlayReasonDisabled               ChainPlayReason = "disabled"
+	ChainPlayReasonGatewayDeleted         ChainPlayReason = "gateway_deleted"
+	ChainPlayReasonLessThannil            ChainPlayReason = "<nil>"
+	ChainPlayReasonNoAccountLink          ChainPlayReason = "no_account_link"
+	ChainPlayReasonNoConfirmedContact     ChainPlayReason = "no_confirmed_contact"
+	ChainPlayReasonNoMentionPossible      ChainPlayReason = "no_mention_possible"
+	ChainPlayReasonNoRootMessage          ChainPlayReason = "no_root_message"
+	ChainPlayReasonNotDelivered           ChainPlayReason = "not_delivered"
+	ChainPlayReasonOutsideWorkingHours    ChainPlayReason = "outside_working_hours"
+	ChainPlayReasonScheduleGap            ChainPlayReason = "schedule_gap"
+	ChainPlayReasonSeverity               ChainPlayReason = "severity"
+	ChainPlayReasonViewer                 ChainPlayReason = "viewer"
+	ChainPlayReasonWebhookEventsRequired  ChainPlayReason = "webhook_events_required"
 )
 
 // Valid indicates whether the value is a known member of the ChainPlayReason enum.
 func (e ChainPlayReason) Valid() bool {
 	switch e {
+	case ChainPlayReasonAccountLinkDeleted:
+		return true
+	case ChainPlayReasonConnectionDeleted:
+		return true
 	case ChainPlayReasonDestinationDeleted:
+		return true
+	case ChainPlayReasonDirectMessagesDisabled:
 		return true
 	case ChainPlayReasonDisabled:
 		return true
@@ -1300,14 +1315,17 @@ func (e EscalationChainWarningKind) Valid() bool {
 
 // Defines values for EscalationRunPageKind.
 const (
-	EscalationRunPageKindCall    EscalationRunPageKind = "call"
-	EscalationRunPageKindMention EscalationRunPageKind = "mention"
+	EscalationRunPageKindCall          EscalationRunPageKind = "call"
+	EscalationRunPageKindDirectMessage EscalationRunPageKind = "direct_message"
+	EscalationRunPageKindMention       EscalationRunPageKind = "mention"
 )
 
 // Valid indicates whether the value is a known member of the EscalationRunPageKind enum.
 func (e EscalationRunPageKind) Valid() bool {
 	switch e {
 	case EscalationRunPageKindCall:
+		return true
+	case EscalationRunPageKindDirectMessage:
 		return true
 	case EscalationRunPageKindMention:
 		return true
@@ -1441,23 +1459,32 @@ func (e EscalationRunStopCommand) Valid() bool {
 
 // Defines values for EscalationSkipReason.
 const (
-	EscalationSkipReasonDestinationDeleted    EscalationSkipReason = "destination_deleted"
-	EscalationSkipReasonDisabled              EscalationSkipReason = "disabled"
-	EscalationSkipReasonGatewayDeleted        EscalationSkipReason = "gateway_deleted"
-	EscalationSkipReasonLessThannil           EscalationSkipReason = "<nil>"
-	EscalationSkipReasonNoConfirmedContact    EscalationSkipReason = "no_confirmed_contact"
-	EscalationSkipReasonNoMentionPossible     EscalationSkipReason = "no_mention_possible"
-	EscalationSkipReasonOutsideWorkingHours   EscalationSkipReason = "outside_working_hours"
-	EscalationSkipReasonScheduleGap           EscalationSkipReason = "schedule_gap"
-	EscalationSkipReasonSeverity              EscalationSkipReason = "severity"
-	EscalationSkipReasonViewer                EscalationSkipReason = "viewer"
-	EscalationSkipReasonWebhookEventsRequired EscalationSkipReason = "webhook_events_required"
+	EscalationSkipReasonAccountLinkDeleted     EscalationSkipReason = "account_link_deleted"
+	EscalationSkipReasonConnectionDeleted      EscalationSkipReason = "connection_deleted"
+	EscalationSkipReasonDestinationDeleted     EscalationSkipReason = "destination_deleted"
+	EscalationSkipReasonDirectMessagesDisabled EscalationSkipReason = "direct_messages_disabled"
+	EscalationSkipReasonDisabled               EscalationSkipReason = "disabled"
+	EscalationSkipReasonGatewayDeleted         EscalationSkipReason = "gateway_deleted"
+	EscalationSkipReasonLessThannil            EscalationSkipReason = "<nil>"
+	EscalationSkipReasonNoConfirmedContact     EscalationSkipReason = "no_confirmed_contact"
+	EscalationSkipReasonNoMentionPossible      EscalationSkipReason = "no_mention_possible"
+	EscalationSkipReasonOutsideWorkingHours    EscalationSkipReason = "outside_working_hours"
+	EscalationSkipReasonScheduleGap            EscalationSkipReason = "schedule_gap"
+	EscalationSkipReasonSeverity               EscalationSkipReason = "severity"
+	EscalationSkipReasonViewer                 EscalationSkipReason = "viewer"
+	EscalationSkipReasonWebhookEventsRequired  EscalationSkipReason = "webhook_events_required"
 )
 
 // Valid indicates whether the value is a known member of the EscalationSkipReason enum.
 func (e EscalationSkipReason) Valid() bool {
 	switch e {
+	case EscalationSkipReasonAccountLinkDeleted:
+		return true
+	case EscalationSkipReasonConnectionDeleted:
+		return true
 	case EscalationSkipReasonDestinationDeleted:
+		return true
+	case EscalationSkipReasonDirectMessagesDisabled:
 		return true
 	case EscalationSkipReasonDisabled:
 		return true
@@ -3382,26 +3409,53 @@ func (e PageImportance) Valid() bool {
 
 // Defines values for PageNotDeliveredReason.
 const (
-	PageNotDeliveredReasonCallBudgetUsed     PageNotDeliveredReason = "call_budget_used"
-	PageNotDeliveredReasonCallRefused        PageNotDeliveredReason = "call_refused"
-	PageNotDeliveredReasonCallUnknown        PageNotDeliveredReason = "call_unknown"
-	PageNotDeliveredReasonGatewayBroken      PageNotDeliveredReason = "gateway_broken"
-	PageNotDeliveredReasonGatewayDeleted     PageNotDeliveredReason = "gateway_deleted"
-	PageNotDeliveredReasonLessThannil        PageNotDeliveredReason = "<nil>"
-	PageNotDeliveredReasonNoAccountLink      PageNotDeliveredReason = "no_account_link"
-	PageNotDeliveredReasonNoConfirmedContact PageNotDeliveredReason = "no_confirmed_contact"
-	PageNotDeliveredReasonNoRootMessage      PageNotDeliveredReason = "no_root_message"
-	PageNotDeliveredReasonNotDelivered       PageNotDeliveredReason = "not_delivered"
+	PageNotDeliveredReasonAccountLinkDeleted        PageNotDeliveredReason = "account_link_deleted"
+	PageNotDeliveredReasonAccountUnavailable        PageNotDeliveredReason = "account_unavailable"
+	PageNotDeliveredReasonBotBlocked                PageNotDeliveredReason = "bot_blocked"
+	PageNotDeliveredReasonCallBudgetUsed            PageNotDeliveredReason = "call_budget_used"
+	PageNotDeliveredReasonCallRefused               PageNotDeliveredReason = "call_refused"
+	PageNotDeliveredReasonCallUnknown               PageNotDeliveredReason = "call_unknown"
+	PageNotDeliveredReasonConnectionDeleted         PageNotDeliveredReason = "connection_deleted"
+	PageNotDeliveredReasonDirectBudgetUsed          PageNotDeliveredReason = "direct_budget_used"
+	PageNotDeliveredReasonDirectMessagesDisabled    PageNotDeliveredReason = "direct_messages_disabled"
+	PageNotDeliveredReasonDirectMessagesNotAccepted PageNotDeliveredReason = "direct_messages_not_accepted"
+	PageNotDeliveredReasonDirectRefused             PageNotDeliveredReason = "direct_refused"
+	PageNotDeliveredReasonDirectUnknown             PageNotDeliveredReason = "direct_unknown"
+	PageNotDeliveredReasonGatewayBroken             PageNotDeliveredReason = "gateway_broken"
+	PageNotDeliveredReasonGatewayDeleted            PageNotDeliveredReason = "gateway_deleted"
+	PageNotDeliveredReasonLessThannil               PageNotDeliveredReason = "<nil>"
+	PageNotDeliveredReasonNoAccountLink             PageNotDeliveredReason = "no_account_link"
+	PageNotDeliveredReasonNoConfirmedContact        PageNotDeliveredReason = "no_confirmed_contact"
+	PageNotDeliveredReasonNoRootMessage             PageNotDeliveredReason = "no_root_message"
+	PageNotDeliveredReasonNotDelivered              PageNotDeliveredReason = "not_delivered"
 )
 
 // Valid indicates whether the value is a known member of the PageNotDeliveredReason enum.
 func (e PageNotDeliveredReason) Valid() bool {
 	switch e {
+	case PageNotDeliveredReasonAccountLinkDeleted:
+		return true
+	case PageNotDeliveredReasonAccountUnavailable:
+		return true
+	case PageNotDeliveredReasonBotBlocked:
+		return true
 	case PageNotDeliveredReasonCallBudgetUsed:
 		return true
 	case PageNotDeliveredReasonCallRefused:
 		return true
 	case PageNotDeliveredReasonCallUnknown:
+		return true
+	case PageNotDeliveredReasonConnectionDeleted:
+		return true
+	case PageNotDeliveredReasonDirectBudgetUsed:
+		return true
+	case PageNotDeliveredReasonDirectMessagesDisabled:
+		return true
+	case PageNotDeliveredReasonDirectMessagesNotAccepted:
+		return true
+	case PageNotDeliveredReasonDirectRefused:
+		return true
+	case PageNotDeliveredReasonDirectUnknown:
 		return true
 	case PageNotDeliveredReasonGatewayBroken:
 		return true
@@ -4730,6 +4784,42 @@ const (
 func (e TimelineEscalationEntryKind) Valid() bool {
 	switch e {
 	case TimelineEscalationEntryKindEscalation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TimelineEscalationEntryOutcome.
+const (
+	TimelineEscalationEntryOutcomeDelivered    TimelineEscalationEntryOutcome = "delivered"
+	TimelineEscalationEntryOutcomeNotDelivered TimelineEscalationEntryOutcome = "not_delivered"
+	TimelineEscalationEntryOutcomePending      TimelineEscalationEntryOutcome = "pending"
+)
+
+// Valid indicates whether the value is a known member of the TimelineEscalationEntryOutcome enum.
+func (e TimelineEscalationEntryOutcome) Valid() bool {
+	switch e {
+	case TimelineEscalationEntryOutcomeDelivered:
+		return true
+	case TimelineEscalationEntryOutcomeNotDelivered:
+		return true
+	case TimelineEscalationEntryOutcomePending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TimelineEscalationEntryPageKind.
+const (
+	TimelineEscalationEntryPageKindDirectMessage TimelineEscalationEntryPageKind = "direct_message"
+)
+
+// Valid indicates whether the value is a known member of the TimelineEscalationEntryPageKind enum.
+func (e TimelineEscalationEntryPageKind) Valid() bool {
+	switch e {
+	case TimelineEscalationEntryPageKindDirectMessage:
 		return true
 	default:
 		return false
@@ -6803,7 +6893,7 @@ type ChainPlayDestination struct {
 
 // ChainPlayEntry An entry of the timeline of a play, with the fields its kind has and null for the others.
 type ChainPlayEntry struct {
-	// Action The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+	// Action The action of a person's Notification rule, `mention`, `direct_message` or `call`; null for a step's own Page or call.
 	Action nullable.Nullable[ChainPlayEntryAction] `json:"action"`
 
 	// Chain The chain of the step.
@@ -6821,13 +6911,16 @@ type ChainPlayEntry struct {
 	// Importance Normally or importantly, for a Page of people and the actions of their rules; null otherwise.
 	Importance nullable.Nullable[PageImportance] `json:"importance"`
 
-	// Kind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
+	// Kind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a direct message of a rule (`direct_message`); a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
 	Kind ChainPlayEntryKind `json:"kind"`
+
+	// Messenger The messenger of a direct message, null if the link is gone and for other actions.
+	Messenger nullable.Nullable[ConnectionType] `json:"messenger"`
 
 	// Person The person of a `rule_action`, a `call`, a `not_reached`, or a `skipped` person.
 	Person nullable.Nullable[UserRef] `json:"person"`
 
-	// Reason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
+	// Reason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). A direct message through an unsupported link gives `no_account_link`. Null otherwise. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[ChainPlayReason] `json:"reason"`
 
 	// Step The number of the step, from 1; for `rule_action`, a `call` of a rule and `not_reached`, the step whose Page started the rule; for `repeats`, the repeat step.
@@ -6837,10 +6930,10 @@ type ChainPlayEntry struct {
 	Target nullable.Nullable[ChainPlayTarget] `json:"target"`
 }
 
-// ChainPlayEntryAction The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+// ChainPlayEntryAction The action of a person's Notification rule, `mention`, `direct_message` or `call`; null for a step's own Page or call.
 type ChainPlayEntryAction string
 
-// ChainPlayEntryKind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
+// ChainPlayEntryKind What an entry of a play is: a step's Page by Mention (`page`) — of the On-call, chosen people, a Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call through a Notification gateway, of a call step or of a person's rule (`call`), "would call @{login} through {gateway}", without the contact; a direct message of a rule (`direct_message`); a step or a person skipped (`skipped`); a person a Mention would not reach (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}" (`webhook`); the passes of a repeat after its first, folded (`repeats`).
 type ChainPlayEntryKind string
 
 // ChainPlayMoment defines model for ChainPlayMoment.
@@ -6885,7 +6978,7 @@ type ChainPlayOrigin struct {
 // ChainPlayOriginKind defines model for ChainPlayOrigin.Kind.
 type ChainPlayOriginKind string
 
-// ChainPlayReason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
+// ChainPlayReason Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). A direct message through an unsupported link gives `no_account_link`. Null otherwise. Later versions add reasons; clients show an unknown one as it is.
 type ChainPlayReason string
 
 // ChainPlayTarget Whom a Page names: the On-call of `schedule` at its moment (`on_call`), with the person in `people`; chosen people (`people`), those who may be Paged; a `team` by its Team mention (`team`); or everyone in the chat by the word `everyone` (`everyone`), naming nobody.
@@ -7567,20 +7660,23 @@ type EscalationRunPage struct {
 	// DestinationTypes The types of the Destinations a Page by Mention wrote its Thread replies in, each once, in alphabetical order: the Destinations of the run that had the Root message of the Alert Group when the Page was made (C-32.FR-8), Broken ones included; the SPA names their messengers when a person has no Account link. Empty for a call and for a Page that wrote no Thread reply, as one that ended `no_root_message`. They are kept with the Page when it is made, so they stay after the retention of the details of the Alert Group (`retention.alert_details`) removed its Thread replies, as on an Alert Group that stays open longer. A Page made by an earlier version of Muster, which did not keep them, gives those of the Thread replies it still has: none once the retention removed them.
 	DestinationTypes PageDestinationTypes `json:"destination_types"`
 
+	// DirectConnection The Connection of a direct message, deleted ones included. Null for every other kind.
+	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection"`
+
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 	Everyone nullable.Nullable[PageEveryone] `json:"everyone"`
 
-	// Gateway The Notification gateway of a call, deleted ones included; null for a Page by Mention.
+	// Gateway The Notification gateway of a call, deleted ones included; null for other Pages.
 	Gateway nullable.Nullable[EntityRef] `json:"gateway"`
 
-	// Kind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an unknown one as it is.
+	// Kind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through the Account link of a person, pending until sent or ended. A stop before the send gives `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an unknown one as it is.
 	Kind    EscalationRunPageKind    `json:"kind"`
 	Outcome EscalationRunPageOutcome `json:"outcome"`
 
 	// People The people the Page names, in the order of `users`, each with their own outcome; empty for a Page of a Team or of everyone in the chat.
 	People []EscalationRunPagePerson `json:"people"`
 
-	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`), lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be unavailable (`account_unavailable`), or the messenger may reject direct messages (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason"`
 
 	// Team The Team whose Team mention a `page_team` step wrote; null otherwise.
@@ -7590,7 +7686,7 @@ type EscalationRunPage struct {
 	Users []UserRef `json:"users"`
 }
 
-// EscalationRunPageKind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an unknown one as it is.
+// EscalationRunPageKind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through the Account link of a person, pending until sent or ended. A stop before the send gives `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an unknown one as it is.
 type EscalationRunPageKind string
 
 // EscalationRunPageOutcome defines model for EscalationRunPage.Outcome.
@@ -7600,7 +7696,7 @@ type EscalationRunPageOutcome string
 type EscalationRunPagePerson struct {
 	Outcome EscalationRunPagePersonOutcome `json:"outcome"`
 
-	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`), lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be unavailable (`account_unavailable`), or the messenger may reject direct messages (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason"`
 
 	// User A User. Used wherever the person must be a User: the Owner and the previous Owner.
@@ -7636,7 +7732,7 @@ type EscalationRunStep struct {
 	// Pages The Pages the step made, in the order they were made — its first Mentions, then the later Mentions of the Notification rules it started, which are Pages of the step that started them (C-31.FR-3); empty for a skipped step and for a step that Pages nobody, such as a wait.
 	Pages []EscalationRunPage `json:"pages"`
 
-	// Reason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
+	// Reason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). A direct message is skipped when the link or its Connection was deleted (`account_link_deleted`, `connection_deleted`) or the Organization turned off direct messages (`direct_messages_disabled`). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[EscalationSkipReason] `json:"reason"`
 
 	// SeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
@@ -7659,7 +7755,7 @@ type EscalationRunStop struct {
 // EscalationRunStopCommand defines model for EscalationRunStop.Command.
 type EscalationRunStopCommand string
 
-// EscalationSkipReason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
+// EscalationSkipReason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). A direct message is skipped when the link or its Connection was deleted (`account_link_deleted`, `connection_deleted`) or the Organization turned off direct messages (`direct_messages_disabled`). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
 type EscalationSkipReason string
 
 // EscalationStep defines model for EscalationStep.
@@ -9752,7 +9848,7 @@ type PageEveryone string
 // PageImportance How a step Pages a person, which runs their Notification rule of that name (C-31.FR-3).
 type PageImportance string
 
-// PageNotDeliveredReason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+// PageNotDeliveredReason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`), lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be unavailable (`account_unavailable`), or the messenger may reject direct messages (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 type PageNotDeliveredReason string
 
 // PageStatistics defines model for PageStatistics.
@@ -12301,7 +12397,7 @@ type TimelineEntryList struct {
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
-// TimelineEscalationEntry An event of Escalation chains and Pages (C-32), such as `paged` for a Page by Mention, with its people and `importance`, or the `team` or the word for `everyone` of a `page_team` step, `paged` for a call through a Notification gateway, Quiet, with its person and its `gateway` (C-30.FR-4), `page_not_delivered` for a call through a Notification gateway or a Page by Mention that ended Not delivered, `escalation_step_skipped` for a step of a chain that was skipped, with the chain, the step and `skip_reason`, and the person in `paged_users` for a skip of a person, `escalation_webhook` for a step that sent to an outgoing webhook, with the chain, the step and `destination`, or `assignees_changed`, with the Assignees after the change in `assignees`.
+// TimelineEscalationEntry An event of Escalation chains and Pages (C-32), such as `paged` for a Page by Mention, with its people and `importance`, or the `team` or the word for `everyone` of a `page_team` step, `paged` for a call through a Notification gateway, Quiet, with its person and its `gateway` (C-30.FR-4), `page_not_delivered` for a Page of any kind that ended Not delivered, or a Quiet `paged` of a direct message with `direct_connection` and its current `outcome` and `reason`, `escalation_step_skipped` for a step of a chain that was skipped, with the chain, the step and `skip_reason`, and the person in `paged_users` for a skip of a person, `escalation_webhook` for a step that sent to an outgoing webhook, with the chain, the step and `destination`, or `assignees_changed`, with the Assignees after the change in `assignees`.
 type TimelineEscalationEntry struct {
 	// Actor Who caused the entry. `system` entries carry the reason in `reason`.
 	Actor TimelineActor `json:"actor"`
@@ -12322,6 +12418,9 @@ type TimelineEscalationEntry struct {
 	// DestinationTypes For `paged` and `page_not_delivered` of a Page by Mention, the types of the Destinations its Page wrote its Thread replies in; empty for the other events. The Page of an event is the Page by Mention of its run's step, made at or before it, whose people include those it names — each not reached for its `reason`, for `page_not_delivered` — that was made or ended last at or before the event, so that a `page_not_delivered` recorded when the Thread replies of a Page ended names that Page, even when a later Page of the same step also missed the person.
 	DestinationTypes *PageDestinationTypes `json:"destination_types,omitempty"`
 
+	// DirectConnection The Connection of a direct message, deleted ones included. Null for every other kind.
+	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection,omitempty"`
+
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
 	Event LifecycleEvent `json:"event"`
@@ -12329,7 +12428,7 @@ type TimelineEscalationEntry struct {
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 	Everyone nullable.Nullable[PageEveryone] `json:"everyone,omitempty"`
 
-	// Gateway The Notification gateway of a call; null for a Page by Mention.
+	// Gateway The Notification gateway of a call; null for other Pages.
 	Gateway nullable.Nullable[EntityRef] `json:"gateway,omitempty"`
 
 	// Id `TE` for lifecycle and system entries, `NE` for a Note (the same id as its `note`), `DE` for a delivery event.
@@ -12341,16 +12440,22 @@ type TimelineEscalationEntry struct {
 	Loudness   Loudness                                  `json:"loudness"`
 	Mentions   []MentionName                             `json:"mentions"`
 
+	// Outcome Current outcome of this exact direct message Page. A stop before sending has no reason.
+	Outcome *TimelineEscalationEntryOutcome `json:"outcome,omitempty"`
+
+	// PageKind The kind of a direct message Page. Absent for earlier kinds.
+	PageKind *TimelineEscalationEntryPageKind `json:"page_kind,omitempty"`
+
 	// PagedUsers The people the Page names.
 	PagedUsers []UserRef `json:"paged_users"`
 
-	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
+	// Reason Why a Page reached its person nowhere (`page_not_delivered`): the Notification gateway refused the call (`call_refused`), answered what Muster cannot classify (`call_unknown`), or kept failing until the retry budget was used (`call_budget_used`); the person had no confirmed contact at the gateway at the first attempt (`no_confirmed_contact`); the gateway was deleted, or is no Notification gateway any more, before the call was sent (`gateway_deleted`); or the call came due while the gateway was Broken, and is never sent (`gateway_broken`). A Page by Mention (C-32.FR-10): none of its chain's Destinations has the Alert Group's Root message (`no_root_message`), the person has no Account link in the Identity space of any of them (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while its Destination was Broken, or was never sent because its Root message ended Not delivered (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`), lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be unavailable (`account_unavailable`), or the messenger may reject direct messages (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown one as it is.
 	Reason nullable.Nullable[PageNotDeliveredReason] `json:"reason,omitempty"`
 
 	// SeverityCondition The Severity condition of a step of a run (C-32.FR-3) as the run's own copy of the chain's steps has it (C-32.FR-16, P-73), whatever the chain says since, which a `severity` skip did not meet; null for a `wait` or a `repeat` step, which take no condition, and for an event of no step of a chain.
 	SeverityCondition nullable.Nullable[NullableSeverityCondition] `json:"severity_condition,omitempty"`
 
-	// SkipReason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
+	// SkipReason Why a step was skipped (`escalation_step_skipped`, C-32.FR-14): outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose Destination was deleted (`destination_deleted`) or is no longer an outgoing webhook in the mode events or both (`webhook_events_required`), or for a step "Page the whole Team" that none of its chain's Destinations can mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any more (`gateway_deleted`), or for a person it would call who has no confirmed contact there (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). A direct message is skipped when the link or its Connection was deleted (`account_link_deleted`, `connection_deleted`) or the Organization turned off direct messages (`direct_messages_disabled`). Null when the step was made. Later versions add reasons; clients show an unknown one as it is.
 	SkipReason nullable.Nullable[EscalationSkipReason] `json:"skip_reason,omitempty"`
 
 	// Step The number of the step of the chain; null for an event of no chain.
@@ -12365,6 +12470,12 @@ type TimelineEscalationEntry struct {
 
 // TimelineEscalationEntryKind defines model for TimelineEscalationEntry.Kind.
 type TimelineEscalationEntryKind string
+
+// TimelineEscalationEntryOutcome Current outcome of this exact direct message Page. A stop before sending has no reason.
+type TimelineEscalationEntryOutcome string
+
+// TimelineEscalationEntryPageKind The kind of a direct message Page. Absent for earlier kinds.
+type TimelineEscalationEntryPageKind string
 
 // TimelineKind defines model for TimelineKind.
 type TimelineKind string
@@ -12949,7 +13060,10 @@ type WebhookPage struct {
 	// Chain The Escalation chain whose step made the Page; null for a Page that no step of a chain made, and once the chain was deleted.
 	Chain nullable.Nullable[WebhookChainRef] `json:"chain"`
 
-	// Gateway The Notification gateway of a call; null for a Page by Mention.
+	// DirectConnection The Connection of a direct message, deleted ones included. Null for every other kind.
+	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection"`
+
+	// Gateway The Notification gateway of a call; null for other Pages.
 	Gateway nullable.Nullable[EntityRef] `json:"gateway"`
 
 	// Importance How the step Paged its people; null for a step "Page the whole Team" and a call through a Notification gateway.

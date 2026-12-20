@@ -26,14 +26,21 @@ import (
 // its Thread replies go to, which delivery fans the event out into (C-32.FR-8), and the Team or the token of a
 // page_team step; it and the page_not_delivered of a Page by Mention carry the importance of a Page of people.
 type Page struct {
-	Users      []PagedUser
-	Gateway    *PageGateway
-	Reason     string
-	ID         int64
-	Targets    []PageTarget
-	Team       *PageTeam
-	Everyone   string
-	Importance string
+	Users            []PagedUser
+	Gateway          *PageGateway
+	DirectConnection *PageConnection
+	Reason           string
+	ID               int64
+	Targets          []PageTarget
+	Team             *PageTeam
+	Everyone         string
+	Importance       string
+}
+
+// PageConnection is the Connection of a direct message, including after soft deletion.
+type PageConnection struct {
+	ID                   int64
+	PublicID, Name, Type string
 }
 
 // PageTeam is the Team a page_team step Pages by its Team mention.
@@ -67,20 +74,31 @@ type PageGateway struct {
 // could mention them ended Not delivered, was withheld while its Destination was Broken or was sent with its line of
 // Mentions leaving them out for length (C-32.FR-10, C-12.FR-11).
 const (
-	PageCallRefused        = "call_refused"
-	PageCallUnknown        = "call_unknown"
-	PageCallBudgetUsed     = "call_budget_used"
-	PageNoConfirmedContact = "no_confirmed_contact"
-	PageGatewayDeleted     = "gateway_deleted"
-	PageGatewayBroken      = "gateway_broken"
-	PageNoRootMessage      = "no_root_message"
-	PageNoAccountLink      = "no_account_link"
-	PageRepliesFailed      = "not_delivered"
+	PageCallRefused               = "call_refused"
+	PageCallUnknown               = "call_unknown"
+	PageCallBudgetUsed            = "call_budget_used"
+	PageNoConfirmedContact        = "no_confirmed_contact"
+	PageGatewayDeleted            = "gateway_deleted"
+	PageGatewayBroken             = "gateway_broken"
+	PageNoRootMessage             = "no_root_message"
+	PageNoAccountLink             = "no_account_link"
+	PageRepliesFailed             = "not_delivered"
+	PageAccountLinkDeleted        = "account_link_deleted"
+	PageConnectionDeleted         = "connection_deleted"
+	PageDirectMessagesDisabled    = "direct_messages_disabled"
+	PageBotBlocked                = "bot_blocked"
+	PageAccountUnavailable        = "account_unavailable"
+	PageDirectMessagesNotAccepted = "direct_messages_not_accepted"
+	PageDirectRefused             = "direct_refused"
+	PageDirectUnknown             = "direct_unknown"
+	PageDirectBudgetUsed          = "direct_budget_used"
 )
 
 // PageReasons are the reasons of page_not_delivered, a closed list.
 var PageReasons = []string{PageCallRefused, PageCallUnknown, PageCallBudgetUsed, PageNoConfirmedContact,
-	PageGatewayDeleted, PageGatewayBroken, PageNoRootMessage, PageNoAccountLink, PageRepliesFailed}
+	PageGatewayDeleted, PageGatewayBroken, PageNoRootMessage, PageNoAccountLink, PageRepliesFailed,
+	PageAccountLinkDeleted, PageConnectionDeleted, PageDirectMessagesDisabled, PageBotBlocked, PageAccountUnavailable,
+	PageDirectMessagesNotAccepted, PageDirectRefused, PageDirectUnknown, PageDirectBudgetUsed}
 
 func (p *Page) userIDs() []int64 {
 	out := make([]int64, len(p.Users))
@@ -209,7 +227,20 @@ type StepPage struct {
 	Seq                 int
 	RunStepSeq          int
 	Call                *StepCall
+	Direct              *StepDirect
 	OutsideWorkingHours bool
+}
+
+// StepDirect is a direct message Page. Queue runs after the dispatcher has locked the Alert Groups.
+// A link which stopped qualifying has no queue function and ends its Page immediately.
+type StepDirect struct {
+	Connection PageConnection
+	Queue      func(context.Context, DBTX, int64) (func(context.Context), error)
+}
+
+type queuedDirect struct {
+	page  int64
+	queue func(context.Context, DBTX, int64) (func(context.Context), error)
 }
 
 // StepCall is the call of a Page through a Notification gateway (C-30.FR-4): the gateway, and Queue, which queues the
@@ -248,11 +279,12 @@ func (p StepPage) chainTeam() int64 {
 // The outcomes of a Page and of a person it names, and the kinds of a Page: by Mention, and by a call through a
 // Notification gateway.
 const (
-	PagePending      = "pending"
-	PageDelivered    = "delivered"
-	PageNotDelivered = "not_delivered"
-	PageKindMention  = "mention"
-	PageKindCall     = "call"
+	PagePending           = "pending"
+	PageDelivered         = "delivered"
+	PageNotDelivered      = "not_delivered"
+	PageKindMention       = "mention"
+	PageKindCall          = "call"
+	PageKindDirectMessage = "direct_message"
 )
 
 // pageEnd is a Page that ended, for muster_pages_total once the transaction committed; kind empty is a Page by
@@ -425,7 +457,9 @@ func (t chainSteps) page(ctx context.Context, q Queries, g *Group, p StepPage, c
 		}
 		c.add(e)
 	}
-	for _, reason := range []string{PageNoRootMessage, PageNoAccountLink, PageRepliesFailed} {
+	for _, reason := range []string{PageNoRootMessage, PageNoAccountLink, PageRepliesFailed,
+		PageAccountLinkDeleted, PageConnectionDeleted, PageDirectMessagesDisabled, PageBotBlocked, PageAccountUnavailable,
+		PageDirectMessagesNotAccepted, PageDirectRefused, PageDirectUnknown, PageDirectBudgetUsed} {
 		if ids := byReason[reason]; len(ids) > 0 {
 			c.add(entry{Event: EventPageNotDelivered, Reason: reason, Chain: &chain,
 				Page: &Page{Users: pagedOf(users, ids), Reason: reason, ID: id, Importance: p.Importance}})
@@ -742,4 +776,63 @@ func (s *Service) SettlePage(ctx context.Context, tx DBTX, groupID int64, o Page
 	}
 	countPages(&after, ended)
 	return after.run, nil
+}
+
+// direct records the exact Page of a direct message in the Timeline. It has no Thread targets.
+// A link without Page support ends the Page and its person immediately, without a send.
+func (t chainSteps) direct(ctx context.Context, q Queries, g *Group, p StepPage, c *change) error {
+	users, err := pagedUsers(ctx, q, t.orgID, p.People)
+	if err != nil || len(users) == 0 {
+		return err
+	}
+	conn := p.Direct.Connection
+	ins := dbgen.InsertPageParams{
+		OrgID: t.orgID, AlertGroupID: g.ID, Kind: PageKindDirectMessage, State: PagePending, Now: t.now,
+		StepNumber:            int32(p.Step),                                                    //nolint:gosec // G115: at most 20 steps
+		RunStepSeq:            pgtype.Int4{Int32: int32(p.RunStepSeq), Valid: p.RunStepSeq > 0}, //nolint:gosec // G115: bounded by MaxStepsPerRun
+		EscalationRunID:       pgtype.Int8{Int64: p.Run, Valid: true},
+		NotificationRuleRunID: pgtype.Int8{Int64: p.RuleRun, Valid: true},
+		DirectConnectionID:    pgtype.Int8{Int64: conn.ID, Valid: true},
+		Importance:            nonEmpty(p.Importance), ScheduleID: pgtype.Int8{Int64: p.Schedule, Valid: p.Schedule != 0},
+		ChainTeamID: pgtype.Int8{Int64: p.chainTeam(), Valid: p.chainTeam() != 0}, Again: p.Again,
+		DestinationTypes: []string{}, OutsideWorkingHours: p.OutsideWorkingHours,
+	}
+	if p.Direct.Queue == nil {
+		ins.State, ins.Reason = PageNotDelivered, nonEmpty(PageNoAccountLink)
+		ins.EndedAt = pgtype.Timestamptz{Time: t.now, Valid: true}
+	}
+	id, err := q.InsertPage(ctx, ins)
+	if err != nil {
+		return fmt.Errorf("write the direct message Page: %w", err)
+	}
+	if err := q.InsertPageUser(ctx, dbgen.InsertPageUserParams{OrgID: t.orgID, PageID: id, UserID: users[0].ID,
+		Outcome: ins.State, Reason: ins.Reason}); err != nil {
+		return fmt.Errorf("write the person of the direct message Page: %w", err)
+	}
+	page := &Page{ID: id, Users: users, DirectConnection: &conn, Importance: p.Importance}
+	if p.Direct.Queue == nil {
+		page.Reason = PageNoAccountLink
+		c.add(entry{Event: EventPageNotDelivered, Reason: page.Reason, Chain: &p.ChainEntry, Page: page})
+		return nil
+	}
+	c.add(entry{Event: EventPaged, Variant: VariantDirectMessage, Chain: &p.ChainEntry, Page: page})
+	*t.directs = append(*t.directs, queuedDirect{page: id, queue: p.Direct.Queue})
+	return nil
+}
+
+// EndDroppedDirectPages closes only the Pages just dropped by delivery in this stop's transaction.
+// No reason, change of person, new Timeline entry or count is due (C-43.FR-5).
+func EndDroppedDirectPages(ctx context.Context, tx DBTX, orgID, groupID int64, ids []int64, at time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	n, err := dbgen.New(tx).EndDroppedDirectPages(ctx, dbgen.EndDroppedDirectPagesParams{
+		OrgID: orgID, AlertGroupID: groupID, Ids: ids, At: at})
+	if err != nil {
+		return fmt.Errorf("end the dropped direct message Pages: %w", err)
+	}
+	if n != int64(len(ids)) {
+		return fmt.Errorf("ended %d of %d dropped direct message Pages", n, len(ids))
+	}
+	return nil
 }

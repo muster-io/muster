@@ -711,10 +711,10 @@ func TestBodyPageNotDelivered(t *testing.T) {
 		want  string
 	}{
 		{groups.EventPageNotDelivered, call, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
-			`"gateway":{"id":"CNAAAAAAAAAAG7","name":"Example Gateway"},"reason":"call_refused","chain":null,` +
+			`"gateway":{"id":"CNAAAAAAAAAAG7","name":"Example Gateway"},"direct_connection":null,"reason":"call_refused","chain":null,` +
 			`"step":null,"importance":null}`},
 		{groups.EventPageNotDelivered, mention, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
-			`"gateway":null,"reason":"call_unknown","chain":null,"step":null,"importance":null}`},
+			`"gateway":null,"direct_connection":null,"reason":"call_unknown","chain":null,"step":null,"importance":null}`},
 		{groups.EventAlertsAdded, call, ``},
 	} {
 		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 6, Event: c.event, Loudness: groups.Quiet,
@@ -768,22 +768,22 @@ func TestBodyPaged(t *testing.T) {
 		{"people", groups.EventPaged, true, chain, &groups.Page{ID: 9, Users: []groups.PagedUser{ivan},
 			Importance: "important"}, []mentions.Target{ivanTarget},
 			`[{"type":"user","id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}]`,
-			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"reason":null,` +
+			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"direct_connection":null,"reason":null,` +
 				`"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,"importance":"important"}`},
 		{"the whole Team", groups.EventPaged, true, &groups.ChainEntry{Run: 3, Step: 2},
 			&groups.Page{ID: 10, Team: &groups.PageTeam{ID: 5}},
 			[]mentions.Target{{Kind: mentions.TargetTeam, Team: &mentions.TeamTarget{Slug: "payments",
 				Name: "Payments"}}},
 			`[{"type":"team","name":"Payments","slug":"payments"}]`,
-			`{"users":[],"gateway":null,"reason":null,"chain":null,"step":2,"importance":null}`},
+			`{"users":[],"gateway":null,"direct_connection":null,"reason":null,"chain":null,"step":2,"importance":null}`},
 		{"everyone", groups.EventPaged, true, chain, &groups.Page{ID: 11, Everyone: "here"},
 			[]mentions.Target{{Kind: mentions.TargetEveryone, Everyone: "here"}},
 			`[{"type":"everyone","token":"here"}]`,
-			`{"users":[],"gateway":null,"reason":null,"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
+			`{"users":[],"gateway":null,"direct_connection":null,"reason":null,"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
 				`"importance":null}`},
 		{"not delivered", groups.EventPageNotDelivered, false, chain, &groups.Page{ID: 9,
 			Users: []groups.PagedUser{ivan}, Reason: groups.PageRepliesFailed, Importance: "normal"}, nil, `[]`,
-			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,` +
+			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"direct_connection":null,` +
 				`"reason":"not_delivered","chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
 				`"importance":"normal"}`},
 	} {

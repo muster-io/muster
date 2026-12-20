@@ -987,6 +987,9 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 		if e.Page != nil {
 			p.PagedUserIds, p.GatewayConnectionID, p.Reason = e.Page.userIDs(), e.Page.gatewayID(),
 				nonEmpty(e.Page.Reason)
+			if e.Page.DirectConnection != nil {
+				p.DirectPageID = pgtype.Int8{Int64: e.Page.ID, Valid: true}
+			}
 			p.PageEveryone, p.PageImportance = nonEmpty(e.Page.Everyone), nonEmpty(e.Page.Importance)
 		}
 		if e.Chain != nil {

@@ -40,22 +40,25 @@ const EventEscalationWebhook Event = "escalation_webhook"
 // SkipGatewayDeleted, and for a person without a confirmed contact there with SkipNoConfirmedContact (C-32.FR-14,
 // C-30.FR-9, C-31.FR-3).
 const (
-	SkipOutsideWorkingHours   = "outside_working_hours"
-	SkipSeverity              = "severity"
-	SkipScheduleGap           = "schedule_gap"
-	SkipViewer                = "viewer"
-	SkipDisabled              = "disabled"
-	SkipDestinationDeleted    = "destination_deleted"
-	SkipWebhookEventsRequired = "webhook_events_required" //nolint:gosec // G101: a skip reason, not a credential
-	SkipNoMentionPossible     = "no_mention_possible"
-	SkipGatewayDeleted        = "gateway_deleted"
-	SkipNoConfirmedContact    = "no_confirmed_contact"
+	SkipOutsideWorkingHours    = "outside_working_hours"
+	SkipSeverity               = "severity"
+	SkipScheduleGap            = "schedule_gap"
+	SkipViewer                 = "viewer"
+	SkipDisabled               = "disabled"
+	SkipDestinationDeleted     = "destination_deleted"
+	SkipWebhookEventsRequired  = "webhook_events_required" //nolint:gosec // G101: a skip reason, not a credential
+	SkipNoMentionPossible      = "no_mention_possible"
+	SkipGatewayDeleted         = "gateway_deleted"
+	SkipNoConfirmedContact     = "no_confirmed_contact"
+	SkipAccountLinkDeleted     = PageAccountLinkDeleted
+	SkipConnectionDeleted      = PageConnectionDeleted
+	SkipDirectMessagesDisabled = PageDirectMessagesDisabled
 )
 
 // SkipReasons are the reasons of escalation_step_skipped, a closed list.
 var SkipReasons = []string{SkipOutsideWorkingHours, SkipSeverity, SkipScheduleGap, SkipViewer, SkipDisabled,
 	SkipDestinationDeleted, SkipWebhookEventsRequired, SkipNoMentionPossible, SkipGatewayDeleted,
-	SkipNoConfirmedContact}
+	SkipNoConfirmedContact, SkipAccountLinkDeleted, SkipConnectionDeleted, SkipDirectMessagesDisabled}
 
 // The Commands that stop the runs of the chains of an Alert Group (stop_command), and started_over for a run that a
 // start-over found still running.
@@ -315,6 +318,7 @@ type chainSteps struct {
 	now      time.Time
 	ended    *[]pageEnd
 	calls    *[]queuedCall
+	directs  *[]queuedDirect
 }
 
 func (chainSteps) precondition(*Group) error { return nil }
@@ -370,6 +374,12 @@ func (t chainSteps) apply(ctx context.Context, q Queries, g *Group, c *change) e
 		if w := it.webhook; w != nil {
 			chain, dest := w.ChainEntry, w.Destination
 			c.add(entry{Event: EventEscalationWebhook, Chain: &chain, Destination: &dest})
+			continue
+		}
+		if it.page.Direct != nil {
+			if err := t.direct(ctx, q, g, *it.page, c); err != nil {
+				return err
+			}
 			continue
 		}
 		if it.page.Call != nil {
@@ -455,16 +465,21 @@ func (s *Service) ChainStep(ctx context.Context, tx DBTX, groupID int64,
 		if len(pg.People) == 0 && !pg.teamPage() {
 			return nil, fmt.Errorf("a page of step %d names nobody", pg.Step)
 		}
+		if pg.Direct != nil && (len(pg.People) != 1 || pg.Direct.Connection.ID == 0 || pg.RuleRun == 0 ||
+			pg.Call != nil || pg.teamPage()) {
+			return nil, fmt.Errorf("invalid direct message of step %d", pg.Step)
+		}
 		if pg.Call != nil && (len(pg.People) != 1 || pg.Call.Queue == nil || pg.Call.Gateway.ID == 0) {
 			return nil, fmt.Errorf("a call of step %d names %d people, or no gateway", pg.Step, len(pg.People))
 		}
 	}
 	var after committed
 	var calls []queuedCall
+	var directs []queuedDirect
 	if len(p.Skips) > 0 || len(p.Webhooks) > 0 || len(p.Pages) > 0 {
 		var ended []pageEnd
 		if err := s.d.dispatch(ctx, q, g, System, chainSteps{skips: p.Skips, webhooks: p.Webhooks, pages: p.Pages,
-			targets: s.d.pages, orgID: s.orgID, now: s.clock.Now().UTC(), ended: &ended, calls: &calls},
+			targets: s.d.pages, orgID: s.orgID, now: s.clock.Now().UTC(), ended: &ended, calls: &calls, directs: &directs},
 			&after); err != nil {
 			return nil, err
 		}
@@ -474,6 +489,15 @@ func (s *Service) ChainStep(ctx context.Context, tx DBTX, groupID int64,
 		err := s.d.dispatch(ctx, q, g, System, chainsRanOut{chains: s.d.chains, tx: tx}, &after)
 		if err != nil && !errors.Is(err, errNotDue) {
 			return nil, err
+		}
+	}
+	for _, d := range directs {
+		log, err := d.queue(ctx, tx, d.page)
+		if err != nil {
+			return nil, fmt.Errorf("queue the direct message of page %d: %w", d.page, err)
+		}
+		if log != nil {
+			after.add(log)
 		}
 	}
 	// The calls are queued last, after every lock of an Alert Group the dispatches took, and by gateway and person, so

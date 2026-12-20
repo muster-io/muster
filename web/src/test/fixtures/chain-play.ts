@@ -88,6 +88,7 @@ export function playEntry(
     person: null,
     action: null,
     gateway: null,
+    messenger: null,
     reason: null,
     count: null,
     ...overrides,

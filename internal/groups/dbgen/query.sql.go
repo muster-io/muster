@@ -1036,6 +1036,33 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 	return err
 }
 
+const endDroppedDirectPages = `-- name: EndDroppedDirectPages :execrows
+UPDATE pages SET state = 'not_delivered', ended_at = $1::timestamptz
+WHERE org_id = $2 AND alert_group_id = $3 AND id = ANY($4::bigint[])
+  AND kind = 'direct_message' AND state = 'pending'
+`
+
+type EndDroppedDirectPagesParams struct {
+	At           time.Time
+	OrgID        int64
+	AlertGroupID int64
+	Ids          []int64
+}
+
+// A stopped direct message ends only the Page, leaving the person's outcome pending.
+func (q *Queries) EndDroppedDirectPages(ctx context.Context, arg EndDroppedDirectPagesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, endDroppedDirectPages,
+		arg.At,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Ids,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const endPage = `-- name: EndPage :exec
 UPDATE pages
 SET state = $1, reason = $2, ended_at = $3::timestamptz
@@ -1857,13 +1884,13 @@ func (q *Queries) InsertNote(ctx context.Context, arg InsertNoteParams) error {
 const insertPage = `-- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
+                   ended_at, run_step_seq, gateway_connection_id, direct_connection_id, destination_types, outside_working_hours)
 VALUES ($1, $2, $3, $4,
         $5, $6, $7, $8, $9,
         $10, $11, $12, $13, $14,
         $15, $16, $17, $18,
-        $19, coalesce($20::text[], '{}'),
-        $21::boolean)
+        $19, $20, coalesce($21::text[], '{}'),
+        $22::boolean)
 RETURNING id
 `
 
@@ -1887,6 +1914,7 @@ type InsertPageParams struct {
 	EndedAt               pgtype.Timestamptz
 	RunStepSeq            pgtype.Int4
 	GatewayConnectionID   pgtype.Int8
+	DirectConnectionID    pgtype.Int8
 	DestinationTypes      []string
 	OutsideWorkingHours   bool
 }
@@ -1919,6 +1947,7 @@ func (q *Queries) InsertPage(ctx context.Context, arg InsertPageParams) (int64, 
 		arg.EndedAt,
 		arg.RunStepSeq,
 		arg.GatewayConnectionID,
+		arg.DirectConnectionID,
 		arg.DestinationTypes,
 		arg.OutsideWorkingHours,
 	)
@@ -1960,7 +1989,7 @@ INSERT INTO timeline_entries (
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
     page_importance, assignees, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-    caused_by_service_account_id
+    caused_by_service_account_id, direct_page_id
 )
 VALUES (
     $1, $2, $3, $4, $5, $6, $7,
@@ -1975,7 +2004,7 @@ VALUES (
     $38, $39, $40,
     $41, $42, $43::jsonb,
     $44::bigint, $45::text, $46::bigint,
-    $47::bigint, $48::bigint
+    $47::bigint, $48::bigint, $49::bigint
 )
 `
 
@@ -2028,6 +2057,7 @@ type InsertTimelineEntryParams struct {
 	OtherAlertGroupID        pgtype.Int8
 	CausedByUserID           pgtype.Int8
 	CausedByServiceAccountID pgtype.Int8
+	DirectPageID             pgtype.Int8
 }
 
 // InsertTimelineEntry records one Timeline entry: a lifecycle event or a system entry.
@@ -2081,6 +2111,7 @@ func (q *Queries) InsertTimelineEntry(ctx context.Context, arg InsertTimelineEnt
 		arg.OtherAlertGroupID,
 		arg.CausedByUserID,
 		arg.CausedByServiceAccountID,
+		arg.DirectPageID,
 	)
 	return err
 }
@@ -5592,19 +5623,23 @@ func (q *Queries) ListTeamsByPublicID(ctx context.Context, arg ListTeamsByPublic
 }
 
 const listTimelineAsc = `-- name: ListTimelineAsc :many
-SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentions, actor_kind, actor_user_id,
-       actor_service_account_id, token_name, transport, reason, from_status, to_status, owner_user_id,
-       previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
-       missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
-       paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-       caused_by_service_account_id
-FROM timeline_entries
-WHERE org_id = $1 AND alert_group_id = $2
-  AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
+SELECT t.id, t.public_id, t.at, t.kind, t.event, t.event_seq, t.system_event, t.loudness, t.mentions, t.actor_kind, t.actor_user_id,
+       t.actor_service_account_id, t.token_name, t.transport, t.reason, t.from_status, t.to_status, t.owner_user_id,
+       t.previous_owner_user_id, t.snooze_until, t.fingerprints, t.replaced_label, t.label_conflicts, t.notice_number,
+       t.missed_count, t.period_from, t.period_to, t.detail, t.team_id, t.team_rule, t.team_matcher, t.team_value, t.destination_id,
+       t.paged_user_ids, t.gateway_connection_id, t.escalation_run_id, t.escalation_chain_id, t.step_number, t.assignees,
+       t.page_everyone, t.page_importance, t.maintenance_window_id, t.cause, t.other_alert_group_id, t.caused_by_user_id,
+       t.caused_by_service_account_id,
+       dc.public_id AS direct_public_id, dc.name AS direct_name, dc.type AS direct_type,
+       p.state AS direct_outcome, p.reason AS direct_reason
+FROM timeline_entries t
+LEFT JOIN pages p ON p.org_id = t.org_id AND p.id = t.direct_page_id AND p.alert_group_id = t.alert_group_id
+LEFT JOIN connections dc ON dc.org_id = p.org_id AND dc.id = p.direct_connection_id
+WHERE t.org_id = $1 AND t.alert_group_id = $2
+  AND (cardinality($3::text[]) = 0 OR t.kind = ANY($3::text[]))
   AND ($4::timestamptz IS NULL
-       OR (at, 0, id) > ($4::timestamptz, $5::int, $6::bigint))
-ORDER BY at, id
+       OR (t.at, 0, t.id) > ($4::timestamptz, $5::int, $6::bigint))
+ORDER BY t.at, t.id
 LIMIT $7
 `
 
@@ -5665,6 +5700,11 @@ type ListTimelineAscRow struct {
 	OtherAlertGroupID        pgtype.Int8
 	CausedByUserID           pgtype.Int8
 	CausedByServiceAccountID pgtype.Int8
+	DirectPublicID           pgtype.Text
+	DirectName               pgtype.Text
+	DirectType               pgtype.Text
+	DirectOutcome            pgtype.Text
+	DirectReason             pgtype.Text
 }
 
 // ListTimelineAsc reads the Timeline entries of an Alert Group, oldest first, after a position.
@@ -5732,6 +5772,11 @@ func (q *Queries) ListTimelineAsc(ctx context.Context, arg ListTimelineAscParams
 			&i.OtherAlertGroupID,
 			&i.CausedByUserID,
 			&i.CausedByServiceAccountID,
+			&i.DirectPublicID,
+			&i.DirectName,
+			&i.DirectType,
+			&i.DirectOutcome,
+			&i.DirectReason,
 		); err != nil {
 			return nil, err
 		}
@@ -5898,19 +5943,23 @@ func (q *Queries) ListTimelineDeliveryEvents(ctx context.Context, arg ListTimeli
 
 const listTimelineDesc = `-- name: ListTimelineDesc :many
 
-SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentions, actor_kind, actor_user_id,
-       actor_service_account_id, token_name, transport, reason, from_status, to_status, owner_user_id,
-       previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
-       missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
-       paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-       caused_by_service_account_id
-FROM timeline_entries
-WHERE org_id = $1 AND alert_group_id = $2
-  AND (cardinality($3::text[]) = 0 OR kind = ANY($3::text[]))
+SELECT t.id, t.public_id, t.at, t.kind, t.event, t.event_seq, t.system_event, t.loudness, t.mentions, t.actor_kind, t.actor_user_id,
+       t.actor_service_account_id, t.token_name, t.transport, t.reason, t.from_status, t.to_status, t.owner_user_id,
+       t.previous_owner_user_id, t.snooze_until, t.fingerprints, t.replaced_label, t.label_conflicts, t.notice_number,
+       t.missed_count, t.period_from, t.period_to, t.detail, t.team_id, t.team_rule, t.team_matcher, t.team_value, t.destination_id,
+       t.paged_user_ids, t.gateway_connection_id, t.escalation_run_id, t.escalation_chain_id, t.step_number, t.assignees,
+       t.page_everyone, t.page_importance, t.maintenance_window_id, t.cause, t.other_alert_group_id, t.caused_by_user_id,
+       t.caused_by_service_account_id,
+       dc.public_id AS direct_public_id, dc.name AS direct_name, dc.type AS direct_type,
+       p.state AS direct_outcome, p.reason AS direct_reason
+FROM timeline_entries t
+LEFT JOIN pages p ON p.org_id = t.org_id AND p.id = t.direct_page_id AND p.alert_group_id = t.alert_group_id
+LEFT JOIN connections dc ON dc.org_id = p.org_id AND dc.id = p.direct_connection_id
+WHERE t.org_id = $1 AND t.alert_group_id = $2
+  AND (cardinality($3::text[]) = 0 OR t.kind = ANY($3::text[]))
   AND ($4::timestamptz IS NULL
-       OR (at, 0, id) < ($4::timestamptz, $5::int, $6::bigint))
-ORDER BY at DESC, id DESC
+       OR (t.at, 0, t.id) < ($4::timestamptz, $5::int, $6::bigint))
+ORDER BY t.at DESC, t.id DESC
 LIMIT $7
 `
 
@@ -5971,6 +6020,11 @@ type ListTimelineDescRow struct {
 	OtherAlertGroupID        pgtype.Int8
 	CausedByUserID           pgtype.Int8
 	CausedByServiceAccountID pgtype.Int8
+	DirectPublicID           pgtype.Text
+	DirectName               pgtype.Text
+	DirectType               pgtype.Text
+	DirectOutcome            pgtype.Text
+	DirectReason             pgtype.Text
 }
 
 // The Timeline merges three sources by (at, source, id): its entries (source 0), Notes (1) and delivery events (2).
@@ -6040,6 +6094,11 @@ func (q *Queries) ListTimelineDesc(ctx context.Context, arg ListTimelineDescPara
 			&i.OtherAlertGroupID,
 			&i.CausedByUserID,
 			&i.CausedByServiceAccountID,
+			&i.DirectPublicID,
+			&i.DirectName,
+			&i.DirectType,
+			&i.DirectOutcome,
+			&i.DirectReason,
 		); err != nil {
 			return nil, err
 		}

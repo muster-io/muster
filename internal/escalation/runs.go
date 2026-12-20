@@ -201,6 +201,7 @@ type Runs struct {
 	groups  Dispatcher
 	onCalls OnCalls
 	pages   StepPages
+	directs DirectMessages
 	log     *logging.Logger
 }
 
@@ -211,13 +212,14 @@ type RunsConfig struct {
 	Groups  Dispatcher
 	OnCalls OnCalls
 	Pages   StepPages
+	Directs DirectMessages
 	Log     *logging.Logger
 }
 
 // Runs returns the runs of the chains of s.
 func (s *Service) Runs(cfg RunsConfig) *Runs {
 	return &Runs{s: s, queries: func(d DBTX) runQueries { return queriesOver(d) }, db: cfg.DB, groups: cfg.Groups,
-		onCalls: cfg.OnCalls, pages: cfg.Pages, log: cfg.Log}
+		onCalls: cfg.OnCalls, pages: cfg.Pages, directs: cfg.Directs, log: cfg.Log}
 }
 
 // candidate is a chain that applies to an Alert Group: the sources that name it whose condition the level meets,
@@ -405,6 +407,20 @@ func (r *Runs) stop(ctx context.Context, tx groups.DBTX, q runQueries, g *groups
 		// ran out included, whose rules may still repeat.
 		if err := r.pages.StopRules(ctx, tx, g.ID, st.At); err != nil {
 			return fmt.Errorf("stop the notification rules of alert group #%d: %w", g.Number, err)
+		}
+	}
+	// The last action can outlive both the rule and its chain. Only this explicit stop or start-over
+	// ends its waiting Page, even if no run was still running (C-43.FR-5).
+	if r.directs != nil {
+		ids, log, err := r.directs.DropForGroup(ctx, tx, g, st.At)
+		if err != nil {
+			return err
+		}
+		if err := groups.EndDroppedDirectPages(ctx, tx, r.s.orgID, g.ID, ids, st.At); err != nil {
+			return err
+		}
+		if log != nil && after != nil {
+			after(log)
 		}
 	}
 	if len(stopped) == 0 {
@@ -656,6 +672,7 @@ type RunPageView struct {
 	Team             *TeamRef
 	Everyone         string
 	Gateway          *GatewayRef
+	DirectConnection *groups.PageConnection
 	DestinationTypes []string
 	Outcome          string
 	Reason           string
@@ -838,6 +855,10 @@ func pageOf(row dbgen.ListRunPagesRow) RunPageView {
 	if row.TeamPublicID.Valid {
 		p.Team = &TeamRef{PublicID: row.TeamPublicID.String, Name: row.TeamName.String, Slug: row.TeamSlug.String,
 			Deleted: row.TeamDeleted}
+	}
+	if row.DirectPublicID.Valid {
+		p.DirectConnection = &groups.PageConnection{PublicID: row.DirectPublicID.String,
+			Name: row.DirectName.String, Type: row.DirectType.String}
 	}
 	if row.GatewayPublicID.Valid {
 		p.Gateway = &GatewayRef{PublicID: row.GatewayPublicID.String, Name: row.GatewayName.String}

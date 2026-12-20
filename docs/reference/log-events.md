@@ -266,6 +266,18 @@ INFO · fields: `offset_seconds` · C-01
 
 Development mode only: this process runs on the development clock, offset_seconds ahead of the system time, as stored in the database for every replica; logged at start and after each advance.
 
+### `direct_message_dropped`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The rule or chain stopped before the Page's direct message was sent.
+
+### `direct_message_queued`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+A Page queued a direct message. The public ids identify the direct message, Connection and Alert Group.
+
 ### `downtime_recorded`
 
 WARN · fields: `started_at`, `ended_at`, `duration_seconds` · C-02

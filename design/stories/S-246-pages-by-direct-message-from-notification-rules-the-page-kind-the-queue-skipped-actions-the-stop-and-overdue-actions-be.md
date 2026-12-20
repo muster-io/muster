@@ -51,9 +51,10 @@ files_touched:
   - internal/logging/events.go
   - design/prd/l1/reference.md
   - web/src/lib/chain-play.ts
+  - web/src/locales/en.json
+  - web/src/locales/ru.json
   - web/src/test/fixtures/chain-play.ts
   - web/src/test/fixtures/escalation-chains.tsx
-  - web/src/test/fixtures/alert-groups.ts
   - test/e2e/direct_message_pages_test.go
 acceptance:
   - "[C-43.FR-5, C-43.FR-17, C-43.FR-18, C-32.FR-19] When an Escalation step Pages a person whose rule of the step's importance starts with a direct-message action, the dispatcher's transaction records `paged` with the kind `direct_message` — Quiet, with no Mention, the Timeline kind `escalation`, nothing in any Thread — and writes, with it, one `pages` row of the kind `direct_message` naming the person in `page_users` and the link's Connection in `direct_connection_id`, and one `direct_messages` row per Page, person and Account link, `waiting`, with its `DM` `public_id`, the Alert Group, the person, the link, the Connection, the run of the chain and the rule run, and no text; the Page and its person read `pending`, `getAlertGroupTimeline` shows `paged` with `direct_connection` and `listEscalationChainRuns` the Page of the kind `direct_message` with `direct_connection` (`directmessages_test.go` of `escalation` and `delivery`, `pages_test.go`, `escalationruns_test.go`, `test/e2e/direct_message_pages_test.go`)."
@@ -98,7 +99,7 @@ issue: 931
   `EscalationRunPage`, `TimelineEscalationEntry` and `WebhookPage` gain `direct_connection` (`ConnectionRef`, the
   Connection of a direct message, deleted ones included; null for the other kinds), as `gateway` names a call's
   gateway. The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through
-  `timeline_entries.direct_page_id`. This nullable internal id, like the run id without a foreign key on the
+  `timeline_entries.direct_page_id`, with `page_kind = direct_message`. This nullable internal id, like the run id without a foreign key on the
   partitioned Timeline, distinguishes even duplicate actions for one link at the same instant. The descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
   `account_link_deleted`, `connection_deleted` and `direct_messages_disabled`. `PageNotDeliveredReason` gains every
   reason of C-43.FR-17 — `account_link_deleted`, `connection_deleted`, `direct_messages_disabled`, `bot_blocked`,
@@ -178,7 +179,7 @@ issue: 931
 - **reference.md**: the rows `paged` and `page_not_delivered` of the L2 lifecycle events name the direct message —
   Quiet, nothing in any Thread, the Timeline kind `escalation`.
 - **Web fixtures**: the builders of run Pages and Timeline entries (`web/src/test/fixtures/escalation-chains.tsx`,
-  `alert-groups.ts`) and the play fixture gain the new fields. Handle the enum additions in existing consumers
+  and the play fixture) gain the new fields. The optional Timeline fields need no fixture changes. Handle the enum additions in existing consumers
   so intermediate builds pass. The Schedule warning change belongs to S-253, which adds its enum.
 
 ## Steps

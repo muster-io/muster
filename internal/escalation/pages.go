@@ -47,6 +47,8 @@ type Pages struct {
 	rules   RuleRuns
 	targets groups.PageTargets
 	calls   Calls
+	links   DirectTargets
+	directs DirectMessages
 	hours   RunWorkingHours
 	clock   clock.Clock
 }
@@ -60,6 +62,8 @@ type PagesConfig struct {
 	Rules    RuleRuns
 	Targets  groups.PageTargets
 	Calls    Calls
+	Links    DirectTargets
+	Directs  DirectMessages
 	Hours    RunWorkingHours
 	Business clock.Clock
 }
@@ -67,7 +71,7 @@ type PagesConfig struct {
 // NewPages returns the Pages of cfg.
 func NewPages(cfg PagesConfig) *Pages {
 	return &Pages{onCalls: cfg.OnCalls, rules: cfg.Rules, targets: cfg.Targets, calls: cfg.Calls, hours: cfg.Hours,
-		clock: cfg.Business}
+		clock: cfg.Business, links: cfg.Links, directs: cfg.Directs}
 }
 
 // markOutside records on the Pages made whether they are made outside the Working hours that hours reads at the
@@ -173,6 +177,11 @@ func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, r
 		mention.People, mention.AgainSeconds = started.Mentioned, started.AgainSeconds
 		made.Pages = append(made.Pages, mention)
 	}
+	for _, action := range started.Directs {
+		if err := p.ruleDirect(ctx, tx, g, page, action, &made); err != nil {
+			return StepMade{}, err
+		}
+	}
 	for _, c := range started.Calls {
 		if err := p.ruleCall(ctx, tx, g, page, c, &made); err != nil {
 			return StepMade{}, err
@@ -254,6 +263,14 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 		var made StepMade
 		if due.Mention {
 			made.Pages = append(made.Pages, page)
+		}
+		for _, link := range due.Directs {
+			action := notificationrules.Direct{User: due.User, RuleRun: due.RuleRun, Link: link}
+			later := page
+			later.Again = true
+			if err := p.ruleDirect(ctx, tx, g, later, action, &made); err != nil {
+				return groups.ChainProgress{}, err
+			}
 		}
 		for _, gw := range due.Calls {
 			c := notificationrules.Call{User: due.User, RuleRun: due.RuleRun, Gateway: gw}

@@ -402,6 +402,10 @@ func escalationRunPageOf(p escalation.RunPageView) gen.EscalationRunPage {
 	if p.Everyone != "" {
 		out.Everyone.Set(gen.PageEveryone(p.Everyone))
 	}
+	out.DirectConnection.SetNull()
+	if conn := p.DirectConnection; conn != nil {
+		out.DirectConnection.Set(gen.ConnectionRef{Id: conn.PublicID, Name: conn.Name, Type: gen.ConnectionType(conn.Type)})
+	}
 	out.Gateway.SetNull()
 	if g := p.Gateway; g != nil {
 		out.Gateway.Set(gen.EntityRef{Id: g.PublicID, Name: g.Name})

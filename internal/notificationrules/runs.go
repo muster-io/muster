@@ -54,6 +54,13 @@ type Call struct {
 	Gateway string
 }
 
+// Direct is one direct message due from a rule run. Link names the exact Account link by public_id.
+type Direct struct {
+	User    int64
+	RuleRun int64
+	Link    string
+}
+
 // runQueries are the queries of the rule runs, in the dispatcher's transaction.
 type runQueries interface {
 	GetRules(ctx context.Context, arg dbgen.GetRulesParams) (dbgen.GetRulesRow, error)
@@ -108,6 +115,7 @@ type Started struct {
 	Mentioned    []int64
 	AgainSeconds int
 	Calls        []Call
+	Directs      []Direct
 }
 
 // made is what the actions of a rule run from a position did: how many Mentions it made, the gateways of the calls,
@@ -116,13 +124,14 @@ type Started struct {
 type made struct {
 	mentions int
 	calls    []string
+	directs  []string
 	position int
 	next     time.Time
 	again    int
 }
 
 // walk makes the actions of the rule from position, due at at, up to the first wait that ends after now. The Mentions
-// and calls after a wait that is over by now come due too, collapsed into one Page, and when more than one Mention was
+// after a wait that is over by now collapse into one Page. Calls are all made. When more than one Mention was
 // collapsed the next wait counts from now rather than from when it was due (C-31.FR-3; notices_missed, C-17.FR-7).
 func walk(actions []Action, position int, at, now time.Time) made {
 	m := made{position: position}
@@ -134,6 +143,12 @@ func walk(actions []Action, position int, at, now time.Time) made {
 			m.mentions++
 		case KindCall:
 			m.calls = append(m.calls, a.GatewayID)
+		case KindDirectMessage:
+			// Actions are ordered by due time. Only the prefix strictly before now collapses,
+			// once per link. Duplicates due now each make their own Page (C-43.FR-1, FR-5).
+			if !at.Before(now) || !slices.Contains(m.directs, a.AccountLinkID) {
+				m.directs = append(m.directs, a.AccountLinkID)
+			}
 		case KindWait:
 			wait := time.Duration(a.WaitSeconds) * time.Second
 			due := at.Add(wait)
@@ -158,6 +173,7 @@ type Moment struct {
 	Mentions int
 	Again    bool
 	Calls    []string
+	Directs  []string
 }
 
 // Plan is what a run of the rule actions started at start makes when nothing stops it and nothing comes due late
@@ -169,8 +185,8 @@ func Plan(actions []Action, start time.Time) []Moment {
 	position, at := 0, start
 	for {
 		m := walk(actions, position, at, at)
-		if m.mentions > 0 || len(m.calls) > 0 {
-			out = append(out, Moment{At: at, Mentions: m.mentions, Calls: m.calls,
+		if m.mentions > 0 || len(m.calls) > 0 || len(m.directs) > 0 {
+			out = append(out, Moment{At: at, Mentions: m.mentions, Calls: m.calls, Directs: m.directs,
 				Again: mentionedBefore(actions, position)})
 		}
 		if m.next.IsZero() {
@@ -252,6 +268,9 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 			}
 			timers = true
 		}
+		for _, link := range m.directs {
+			out.Directs = append(out.Directs, Direct{User: user, RuleRun: id, Link: link})
+		}
 		for _, gw := range m.calls {
 			out.Calls = append(out.Calls, Call{User: user, RuleRun: id, Gateway: gw})
 		}
@@ -318,6 +337,7 @@ type Source struct {
 type Due struct {
 	Mention       bool
 	Calls         []string
+	Directs       []string
 	Again         bool
 	RuleRun       int64
 	User          int64
@@ -380,10 +400,10 @@ func (r *Runs) Advance(ctx context.Context, tx DBTX, id int64, deadline time.Tim
 			return nil, fmt.Errorf("wake the timer workers: %w", err)
 		}
 	}
-	if m.mentions == 0 && len(m.calls) == 0 {
+	if m.mentions == 0 && len(m.calls) == 0 && len(m.directs) == 0 {
 		return nil, nil
 	}
-	d := &Due{Mention: m.mentions > 0, Calls: m.calls, RuleRun: run.ID, User: run.UserID, Run: run.EscalationRunID,
+	d := &Due{Mention: m.mentions > 0, Calls: m.calls, Directs: m.directs, RuleRun: run.ID, User: run.UserID, Run: run.EscalationRunID,
 		Chain:         run.ChainID,
 		ChainPublicID: run.ChainPublicID, ChainName: run.ChainName, OwningTeam: run.OwningTeamID,
 		Step: int(run.StepNumber), Importance: run.Importance, Schedule: run.ScheduleID,

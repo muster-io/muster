@@ -1309,6 +1309,51 @@ func (q *Queries) DropDestinationReplies(ctx context.Context, arg DropDestinatio
 	return err
 }
 
+const dropDirectMessages = `-- name: DropDirectMessages :many
+WITH waiting AS (
+    SELECT m.id FROM direct_messages m
+    WHERE m.org_id = $2 AND m.alert_group_id = $3 AND m.state = 'waiting' AND m.lease_until IS NULL
+    ORDER BY m.id FOR NO KEY UPDATE
+)
+UPDATE direct_messages d SET state = 'dropped', ended_at = $1::timestamptz
+FROM waiting w, connections c
+WHERE d.org_id = $2 AND d.id = w.id AND c.org_id = $2 AND c.id = d.connection_id
+RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id
+`
+
+type DropDirectMessagesParams struct {
+	At           time.Time
+	OrgID        int64
+	AlertGroupID int64
+}
+
+type DropDirectMessagesRow struct {
+	PageID             int64
+	PublicID           string
+	ConnectionPublicID string
+}
+
+// Only an explicit stop or start-over calls this. A completed rule or chain alone leaves the Page pending.
+func (q *Queries) DropDirectMessages(ctx context.Context, arg DropDirectMessagesParams) ([]DropDirectMessagesRow, error) {
+	rows, err := q.db.Query(ctx, dropDirectMessages, arg.At, arg.OrgID, arg.AlertGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DropDirectMessagesRow{}
+	for rows.Next() {
+		var i DropDirectMessagesRow
+		if err := rows.Scan(&i.PageID, &i.PublicID, &i.ConnectionPublicID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const dropDueReplies = `-- name: DropDueReplies :exec
 UPDATE thread_replies
 SET state = 'dropped', lease_owner = NULL, lease_until = NULL
@@ -3105,6 +3150,45 @@ func (q *Queries) InsertDeliveryEvent(ctx context.Context, arg InsertDeliveryEve
 		arg.ErrorClass,
 		arg.Error,
 		arg.Detail,
+	)
+	return err
+}
+
+const insertDirectMessage = `-- name: InsertDirectMessage :exec
+INSERT INTO direct_messages (org_id, public_id, page_id, alert_group_id, user_id, account_link_id, connection_id,
+                             escalation_run_id, notification_rule_run_id, critical, state, created_at, next_attempt_at)
+VALUES ($1, $2, $3, $4, $5, $6::bigint, $7,
+        $8::bigint, $9::bigint, $10, 'waiting', $11, $11)
+`
+
+type InsertDirectMessageParams struct {
+	OrgID        int64
+	PublicID     string
+	PageID       int64
+	AlertGroupID int64
+	UserID       int64
+	LinkID       int64
+	ConnectionID int64
+	RunID        int64
+	RuleRunID    int64
+	Critical     bool
+	At           time.Time
+}
+
+// Queue one direct message for a Page, without the person's messenger id or message text.
+func (q *Queries) InsertDirectMessage(ctx context.Context, arg InsertDirectMessageParams) error {
+	_, err := q.db.Exec(ctx, insertDirectMessage,
+		arg.OrgID,
+		arg.PublicID,
+		arg.PageID,
+		arg.AlertGroupID,
+		arg.UserID,
+		arg.LinkID,
+		arg.ConnectionID,
+		arg.RunID,
+		arg.RuleRunID,
+		arg.Critical,
+		arg.At,
 	)
 	return err
 }
