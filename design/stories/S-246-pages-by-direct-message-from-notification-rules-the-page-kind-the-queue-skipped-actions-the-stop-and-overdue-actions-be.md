@@ -77,7 +77,7 @@ acceptance:
   - "[C-43.FR-2, C-43.FR-5, C-43.AC-14, C-43.AC-16] Two direct-message actions with no wait between them, through two links, queue two rows and two Pages at the same moment; after a pause of Muster in which three waits of a rule ran out, the direct-message actions that came due during it through one link queue one row and one Page when its timer fires, and those through two links two; actions due at the moment the run makes them are each queued, as FR-1 says (`TestDirectMessageRuleRun`, `TestDirectMessagePages` in `test/e2e`)."
   - "[C-43.FR-21, C-43.AC-11] A step \"Page a whole Team or everyone in the chat\" and a Team mention never make a direct message; a repeat of a step starts a new rule run whose direct messages are new rows; a Route that names a chain and no Destination, whose On-call's rule is a direct message, queues it — its Mention Pages end `no_root_message` as before, the direct message needs no Root message (`directmessages_test.go` of `escalation`, `test/e2e/direct_message_pages_test.go`)."
   - "[C-43.FR-9, C-43.FR-24, C-43.AC-12] `direct_messages` rows have their `org_id` in every query (lint 1), are written only by `internal/delivery` and only in the dispatcher's transaction of their Page, hold no text, and go with their Page and their Alert Group (`ON DELETE CASCADE`); a deleted Account link sets `account_link_id` to null and a deleted User's Pages show the User pseudonymized as every Page does (`directmessages_integration_test.go`, `make lint-arch`)."
-  - "[C-43.FR-18] Events-mode outgoing webhooks receive `paged` and `page_not_delivered` of a direct message with `page.direct_connection`, and no Thread reply is written for either; Outgoing webhooks → Events names `page.direct_connection` and the new reasons of `page_not_delivered` (`TestWebhookEventsDirectMessage`, `TestBodyPageNotDelivered`, `make docs-check`)."
+  - "[C-43.FR-18] Events-mode outgoing webhooks receive `paged` and `page_not_delivered` of a direct message with `page.direct_connection`, and no Thread reply is written for either; Outgoing webhooks → Events names `page.direct_connection` and the new reasons of `page_not_delivered` (`TestWebhookEventsDirectMessage`, `TestBodyPageNotDelivered`, `TestBodyPageBeforeDirectMessages`, `TestWebhookEventsRetryBeforeDirectMessages`, `make docs-check`)."
   - "[C-42.FR-8] Playing a chain (S-235) shows a direct-message action of a person's rule with its own waits as \"would send a direct message to @{login} in {messenger}\", or as skipped with the reasons this story decides — the Organization's setting off, the link or its Connection deleted, the link no longer qualifying — through the same decision as `ruleDirect`, never as a Mention and never failing the play; the link's unreachable mark joins it with S-253 (`TestPlayDirectMessages`)."
 verify: "make ci test-integration e2e-go docs-check"
 operator_attention: false
@@ -114,7 +114,10 @@ issue: 931
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `EscalationRunPage.kind` gains `direct_message`, and
   `EscalationRunPage`, `TimelineEscalationEntry` and `WebhookPage` gain `direct_connection` (`ConnectionRef`, the
   Connection of a direct message, deleted ones included; null for the other kinds), as `gateway` names a call's
-  gateway. The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through
+  gateway. On `WebhookPage` alone the field is optional as well as nullable. New events always include it, with
+  explicit null for Mentions and calls. A `paged` or `page_not_delivered` queued by an earlier version can omit it.
+  A retry keeps the original body byte for byte and the same `webhook-id`.
+  The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through
   `timeline_entries.direct_page_id`, with `page_kind = direct_message`. This nullable internal id, like the run id
   without a foreign key on the partitioned Timeline, distinguishes even duplicate actions for one link at the same
   instant. The descriptions of `paged` and `page_not_delivered` name the direct message. `EscalationSkipReason` gains
@@ -235,6 +238,10 @@ Attach, a new generation after Unacknowledge and a Maintenance window. It exerci
 a Team mention, everyone in the chat, disabling and re-enabling direct messages, a deleted Account link and a
 deleted Connection. Check that a stop leaves its person pending and adds no `page_not_delivered`. Check that
 a direct message on a Route with a Destination adds no Thread reply.
+
+`TestBodyPageBeforeDirectMessages` validates both event kinds with an omitted `page.direct_connection` and with
+an explicit null against `OutgoingWebhookEvent`. `TestWebhookEventsRetryBeforeDirectMessages` retries stored events
+on the manual clock and compares the original bytes and `webhook-id` on both attempts.
 
 `TestPageStatisticsDirectMessages` and `TestIntegrationPageStatistics` check that an outside-hours direct Page
 keeps its record while pending and after a stop. It neither creates a statistics item nor changes the counts
