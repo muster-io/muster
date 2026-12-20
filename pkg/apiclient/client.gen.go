@@ -13062,8 +13062,8 @@ type WebhookPage struct {
 	// Chain The Escalation chain whose step made the Page; null for a Page that no step of a chain made, and once the chain was deleted.
 	Chain nullable.Nullable[WebhookChainRef] `json:"chain"`
 
-	// DirectConnection The Connection of a direct message, deleted ones included. Null for every other kind.
-	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection"`
+	// DirectConnection The Connection of a direct message, deleted ones included. New events include this field with an explicit null for Mentions and calls. Events queued by an earlier version can omit it. Retries keep the original body and `webhook-id`.
+	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection,omitempty"`
 
 	// Gateway The Notification gateway of a call; null for other Pages.
 	Gateway nullable.Nullable[EntityRef] `json:"gateway"`

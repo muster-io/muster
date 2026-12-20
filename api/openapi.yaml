@@ -23882,7 +23882,6 @@ components:
       required:
       - users
       - gateway
-      - direct_connection
       - reason
       - chain
       - step
@@ -23894,7 +23893,9 @@ components:
           items:
             $ref: '#/components/schemas/WebhookUser'
         direct_connection:
-          description: The Connection of a direct message, deleted ones included. Null for every other kind.
+          description: The Connection of a direct message, deleted ones included. New events include this field
+            with an explicit null for Mentions and calls. Events queued by an earlier version can omit it.
+            Retries keep the original body and `webhook-id`.
           oneOf:
           - $ref: '#/components/schemas/ConnectionRef'
           - type: 'null'

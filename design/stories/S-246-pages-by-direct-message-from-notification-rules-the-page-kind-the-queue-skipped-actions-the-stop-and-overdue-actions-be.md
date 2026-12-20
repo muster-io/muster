@@ -114,7 +114,7 @@ issue: 931
 - **Spec** (`api/openapi.yaml`, changed first, then generated): `EscalationRunPage.kind` gains `direct_message`, and
   `EscalationRunPage`, `TimelineEscalationEntry` and `WebhookPage` gain `direct_connection` (`ConnectionRef`, the
   Connection of a direct message, deleted ones included; null for the other kinds), as `gateway` names a call's
-  gateway. On `WebhookPage` alone the field is optional as well as nullable. New events always include it, with
+  gateway. On `WebhookPage` the field is optional and nullable. New events always include it, with
   explicit null for Mentions and calls. A `paged` or `page_not_delivered` queued by an earlier version can omit it.
   A retry keeps the original body byte for byte and the same `webhook-id`.
   The Timeline also gives the direct Page’s current `outcome` and `reason` on `paged`, read through

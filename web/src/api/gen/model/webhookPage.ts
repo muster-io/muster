@@ -15,8 +15,8 @@ import type { WebhookUser } from './webhookUser';
 export interface WebhookPage {
   /** The people the Page names; empty for a step "Page the whole Team". */
   users: WebhookUser[];
-  /** The Connection of a direct message, deleted ones included. Null for every other kind. */
-  direct_connection: ConnectionRef | null;
+  /** The Connection of a direct message, deleted ones included. New events include this field with an explicit null for Mentions and calls. Events queued by an earlier version can omit it. Retries keep the original body and `webhook-id`. */
+  direct_connection?: ConnectionRef | null;
   /** The Notification gateway of a call; null for other Pages. */
   gateway: EntityRef | null;
   /** Why the Page was not delivered, on `page_not_delivered`; null on `paged`. */

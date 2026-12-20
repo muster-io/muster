@@ -206,8 +206,10 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
 `page`
 :   Only on `paged` and `page_not_delivered`: the people the Page names in `users` (`id`, `name`, `login`), empty for
     a step "Page the whole Team"; the Notification gateway of a call in `gateway` (`id`, `name`), null for other kinds.
-    For a direct message, `page.direct_connection` names its Connection by `id`, `name` and `type`. It is null for
-    other Pages. The remaining fields give the `reason` of a `page_not_delivered`, null on `paged`; the Escalation chain whose step made the Page in
+    For a direct message, `page.direct_connection` names its Connection by `id`, `name` and `type`. New events set
+    this field to `null` for Mentions and calls. Events queued by an earlier version can omit the field. Retries
+    keep the original body and `webhook-id`. The remaining fields give the `reason` of a `page_not_delivered`,
+    null on `paged`; the Escalation chain whose step made the Page in
     `chain` (`id`, `name`), null when no step of a chain made it and once the chain was deleted, and the number of
     that step in `step`, null when no step of a chain made the Page and kept when the chain was deleted; and the
     `importance`, `normal` or `important`, null for a step "Page the whole Team" and a call. No other event carries
