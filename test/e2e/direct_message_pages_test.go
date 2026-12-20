@@ -104,7 +104,7 @@ func TestDirectMessagePages(t *testing.T) {
 			}
 			if x.PageKind == nil || *x.PageKind != "direct_message" || x.Outcome == nil || string(*x.Outcome) != state ||
 				x.Loudness != "quiet" || len(x.Mentions) != 0 || !x.Reason.IsNull() || len(x.PagedUsers) != 1 ||
-				x.PagedUsers[0].Login != "ivan" || x.Importance.MustGet() != "important" {
+				x.PagedUsers[0].Login == nil || *x.PagedUsers[0].Login != "ivan" || x.Importance.MustGet() != "important" {
 				t.Fatalf("direct message Timeline entry: %+v", x)
 			}
 			got = append(got, string(x.DirectConnection.MustGet().Type))
@@ -127,7 +127,7 @@ func TestDirectMessagePages(t *testing.T) {
 						continue
 					}
 					if p.Kind != "direct_message" || string(p.Outcome) != state || !p.Reason.IsNull() ||
-						len(p.People) != 1 || p.People[0].User.Login != "ivan" || p.People[0].Outcome != "pending" {
+						len(p.People) != 1 || p.People[0].User.Login == nil || *p.People[0].User.Login != "ivan" || p.People[0].Outcome != "pending" {
 						t.Fatalf("direct message Page: %+v", p)
 					}
 					got = append(got, string(p.DirectConnection.MustGet().Type))
