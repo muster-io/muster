@@ -19,11 +19,17 @@ files_touched:
   - internal/publicid/publicid_test.go
   - internal/notificationrules/runs.go
   - internal/notificationrules/runs_test.go
+  - internal/notificationrules/rules_test.go
+  - internal/notificationrules/rules_integration_test.go
   - internal/notificationrules/directlinks.go
   - internal/notificationrules/query.sql
   - internal/escalation/directmessages.go
   - internal/escalation/directmessages_test.go
   - internal/escalation/pages.go
+  - internal/escalation/pages_test.go
+  - internal/escalation/calls.go
+  - internal/escalation/calls_test.go
+  - internal/escalation/engine.go
   - internal/escalation/query.sql
   - internal/escalation/runs.go
   - internal/groups/dispatcher.go
@@ -53,6 +59,7 @@ files_touched:
   - internal/logging/events.go
   - design/prd/l1/reference.md
   - web/src/lib/chain-play.ts
+  - web/src/lib/chain-play.test.ts
   - web/src/components/escalation-chain-runs.tsx
   - web/src/locales/en.json
   - web/src/locales/ru.json
@@ -148,8 +155,10 @@ issue: 931
     LOCAL lock_timeout = '5s'` and `statement_timeout = '5min'`, validated in a second, and the old CHECKs dropped in
     a third; down drops the table and the column and restores the earlier CHECKs after deleting the rows of the new
     kind.
-- **Runs** (`internal/notificationrules/runs.go`): `walk` returns the direct-message actions it makes, each with its
-  link; `Started` gains `Directs` (person, rule run, link) and `Due` gains `Directs` (links). The actions due at the
+- **Runs** (`internal/notificationrules/runs.go`): `walk`, `Started`, `Due` and `Moment` carry actions in rule order
+  so a direct message retains its place among Mentions and calls. A direct message names its Account link.
+  `Started` also names the person and rule run of each action. The first simultaneous Mentions still share a Page.
+  The actions due at the
   moment the run makes them are each made (FR-1); those that came due before that moment — after a wait that ended
   while Muster was down — collapse into one per link (FR-5). `directlinks.go` gains the read of a link in the
   dispatcher's transaction (`DirectTarget`): the link, its Connection, whether it qualifies (S-245's `Qualify`) and the
@@ -158,7 +167,9 @@ issue: 931
   `calls.go` does for calls, `ruleDirect` makes each direct-message action of a rule run a Page of the step with a
   `groups.StepDirect` — the Connection and `Queue`, which queues the row through delivery in the dispatcher's
   transaction once the Alert Groups are locked — or skips the person with `direct_messages_disabled`,
-  `account_link_deleted` or `connection_deleted`; a link that exists but does not qualify makes a Page that ends at
+  `account_link_deleted` or `connection_deleted`. Each delayed direct message rechecks whether its person can still be
+  Paged, recording a skip with `disabled` or `viewer` when needed (C-32.FR-14). Skips retain their place among actions.
+  A link that exists but does not qualify makes a Page that ends at
   once with `no_account_link`. `groups` records `paged` (Quiet) with the kind and the Connection, writes the Page with
   `outside_working_hours` (S-222), and ends the Pages of the rows the stop drops `not_delivered` without a reason,
   counting nothing (`countPages` skips them). `PageKindDirectMessage`, the new reasons in `PageReasons` and the skip
@@ -235,6 +246,10 @@ WHERE g.public_id = :'alert_group' ORDER BY d.id;
 
 Expect `waiting|pending||pending` before a stop and `dropped|not_delivered||pending` after it.
 A single advance past three waits exercises overdue actions across two links without stopping a timer worker.
+Also compare Timeline order with the rule after a single advance past two waits and at a single moment.
+Disable the person or change their Role to Viewer during a wait. Check the skip names the person and no second Page
+or queue row appears. `TestDirectMessageLink` checks both rule plans with their exact links and times. The
+chain-play tests check the action and skip texts in English and Russian.
 `TestDirectMessageRuleRun` also checks that actions due at the current instant remain distinct from overdue ones.
 
 ## Open questions
