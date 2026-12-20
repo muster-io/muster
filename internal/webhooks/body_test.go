@@ -822,3 +822,51 @@ func TestBodyPaged(t *testing.T) {
 		}
 	}
 }
+
+// Version 1 events already queued at upgrade have no direct_connection. The same schema
+// must also accept the explicit null in fresh events for Mentions and calls.
+func TestBodyPageBeforeDirectMessages(t *testing.T) {
+	schema := eventSchema(t)
+	s, f := newService(t)
+	render, err := s.eventBodies(t.Context(), f, bodyFixture(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := &groups.PageGateway{ID: 7, PublicID: "CNAAAAAAAAAAG7", Name: "Example Gateway"}
+	for _, tc := range []struct {
+		event   groups.Event
+		gateway *groups.PageGateway
+		reason  string
+	}{
+		{groups.EventPaged, nil, ""},
+		{groups.EventPaged, gateway, ""},
+		{groups.EventPageNotDelivered, nil, groups.PageNoAccountLink},
+		{groups.EventPageNotDelivered, gateway, groups.PageCallRefused},
+	} {
+		p := &groups.Page{Users: []groups.PagedUser{{ID: 4, PublicID: "SRAAAAAAAAAAP4", Name: "Petr", Login: "petr"}},
+			Gateway: tc.gateway, Reason: tc.reason}
+		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 6, Event: tc.event, Page: p},
+			Notify: tc.event == groups.EventPaged && tc.gateway == nil, OccurredAt: t0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var current map[string]any
+		if err := json.Unmarshal(raw, &current); err != nil {
+			t.Fatal(err)
+		}
+		page, ok := current["page"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing Page in %s", tc.event, raw)
+		}
+		if conn, ok := page["direct_connection"]; !ok || conn != nil {
+			t.Fatalf("%s: expected an explicit null in %s", tc.event, raw)
+		}
+		if err := schema.VisitJSON(current); err != nil {
+			t.Fatalf("current %s: %v", tc.event, err)
+		}
+		delete(page, "direct_connection")
+		if err := schema.VisitJSON(current); err != nil {
+			t.Errorf("earlier %s: %v", tc.event, err)
+		}
+	}
+}

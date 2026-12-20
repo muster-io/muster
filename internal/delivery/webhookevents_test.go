@@ -2369,3 +2369,49 @@ func TestWebhookEventsDirectMessage(t *testing.T) {
 		}
 	}
 }
+
+// The sender can retry a Page queued by an earlier binary. A retry must preserve
+// the webhook-id and the original bytes, including the omission of direct_connection.
+func TestWebhookEventsRetryBeforeDirectMessages(t *testing.T) {
+	for _, kind := range []groups.Event{groups.EventPaged, groups.EventPageNotDelivered} {
+		t.Run(string(kind), func(t *testing.T) {
+			e := newEventsEnv(t, nil)
+			ev := groups.Recorded{Seq: 3, Event: kind, Loudness: groups.Quiet, Page: &groups.Page{ID: 1,
+				Users: []groups.PagedUser{{ID: 4, Login: "petr"}}, Gateway: &groups.PageGateway{ID: 7}}}
+			reason := "null"
+			if kind == groups.EventPaged {
+				ev.Variant = groups.VariantCall
+			} else {
+				ev.Page.Reason = groups.PageCallRefused
+				reason = `"call_refused"`
+			}
+			e.enqueue(t, e.group(groups.StatusFiring, "t"), groups.System, ev)
+			row := e.db.webhookEvents[0]
+			id := row.webhookID
+			previous := fmt.Sprintf(`{"version":1,"event":%q,"notify":false,"mentions":[],"sequence":3,
+				"occurred_at":"2026-10-04T14:05:00Z","actor":{"kind":"system","transport":"system"},
+				"alert_group":{"number":7,"id":"AGAAAAAAAAAA21","title":"t","status":"firing",
+				"route":{"id":"RTAAAAAAAAAAA1","name":"r"},"urgent":false,"severity_level":"warning",
+				"started_at":"2026-10-04T14:05:00Z","url":"https://m/ag","teams":[],"assignees":[],
+				"kept_back":false,"attached_to":null},"alerts":[],"page":{"users":[{"id":"SRAAAAAAAAAAP4",
+				"name":"Petr","login":"petr"}],"gateway":{"id":"CNAAAAAAAAAAG7","name":"Example Gateway"},
+				"reason":%s,"chain":null,"step":null,"importance":null}}`, kind, reason)
+			row.body = []byte(previous)
+			e.sender.answers = []delivery.Outcome{{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Minute}}
+			e.drain(t)
+			if len(e.sender.calls) != 1 || row.state != "pending" {
+				t.Fatalf("first attempt: %d calls, state %s", len(e.sender.calls), row.state)
+			}
+			e.business.Advance(time.Minute)
+			e.drain(t)
+			if len(e.sender.calls) != 2 || row.state != "delivered" {
+				t.Fatalf("retry: %d calls, state %s", len(e.sender.calls), row.state)
+			}
+			for i, c := range e.sender.calls {
+				if id == "" || c.WebhookID != id || string(c.Body) != previous {
+					t.Errorf("attempt %d changed the stored body or webhook-id", i+1)
+				}
+			}
+		})
+	}
+}
