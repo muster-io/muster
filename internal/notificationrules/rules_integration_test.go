@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -434,13 +435,18 @@ func TestDirectMessageLink(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Plan walks the same actions as a run. Direct messages have no effect until delivery is implemented.
-		if plan := notificationrules.Plan(effective.Normal, t0); len(plan) != 0 {
-			t.Errorf("unexpected action: %+v", plan)
+		// Plan walks the exact link and actions that the run makes, including the first shared moment.
+		direct := notificationrules.Action{Kind:"direct_message",AccountLinkID:link}
+		page := notificationrules.Action{Kind:"mention"}
+		if plan := notificationrules.Plan(effective.Normal,t0); len(plan)!=1 || !plan[0].At.Equal(t0) ||
+			plan[0].Mentions!=0 || !slices.Equal(plan[0].Actions, []notificationrules.Action{direct}) {
+			t.Errorf("direct message alone: %+v",plan)
 		}
-		if plan := notificationrules.Plan(effective.Important, t0); len(plan) != 2 || plan[0].Mentions != 1 ||
-			plan[1].Mentions != 1 || !plan[1].Again || !plan[1].At.Equal(t0.Add(time.Minute)) {
-			t.Errorf("mixed actions: %+v", plan)
+		if plan := notificationrules.Plan(effective.Important,t0); len(plan)!=2 || !plan[0].At.Equal(t0) ||
+			plan[0].Mentions!=1 || !slices.Equal(plan[0].Actions, []notificationrules.Action{page,direct}) ||
+			plan[1].Mentions!=1 || !plan[1].Again || !plan[1].At.Equal(t0.Add(time.Minute)) ||
+			!slices.Equal(plan[1].Actions, []notificationrules.Action{page}) {
+			t.Errorf("mixed actions: %+v",plan)
 		}
 		e.exec(t, `UPDATE connections SET deleted_at=$2 WHERE org_id=$1 AND type='mattermost'`, e.orgID, t0)
 		for _, reason := range []string{"connection_deleted", "account_link_deleted"} {

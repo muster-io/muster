@@ -48,10 +48,11 @@ func (q *Queries) DeleteRules(ctx context.Context, arg DeleteRulesParams) (int64
 }
 
 const getDirectTarget = `-- name: GetDirectTarget :one
-SELECT o.direct_messages, al.id AS link_id, al.messenger, c.id AS connection_id,
+SELECT o.direct_messages, u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
        c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
 FROM organizations o
-LEFT JOIN account_links al ON al.org_id = $1 AND al.user_id = $2 AND al.public_id = $3
+JOIN users u ON u.org_id = $1 AND u.id = $2
+LEFT JOIN account_links al ON al.org_id = $1 AND al.user_id = u.id AND al.public_id = $3
 LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
 WHERE o.id = $1
 `
@@ -64,6 +65,8 @@ type GetDirectTargetParams struct {
 
 type GetDirectTargetRow struct {
 	DirectMessages     bool
+	UserStatus         string
+	UserRole           string
 	LinkID             pgtype.Int8
 	Messenger          pgtype.Text
 	ConnectionID       pgtype.Int8
@@ -77,6 +80,8 @@ func (q *Queries) GetDirectTarget(ctx context.Context, arg GetDirectTargetParams
 	var i GetDirectTargetRow
 	err := row.Scan(
 		&i.DirectMessages,
+		&i.UserStatus,
+		&i.UserRole,
 		&i.LinkID,
 		&i.Messenger,
 		&i.ConnectionID,

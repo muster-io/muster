@@ -20,7 +20,7 @@ import (
 
 // The runs of Notification rules (C-31.FR-3). When a step Pages a person normally or importantly, Muster runs that
 // rule for them as it is at that moment (Effective): a Mention action is a Page by Mention of the step in its chain's
-// Threads, a call action a call through a Notification gateway, which the runs return (Started.Calls, Due.Calls) and
+// Threads, a call action a call through a Notification gateway, which the runs return (Started.Actions, Due.Actions) and
 // internal/escalation queues through internal/gateways as a Page of the step, a wait delays the next action.
 // The actions with no wait between them come due together, and the first actions of the people one step Pages that
 // come due together are one Page naming them all. A wait is a timers row of the kind notification_rule_action whose
@@ -46,19 +46,11 @@ const (
 	RunStopped = "stopped"
 )
 
-// Call is a call action of a rule run that came due: the person, the rule run, and its Notification gateway by
-// public_id (C-31.FR-3, C-30.FR-4).
-type Call struct {
-	User    int64
-	RuleRun int64
-	Gateway string
-}
-
-// Direct is one direct message due from a rule run. Link names the exact Account link by public_id.
-type Direct struct {
-	User    int64
-	RuleRun int64
-	Link    string
+// RunAction is one action of a step in rule order. An immediate Mention shared by several people
+// takes its recipients from Started.Mentioned. Calls and direct messages each have their own rule run.
+type RunAction struct {
+	Action
+	User, RuleRun int64
 }
 
 // runQueries are the queries of the rule runs, in the dispatcher's transaction.
@@ -110,21 +102,19 @@ type Start struct {
 // Started is what the start of the rule runs made at once: the people whose rule Mentioned them at once, in their
 // order, and the wait until their next Mentions when every one of them has a rule whose next Mention follows after
 // the same wait, 0 otherwise: the one Page that names them all says "again in N min" only when it holds for each; and
-// the call actions that came due at once, each a Page of its own.
+// the actions in order, with a single Mention for all those people.
 type Started struct {
 	Mentioned    []int64
 	AgainSeconds int
-	Calls        []Call
-	Directs      []Direct
+	Actions      []RunAction
 }
 
-// made is what the actions of a rule run from a position did: how many Mentions it made, the gateways of the calls,
+// made is what the actions of a rule run from a position did: its surviving actions in order, its Mention count,
 // the position after them, the time its next action is due, zero once it ran out, and the wait until its next
 // Mention, 0 for none.
 type made struct {
 	mentions int
-	calls    []string
-	directs  []string
+	actions []Action
 	position int
 	next     time.Time
 	again    int
@@ -141,13 +131,16 @@ func walk(actions []Action, position int, at, now time.Time) made {
 		switch a.Kind {
 		case KindMention:
 			m.mentions++
+			if m.mentions == 1 {
+				m.actions = append(m.actions, a)
+			}
 		case KindCall:
-			m.calls = append(m.calls, a.GatewayID)
+			m.actions = append(m.actions, a)
 		case KindDirectMessage:
 			// Actions are ordered by due time. Only the prefix strictly before now collapses,
 			// once per link. Duplicates due now each make their own Page (C-43.FR-1, FR-5).
-			if !at.Before(now) || !slices.Contains(m.directs, a.AccountLinkID) {
-				m.directs = append(m.directs, a.AccountLinkID)
+			if !at.Before(now) || !slices.Contains(m.actions, a) {
+				m.actions = append(m.actions, a)
 			}
 		case KindWait:
 			wait := time.Duration(a.WaitSeconds) * time.Second
@@ -167,13 +160,12 @@ func walk(actions []Action, position int, at, now time.Time) made {
 }
 
 // Moment is what the run of a rule makes at once at At (Plan): its Mentions, a later Mention when the rule Mentioned the
-// person before (Again, as Advance says it), and the gateways of its calls, by public_id.
+// person before (Again, as Advance says it), and the actions in rule order.
 type Moment struct {
 	At       time.Time
 	Mentions int
 	Again    bool
-	Calls    []string
-	Directs  []string
+	Actions []Action
 }
 
 // Plan is what a run of the rule actions started at start makes when nothing stops it and nothing comes due late
@@ -185,8 +177,8 @@ func Plan(actions []Action, start time.Time) []Moment {
 	position, at := 0, start
 	for {
 		m := walk(actions, position, at, at)
-		if m.mentions > 0 || len(m.calls) > 0 || len(m.directs) > 0 {
-			out = append(out, Moment{At: at, Mentions: m.mentions, Calls: m.calls, Directs: m.directs,
+		if len(m.actions) > 0 {
+			out = append(out, Moment{At: at, Mentions: m.mentions, Actions: m.actions,
 				Again: mentionedBefore(actions, position)})
 		}
 		if m.next.IsZero() {
@@ -242,6 +234,7 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 	q := r.queries(tx)
 	now := r.clock.Now().UTC()
 	var out Started
+	var after []RunAction
 	timers := false
 	for _, user := range s.Users {
 		set, err := effectiveIn(ctx, q, r.orgID, user)
@@ -268,11 +261,20 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 			}
 			timers = true
 		}
-		for _, link := range m.directs {
-			out.Directs = append(out.Directs, Direct{User: user, RuleRun: id, Link: link})
-		}
-		for _, gw := range m.calls {
-			out.Calls = append(out.Calls, Call{User: user, RuleRun: id, Gateway: gw})
+		// Keep each person's actions on the right side of the step's single shared Mention.
+		// In the absence of a Mention their actions keep the order of the people of the step.
+		before := m.mentions > 0
+		for _, action := range m.actions {
+			if action.Kind == KindMention {
+				before = false
+				continue
+			}
+			a := RunAction{Action:action, User:user, RuleRun:id}
+			if before {
+				out.Actions = append(out.Actions, a)
+			} else {
+				after = append(after, a)
+			}
 		}
 		if m.mentions > 0 {
 			if len(out.Mentioned) == 0 {
@@ -283,6 +285,10 @@ func (r *Runs) Start(ctx context.Context, tx DBTX, s Start) (Started, error) {
 			out.Mentioned = append(out.Mentioned, user)
 		}
 	}
+	if len(out.Mentioned) != 0 {
+		out.Actions = append(out.Actions, RunAction{Action:Action{Kind:KindMention}})
+	}
+	out.Actions = append(out.Actions, after...)
 	if timers {
 		if err := q.NotifyRuleTimers(ctx, r.channel); err != nil {
 			return Started{}, fmt.Errorf("wake the timer workers: %w", err)
@@ -331,13 +337,9 @@ type Source struct {
 }
 
 // Due is what a rule run made after a wait (Advance): the person, the run of the chain with its chain, sources and
-// owning Team, the step with its importance and Schedule; Mention when it made a Mention, and whether the rule run
-// Mentioned the person before, which makes it a later Mention, "again"; and the gateways of the call actions it made,
-// by public_id, each a Page of its own.
+// owning Team, the step with its importance and Schedule and the actions in order. Again marks a later Mention.
 type Due struct {
-	Mention       bool
-	Calls         []string
-	Directs       []string
+	Actions []Action
 	Again         bool
 	RuleRun       int64
 	User          int64
@@ -400,10 +402,10 @@ func (r *Runs) Advance(ctx context.Context, tx DBTX, id int64, deadline time.Tim
 			return nil, fmt.Errorf("wake the timer workers: %w", err)
 		}
 	}
-	if m.mentions == 0 && len(m.calls) == 0 && len(m.directs) == 0 {
+	if len(m.actions)==0 {
 		return nil, nil
 	}
-	d := &Due{Mention: m.mentions > 0, Calls: m.calls, Directs: m.directs, RuleRun: run.ID, User: run.UserID, Run: run.EscalationRunID,
+	d := &Due{Actions: m.actions, RuleRun: run.ID, User: run.UserID, Run: run.EscalationRunID,
 		Chain:         run.ChainID,
 		ChainPublicID: run.ChainPublicID, ChainName: run.ChainName, OwningTeam: run.OwningTeamID,
 		Step: int(run.StepNumber), Importance: run.Importance, Schedule: run.ScheduleID,

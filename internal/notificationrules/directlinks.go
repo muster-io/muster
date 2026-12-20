@@ -127,6 +127,7 @@ func (s *Service) check(ctx context.Context, q Queries, u user) (Check, error) {
 
 // DirectTarget describes a person's stored direct message action at its execution or play.
 type DirectTarget struct {
+	UserRole,UserStatus string
 	LinkID, ConnectionID                          int64
 	ConnectionPublicID, ConnectionName, Messenger string
 	Reason                                        string
@@ -151,7 +152,7 @@ func (r *Runs) DirectTarget(ctx context.Context, tx DBTX, user int64, link strin
 		current = &DirectLink{PublicID: link, Messenger: row.Messenger.String, ConnectionDeleted: row.Deleted,
 			ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String}
 	}
-	return DirectTarget{LinkID: row.LinkID.Int64, ConnectionID: row.ConnectionID.Int64,
+	return DirectTarget{UserRole:row.UserRole, UserStatus:row.UserStatus,LinkID: row.LinkID.Int64, ConnectionID: row.ConnectionID.Int64,
 		ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String,
 		Messenger: row.Messenger.String, Reason: Qualify(current, row.DirectMessages)}, nil
 }

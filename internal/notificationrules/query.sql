@@ -163,9 +163,10 @@ WHERE org_id = @org_id AND user_id = @user_id AND public_id = @link
 FOR SHARE;
 
 -- name: GetDirectTarget :one
-SELECT o.direct_messages, al.id AS link_id, al.messenger, c.id AS connection_id,
+SELECT o.direct_messages, u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
        c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
 FROM organizations o
-LEFT JOIN account_links al ON al.org_id = @org_id AND al.user_id = @user_id AND al.public_id = @link
+JOIN users u ON u.org_id = @org_id AND u.id = @user_id
+LEFT JOIN account_links al ON al.org_id = @org_id AND al.user_id = u.id AND al.public_id = @link
 LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
 WHERE o.id = @org_id;

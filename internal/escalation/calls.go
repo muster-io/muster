@@ -74,17 +74,21 @@ func (p *Pages) callStep(ctx context.Context, tx groups.DBTX, g *groups.Group, p
 	if len(made.Pages) == 0 {
 		made.Skip = groups.SkipNoConfirmedContact
 	}
+	// A call step still records its skips before any Pages it made.
+	for i:=range made.Pages {
+		made.Pages[i].After=len(made.Skips)
+	}
 	return made, nil
 }
 
 // ruleCall makes the call action c of a rule run, a Page of the step page, through the action's gateway, or skips
 // its person with gateway_deleted or no_confirmed_contact.
 func (p *Pages) ruleCall(ctx context.Context, tx groups.DBTX, g *groups.Group, page groups.StepPage,
-	c notificationrules.Call, made *StepMade) error {
+	c notificationrules.RunAction, made *StepMade) error {
 	if p.calls == nil {
 		return nil
 	}
-	t, err := p.calls.Target(ctx, tx, 0, c.Gateway, []int64{c.User})
+	t, err := p.calls.Target(ctx, tx, 0, c.GatewayID, []int64{c.User})
 	if err != nil {
 		return err
 	}

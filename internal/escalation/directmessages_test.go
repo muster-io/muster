@@ -73,7 +73,7 @@ type directRules struct {
 func (r *directRules) Start(_ context.Context, _ notificationrules.DBTX, s notificationrules.Start) (notificationrules.Started, error) {
 	out := notificationrules.Started{}
 	for _, link := range r.links {
-		out.Directs = append(out.Directs, notificationrules.Direct{User: s.Users[0], RuleRun: 70, Link: link})
+		out.Actions=append(out.Actions,notificationrules.RunAction{User:s.Users[0],RuleRun:70, Action:notificationrules.Action{Kind:notificationrules.KindDirectMessage,AccountLinkID:link}})
 	}
 	return out, nil
 }
@@ -123,7 +123,7 @@ func TestDirectMessageActions(t *testing.T) {
 		t.Errorf("a Team step: %+v, %v", team, err)
 	}
 	rules.group = 9
-	rules.due = &notificationrules.Due{User: 21, RuleRun: 70, Run: 501, Step: 1, OwningTeam: 7, Importance: "important", Directs: []string{"tg", "mm"}}
+	rules.due = &notificationrules.Due{User: 21, RuleRun: 70, Run: 501, Step: 1, OwningTeam: 7, Importance: "important", Actions:[]notificationrules.Action{{Kind:notificationrules.KindDirectMessage,AccountLinkID:"tg"},{Kind:notificationrules.KindDirectMessage,AccountLinkID:"mm"}}}
 	d := &fakeDispatcher{group: g}
 	if _, err := p.FireRule(ctx, d, nil, 70, saturday0300); err != nil || len(d.progress) != 1 || len(d.progress[0].Pages) != 2 {
 		t.Fatalf("rule timer %+v: %v", d.progress, err)

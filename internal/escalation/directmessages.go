@@ -33,15 +33,17 @@ func directTarget(ctx context.Context, tx groups.DBTX, targets DirectTargets, us
 		return notificationrules.DirectTarget{}, errors.New("missing direct message target reader")
 	}
 	target, err := targets.DirectTarget(ctx, tx, user, link, lock)
-	if target.Reason == notificationrules.ReasonBridgeNoDirectMessages {
+	if reason:=personSkipReason(target.UserStatus,target.UserRole); reason!="" {
+		target.Reason=reason
+	} else if target.Reason == notificationrules.ReasonBridgeNoDirectMessages {
 		target.Reason = groups.PageNoAccountLink
 	}
 	return target, err
 }
 
 func (p *Pages) ruleDirect(ctx context.Context, tx groups.DBTX, g *groups.Group, page groups.StepPage,
-	action notificationrules.Direct, made *StepMade) error {
-	t, err := directTarget(ctx, tx, p.links, action.User, action.Link, true)
+	action notificationrules.RunAction, made *StepMade) error {
+	t, err := directTarget(ctx, tx, p.links, action.User, action.AccountLinkID, true)
 	if err != nil {
 		return err
 	}

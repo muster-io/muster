@@ -71,7 +71,7 @@ func outsideOf(pages []groups.StepPage) []bool {
 type fakeRuleRuns struct {
 	starts    []notificationrules.Start
 	mentioned func(ids []int64) []int64
-	calls     func(s notificationrules.Start) []notificationrules.Call
+	calls     func(s notificationrules.Start) []notificationrules.RunAction
 	again     int
 	stopped   []int64
 	group     int64
@@ -90,8 +90,11 @@ func (f *fakeRuleRuns) Start(_ context.Context, _ notificationrules.DBTX, s noti
 	if f.mentioned != nil {
 		out.Mentioned = f.mentioned(s.Users)
 	}
+	if len(out.Mentioned)>0 {
+		out.Actions=append(out.Actions, notificationrules.RunAction{Action:notificationrules.Action{Kind:notificationrules.KindMention}})
+	}
 	if f.calls != nil {
-		out.Calls = f.calls(s)
+		out.Actions = append(out.Actions,f.calls(s)...)
 	}
 	return out, nil
 }
@@ -228,7 +231,7 @@ func TestMakeStep(t *testing.T) {
 func TestFireRule(t *testing.T) {
 	rules := &fakeRuleRuns{group: 9, due: &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1,
 		ChainPublicID: "EC000000000001", ChainName: "devops", OwningTeam: 7, Step: 3, Importance: ImportanceImportant,
-		Schedule: 11, Sources: []notificationrules.Source{{Kind: SourceRoute}}, Again: true, Mention: true}}
+		Schedule: 11, Sources: []notificationrules.Source{{Kind: SourceRoute}}, Again: true, Actions:[]notificationrules.Action{{Kind:notificationrules.KindMention}}}}
 	p := NewPages(PagesConfig{Rules: rules, Business: clock.NewManual(t0)})
 	d := &fakeDispatcher{group: &groups.Group{ID: 9, Status: groups.StatusFiring}}
 	after, err := p.FireRule(t.Context(), d, nil, 70, t0)
@@ -349,7 +352,7 @@ func TestMakeStepOutsideWorkingHours(t *testing.T) {
 func TestFireRuleOutsideWorkingHours(t *testing.T) {
 	rules := &fakeRuleRuns{group: 9, due: &notificationrules.Due{RuleRun: 70, User: 21, Run: 501, Chain: 1,
 		ChainPublicID: "EC000000000001", OwningTeam: 7, Step: 3, Importance: ImportanceImportant, Again: true,
-		Mention: true}}
+		Actions:[]notificationrules.Action{{Kind:notificationrules.KindMention}}}}
 	hours := &fakeRunHours{hours: berlinHours}
 	business := clock.NewManual(saturday0300)
 	p := NewPages(PagesConfig{Rules: rules, Hours: hours, Business: business})

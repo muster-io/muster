@@ -1072,16 +1072,34 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 			return err
 		}
 	}
-	if len(mentioned) > 0 {
+	// Emit all actions preceding an immediate Mention before the shared Page, just as
+	// notificationrules.Start does across the people of the step.
+	if len(mentioned)>0 {
+		for i,x:=range people {
+			if len(plans[i])==0 || !plans[i][0].At.Equal(at) || plans[i][0].Mentions==0 {
+				continue
+			}
+			m:=&plans[i][0]
+			for len(m.Actions)>0 && m.Actions[0].Kind!=notificationrules.KindMention {
+				if err:=c.ruleAction(ctx,st,x,m.Actions[0],at); err!=nil {
+					return err
+				}
+				m.Actions=m.Actions[1:]
+			}
+		}
 		target.People = mentioned
 		e := c.entry(st, PlayPage)
 		e.Importance, e.Target, e.Destinations = st.Importance, target, dests
 		c.add(at, e)
 	}
-	for i, x := range people {
+	for i,x:=range people {
 		var solo []groups.PageTarget
-		for _, m := range plans[i] {
-			if m.Mentions > 0 {
+		for _,m:=range plans[i] {
+			for _,a:=range m.Actions {
+				if a.Kind!=notificationrules.KindMention {
+					if err:=c.ruleAction(ctx,st,x,a,m.At); err!=nil { return err }
+					continue
+				}
 				// FireRule makes each later Mention a Page of its own, even when two rules fire together.
 				page := targets
 				if !m.At.Equal(at) {
@@ -1090,28 +1108,29 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 					}
 					page = solo
 				}
-				c.mention(st, x, dests, page, m.At)
-			}
-			for _, link := range m.Directs {
-				t, err := directTarget(ctx, c.r.tx, c.r.p.links, x.id, link, false)
-				if err != nil {
-					return err
-				}
-				e := c.entry(st, PlayDirectMessage)
-				who := x.ref
-				e.Importance, e.Person, e.Action, e.Messenger = st.Importance, &who, notificationrules.KindDirectMessage, t.Messenger
-				if t.Reason != "" {
-					e.Kind, e.Reason = PlaySkipped, t.Reason
-				}
-				c.add(m.At, e)
-			}
-			for _, gw := range m.Calls {
-				if err := c.ruleCall(ctx, st, x, gw, m.At); err != nil {
-					return err
-				}
+				c.mention(st,x,dests,page,m.At)
 			}
 		}
 	}
+	return nil
+}
+
+// ruleAction plays one of the actions that makes a Page of its own.
+func (c *chainPlay) ruleAction(ctx context.Context,st runStep,x person,a notificationrules.Action,at time.Time) error {
+	if a.Kind==notificationrules.KindCall {
+		return c.ruleCall(ctx,st,x,a.GatewayID,at)
+	}
+	t, err := directTarget(ctx, c.r.tx, c.r.p.links, x.id, a.AccountLinkID, false)
+	if err != nil {
+		return err
+	}
+	e := c.entry(st, PlayDirectMessage)
+	who := x.ref
+	e.Importance, e.Person, e.Action, e.Messenger = st.Importance, &who, notificationrules.KindDirectMessage, t.Messenger
+	if t.Reason != "" {
+		e.Kind, e.Reason = PlaySkipped, t.Reason
+	}
+	c.add(at, e)
 	return nil
 }
 
