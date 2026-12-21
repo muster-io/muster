@@ -437,12 +437,8 @@ func maskPrivatePresses(s string) string {
 		if d.Decode(&v) != nil {
 			break
 		}
-		// Match the same case-insensitive fields as the Telegram decoder.
-		var press struct {
-			Message struct{ Chat struct{ Type string } }
-		}
 		update := objects[len(objects)-1]
-		if json.Unmarshal([]byte(s[start:d.InputOffset()]), &press) == nil && press.Message.Chat.Type == "private" {
+		if !private[update] && privateChatMarker(s[start:d.InputOffset()]) {
 			private[update] = true
 		}
 		parts = append(parts, part{update: update, from: start, to: int(d.InputOffset()), data: v})
@@ -464,6 +460,27 @@ func maskPrivatePresses(s string) string {
 	}
 	out.WriteString(s[last:])
 	return out.String()
+}
+
+// Scan the original callback tokens, including every repeated key.
+// A later member can overwrite a private marker or fail type checking
+// altogether. Either way the earlier account still needs masking.
+func privateChatMarker(s string) bool {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok || !strings.EqualFold(key, "type") || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
+			continue
+		}
+		if value, err := d.Token(); err == nil && value == "private" {
+			return true
+		}
+	}
 }
 
 func maskPrivateFields(v any) {

@@ -560,6 +560,11 @@ func TestPrivateTelegramCallbackParts(t *testing.T) {
 		person + "," + chat, chat + "," + person,
 		person + `,"callback_query":{"message":{"chat":{"type":"private"}},"message":{"chat":{"id":500190824},"message_id":42,"text":"Page"}}`,
 		`"CALLBACK_QUERY":{"message":{"chat":{"id":500190824}},"from":{"ID":500190823}},"callback_query":{"MESSAGE":{"chat":{"type":"private"},"message_id":42,"text":"Page"},"DATA":"private-button"}`,
+		person + `,"callback_query":{"message":{"chat":{"type":"private","id":500190824},"CHAT":1,"message_id":42,"text":"Page"}}`,
+		person + `,"callback_query":{"message":{"chat":{"TYPE":"pri\u0076ate","type":"channel","id":500190824},"message_id":42,"text":"Page"}}`,
+		`"callback_query":{"message":{"chat":{"type":"private"},"chat":{"type":"channel","id":500190824},"message_id":42,"text":"Page"}},` + person,
+		`"callback_query":{"message":{"chat":{"ty\u0070e":"private","type":1},"message_id":42,"text":"Page"},"MESSAGE":false},` + person,
+		person + `,"CALLBACK_QUERY":{"message":1,"MESSAGE":{"chat":{"TYPE":false,"TyPe":"private"},"message_id":42,"text":"Page"}}`,
 	} {
 		update := `{"update_id":9,` + parts + `}`
 		for _, poll := range []bool{false, true} {
