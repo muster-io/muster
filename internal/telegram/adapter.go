@@ -246,7 +246,9 @@ func (a *Adapter) outcome(ctx context.Context, t Target, chat string, r Result) 
 		o.Scope = a.limits.scope(a.Clock, t.ConnectionID, chat)
 		return o
 	}
-	wide, err := a.Holds.TelegramLimited(ctx, t.ConnectionID, chat, o.RetryAfter)
+	// Telegram already answered. As in Interactive.Do, preserve the hold even if
+	// the caller's budget ends while the Connection bucket is locked.
+	wide, err := a.Holds.TelegramLimited(context.WithoutCancel(ctx), t.ConnectionID, chat, o.RetryAfter)
 	if err != nil {
 		o.Error = "could not record the Telegram chat hold"
 	} else if wide {

@@ -427,3 +427,34 @@ func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (time.Du
 	}
 	return 0, nil
 }
+
+type cancelOnLimit struct {
+	chatHolds
+	cancel context.CancelFunc
+}
+
+func (h *cancelOnLimit) TelegramLimited(ctx context.Context, id int64, chat string, d time.Duration) (bool, error) {
+	h.cancel() // The test budget ends after receipt of the answer.
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return h.chatHolds.TelegramLimited(ctx, id, chat, d)
+}
+
+func TestTelegramStepCancelledAfter429(t *testing.T) {
+	e := newStepEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := &cancelOnLimit{cancel: cancel}
+	e.adapter.Holds = h
+	fault(t, e.fake, "sendMessage", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`, 1)
+	src, err := messages.TestStepSource(e.src, messages.StepCreated, e.people, "warning", e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.tester.Step(ctx, delivery.StepInput{Destination: e.dest, Step: messages.StepCreated, Source: src, People: e.people})
+	if err != nil || !out.Sent || classesOf(out) != "message:retry_after" || out.Requests[0].ResponseStatus != 429 ||
+		ctx.Err() == nil || h.wait != 7*time.Second || h.seen != strconv.FormatInt(faketelegram.ChannelID, 10) {
+		t.Fatalf("step %s, shared chat hold %s for %v: %v", classesOf(out), h.seen, h.wait, err)
+	}
+}

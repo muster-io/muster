@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
 )
 
@@ -468,5 +469,66 @@ func TestIntegrationDirectLongSnoozeList(t *testing.T) {
 		l.business.Advance(time.Second)
 		l.round(t, l.b)
 		l.want(t, next.Page, "sent", "")
+	})
+}
+
+// A Destination test can exhaust its budget after Telegram's response but before
+// the adapter can lock the Connection bucket to persist the shared hold.
+func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
+			VALUES ('connection',$1,$2,15,$3)`, l.tg, l.orgID, l.business.Now())
+		a, f := telegram429(t, l.tg, svc)
+		// The interactive path grants the initial tokens. The adapter shares the real database bucket.
+		path := deliverytest.Unlimited(l.orgID, l.a.Lease.Clocks)
+		sub := delivery.Subject{Destination: &delivery.Destination{ID: 1, Type: delivery.TypeTelegram, Connection: &l.tg}}
+		msg := delivery.Message{Lines: []string{"Page test"}}
+		for i, step := range []struct {
+			op    delivery.Op
+			chat  int64
+			scope delivery.Scope
+		}{
+			{delivery.PublishOp(a, msg), faketelegram.ChannelID, delivery.ScopeDestination},
+			{delivery.ReplyOp(a, delivery.Root{}, msg), faketelegram.GroupID, delivery.ScopeConnection},
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			var out delivery.Outcome
+			var callErr error
+			done := make(chan struct{})
+			err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+				var pid int32
+				if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid() FROM rate_limit_buckets
+					WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 FOR UPDATE`, l.orgID, l.tg).Scan(&pid); err != nil {
+					return err
+				}
+				go func() {
+					defer close(done)
+					out, callErr = path.Do(ctx, sub, step.op)
+				}()
+				if !l.blockedOrDone(t, done, pid) {
+					t.Error("the response did not wait for the Connection bucket")
+				}
+				cancel()
+				return nil
+			})
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if callErr != nil || out.Kind != delivery.OutcomeRetryAfter || out.Status != 429 || out.Scope != step.scope ||
+				len(f.Requests()) != i+1 {
+				t.Fatalf("response %d: %s, %d, %s: %v", i, out.Kind, out.Status, out.Scope, callErr)
+			}
+			if d, err := svc.TelegramHold(t.Context(), l.tg, fmt.Sprint(step.chat)); err != nil || d != 7*time.Second {
+				t.Fatalf("shared hold after cancellation: %v, %v", d, err)
+			}
+			if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection'
+				AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, l.business.Now().Add(7*time.Second)); n != int64(i) {
+				t.Fatalf("after %d chats: %d held Connection buckets", i+1, n)
+			}
+		}
 	})
 }

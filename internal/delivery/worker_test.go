@@ -28,6 +28,8 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
+	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
 	idb "github.com/muster-io/muster/internal/internalalerts/dbgen"
 	"github.com/muster-io/muster/internal/logging"
@@ -35,6 +37,7 @@ import (
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/telegram"
 )
 
 const orgID = 1
@@ -3869,4 +3872,34 @@ func TestWorkerHoldReadsKeptBackAgain(t *testing.T) {
 		d.publishedAt != nil {
 		t.Errorf("a held delivery read with a stale Alert Group: %v, calls %+v, delivery %+v", keepErr, e.rec.Calls(), d)
 	}
+}
+
+// sharedTarget is one channel and its discussion group behind two Destinations.
+type sharedTarget struct{ telegram.Target }
+
+func (s sharedTarget) TelegramTarget(context.Context, int64) (telegram.Target, error) {
+	return s.Target, nil
+}
+
+func telegram429(t *testing.T, connection int64, holds telegram.ChatHolds) (*telegram.Adapter, *faketelegram.Fake) {
+	t.Helper()
+	f := faketelegram.New()
+	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close(t.Context()) })
+	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: 7}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := telegram.NewClient(telegram.Network{Policy: outbound.StaticPolicy(p), Log: logging.New(&bytes.Buffer{}, logging.LevelInfo),
+		Real: clock.Real{}}, telegram.Settings{BaseURL: f.URL(), Token: faketelegram.SecondBotToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &telegram.Adapter{Holds: holds, Targets: sharedTarget{telegram.Target{
+		Client: c, ConnectionID: connection, ChannelID: faketelegram.ChannelID, GroupID: faketelegram.GroupID}}}, f
 }
