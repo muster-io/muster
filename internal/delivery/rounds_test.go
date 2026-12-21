@@ -1976,7 +1976,7 @@ func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *g
 }
 
 func (q *directQueue) SavepointDirectBucket(context.Context) error { return q.failure("savepoint") }
-func (q *directQueue) RollbackDirectBucket(context.Context) error { return q.failure("rollback") }
+func (q *directQueue) RollbackDirectBucket(context.Context) error  { return q.failure("rollback") }
 
 func (q *directQueue) LockTelegramBucket(ctx context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
 	if err := ctx.Err(); err != nil {

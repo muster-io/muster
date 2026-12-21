@@ -704,7 +704,7 @@ func TestIntegrationDirectRefusalLockOrder(t *testing.T) {
 		dest := l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
 			telegram_channel_id, telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit,
 			limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts', $2,
-			'`muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
+			'@muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
 			l.orgID, l.tg, faketelegram.ChannelID, faketelegram.GroupID, t0)
 		l.attach(t, dest)
 		m := l.queue(t, "Refused", false)
