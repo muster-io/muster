@@ -111,8 +111,11 @@ issue: 933
   (`threads.go`), observe the chat and Connection holds of S-247 and recheck the exact Account link after any
   wait. A short batch can expose another due edit of the same person. Recheck those heads within a
   bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
-  Test two overdue edits and a lower-ranked configuration edit competing for two tokens. Also test a Thread
-  reply due between the edits, with a serial and a concurrent worker.
+  A later Thread reply or another person's later edit must leave the next token on that Connection to
+  an earlier edit that the current lease hides. Keep claiming other Connections while it is in flight.
+  Test two overdue edits and a lower-ranked configuration edit competing for two tokens. With serial
+  and concurrent workers, check a Thread reply due before, between and after the edits, including
+  more than two waiting edits and a Connection with only two tokens.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
@@ -120,8 +123,12 @@ issue: 933
   `callrules.go` with allowed and forbidden calls. Lint 5 probes the edit and press. Mask account ids, signed
   button data and provider echoes before truncation in the Request log and keep them out of failures and events.
   Match the Telegram decoder's case-insensitive JSON keys and decode escaped keys and values for
-  private callbacks in webhooks and polling. Keep unrelated updates readable. Cover incomplete
-  callbacks, truncation and a real `getUpdates` request through outbound masking.
+  private callbacks in webhooks and polling. Telegram merges repeated members of a callback in one
+  update. Mask every part, including nested repetitions, while keeping other channel updates readable.
+  Cover incomplete callbacks, truncation and a real `getUpdates` request through outbound masking.
+  Protect a press in a private chat before verifying its action. A refusal of its answer must expose no
+  account, callback id or action in the Request log or `telegram_press`, even when Telegram echoes them.
+  Test a rejected press and a 400 response from the fake in `internal/telegram/presses_test.go`.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
