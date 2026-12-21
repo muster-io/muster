@@ -119,6 +119,11 @@ issue: 933
   Test two overdue edits and a lower-ranked configuration edit competing for two tokens. With serial
   and concurrent workers, check a Thread reply due before, between and after the edits, including
   more than two waiting edits and a Connection with only two tokens.
+  A higher-ranked send can also hide an earlier edit of the same person under its lease. Keep older
+  Thread replies eligible, defer later replies and non-urgent configuration edits on that Connection,
+  and recheck the hidden edit when this round's send finishes. Never wait in the round for another
+  replica or an abandoned lease. Exercise both reply orders while a reply on another Connection
+  releases the send, and protect the token during a concurrent round on a second replica.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
@@ -155,7 +160,10 @@ issue: 933
 - **Commands** (`internal/groups/commands.go`): `Caller` gains `NoTakeover`, which a press on a direct message sets:
   Acknowledge and Snooze both refuse an Alert Group another User owns with `owned_by_other` and the Owner
   (C-43.FR-15). The dispatcher checks this on the locked Alert Group, rechecking the live User and Permissions,
-  pressing account, original Account link, Connection, private chat and message in that transaction. Other
+  pressing account, original Account link, Connection, private chat and message in that transaction.
+  After authorization, an attached Alert Group first refuses Acknowledge and Snooze with the main
+  Alert Group's number (C-37.FR-9), even if someone else owns it. Test both delayed presses in
+  `TestDirectPressNoTakeover`. Other
   Commands and the Transport `gateway` keep their preconditions. A press and its private answer must
   finish while an ordinary Connection save holds the row through `setWebhook`. The press takes a key
   share lock on the Connection. Only its deletion takes a conflicting row lock in `MarkConnectionDeleted`
