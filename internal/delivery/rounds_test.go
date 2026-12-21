@@ -2684,3 +2684,30 @@ func TestDirectMessageEditErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectMessageWakeAfterSend(t *testing.T) {
+	for _, name := range []string{"sent", "no change", "unlinked", "retry"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			before := e.db.notified
+			q.onSend = func() {
+				q.row.EditStatus = pgtype.Text{String: "resolved", Valid: name != "no change"}
+				if name == "unlinked" {
+					q.row.Account = ""
+				}
+				if name == "retry" {
+					q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				}
+			}
+			e.round(t)
+			expected := 0
+			if name == "sent" {
+				expected = 1
+			}
+			if q.sends != 1 || e.db.notified-before != expected {
+				t.Fatalf("sent %d, wakes %d", q.sends, e.db.notified-before)
+			}
+		})
+	}
+}

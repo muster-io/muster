@@ -353,6 +353,13 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			return errDirectExpired
 		}
 		if record.State == "sent" {
+			// The dispatcher woke replicas while this send was still in
+			// flight. Only this commit makes its provisional edit claimable.
+			if row.EditStatus.Valid && row.Account != "" {
+				if err := q.NotifyDelivery(ctx, Channel); err != nil {
+					return fmt.Errorf("wake delivery for the direct message edit: %w", err)
+				}
+			}
 			if err := q.SpaceDirectMessages(ctx, dbgen.SpaceDirectMessagesParams{OrgID: org, ConnectionID: row.ConnectionID, UserID: row.UserID, Until: now.Add(personSpacing)}); err != nil {
 				return fmt.Errorf("space the next direct messages: %w", err)
 			}

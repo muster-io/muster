@@ -20,6 +20,8 @@ BEGIN
     IF NEW.state = 'sent' AND NEW.account_link_id IS NOT NULL THEN
         NEW.edit_state := 'due';
         NEW.edit_next_attempt_at := NEW.sent_at;
+        -- A replica that saw the provisional change may already be asleep.
+        PERFORM pg_notify('muster_delivery', '');
     ELSE
         NEW.edit_status := NULL;
         NEW.edit_actor_user_id := NULL;
