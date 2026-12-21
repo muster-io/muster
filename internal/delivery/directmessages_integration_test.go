@@ -621,33 +621,7 @@ func TestIntegrationDirectDelayed429(t *testing.T) {
 		}
 		l.real.Advance(59 * time.Second)
 		at, until := l.real.Now(), l.business.Now().Add(7*time.Second)
-		start, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
-			close(start)
-			<-release
-			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
-		}
-		var roundErr error
-		go func() {
-			defer close(done)
-			_, roundErr = l.a.Round(ctx)
-		}()
-		select {
-		case <-start:
-		case <-done:
-			t.Fatalf("no direct send: %v", roundErr)
-		}
-		unblock := sync.OnceFunc(func() { close(release) })
-		err := pgxTx(t, l.live, func(tx groups.DBTX) error {
-			var pid int32
-			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM alert_groups
-				WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE`, l.orgID, m.Group).Scan(&pid); err != nil {
-				return err
-			}
-			unblock()
-			if !l.blockedOrDone(t, done, pid) {
-				t.Error("the response did not wait for the Alert Group")
-			}
+		l.delayDirect429(t, m, 7*time.Second, func() error {
 			l.business.Advance(5 * time.Second)
 			l.real.Advance(5 * time.Second)
 			if n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now(), 10); err != nil || n != 0 {
@@ -655,11 +629,6 @@ func TestIntegrationDirectDelayed429(t *testing.T) {
 			}
 			return nil
 		})
-		unblock()
-		<-done
-		if err != nil || roundErr != nil {
-			t.Fatalf("locking and settling the Page: %v, %v", err, roundErr)
-		}
 		l.want(t, m.Page, "waiting", "")
 		if d, err := svc.TelegramHold(ctx, l.tg, "85296374"); err != nil || d.RetryAfter != 2*time.Second {
 			t.Fatalf("remaining private hold %v: %v", d.RetryAfter, err)
@@ -876,4 +845,82 @@ func (l *directLive) checkThirdChat(t *testing.T, seconds int) {
 	if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, until); err != nil || !ok {
 		t.Fatalf("third chat at expiry: taken %t, %v", ok, err)
 	}
+}
+
+// delayDirect429 holds the Alert Group until the worker has the reply, then
+// lets another sender settle before releasing the worker.
+func (l *directLive) delayDirect429(t *testing.T, m delivery.DirectMessage, delay time.Duration, blocked func() error) {
+	t.Helper()
+	ctx := t.Context()
+	start, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+		close(start)
+		<-release
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: delay}}
+	}
+	var roundErr error
+	go func() {
+		defer close(done)
+		_, roundErr = l.a.Round(ctx)
+	}()
+	select {
+	case <-start:
+	case <-done:
+		t.Fatalf("no direct send: %v", roundErr)
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+		var pid int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM alert_groups
+				WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE`, l.orgID, m.Group).Scan(&pid); err != nil {
+			return err
+		}
+		unblock()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the response did not wait for the Alert Group")
+		}
+		return blocked()
+	})
+	unblock()
+	<-done
+	if err != nil || roundErr != nil {
+		t.Fatalf("locking and settling the Page: %v, %v", err, roundErr)
+	}
+}
+
+func TestIntegrationDirectReverseSettlement(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ first, second int }{{1, 30}, {30, 1}} {
+			t.Run(fmt.Sprintf("%ds then %ds", tc.first, tc.second), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Reverse", true)
+				ctx := t.Context()
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				start := l.business.Now()
+				first := time.Duration(tc.first) * time.Second
+				second := time.Duration(tc.second) * time.Second
+				l.delayDirect429(t, m, first, func() error {
+					l.business.Advance(time.Second)
+					l.real.Advance(time.Second)
+					out, err := svc.TelegramLimited(ctx, l.tg, "12345678", deliverytest.RetryAfter(second, delivery.ScopeDestination).Outcome)
+					if err != nil || out.Scope != delivery.ScopeDestination {
+						return fmt.Errorf("other chat: %v, %v", out.Scope, err)
+					}
+					l.business.Advance(2 * time.Second)
+					l.real.Advance(2 * time.Second)
+					return nil
+				})
+				l.want(t, m.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+					m.Page, start.Add(first)) != 1 {
+					t.Fatal("the first chat lost its own retry deadline")
+				}
+				until := start.Add(time.Second + second)
+				ok, due, err := delivery.ConnectionToken(ctx, l.d.Pool, l.orgID, l.tg, l.business.Now())
+				if err != nil || ok != (tc.second == 1) || !ok && !due.Equal(until) {
+					t.Fatalf("third chat at 3s: taken %t, due %v, want deadline %v, %v", ok, due, until, err)
+				}
+			})
+		}
+	})
 }
