@@ -145,6 +145,9 @@ type Record struct {
 	Status         int
 	ResponseHeader http.Header
 	ResponseBody   []byte
+	// A per-request mask may replace a whole body. Preserve its size for
+	// truncation in the Request log. Zero otherwise.
+	RequestBodyBytes, ResponseBodyBytes int64
 	// Latency is measured on the client's real clock.
 	Latency time.Duration
 	Via     string
@@ -199,6 +202,10 @@ func (c *Client) record(ctx context.Context, req Request, u *url.URL, n int, res
 	}
 	if e, ok := errors.AsType[*Error](err); ok {
 		r.Network, r.Error = e.Network, red.redact(e.msg)
+	}
+	if req.MaskRecord != nil {
+		req.MaskRecord(&r)
+		r.RequestBodyBytes, r.ResponseBodyBytes = int64(len(req.Body)), int64(len(ex.body))
 	}
 	c.cfg.Recorder.Record(ctx, r)
 }

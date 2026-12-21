@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
-	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -439,7 +438,7 @@ func maskPrivatePresses(s string) string {
 			break
 		}
 		update := objects[len(objects)-1]
-		if !private[update] && privateChatMarker(s[start:d.InputOffset()], nil) {
+		if !private[update] && privateChatMarker(s[start:d.InputOffset()]) {
 			private[update] = true
 		}
 		parts = append(parts, part{update: update, from: start, to: int(d.InputOffset()), data: v})
@@ -463,68 +462,42 @@ func maskPrivatePresses(s string) string {
 	return out.String()
 }
 
-// TelegramPressSecrets identifies a private callback in one original
-// Telegram update and the fields its answer must mask, including values
-// overwritten by repeated keys. The handler separately verifies the action
-// against the decoded message.
-func TelegramPressSecrets(update []byte) (bool, []logging.Secret) {
+// PrivateTelegramPress checks one original update with the same rule
+// as the Request log, even if the final message is missing.
+func PrivateTelegramPress(update []byte) bool {
 	var u struct {
-		Press callbackFields `json:"callback_query"`
+		Press privateCallback `json:"callback_query"`
 	}
-	if len(update) == 0 || json.Unmarshal(update, &u) != nil || !u.Press.private {
-		return false, nil
-	}
-	return true, u.Press.secrets
+	return len(update) > 0 && json.Unmarshal(update, &u) == nil && bool(u.Press)
 }
 
-type callbackFields struct {
-	private bool
-	secrets []logging.Secret
-}
+type privateCallback bool
 
 // UnmarshalJSON sees each callback_query member in order, even null.
-func (p *callbackFields) UnmarshalJSON(raw []byte) error {
-	if privateChatMarker(string(raw), &p.secrets) {
-		p.private = true
+func (p *privateCallback) UnmarshalJSON(raw []byte) error {
+	if !bool(*p) && privateChatMarker(string(raw)) {
+		*p = true
 	}
 	return nil
-}
-
-func privateField(key string) bool {
-	return slices.ContainsFunc(privateFields, func(name string) bool { return strings.EqualFold(name, key) })
 }
 
 // Scan the original callback tokens, including every repeated key.
 // A later member can overwrite a private marker or fail type checking
 // altogether. Either way the earlier account still needs masking.
-func privateChatMarker(s string, secrets *[]logging.Secret) bool {
+func privateChatMarker(s string) bool {
 	d := json.NewDecoder(strings.NewReader(s))
 	d.UseNumber()
-	private := false
 	for {
 		tok, err := d.Token()
 		if err != nil {
-			return private
+			return false
 		}
 		key, ok := tok.(string)
-		if !ok || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
+		if !ok || !strings.EqualFold(key, "type") || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
 			continue
 		}
-		if strings.EqualFold(key, "type") {
-			if value, err := d.Token(); err == nil && value == "private" {
-				if secrets == nil {
-					return true
-				}
-				private = true
-			}
-		} else if secrets != nil && privateField(key) {
-			value, _ := d.Token()
-			switch v := value.(type) {
-			case string:
-				*secrets = append(*secrets, logging.Secret(v))
-			case json.Number:
-				*secrets = append(*secrets, logging.Secret(v))
-			}
+		if value, err := d.Token(); err == nil && value == "private" {
+			return true
 		}
 	}
 }
@@ -533,7 +506,7 @@ func maskPrivateFields(v any) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, field := range x {
-			if privateField(k) {
+			if slices.ContainsFunc(privateFields, func(name string) bool { return strings.EqualFold(name, k) }) {
 				x[k] = redacted
 			} else {
 				maskPrivateFields(field)

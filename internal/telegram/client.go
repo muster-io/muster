@@ -10,6 +10,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -421,12 +422,75 @@ func (c *Client) editMessageText(ctx context.Context, class outbound.Class, m ou
 	return c.sendText(ctx, class, "editMessageText", m)
 }
 
+type callbackAnswer struct {
+	ID      string `json:"callback_query_id"`
+	Text    string `json:"text"`
+	private bool
+}
+
 // answerCallbackQuery answers the press id with text, which the person who pressed sees on the button (C-14.FR-5);
 // Telegram refuses it about 15 seconds after the press (F-010). Only the press handler calls it, inside the answer of
 // the interactive path.
-func (c *Client) answerCallbackQuery(ctx context.Context, class outbound.Class, id, text string) Result {
+func (c *Client) answerCallbackQuery(ctx context.Context, class outbound.Class, id, text string, private bool) Result {
 	return c.call(ctx, clientKey{class: class}, http.MethodPost, "answerCallbackQuery",
-		map[string]any{"callback_query_id": id, "text": text}, nil)
+		callbackAnswer{ID: id, Text: text, private: private}, nil)
+}
+
+var callbackID = outbound.NewMemberMasker("callback_query_id")
+
+// Only the request is ours. A provider can echo any part of an earlier
+// update in a header, an error, an unknown field or broken JSON. Keep
+// the normal success response and only typed diagnostics otherwise.
+func maskPrivateAnswer(r *outbound.Record) {
+	r.RequestBody = []byte(callbackID.Mask(string(r.RequestBody)))
+	if r.Error != "" {
+		r.Error = "[redacted]"
+	}
+	if r.Status == 0 {
+		return
+	}
+	h := make(http.Header)
+	if ct := r.ResponseHeader.Get("Content-Type"); ct == "application/json" || ct == "application/json; charset=utf-8" {
+		h.Set("Content-Type", ct)
+	}
+	if value := r.ResponseHeader.Get("Retry-After"); value != "" {
+		if seconds, err := strconv.ParseUint(value, 10, 31); err == nil {
+			h.Set("Retry-After", strconv.FormatUint(seconds, 10))
+		} else if at, err := http.ParseTime(value); err == nil {
+			h.Set("Retry-After", at.UTC().Format(http.TimeFormat))
+		}
+	}
+	r.ResponseHeader = h
+	if len(r.ResponseBody) == 0 {
+		return
+	}
+	// No duplicate or extra member can hide behind a later true value.
+	var compact bytes.Buffer
+	if json.Compact(&compact, r.ResponseBody) == nil {
+		switch compact.String() {
+		case `{"ok":true,"result":true}`, `{"result":true,"ok":true}`:
+			return
+		}
+	}
+	var info struct {
+		OK         bool `json:"ok"`
+		Code       int  `json:"error_code"`
+		Parameters struct {
+			RetryAfter int64 `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if json.Unmarshal(r.ResponseBody, &info) != nil {
+		r.ResponseBody = []byte(`"[redacted]"`)
+		return
+	}
+	body := map[string]any{"ok": info.OK, "description": "[redacted]"}
+	if info.Code >= 100 && info.Code < 600 {
+		body["error_code"] = info.Code
+	}
+	if delay := info.Parameters.RetryAfter; delay > 0 {
+		body["parameters"] = map[string]int64{"retry_after": delay}
+	}
+	r.ResponseBody, _ = json.Marshal(body)
 }
 
 // DryProbe is `GET <base>/bot0:x/getMe` without the token (C-14.FR-11): a Bot API answers it 401 with a JSON body.
@@ -479,9 +543,13 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 			received, business = at, c.settings.Business.Now()
 		}
 	}
-	res, err := oc.Do(ctx, outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
+	req := outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
-		SkipRecord: skip, OnRetryAfter: onRetryAfter})
+		SkipRecord: skip, OnRetryAfter: onRetryAfter}
+	if a, ok := body.(callbackAnswer); ok && a.private {
+		req.MaskRecord = maskPrivateAnswer
+	}
+	res, err := oc.Do(ctx, req)
 	r := resultOf(res, err)
 	if !received.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
 		r.Outcome.DateRetryAfter(received, business)

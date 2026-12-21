@@ -22,7 +22,6 @@ import (
 	"github.com/muster-io/muster/internal/leader"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
-	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/requestlog"
 )
 
@@ -142,7 +141,6 @@ type pressed struct {
 	group, command, outcome, direct string
 	err                             error
 	private                         bool
-	secrets                         []logging.Secret
 }
 
 // Handle handles one callback_query of the Connection c (C-14.FR-4, FR-5). A press whose update arrived after the
@@ -194,10 +192,9 @@ func (p *Presses) handle(ctx context.Context, c Conn, u Update) pressed {
 	q := u.CallbackQuery
 	// A repeated field can remove the message or change its chat type.
 	// Classify the press for logging independently of its verification.
-	private, secrets := requestlog.TelegramPressSecrets(u.Raw)
 	a, err := buttons.Verify(p.Keys, q.Data, "")
-	r := pressed{private: private || a.Subject == buttons.SubjectDirect || q.Message != nil && q.Message.Chat.Type == "private",
-		secrets: secrets}
+	r := pressed{private: a.Subject == buttons.SubjectDirect || q.Message != nil && q.Message.Chat.Type == "private" ||
+		requestlog.PrivateTelegramPress(u.Raw)}
 	if len(q.Data) <= buttons.MaxLen && err == nil && a.Subject == buttons.SubjectTest {
 		r.command, r.outcome, r.err = a.Command, outcomeTest, p.recordTest(ctx, c, q, a)
 		p.answer(ctx, c, q, &r, messages.T(messages.LanguageEnglish, "press.test", nil))
@@ -386,21 +383,11 @@ func (p *Presses) notVerified(ctx context.Context, c Conn, q *CallbackQuery, r p
 // (C-14.FR-5, D295), and a RetryAfter it gets holds the Connection. An answer that failed, Telegram's refusal of a
 // late one included, is r's error.
 func (p *Presses) answer(ctx context.Context, c Conn, q *CallbackQuery, r *pressed, text string) {
-	if r.private {
-		r.secrets = append(r.secrets, logging.Secret(q.ID), logging.Secret(q.Data))
-		if q.From.ID != 0 {
-			r.secrets = append(r.secrets, logging.Secret(strconv.FormatInt(q.From.ID, 10)))
-		}
-		if q.Message != nil && q.Message.Chat.ID != 0 {
-			r.secrets = append(r.secrets, logging.Secret(strconv.FormatInt(q.Message.Chat.ID, 10)))
-		}
-		ctx = outbound.WithSecrets(ctx, r.secrets...)
-	}
 	text = cut(text, MaxAnswerLength)
 	id := c.ID
 	out, err := p.Path.Do(ctx, delivery.Subject{Connection: &id}, delivery.AnswerOp(
 		func(ctx context.Context, call delivery.Call) delivery.Outcome {
-			o := c.Client.answerCallbackQuery(ctx, call.Class, q.ID, text).Outcome
+			o := c.Client.answerCallbackQuery(ctx, call.Class, q.ID, text, r.private).Outcome
 			if r.private && o.Error != "" {
 				o.Error = "could not answer a direct message press"
 			}

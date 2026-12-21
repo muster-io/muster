@@ -659,3 +659,41 @@ func TestAnswerHeaderBound(t *testing.T) {
 		t.Fatalf("records %+v", got)
 	}
 }
+
+// A request can further limit its record after secret masking. It
+// changes neither the request nor the result nor the next record.
+func TestRecordRequestMask(t *testing.T) {
+	const response = "original reply"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Echo", response)
+		_, _ = io.WriteString(w, response)
+	}))
+	defer srv.Close()
+	c, rec := recording(t, Config{Secrets: []logging.Secret{"client-secret"}})
+	body := []byte("body client-secret")
+	req := Request{URL: srv.URL, Method: http.MethodPost, Header: http.Header{"X-Input": {"original"}}, Body: body}
+	req.MaskRecord = func(r *Record) {
+		if string(r.RequestBody) != "body [redacted]" || string(r.ResponseBody) != response {
+			t.Fatal("expected a copy with Secrets already masked")
+		}
+		r.RequestHeader.Del("X-Input")
+		r.ResponseHeader.Del("X-Echo")
+		r.RequestBody[0], r.ResponseBody[0] = 'x', 'x'
+		r.RequestBody, r.ResponseBody = r.RequestBody[:1], r.ResponseBody[:1]
+	}
+	res, err := c.Do(t.Context(), req)
+	if err != nil || string(res.Body) != response || res.Header.Get("X-Echo") != response || req.Header.Get("X-Input") != "original" || string(req.Body) != "body client-secret" {
+		t.Fatal("the record mask affected the client")
+	}
+	req.MaskRecord = nil
+	if _, err = c.Do(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	got := rec.got()
+	if len(got) != 2 || string(got[0].RequestBody) != "x" || string(got[0].ResponseBody) != "x" ||
+		got[0].RequestBodyBytes != int64(len(body)) || got[0].ResponseBodyBytes != int64(len(response)) ||
+		got[1].ResponseHeader.Get("X-Echo") != response || string(got[1].ResponseBody) != response ||
+		got[1].RequestBodyBytes != 0 || got[1].ResponseBodyBytes != 0 {
+		t.Fatal("the mask must apply only to its request, retaining the original sizes")
+	}
+}

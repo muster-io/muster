@@ -583,3 +583,19 @@ func TestPrivateTelegramCallbackParts(t *testing.T) {
 		}
 	}
 }
+
+// A private answer's record may hold only the provider's diagnostics.
+func TestPrivateTelegramAnswerSize(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	for _, n := range []int64{500, BodyMax, BodyMax + 1} {
+		r := outbound.Record{Operation: "answerCallbackQuery", RequestBody: []byte(`{"callback_query_id":"[redacted]"}`), Status: 400,
+			ResponseBody:     []byte(`{"ok":false,"error_code":400,"description":"[redacted]"}`),
+			RequestBodyBytes: n, ResponseBodyBytes: n + 1, Outcome: outbound.OutcomeUnknown}
+		row := w.paramsOf(DirectionOutbound, r)
+		if row.RequestBodyBytes != n || row.RequestBodyTruncated != (n > BodyMax) || row.ResponseBodyBytes != n+1 ||
+			row.ResponseBodyTruncated != (n+1 > BodyMax) || row.ResponseBody.String != string(r.ResponseBody) ||
+			row.RequestBody != string(r.RequestBody) || row.Status.Int32 != 400 || row.ErrorClass.String != "unknown" {
+			t.Fatal("lost private answer diagnostics after masking")
+		}
+	}
+}

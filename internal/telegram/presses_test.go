@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -1115,6 +1118,10 @@ func TestPrivateTelegramParsedPress(t *testing.T) {
 						}
 					}
 					body = fmt.Sprintf(`{"ok":false,"error_code":400,"description":"Bad Request: %s"}`, strings.Join(echo, " "))
+					if tc.name == "null message" {
+						body = strings.NewReplacer("query", `que\u0072y`, "action", `act\u0069on`,
+							"50019082", `5001\u0039082`, "user", `us\u0065r`).Replace(body)
+					}
 				}
 				fault(t, e.fake, "answerCallbackQuery", status, body, 1)
 				if err := e.presses.Handle(t.Context(), Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: client}, u); err != nil {
@@ -1144,13 +1151,94 @@ func TestPrivateTelegramParsedPress(t *testing.T) {
 					status == 400 && !strings.Contains(string(r.ResponseBody), "[redacted]") {
 					t.Error("missing redaction of a private answer")
 				}
+				var answer envelope
+				if json.Unmarshal(r.ResponseBody, &answer) != nil || status == 400 && answer.ErrorCode != 400 {
+					t.Fatal("lost the Telegram error code")
+				}
 				for _, v := range values {
-					if strings.Contains(record, v) || strings.Contains(e.log.String(), v) || strings.Contains(fmt.Sprint(e.path.outcomes), v) {
+					if strings.Contains(record, v) || strings.Contains(answer.Description, v) ||
+						strings.Contains(e.log.String(), v) || strings.Contains(fmt.Sprint(e.path.outcomes), v) {
 						t.Error("a private callback field reached an answer record, outcome or event")
 						break
 					}
 				}
 			})
 		}
+	}
+}
+
+// An answer can echo the private update in headers or arbitrary bytes.
+// Check the record after a real call and the original client result.
+func TestPrivateTelegramAnswerRecord(t *testing.T) {
+	const (
+		normal  = " { \"result\": true, \"ok\": true }\n"
+		echo    = `untrusted-echo`
+		escaped = `untr\u0075sted-echo`
+	)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		kind   delivery.OutcomeKind
+		code   int
+	}{
+		{"normal", 200, normal, delivery.OutcomeOK, 0},
+		{"duplicates", 200, `{"ok":true,"result":"untrusted-echo","result":true,"other":"untr\u0075sted-echo"}`, delivery.OutcomeOK, 0},
+		{"refused", 400, `{"ok":false,"error_code":400,"description":"untrusted-echo","descript\u0069on":"untr\u0075sted-echo"}`, delivery.OutcomeUnknown, 400},
+		{"limited", 200, `{"ok":false,"error_code":429,"description":"untr\u0075sted-echo","parameters":{"retry_after":14,"detail":"untrusted-echo"}}`, delivery.OutcomeRetryAfter, 429},
+		{"malformed", 400, `{"description":"untr\u0075sted-echo`, delivery.OutcomeTransient, 0},
+		{"too large", 400, echo + strings.Repeat("x", maxAnswerBytes), delivery.OutcomeUnknown, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				if string(b) != `{"callback_query_id":"4","text":"Wait 14 seconds"}` {
+					t.Error("masking changed the actual answer")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "13")
+				w.Header().Set("X-Echo", escaped)
+				w.Header().Set("X-"+echo, echo)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			rec := &records{}
+			n := network(t, nil)
+			n.Recorder = rec
+			c, err := NewClient(n, Settings{BaseURL: srv.URL, Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := c.answerCallbackQuery(t.Context(), outbound.ClassInteractive, "4", "Wait 14 seconds", true)
+			if res.Status != tc.status || res.Outcome.Kind != tc.kind || res.Code != tc.code ||
+				len(tc.body) <= maxAnswerBytes && string(res.Body) != tc.body ||
+				tc.code != 0 && res.Description != echo || tc.code == 429 && res.Outcome.RetryAfter != 14*time.Second {
+				t.Fatal("private record masking changed the client outcome")
+			}
+			got := rec.got()
+			if len(got) != 1 {
+				t.Fatal("expected one answer record")
+			}
+			r := got[0]
+			if r.Status != tc.status || r.ResponseHeader.Get("Retry-After") != "13" ||
+				r.ResponseHeader.Get("Content-Type") != "application/json" ||
+				string(r.RequestBody) != `{"callback_query_id":"[redacted]","text":"Wait 14 seconds"}` ||
+				r.ResponseBodyBytes != int64(min(len(tc.body), maxAnswerBytes+1)) ||
+				tc.body == normal && string(r.ResponseBody) != normal {
+				t.Fatal("lost answer diagnostics or changed regular text")
+			}
+			record := strings.ToLower(fmt.Sprint(r.ResponseHeader, r.Error, string(r.ResponseBody)))
+			if strings.Contains(record, echo) || strings.Contains(record, escaped) {
+				t.Fatal("private echo in the recorded body, header or error")
+			}
+			if tc.code != 0 {
+				var env envelope
+				if json.Unmarshal(r.ResponseBody, &env) != nil || env.ErrorCode != tc.code || env.Description != "[redacted]" ||
+					tc.code == 429 && env.Parameters.RetryAfter != 14 {
+					t.Fatal("lost private refusal or retry diagnostics")
+				}
+			}
+		})
 	}
 }
