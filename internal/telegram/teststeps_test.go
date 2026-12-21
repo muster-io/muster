@@ -389,3 +389,41 @@ func TestTelegramStepFailures(t *testing.T) {
 		t.Error("length limit")
 	}
 }
+
+// A second Destination of a held chat sees RetryAfter without calling Telegram.
+// A previously made API request still counts when a later request is held.
+func TestTelegramStepSharedHold(t *testing.T) {
+	e := newStepEnv(t)
+	e.targets.byID[4] = e.targets.byID[1]
+	e.adapter.Holds = &chatHolds{}
+	fault(t, e.fake, "sendMessage", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":40}}`, 1)
+	if first := e.step(t, messages.StepCreated, ""); !first.Sent || classesOf(first) != "message:retry_after" || first.Requests[0].ResponseStatus != 429 {
+		t.Fatalf("actual 429: %+v", first)
+	}
+	e.dest.ID = 4
+	if held := e.step(t, messages.StepCreated, ""); held.Sent || classesOf(held) != "message:retry_after" || held.Requests[0].ResponseStatus != 0 || len(e.fake.Requests()) != 1 {
+		t.Fatalf("held request: %+v", held)
+	}
+	e.adapter.Holds = nil
+	e.step(t, messages.StepCreated, "")
+	e.adapter.Holds = &groupHold{}
+	if out := e.step(t, messages.StepNewAlert, ""); !out.Sent || classesOf(out) != "update:none,reply_in_thread:retry_after" || out.Requests[1].ResponseStatus != 0 {
+		t.Fatalf("sent edit with a held reply: %+v", out)
+	}
+	if out := e.step(t, messages.StepReminder, ""); out.Sent || classesOf(out) != "reply_in_thread:retry_after" {
+		t.Fatalf("held reply only: %+v", out)
+	}
+	e.adapter.Holds = &chatHolds{wait: time.Minute}
+	if out := e.step(t, messages.StepSnooze, ""); out.Sent || classesOf(out) != "update:retry_after" {
+		t.Fatalf("held edit: %+v", out)
+	}
+}
+
+type groupHold struct{ chatHolds }
+
+func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (time.Duration, error) {
+	if chat == strconv.FormatInt(faketelegram.GroupID, 10) {
+		return time.Minute, nil
+	}
+	return 0, nil
+}
