@@ -151,8 +151,8 @@ func (w *Worker) claimDirect(until, at time.Time, left int64) claimFunc {
 	}
 }
 
-func sendDirect(ctx context.Context, sender DirectMessenger, content DirectContent) DirectOutcome {
-	if content.MessageID != "" {
+func sendDirect(ctx context.Context, sender DirectMessenger, content DirectContent, edit bool) DirectOutcome {
+	if edit {
 		return sender.EditDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Quiet}, content)
 	}
 	return sender.SendDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Loud}, content)
@@ -185,7 +185,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		content.CheckTelegram = func(ctx context.Context) *DirectOutcome {
 			return w.recheckTelegram(ctx, org, c, account)
 		}
-		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: account}
+		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content, c.edit), account: account}
 		if answer.abandoned {
 			return
 		}

@@ -1881,6 +1881,9 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 type directQueue struct {
 	delivery.Adapter
 	remaining, next      int64
+	editDue              bool
+	edits                int
+	edited               []dbgen.RecordDirectEditParams
 	due                  time.Time
 	row                  dbgen.GetDirectAttemptRow
 	claimed              dbgen.ClaimDueDirectMessagesParams
@@ -2554,19 +2557,130 @@ func TestTelegramReceiptBeforeRecorder(t *testing.T) {
 func (q *directQueue) CaptureDirectEdits(context.Context, dbgen.CaptureDirectEditsParams) (int64, error) {
 	return 0, nil
 }
-func (q *directQueue) RenewDirectEdit(context.Context, dbgen.RenewDirectEditParams) (int64, error) {
+
+func (q *directQueue) RenewDirectEdit(_ context.Context, p dbgen.RenewDirectEditParams) (int64, error) {
+	if q.fail == "expired" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	return 1, q.failure("renew")
+}
+
+func (q *directQueue) RecordDirectEdit(_ context.Context, p dbgen.RecordDirectEditParams) (int64, error) {
+	if q.fail == "late" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	if err := q.failure("record"); err != nil {
+		return 0, err
+	}
+	q.edited = append(q.edited, p)
 	return 1, nil
 }
-func (q *directQueue) RecordDirectEdit(context.Context, dbgen.RecordDirectEditParams) (int64, error) {
-	return 1, nil
-}
-func (q *directQueue) EditDirect(context.Context, delivery.Call, delivery.DirectContent) delivery.DirectOutcome {
+
+func (q *directQueue) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || outbound.LinksOf(ctx).AlertGroup == 0 ||
+		m.ChatID != "85296374" || m.MessageID != "41" || len(m.Message.Buttons) > 0 || !strings.HasPrefix(m.Message.Lines[1], "Resolved at ") {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	q.edits++
+	if q.onSend != nil {
+		q.onSend()
+	}
 	return q.answer
 }
 
-func (q *directQueue) LockDueDirectEdits(context.Context, dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error) {
-	return nil, nil
+func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error) {
+	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due.Time) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
+		return nil, nil
+	}
+	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due}}, nil
 }
-func (q *directQueue) LeaseDirectEdits(context.Context, dbgen.LeaseDirectEditsParams) (int64, error) {
-	return 0, nil
+
+func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
+	if p.OrgID != orgID || !slices.Equal(p.Ids, []int64{11}) || p.Owner == "" {
+		return 0, errors.New("wrong edit claim")
+	}
+	q.editDue = false
+	q.claimed.Owner, q.claimed.Until = p.Owner, p.LeaseUntil
+	return 1, nil
+}
+
+func addDirectEdit(e *eventsEnv) *directQueue {
+	q := addDirectQueue(e, 0)
+	q.editDue = true
+	q.due = e.business.Now()
+	q.row.ChatID = pgtype.Text{String: q.row.Account, Valid: true}
+	q.row.MessageID = pgtype.Text{String: "41", Valid: true}
+	q.row.LastSentAt = q.due // edits need no spacing
+	q.row.EditStatus = pgtype.Text{String: "resolved", Valid: true}
+	q.row.EditAt = pgtype.Timestamptz{Time: q.due, Valid: true}
+	return q
+}
+
+func TestDirectMessageEditRound(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		edits       int
+		delay       time.Duration
+	}{
+		{"edit", "edited", 1, 0}, {"deleted", "failed", 0, 0}, {"unlink", "none", 0, 0},
+		{"hold", "due", 0, 7 * time.Second}, {"busy", "due", 0, delivery.TelegramPressEditDelay}, {"limited", "due", 0, time.Second + delivery.TokenMargin},
+		{"429", "due", 1, 7 * time.Second}, {"retry", "due", 1, 2 * time.Second}, {"fatal", "failed", 1, 0},
+		{"budget", "failed", 1, 0}, {"removed", "none", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			at := e.business.Now()
+			want := at.Add(tc.delay)
+			switch tc.name {
+			case "deleted":
+				q.row.Deleted = true
+			case "unlink":
+				q.row.Account = ""
+			case "hold":
+				q.holdUntil = want
+			case "busy":
+				e.db.busyConns = map[int64]bool{q.row.ConnectionID: true}
+			case "limited":
+				e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: at.Add(time.Second)}
+			case "429":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: tc.delay}}
+			case "retry", "budget", "removed":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				if tc.name == "budget" {
+					q.row.EditAttempts = delivery.TransientBudgetAttempts - 1
+				}
+				if tc.name == "removed" {
+					q.onSend = func() { q.row.Account = "" }
+				}
+			case "fatal":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "private 85296374"}}
+			}
+			e.round(t)
+			if q.edits != tc.edits || q.sends != 0 || len(q.edited) != 1 || len(q.recorded) > 0 || len(q.ended) > 0 || strings.Contains(e.log.String(), "85296374") {
+				t.Fatalf("attempts %d, edit records %+v, sends %d", q.edits, q.edited, q.sends)
+			}
+			p := q.edited[0]
+			if p.State != tc.state || !p.Due.Equal(want) || p.Counted != (tc.edits > 0 && tc.name != "429") || p.Error.Valid != (tc.state == "failed") ||
+				(tc.name == "429" && !q.holdUntil.Equal(want)) || (tc.name == "budget" && p.Error.String != groups.PageDirectBudgetUsed) {
+				t.Fatalf("edit %+v, want state %s and due %s", p, tc.state, want)
+			}
+		})
+	}
+}
+
+func TestDirectMessageEditErrors(t *testing.T) {
+	for _, name := range []string{"held", "TryShareUpdateLock", "TakeTokens", "renew", "expired", "late", "record"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.fail = name
+			e.db.fail[name] = errBoom
+			e.round(t)
+			if len(q.edited) > 0 || strings.Contains(e.log.String(), "85296374") ||
+				(name == "expired" || name == "late") == strings.Contains(e.log.String(), "could not process a direct message") {
+				t.Fatalf("failed edit %s was settled, leaked an account or logged incorrectly", name)
+			}
+		})
+	}
 }
