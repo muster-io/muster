@@ -19,6 +19,7 @@ files_touched:
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/delivery.go
   - internal/delivery/worker.go
+  - internal/delivery/worker_test.go
   - internal/delivery/rounds_test.go
   - internal/delivery/query.sql
   - internal/messages/directmessage.go
