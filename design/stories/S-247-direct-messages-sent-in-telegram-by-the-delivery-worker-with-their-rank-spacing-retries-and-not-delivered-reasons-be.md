@@ -109,8 +109,10 @@ issue: 932
   Telegram rows only until other messengers have senders. It takes at most one candidate per Organization,
   Connection and User with `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
   rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
-  with bounded visits so other ranks and other people keep moving. Recheck for Pages on every visit of the
-  Urgent ranks and revisit rank 1 after each batch of Pages, including a short batch. On one replica, a Connection
+  with bounded visits so other ranks and other people keep moving. Recheck for Pages between batches of
+  Urgent configuration edits as well as after later ranks. Each Page drain takes its own cutoff when it starts
+  and keeps it until the drain ends. Revisit rank 1 after each batch of Pages, including a short batch. On one
+  replica, a Connection
   token refused to a row of an earlier rank stays reserved through `TokenMargin` for that row. Include direct
   messages in the worker's refusal memo, between rank 1 and rank 2. The claim passes its own fresh owner through
   `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
@@ -153,8 +155,12 @@ issue: 932
   `telegram_chat_holds` by Organization, Connection and chat, for ordinary chats and private chats alike. Keep
   the deadline on the business clock and the last 429 on the real clock, prune after both expire. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
-  of the same chat count as one chat. In a Destination test run a shared chat hold before HTTP sends nothing
-  and makes no `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10). Use the existing Connection bucket, with no synthetic Destination.
+  of the same chat count as one chat. Once Telegram has answered, preserve the shared hold even if a test
+  budget or the caller's context ends while waiting for the Connection bucket. Use the existing Connection
+  bucket, with no synthetic Destination. A shared chat hold before HTTP reschedules the work without counting
+  a `muster_delivery_attempts_total` attempt or logging `delivery_attempt`, including an edit, a reply, a
+  pointer or a fallback. A prior request still counts. In a Destination test run a hold makes no
+  `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10).
 - **Fake Telegram** (`internal/fakes/faketelegram/`): the messages to a person's private chat are listed by the
   existing `GET /_fake/messages` (their `chat` is the person's id, with the text, `reply_markup`,
   `disable_notification` and edits); new is the state of a person towards a bot, `PUT /_fake/people/{user}` with
@@ -194,7 +200,9 @@ issue: 932
   sharing spacing and holds (two private chats, a private and an ordinary chat, two Destinations of one chat).
   Check a stopped Page followed by a new one, expiry and a late answer, relinking and a change of Role.
   Cover 254 through 257 Snooze durations, 21 Team names of 200 characters, a shared chat hold during a
-  Destination test run, arrival during a backlog and a refused Connection token across rounds.
+  Destination test run, arrival during a backlog and a refused Connection token across rounds. Advance the
+  clock during a batch of Urgent configuration edits, then queue a Page. Cancel after a 429 while the
+  Connection bucket is locked. Check the shared chat's request, metric, log and retry time.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
