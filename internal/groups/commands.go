@@ -568,13 +568,13 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 				return err
 			}
 		}
+		if g.AttachedToID != nil && cmd.refusedWhileAttached() {
+			return s.attachedRefusal(ctx, q, c, g)
+		}
 		if c.NoTakeover && (cmd == CommandAcknowledge || cmd == CommandSnooze) && g.OwnerUserID != nil && *g.OwnerUserID != c.user() {
 			r := refusal(CodeOwnedByOther)
 			r.owner = *g.OwnerUserID
 			return r
-		}
-		if g.AttachedToID != nil && cmd.refusedWhileAttached() {
-			return s.attachedRefusal(ctx, q, c, g)
 		}
 		t, err := s.transition(ctx, q, c, cmd, g, a, routeDeleted)
 		if err != nil {
