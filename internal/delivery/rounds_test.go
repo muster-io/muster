@@ -1891,6 +1891,8 @@ type directQueue struct {
 	sends           int
 	answer          delivery.DirectOutcome
 	onSend          func()
+	hasBucket       func() bool
+	onLock          func()
 	fail            string
 }
 
@@ -1898,6 +1900,7 @@ func addDirectQueue(e *eventsEnv, n int64) *directQueue {
 	q := &directQueue{remaining: n, answer: delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "41"}, ChatID: "85296374"},
 		row: dbgen.GetDirectAttemptRow{PublicID: "DM000000000001", ConnectionPublicID: "CN000000000033", Messenger: "telegram",
 			Account: "85296374", ConnectionID: 33, Language: "en", Enabled: true, Eligible: true, ChainName: "payments", StepNumber: 1, Importance: "important", Route: "alerts"}}
+	q.hasBucket = func() bool { return e.db.buckets[bucketKey{"connection", q.row.ConnectionID}] != nil }
 	e.db.directQueue = q
 	e.w.Adapters[delivery.TypeTelegram] = q
 	e.w.DirectPages = q
@@ -1975,6 +1978,12 @@ func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *g
 func (q *directQueue) LockTelegramBucket(ctx context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
+	}
+	if q.hasBucket != nil && !q.hasBucket() {
+		return 0, pgx.ErrNoRows
+	}
+	if q.onLock != nil {
+		q.onLock()
 	}
 	return p.ConnectionID, q.failure("bucket")
 }
@@ -2100,6 +2109,23 @@ func TestDirectMessageChecksBeforeSend(t *testing.T) {
 	}
 }
 
+func TestDirectMessageCheckAfterBucketLock(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first use %v", first), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			if !first {
+				e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 10, refilled: e.business.Now()}
+			}
+			q.onLock = func() { q.row.Eligible = false }
+			e.round(t)
+			if q.sends != 0 || e.db.calls["TakeTokens"] != 0 || len(q.ended) != 1 || q.ended[0].Reason != groups.PageNoAccountLink {
+				t.Fatalf("calls %d, takes %d, result %+v", q.sends, e.db.calls["TakeTokens"], q.ended)
+			}
+		})
+	}
+}
+
 func TestDirectMessageAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		kind          delivery.OutcomeKind
@@ -2168,7 +2194,7 @@ func TestDirectMessageCancelledAfter429(t *testing.T) {
 }
 
 func TestDirectMessageAttemptErrors(t *testing.T) {
-	for _, name := range []string{"group", "lease", "read", "held", "owner", "start", "expired", "late", "record", "space", "settle", "hold", "window", "bucket", "TakeTokens", "HoldBucket"} {
+	for _, name := range []string{"group", "lease", "read", "held", "owner", "start", "expired", "late", "record", "space", "settle", "hold", "window", "bucket", "EnsureBuckets", "TakeTokens", "HoldBucket"} {
 		t.Run(name, func(t *testing.T) {
 			e := roundEnv(t, 0)
 			q := addDirectQueue(e, 1)
@@ -2190,6 +2216,7 @@ func TestDirectMessageAttemptErrors(t *testing.T) {
 func TestTelegramChatHolds(t *testing.T) {
 	e := roundEnv(t, 0)
 	q := addDirectQueue(e, 0)
+	e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 10, refilled: e.business.Now()}
 	ctx := t.Context()
 	for _, wide := range []bool{false, true} {
 		q.wide = wide

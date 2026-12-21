@@ -41,10 +41,22 @@ func subjectOf(d Destination) subject {
 // takeTokens takes one token from each bucket of s at now, creating the buckets on first use, in one statement that
 // takes from all of them or from none.
 func takeTokens(ctx context.Context, q queries, orgID int64, s subject, now time.Time) (taken, error) {
+	if err := ensureBuckets(ctx, q, orgID, s, now); err != nil {
+		return taken{}, err
+	}
+	return takeExistingTokens(ctx, q, orgID, s, now)
+}
+
+func ensureBuckets(ctx context.Context, q queries, orgID int64, s subject, now time.Time) error {
 	if err := q.EnsureBuckets(ctx, dbgen.EnsureBucketsParams{OrgID: orgID, Now: now,
 		DestinationID: nullInt(s.destination), ConnectionID: nullInt(s.connection)}); err != nil {
-		return taken{}, fmt.Errorf("create the limiter buckets: %w", err)
+		return fmt.Errorf("create the limiter buckets: %w", err)
 	}
+	return nil
+}
+
+// takeExistingTokens is also used after the direct message's preparation locked its Connection bucket.
+func takeExistingTokens(ctx context.Context, q queries, orgID int64, s subject, now time.Time) (taken, error) {
 	r, err := q.TakeTokens(ctx, dbgen.TakeTokensParams{OrgID: orgID, Now: now, DestinationID: nullInt(s.destination),
 		ConnectionID: nullInt(s.connection)})
 	if err != nil {

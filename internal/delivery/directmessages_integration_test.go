@@ -478,8 +478,7 @@ func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
 		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
-		l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
-			VALUES ('connection',$1,$2,15,$3)`, l.tg, l.orgID, l.business.Now())
+		l.seedBucket(t)
 		a, f := telegram429(t, l.tg, svc)
 		// The interactive path grants the initial tokens. The adapter shares the real database bucket.
 		path := deliverytest.Unlimited(l.orgID, l.a.Lease.Clocks)
@@ -496,28 +495,11 @@ func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			var out delivery.Outcome
 			var callErr error
-			done := make(chan struct{})
-			err := pgxTx(t, l.live, func(tx groups.DBTX) error {
-				var pid int32
-				if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid() FROM rate_limit_buckets
-					WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 FOR UPDATE`, l.orgID, l.tg).Scan(&pid); err != nil {
-					return err
-				}
-				go func() {
-					defer close(done)
-					out, callErr = path.Do(ctx, sub, step.op)
-				}()
-				if !l.blockedOrDone(t, done, pid) {
-					t.Error("the response did not wait for the Connection bucket")
-				}
+			l.withBucketLocked(t, func() { out, callErr = path.Do(ctx, sub, step.op) }, func(groups.DBTX) error {
 				cancel()
 				return nil
 			})
 			cancel()
-			if err != nil {
-				t.Fatal(err)
-			}
-			<-done
 			if callErr != nil || out.Kind != delivery.OutcomeRetryAfter || out.Status != 429 || out.Scope != step.scope ||
 				len(f.Requests()) != i+1 {
 				t.Fatalf("response %d: %s, %d, %s: %v", i, out.Kind, out.Status, out.Scope, callErr)
@@ -529,6 +511,85 @@ func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
 				AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, l.business.Now().Add(7*time.Second)); n != int64(i) {
 				t.Fatalf("after %d chats: %d held Connection buckets", i+1, n)
 			}
+		}
+	})
+}
+
+func (l *directLive) seedBucket(t *testing.T) {
+	t.Helper()
+	l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
+		VALUES ('connection',$1,$2,15,$3)`, l.tg, l.orgID, l.business.Now())
+}
+
+// withBucketLocked applies change after the worker is blocked on the Connection
+// bucket. The commit makes the change visible to the worker's next statement.
+func (l *directLive) withBucketLocked(t *testing.T, work func(), change func(groups.DBTX) error) {
+	t.Helper()
+	done := make(chan struct{})
+	err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+		var pid int32
+		if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid() FROM rate_limit_buckets
+			WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 FOR UPDATE`, l.orgID, l.tg).Scan(&pid); err != nil {
+			return err
+		}
+		go func() {
+			defer close(done)
+			work()
+		}()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the worker did not wait for the Connection bucket")
+		}
+		return change(tx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
+func TestIntegrationDirectBlockedBucket(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ name, reason string }{
+			{"disabled", groups.PageDirectMessagesDisabled}, {"viewer", groups.PageNoAccountLink}, {"held", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.seedBucket(t)
+				m := l.queue(t, "Waiting", false)
+				var calls atomic.Int32
+				l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+					calls.Add(1)
+					return acceptedDirect(m)
+				}
+				ctx := t.Context()
+				until := l.business.Now().Add(7 * time.Second)
+				var roundErr error
+				l.withBucketLocked(t, func() { _, roundErr = l.a.Round(ctx) }, func(tx groups.DBTX) error {
+					var err error
+					switch tc.name {
+					case "disabled":
+						_, err = tx.Exec(ctx, `UPDATE organizations SET direct_messages=false WHERE id=$1`, l.orgID)
+					case "viewer":
+						_, err = tx.Exec(ctx, `UPDATE users SET role='viewer' WHERE org_id=$1 AND id=$2`, l.orgID, l.user)
+					case "held":
+						_, err = tx.Exec(ctx, `INSERT INTO telegram_chat_holds (org_id,connection_id,chat_id,held_until,limited_at)
+							VALUES ($1,$2,'85296374',$3,$4)`, l.orgID, l.tg, until, l.real.Now())
+					}
+					return err
+				})
+				if roundErr != nil || calls.Load() != 0 || l.count(t, `SELECT count(*) FROM rate_limit_buckets
+					WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=15`, l.orgID, l.tg) != 1 {
+					t.Fatalf("a refused Page spent a token or made %d calls: %v", calls.Load(), roundErr)
+				}
+				if tc.reason != "" {
+					l.want(t, m.Page, "not_delivered", tc.reason)
+					return
+				}
+				l.want(t, m.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`, m.Page, until) != 1 {
+					t.Fatal("the Page missed the shared chat deadline")
+				}
+			})
 		}
 	})
 }

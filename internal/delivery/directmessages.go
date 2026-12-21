@@ -207,8 +207,7 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		if !db.Held(lease.Time, w.Lease.Clocks.Real.Now()) {
 			return nil
 		}
-		now := w.Lease.Clocks.Business.Now().UTC()
-		row, err := q.GetDirectAttempt(ctx, dbgen.GetDirectAttemptParams{OrgID: org, ID: c.ID, RouteID: g.RouteID, Due: now})
+		row, now, err := w.readDirect(ctx, q, org, g, c, answer == nil)
 		if err != nil {
 			return fmt.Errorf("read the direct message: %w", err)
 		}
@@ -283,6 +282,38 @@ func directRefusal(row dbgen.GetDirectAttemptRow) string {
 	}
 }
 
+// readDirect takes the Connection bucket after the Alert Group and message at
+// preparation. Only a fresh statement after this wait sees a demotion, a stop
+// or a change of settings committed during the wait under READ COMMITTED.
+func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups.Group, c directClaim, prepare bool) (dbgen.GetDirectAttemptRow, time.Time, error) {
+	read := func() (dbgen.GetDirectAttemptRow, time.Time, error) {
+		now := w.Lease.Clocks.Business.Now().UTC()
+		row, err := q.GetDirectAttempt(ctx, dbgen.GetDirectAttemptParams{OrgID: org, ID: c.ID, RouteID: g.RouteID, Due: now})
+		return row, now, err
+	}
+	if !prepare {
+		return read()
+	}
+	bucket := dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: c.ConnectionID}
+	_, err := q.LockTelegramBucket(ctx, bucket)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// On first use, avoid creating a limiter for an already refused Page.
+		// A concurrent insert may make EnsureBuckets wait, so read again below.
+		row, now, readErr := read()
+		if readErr != nil || directStopped(g, row) || directRefusal(row) != "" {
+			return row, now, readErr
+		}
+		if err := ensureBuckets(ctx, q, org, subject{connection: &c.ConnectionID}, now); err != nil {
+			return row, now, err
+		}
+		_, err = q.LockTelegramBucket(ctx, bucket)
+	}
+	if err != nil {
+		return dbgen.GetDirectAttemptRow{}, time.Time{}, fmt.Errorf("lock the Telegram limiter: %w", err)
+	}
+	return read()
+}
+
 func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectAttemptParams) (*DirectContent, error) {
 	if directStopped(g, row) {
 		p.State = "dropped"
@@ -308,7 +339,7 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		p.State, p.Due = "waiting", until
 		return nil, nil
 	}
-	token, err := takeTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.At)
+	token, err := takeExistingTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.At)
 	if err != nil {
 		return nil, err
 	}
