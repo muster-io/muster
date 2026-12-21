@@ -2719,6 +2719,7 @@ func TestDirectMessageWakeAfterSend(t *testing.T) {
 func TestDirectMessageEditBoundedVisit(t *testing.T) {
 	e := roundEnv(t, 0)
 	e.w.Batch, e.w.Concurrency = 8, 4
+	e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
 	q := addDirectEdit(e)
 	q.editCount = 2
 	q.onSend = func() { q.editDue = q.edits < 3 }
