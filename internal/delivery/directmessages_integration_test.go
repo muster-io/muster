@@ -2210,45 +2210,80 @@ func TestIntegrationDirectEditTransitionTime(t *testing.T) {
 	})
 }
 
-// A Thread reply due between two edits of one person's messages takes
-// its turn on the same Connection before the second head becomes eligible.
+// Edits are due two seconds apart. Only the first edit of a person can
+// hold a lease. Newly exposed edits still precede later work on the same
+// Connection, even if the first claim had room for both kinds of work.
 func TestIntegrationDirectEditReplyOrder(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		for _, concurrency := range []int{1, 4} {
-			t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
-				l := newDirectLive(t, s)
-				l.a.Batch, l.a.Concurrency = 8, concurrency
-				dest := l.destination(t)
-				l.attach(t, dest)
-				l.fire(t, "Reply", "Reply")
-				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
-				l.round(t, l.a)
-				l.attach(t)
-				first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
-				l.round(t, l.a)
-				l.business.Advance(time.Second)
-				l.round(t, l.a)
-				l.want(t, first.Page, "sent", "")
-				l.want(t, second.Page, "sent", "")
-				l.ack(t, first.GroupPublicID)
-				l.business.Advance(2 * time.Second)
-				l.ack(t, second.GroupPublicID)
-				l.attach(t, dest)
-				l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
-                    event_seqs, loudness, state, next_attempt_at, created_at)
-                    SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
-                    FROM deliveries WHERE destination_id=$2`, l.business.Now().Add(-time.Second), dest)
-				l.business.Advance(time.Minute)
-				var before []int
-				l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
-					before = append(before, l.rec.Count(deliverytest.MethodReply))
-					return acceptedDirect(m)
-				}
-				l.round(t, l.a)
-				if !slices.Equal(before, []int{0, 1}) || l.rec.Count(deliverytest.MethodReply) != 1 {
-					t.Fatalf("reply counts before each private edit %v, all calls %s", before, methods(l.rec.Calls()))
-				}
-			})
+			for _, tc := range []struct {
+				name    string
+				batch   int32
+				after   int
+				limited bool
+				before  []int
+			}{
+				{"before", 8, -1, false, []int{1, 1}},
+				{"between", 8, 1, false, []int{0, 1}},
+				{"after", 8, 3, false, []int{0, 0}},
+				{"two tokens", 8, 3, true, []int{0, 0}},
+				{"full", 1, 3, true, []int{0, 0}},
+				{"three edits", 8, 3, false, []int{0, 0, 1}},
+			} {
+				t.Run(fmt.Sprintf("%d/%s", concurrency, tc.name), func(t *testing.T) {
+					l := newDirectLive(t, s)
+					l.a.Batch, l.a.Concurrency = tc.batch, concurrency
+					dest := l.destination(t)
+					l.attach(t, dest)
+					l.fire(t, "Reply", "Reply")
+					l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+					l.round(t, l.a)
+					l.attach(t)
+					var pages []delivery.DirectMessage
+					for i := range tc.before {
+						pages = append(pages, l.queue(t, fmt.Sprintf("Edit%d", i), false))
+					}
+					for _, page := range pages {
+						l.round(t, l.a)
+						l.want(t, page.Page, "sent", "")
+						l.business.Advance(time.Second)
+					}
+					due := l.business.Now().Add(time.Duration(tc.after) * time.Second)
+					for _, page := range pages {
+						l.ack(t, page.GroupPublicID)
+						l.business.Advance(2 * time.Second)
+					}
+					l.attach(t, dest)
+					l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+                        event_seqs, loudness, state, next_attempt_at, created_at)
+                        SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+                        FROM deliveries WHERE destination_id=$2`, due, dest)
+					l.business.Advance(time.Minute)
+					if tc.limited {
+						l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+						l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, l.business.Now(), l.tg)
+					}
+					var before []int
+					l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+						before = append(before, l.rec.Count(deliverytest.MethodReply))
+						return acceptedDirect(m)
+					}
+					l.round(t, l.a)
+					if !slices.Equal(before, tc.before) {
+						t.Fatalf("reply counts before each private edit %v, want %v, calls %s", before, tc.before, methods(l.rec.Calls()))
+					}
+					if tc.limited {
+						if l.rec.Count(deliverytest.MethodReply) != 0 || l.count(t, `SELECT count(*) FROM thread_replies WHERE destination_id=$1 AND state='pending' AND next_attempt_at=$2`, dest, l.business.Now().Add(time.Second+delivery.TokenMargin)) != 1 {
+							t.Fatal("the later reply should wait for the third token")
+						}
+						l.business.Advance(time.Second + delivery.TokenMargin)
+						l.round(t, l.a)
+					}
+					if l.rec.Count(deliverytest.MethodReply) != 1 || len(before) != len(tc.before) {
+						t.Fatalf("expected one reply and %d edits, got %v, calls %s", len(tc.before), before, methods(l.rec.Calls()))
+					}
+				})
+			}
 		}
 	})
 }
