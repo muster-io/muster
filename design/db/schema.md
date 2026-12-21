@@ -2568,6 +2568,10 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   sets `snooze_buttons_confirmed` on success. Earlier rows and a retry sent by an older replica keep it
   false. A press can Snooze only for the confirmed duration at its signed index and only while the Route
   still has the same duration at that index. Acknowledge needs no duration.
+  During a rolling upgrade, the `direct_messages_settle_earlier_send` trigger of migration 0085 handles an
+  earlier sender releasing a lease with the provisional change left intact. If delivery succeeded and
+  the original link remains, the first change becomes due at `sent_at`. Failure, dropping the Page, a
+  retry or unlinking clears the provisional change. The current sender records these outcomes itself.
   Migration 0083 also adds `direct_message` to `pages_kind_v2_check` and requires `direct_connection_id`
   exactly for this kind. `pages_reason_v3_check` and `page_users_reason_v3_check` admit the reasons of C-43.FR-17.
   A stopped, unleased waiting message ends its Page without a reason, with its person's outcome still pending.

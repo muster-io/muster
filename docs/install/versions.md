@@ -291,12 +291,15 @@ while the schema is still dirty.
 
     Migration 0085 adds `snooze_button_seconds` and `snooze_buttons_confirmed` to `direct_messages` in one
     transaction with a 5 second lock timeout and a 5 minute statement timeout. A running replica on schema 84
-    can still send a Page. Once all replicas have upgraded, Acknowledge works on those earlier messages.
+    can still send a Page. The `direct_messages_settle_earlier_send` trigger handles an Alert Group changing
+    while that replica sends, scheduling the edit only on delivery with the original link still present.
+    Once all replicas have upgraded, Acknowledge works on those earlier messages.
     Snooze needs a message sent by an upgraded replica so Muster can check the duration shown on the button.
 
-    If version 85 is dirty, stop the replicas and the migration process. Check `\d direct_messages` against
-    `0085_direct_snooze_buttons.up.sql`. If both columns are absent, correct the failure and use the rollback
-    statement above for version 85. If both match the migration, clear the dirty flag for version 85.
+    If version 85 is dirty, stop the replicas and the migration process. Check the two columns and trigger
+    with `\d direct_messages` and the function with `\sf settle_earlier_direct_send` against
+    `0085_direct_snooze_buttons.up.sql`. If all four objects are absent, correct the failure and use the
+    rollback statement above for version 85. If all four match the migration, clear the dirty flag for version 85.
     Investigate any other combination before proceeding. Run `muster migrate` and confirm version 85 is
     clean before restarting.
 
