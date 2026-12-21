@@ -26,6 +26,7 @@ files_touched:
   - internal/delivery/worker.go
   - internal/connections/query.sql
   - internal/delivery/threads.go
+  - internal/delivery/attempts.go
   - internal/delivery/rounds_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/presses.go
@@ -113,6 +114,8 @@ issue: 933
   bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
   A later Thread reply or another person's later edit must leave the next token on that Connection to
   an earlier edit that the current lease hides. Keep claiming other Connections while it is in flight.
+  In `attempts.go` signal the end of an attempt so the worker can recheck the next available head
+  without waiting for every busy Connection.
   Test two overdue edits and a lower-ranked configuration edit competing for two tokens. With serial
   and concurrent workers, check a Thread reply due before, between and after the edits, including
   more than two waiting edits and a Connection with only two tokens.
