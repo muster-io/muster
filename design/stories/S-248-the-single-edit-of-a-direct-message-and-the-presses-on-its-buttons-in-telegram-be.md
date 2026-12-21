@@ -43,6 +43,8 @@ files_touched:
   - internal/outbound/record.go
   - internal/outbound/record_test.go
   - internal/requestlog/requestlog.go
+  - internal/buttons/buttons.go
+  - internal/buttons/buttons_test.go
   - internal/requestlog/mask.go
   - internal/requestlog/mask_test.go
   - internal/telegram/presses.go
@@ -170,6 +172,13 @@ issue: 933
   results and diagnostics of neighbouring channel updates even when a replacement changes the
   JSON structure. Exercise the real client, outbound and Request log Writer together, including
   the private answer, sends and edits. Check the same collisions through the webhook.
+  Treat a direct message action in any original callback part as another sign of a private
+  press, even if the message or chat type is missing or the chat claims to be a channel.
+  Recognise the version and subject in `internal/buttons` for masking only, even with an
+  expired, invalid or cut signature. Only a verified, bound action can run a Command.
+  Exercise signed actions, split, repeated and escaped fields in webhooks and polling.
+  Check both logs on refusal, the unchanged client result and neighbouring channel
+  presses through the recorder.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
