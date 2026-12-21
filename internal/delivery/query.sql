@@ -440,6 +440,7 @@ SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configurati
                   ORDER BY z.next_attempt_at
                   LIMIT 32) n) AS broken,
        EXISTS (SELECT 1 FROM direct_messages m
+               JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
                WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
                  AND m.next_attempt_at <= @due::timestamptz) AS direct_due
 FROM (VALUES (true, false), (true, true), (false, false), (false, true)) AS r (urgent, configuration_only);
@@ -1293,7 +1294,7 @@ RETURNING id;
 -- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
-    SELECT 'direct', m.next_attempt_at, m.lease_until, NULL::bigint
+    SELECT 'direct' AS kind, m.next_attempt_at AS at, m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
