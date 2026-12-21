@@ -116,8 +116,9 @@ issue: 932
   Connection and User with `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
   rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
   with bounded visits so other ranks and other people keep moving. Check for Pages after rank 1 on every
-  visit, including an empty first claim, between batches of Urgent configuration edits and after later ranks.
-  Each Page drain takes its own cutoff when it starts and keeps it until the drain ends. Revisit rank 1
+  visit, including an empty first claim, after each nonempty batch of Urgent configuration edits and
+  after later ranks. This includes the final short batch before lower ranks can claim tokens. Each
+  Page drain fixes its cutoff and count at the start and keeps them until the drain ends. Revisit rank 1
   after each nonempty batch of Pages. One head per person means a short batch can still expose a due
   successor, for example after refusing a Page whose Account link was deleted. Give that successor a turn
   before an Urgent configuration edit can take the token. On one replica, a Connection
@@ -125,7 +126,9 @@ issue: 932
   messages in the worker's refusal memo, between rank 1 and rank 2. Across replicas keep a person's
   critical Pages ahead of warnings on the same Connection throughout a limiter wait, including the
   margin. This covers both the existing queue and warnings arriving during the margin. A critical Page
-  in Transient backoff keeps its own retry deadline and leaves due warnings eligible. The claim passes its own fresh owner through
+  in Transient backoff leaves due warnings eligible. When a shared spacing or token deadline extends
+  that retry, the shared deadline takes priority. Keep the attempt count, the first failure time and
+  any longer provider backoff intact. The claim passes its own fresh owner through
   `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
   Lock the Alert Group before the direct message and verify the owner and lease at preparation and settlement.
   At preparation lock the Connection bucket next, then read eligibility and the chat hold again under
@@ -238,7 +241,10 @@ issue: 932
   Test swapped delays and commit orders, a third chat, repeated and simultaneous answers, and an enabled
   Request log that advances both clocks. Race a refused Page against a pending edit on the same Connection.
   Test a one-token-per-second limiter with a second replica at the token boundary, a new warning before the
-  margin ends and a Transient backoff. Queue a Page during an empty rank 1 claim and replace a link with
+  margin ends and a Transient backoff. Combine a shorter Transient backoff with each shared delay and
+  check the next token on a second replica. Queue a Page during two Urgent configuration edits in a
+  batch of three and verify it takes the last token before a non-Urgent edit. Queue a Page during an
+  empty rank 1 claim and replace a link with
   a second Page already due for that person. Check the HTML request and 400 response when the plain
   retry is held on the Destination test, the post, the edit and the reply of a test run.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
