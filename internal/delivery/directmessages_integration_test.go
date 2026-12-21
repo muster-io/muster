@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -389,6 +390,10 @@ func TestIntegrationDirectHolds(t *testing.T) {
 			t.Fatalf("premature prune %d: %v", n, err)
 		}
 		l.real.Advance(time.Minute + time.Second)
+		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 0 {
+			t.Fatalf("pruned while a response could be waiting: %d, %v", n, err)
+		}
+		l.real.Advance(delivery.Lease)
 		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 2 {
 			t.Fatalf("prune %d: %v", n, err)
 		}
@@ -645,6 +650,9 @@ func TestIntegrationDirectDelayed429(t *testing.T) {
 			}
 			l.business.Advance(5 * time.Second)
 			l.real.Advance(5 * time.Second)
+			if n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now(), 10); err != nil || n != 0 {
+				return fmt.Errorf("pruned a receipt before delayed settlement: %d, %v", n, err)
+			}
 			return nil
 		})
 		unblock()
@@ -790,4 +798,82 @@ func TestIntegrationDirectStopped429(t *testing.T) {
 			t.Fatal("a stopped Page re-rendered or lost the hold")
 		}
 	})
+}
+
+// Each replica's manual clocks below stand at receipt. The order of calls to
+// TelegramLimited is the commit order, independent of the two receipt times.
+func TestIntegrationTelegramReceipts(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		type receipt struct {
+			chat      string
+			at, delay int
+		}
+		for _, tc := range []struct {
+			name             string
+			answers          []receipt
+			a, b, connection int
+		}{
+			{"later longer", []receipt{{"a", 0, 1}, {"b", 1, 30}}, 1, 31, 31},
+			{"later longer commits first", []receipt{{"b", 1, 30}, {"a", 0, 1}}, 1, 31, 31},
+			{"later shorter", []receipt{{"a", 0, 30}, {"b", 1, 1}}, 30, 2, 2},
+			{"later shorter commits first", []receipt{{"b", 1, 1}, {"a", 0, 30}}, 30, 2, 2},
+			{"equal", []receipt{{"a", 0, 1}, {"b", 0, 30}}, 1, 30, 30},
+			{"equal reversed", []receipt{{"b", 0, 30}, {"a", 0, 1}}, 1, 30, 30},
+			{"overlap", []receipt{{"a", 0, 30}, {"a", 2, 1}, {"b", 1, 5}}, 30, 6, 6},
+			{"overlap reversed", []receipt{{"a", 2, 1}, {"b", 1, 5}, {"a", 0, 30}}, 30, 6, 6},
+			{"one chat", []receipt{{"a", 0, 30}, {"a", 1, 1}, {"a", 1, 3}}, 30, 0, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l.exec(t, `DELETE FROM telegram_chat_holds WHERE connection_id=$1`, l.tg)
+				l.exec(t, `DELETE FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1`, l.tg)
+				l.seedBucket(t)
+				for _, r := range tc.answers {
+					offset := time.Duration(r.at) * time.Second
+					svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store,
+						Business: clock.NewManual(l.business.Now().Add(offset)), Real: clock.NewManual(l.real.Now().Add(offset))})
+					out, err := svc.TelegramLimited(ctx, l.tg, r.chat, deliverytest.RetryAfter(time.Duration(r.delay)*time.Second, delivery.ScopeDestination).Outcome)
+					if err != nil || tc.connection == 0 && out.Scope != delivery.ScopeDestination {
+						t.Fatalf("receipt %v: %v, %v", r, out.Scope, err)
+					}
+				}
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				for chat, wait := range map[string]int{"a": tc.a, "b": tc.b} {
+					got, err := svc.TelegramHold(ctx, l.tg, chat)
+					if err != nil || got.RetryAfter != time.Duration(wait)*time.Second {
+						t.Fatalf("chat %s: %s, want %ds: %v", chat, got.RetryAfter, wait, err)
+					}
+				}
+				l.checkThirdChat(t, tc.connection)
+				if tc.connection == 0 {
+					// The held row of the longer answer survives cleanup of the shorter one.
+					l.real.Advance(delivery.TelegramWindow + delivery.Lease + 2*time.Second)
+					n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now().Add(5*time.Second), 1)
+					if err != nil || n != 1 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1 AND held_until=$2`,
+						l.tg, l.business.Now().Add(30*time.Second)) != 1 {
+						t.Fatalf("pruned overlapping receipts: %d, %v", n, err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func (l *directLive) checkThirdChat(t *testing.T, seconds int) {
+	t.Helper()
+	until := l.business.Now().Add(time.Duration(seconds) * time.Second)
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection'
+		AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, until) != 1 {
+		t.Fatalf("expected Connection deadline %s", until)
+	}
+	if seconds > 0 {
+		ok, due, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, until.Add(-time.Second))
+		if err != nil || ok || !due.Equal(until) {
+			t.Fatalf("third chat before expiry: taken %t, due %v, %v", ok, due, err)
+		}
+	}
+	if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, until); err != nil || !ok {
+		t.Fatalf("third chat at expiry: taken %t, %v", ok, err)
+	}
 }

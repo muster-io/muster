@@ -285,7 +285,7 @@ while the schema is still dirty.
     Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
     schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds, so wait for every
     replica to upgrade before enabling direct messages. If version 84 is dirty, stop the replicas and check the
-    table and its index against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
+    table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
     failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
     version 84. Run `muster migrate` and confirm a clean version 84 before restarting.
 

@@ -130,34 +130,6 @@ func (q *Queries) AbandonWebhookEvents(ctx context.Context, arg AbandonWebhookEv
 	return items, nil
 }
 
-const anotherTelegramChat = `-- name: AnotherTelegramChat :one
-SELECT EXISTS (SELECT 1 FROM telegram_chat_holds
-               WHERE org_id = $1 AND connection_id = $2 AND chat_id <> $3
-                 AND limited_at BETWEEN $4::timestamptz AND $5::timestamptz)
-`
-
-type AnotherTelegramChatParams struct {
-	OrgID        int64
-	ConnectionID int64
-	ChatID       string
-	Since        time.Time
-	Through      time.Time
-}
-
-// Replicas can settle in reverse order. Compare the receipt times in both directions.
-func (q *Queries) AnotherTelegramChat(ctx context.Context, arg AnotherTelegramChatParams) (bool, error) {
-	row := q.db.QueryRow(ctx, anotherTelegramChat,
-		arg.OrgID,
-		arg.ConnectionID,
-		arg.ChatID,
-		arg.Since,
-		arg.Through,
-	)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const appendDeliveryEntries = `-- name: AppendDeliveryEntries :exec
 UPDATE deliveries
 SET entries = entries || coalesce((SELECT jsonb_agg(e.value)
@@ -3374,9 +3346,8 @@ func (q *Queries) HoldLeased(ctx context.Context, arg HoldLeasedParams) (bool, e
 const holdTelegramChat = `-- name: HoldTelegramChat :one
 INSERT INTO telegram_chat_holds (org_id, connection_id, chat_id, held_until, limited_at)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (org_id, connection_id, chat_id) DO UPDATE
-    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until),
-        limited_at = greatest(telegram_chat_holds.limited_at, excluded.limited_at)
+ON CONFLICT (org_id, connection_id, chat_id, limited_at) DO UPDATE
+    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until)
 WHERE telegram_chat_holds.org_id = $1
 RETURNING held_until
 `
@@ -5494,7 +5465,7 @@ func (q *Queries) LockStorm(ctx context.Context, arg LockStormParams) (LockStorm
 }
 
 const lockTelegramBucket = `-- name: LockTelegramBucket :one
-SELECT subject_id FROM rate_limit_buckets
+SELECT refilled_at FROM rate_limit_buckets
 WHERE org_id = $1 AND subject_kind = 'connection' AND subject_id = $2
 FOR UPDATE
 `
@@ -5505,11 +5476,11 @@ type LockTelegramBucketParams struct {
 }
 
 // All replicas take the Connection bucket first, then see the previous writer's chat in a new statement.
-func (q *Queries) LockTelegramBucket(ctx context.Context, arg LockTelegramBucketParams) (int64, error) {
+func (q *Queries) LockTelegramBucket(ctx context.Context, arg LockTelegramBucketParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, lockTelegramBucket, arg.OrgID, arg.ConnectionID)
-	var subject_id int64
-	err := row.Scan(&subject_id)
-	return subject_id, err
+	var refilled_at time.Time
+	err := row.Scan(&refilled_at)
+	return refilled_at, err
 }
 
 const markDeletedInMessenger = `-- name: MarkDeletedInMessenger :execrows
@@ -6116,10 +6087,10 @@ func (q *Queries) PrunePostCopies(ctx context.Context, arg PrunePostCopiesParams
 
 const pruneTelegramChatHolds = `-- name: PruneTelegramChatHolds :execrows
 DELETE FROM telegram_chat_holds h
-WHERE h.org_id = $1 AND (h.connection_id, h.chat_id) IN (
-    SELECT v.connection_id, v.chat_id FROM telegram_chat_holds v
+WHERE h.org_id = $1 AND (h.connection_id, h.chat_id, h.limited_at) IN (
+    SELECT v.connection_id, v.chat_id, v.limited_at FROM telegram_chat_holds v
     WHERE v.org_id = $1 AND v.limited_at < $2::timestamptz AND v.held_until <= $3::timestamptz
-    ORDER BY v.limited_at LIMIT $4::integer FOR UPDATE SKIP LOCKED
+    ORDER BY v.limited_at, v.connection_id, v.chat_id LIMIT $4::integer FOR UPDATE SKIP LOCKED
 )
 `
 
@@ -8576,6 +8547,51 @@ func (q *Queries) TelegramChatHold(ctx context.Context, arg TelegramChatHoldPara
 	var held_until time.Time
 	err := row.Scan(&held_until)
 	return held_until, err
+}
+
+const telegramDeadlines = `-- name: TelegramDeadlines :one
+SELECT coalesce(max(held_until) FILTER (WHERE chat_id = $1),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce(max(CASE WHEN limited_at > $2::timestamptz THEN held_until
+                         WHEN limited_at < $2::timestamptz THEN $3::timestamptz
+                         ELSE greatest(held_until, $3::timestamptz) END)
+                FILTER (WHERE chat_id <> $1),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until
+FROM telegram_chat_holds
+WHERE org_id = $4 AND connection_id = $5
+  AND (chat_id = $1 OR limited_at BETWEEN $6::timestamptz AND $7::timestamptz)
+`
+
+type TelegramDeadlinesParams struct {
+	ChatID       string
+	At           time.Time
+	Until        time.Time
+	OrgID        int64
+	ConnectionID int64
+	Since        time.Time
+	Through      time.Time
+}
+
+type TelegramDeadlinesRow struct {
+	ChatUntil       time.Time
+	ConnectionUntil time.Time
+}
+
+// The chat keeps the longest of its own delays. The Connection takes the deadline
+// of the later answer of each pair, including when an earlier answer commits last.
+func (q *Queries) TelegramDeadlines(ctx context.Context, arg TelegramDeadlinesParams) (TelegramDeadlinesRow, error) {
+	row := q.db.QueryRow(ctx, telegramDeadlines,
+		arg.ChatID,
+		arg.At,
+		arg.Until,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.Since,
+		arg.Through,
+	)
+	var i TelegramDeadlinesRow
+	err := row.Scan(&i.ChatUntil, &i.ConnectionUntil)
+	return i, err
 }
 
 const tryShareUpdateLock = `-- name: TryShareUpdateLock :one

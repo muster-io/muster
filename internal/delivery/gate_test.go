@@ -628,3 +628,23 @@ func TestConcurrencyDefault(t *testing.T) {
 		t.Errorf("own %d", got)
 	}
 }
+
+func TestGateTelegramDeadlines(t *testing.T) {
+	for _, tc := range []struct{ chat, connection time.Duration }{{time.Second, 31 * time.Second}, {30 * time.Second, 2 * time.Second}} {
+		g := newGate()
+		conn := int64(5)
+		first, third := Destination{ID: 11, Connection: &conn}, Destination{ID: 13, Connection: &conn}
+		o := tooMany(ScopeConnection)
+		o.heldUntil, o.connectionUntil = gate0.Add(tc.chat), gate0.Add(tc.connection)
+		if row := g.answered(first, o, gate0.Add(3*time.Second)); !row.Equal(o.heldUntil) {
+			t.Fatalf("row due at %v, want %v", row, o.heldUntil)
+		}
+		if held := g.held(third, o.connectionUntil); held != nil {
+			t.Fatal("third chat held after the Connection deadline")
+		}
+		if held := g.held(third, gate0.Add(3*time.Second)); (held != nil) != (tc.connection > 3*time.Second) ||
+			held != nil && !held.heldUntil.Equal(o.connectionUntil) {
+			t.Fatalf("third chat hold %+v, want deadline %v", held, o.connectionUntil)
+		}
+	}
+}

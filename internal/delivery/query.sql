@@ -3471,29 +3471,36 @@ ROLLBACK TO SAVEPOINT direct_bucket;
 
 -- All replicas take the Connection bucket first, then see the previous writer's chat in a new statement.
 -- name: LockTelegramBucket :one
-SELECT subject_id FROM rate_limit_buckets
+SELECT refilled_at FROM rate_limit_buckets
 WHERE org_id = @org_id AND subject_kind = 'connection' AND subject_id = @connection_id
 FOR UPDATE;
 
 -- name: HoldTelegramChat :one
 INSERT INTO telegram_chat_holds (org_id, connection_id, chat_id, held_until, limited_at)
 VALUES (@org_id, @connection_id, @chat_id, @until, @at)
-ON CONFLICT (org_id, connection_id, chat_id) DO UPDATE
-    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until),
-        limited_at = greatest(telegram_chat_holds.limited_at, excluded.limited_at)
+ON CONFLICT (org_id, connection_id, chat_id, limited_at) DO UPDATE
+    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until)
 WHERE telegram_chat_holds.org_id = @org_id
 RETURNING held_until;
 
--- Replicas can settle in reverse order. Compare the receipt times in both directions.
--- name: AnotherTelegramChat :one
-SELECT EXISTS (SELECT 1 FROM telegram_chat_holds
-               WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id <> @chat_id
-                 AND limited_at BETWEEN @since::timestamptz AND @through::timestamptz);
+-- The chat keeps the longest of its own delays. The Connection takes the deadline
+-- of the later answer of each pair, including when an earlier answer commits last.
+-- name: TelegramDeadlines :one
+SELECT coalesce(max(held_until) FILTER (WHERE chat_id = @chat_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce(max(CASE WHEN limited_at > @at::timestamptz THEN held_until
+                         WHEN limited_at < @at::timestamptz THEN @until::timestamptz
+                         ELSE greatest(held_until, @until::timestamptz) END)
+                FILTER (WHERE chat_id <> @chat_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until
+FROM telegram_chat_holds
+WHERE org_id = @org_id AND connection_id = @connection_id
+  AND (chat_id = @chat_id OR limited_at BETWEEN @since::timestamptz AND @through::timestamptz);
 
 -- name: PruneTelegramChatHolds :execrows
 DELETE FROM telegram_chat_holds h
-WHERE h.org_id = @org_id AND (h.connection_id, h.chat_id) IN (
-    SELECT v.connection_id, v.chat_id FROM telegram_chat_holds v
+WHERE h.org_id = @org_id AND (h.connection_id, h.chat_id, h.limited_at) IN (
+    SELECT v.connection_id, v.chat_id, v.limited_at FROM telegram_chat_holds v
     WHERE v.org_id = @org_id AND v.limited_at < @before::timestamptz AND v.held_until <= @due::timestamptz
-    ORDER BY v.limited_at LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
+    ORDER BY v.limited_at, v.connection_id, v.chat_id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
 );

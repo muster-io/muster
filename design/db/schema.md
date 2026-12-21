@@ -2115,8 +2115,12 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 - **`telegram_chat_holds`** (migration 0084, C-14.FR-7 and C-43.FR-11). A 429 holds its chat until
   `held_until` on the business clock across all replicas and Destinations of a Connection, private chats included.
   Date the answer on both clocks at receipt, before waiting on database locks. Serialize writes on the
-  Connection bucket. A different chat within 60 real seconds of `limited_at` holds the Connection bucket
-  too, whichever answer commits first. Short-lived pruning removes rows once both the hold and the real-clock window end.
+  Connection bucket. Keep each receipt under its Organization, Connection, chat and `limited_at`.
+  Simultaneous answers of one chat share the longer deadline. Each chat observes its own longest hold.
+  A pair of distinct chats within 60 real seconds also holds the Connection until the later answer's
+  deadline, the longer deadline on a tie, whichever commits first. Search by Connection and receipt time
+  with `telegram_chat_holds_window`. Prune each receipt after its hold and after the real-clock window
+  plus one delivery lease, so that an answer delayed in settlement can still find its pair.
 - **`rate_limit_buckets`** — token buckets of the limiters per Destination and per Connection, shared by all replicas
   so that two replicas do not double a messenger's rate; the interactive path takes its token from the same bucket,
   ahead of waiting deliveries. Limiter settings themselves are columns of `destinations` and `connections`.

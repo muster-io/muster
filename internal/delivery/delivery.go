@@ -198,6 +198,9 @@ type Outcome struct {
 	// Telegram hold can wait on a lock, or when a round's gate first sees another adapter's answer.
 	// The gate, record and interactive path all take this deadline as is.
 	heldUntil time.Time
+	// A Telegram chat and the whole Connection can have different deadlines
+	// when the 429s that triggered the wider hold settled out of order.
+	connectionUntil time.Time
 }
 
 // Call is one adapter call: its client class (ADR-0015) — delivery for the worker, interactive for the interactive

@@ -34,43 +34,55 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 func (s *Service) TelegramLimited(ctx context.Context, connection int64, chat string, out Outcome) (Outcome, error) {
 	at := s.real.Now().UTC()
 	out.heldUntil = s.clock.Now().UTC().Add(out.RetryAfter)
-	var wide bool
+	var deadlines dbgen.TelegramDeadlinesRow
 	err := s.store.inTx(ctx, func(q queries) error {
 		var err error
-		wide, err = holdTelegram(ctx, q, s.orgID, connection, chat, at, out.heldUntil)
+		deadlines, err = holdTelegram(ctx, q, s.orgID, connection, chat, at, out.heldUntil)
 		return err
 	})
-	if err == nil && wide {
-		out.Scope = ScopeConnection
+	if err == nil {
+		out.heldUntil = deadlines.ChatUntil
+		if !deadlines.ConnectionUntil.IsZero() {
+			out.Scope, out.connectionUntil = ScopeConnection, deadlines.ConnectionUntil
+		}
 	}
 	return out, err
 }
 
-// All senders take the same bucket before reading or changing the chat holds, so
-// simultaneous answers in different replicas see one another under READ COMMITTED.
-func holdTelegram(ctx context.Context, q queries, org, connection int64, chat string, at, until time.Time) (bool, error) {
-	if _, err := q.LockTelegramBucket(ctx, dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: connection}); err != nil {
-		return false, fmt.Errorf("lock the Telegram limiter: %w", err)
-	}
-	if _, err := q.HoldTelegramChat(ctx, dbgen.HoldTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat, At: at, Until: until}); err != nil {
-		return false, fmt.Errorf("record the Telegram hold: %w", err)
-	}
-	wide, err := q.AnotherTelegramChat(ctx, dbgen.AnotherTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat,
-		Since: at.Add(-TelegramWindow), Through: at.Add(TelegramWindow)})
+// All senders take the same bucket before changing the chat holds. Under READ
+// COMMITTED the next statement sees all previously committed receipts, including
+// those that arrived later and settled first.
+func holdTelegram(ctx context.Context, q queries, org, connection int64, chat string, at, until time.Time) (dbgen.TelegramDeadlinesRow, error) {
+	var none dbgen.TelegramDeadlinesRow
+	current, err := q.LockTelegramBucket(ctx, dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: connection})
 	if err != nil {
-		return false, fmt.Errorf("check the Telegram window: %w", err)
+		return none, fmt.Errorf("lock the Telegram limiter: %w", err)
 	}
-	if wide {
-		if err := q.HoldBucket(ctx, dbgen.HoldBucketParams{OrgID: org, SubjectKind: string(ScopeConnection), SubjectID: connection, Until: until}); err != nil {
-			return false, fmt.Errorf("hold the Telegram limiter: %w", err)
+	until, err = q.HoldTelegramChat(ctx, dbgen.HoldTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat, At: at, Until: until})
+	if err != nil {
+		return none, fmt.Errorf("record the Telegram hold: %w", err)
+	}
+	d, err := q.TelegramDeadlines(ctx, dbgen.TelegramDeadlinesParams{OrgID: org, ConnectionID: connection, ChatID: chat,
+		At: at, Until: until, Since: at.Add(-TelegramWindow), Through: at.Add(TelegramWindow)})
+	if err != nil {
+		return none, fmt.Errorf("check the Telegram window: %w", err)
+	}
+	if !d.ConnectionUntil.IsZero() {
+		// Preserve any longer Connection-wide hold for the local gate too.
+		if current.After(d.ConnectionUntil) {
+			d.ConnectionUntil = current
+		}
+		if err := q.HoldBucket(ctx, dbgen.HoldBucketParams{OrgID: org, SubjectKind: string(ScopeConnection), SubjectID: connection, Until: d.ConnectionUntil}); err != nil {
+			return none, fmt.Errorf("hold the Telegram limiter: %w", err)
 		}
 	}
-	return wide, nil
+	return d, nil
 }
 
-// PruneTelegramHolds removes only chats whose business-clock hold and real-clock window both ended.
+// PruneTelegramHolds keeps a receipt for one lease past its window so an answer
+// waiting for a lock can still find it. Never prune an active chat hold.
 func (s *Service) PruneTelegramHolds(ctx context.Context, org int64, now time.Time, limit int32) (int64, error) {
-	n, err := s.store.q().PruneTelegramChatHolds(ctx, dbgen.PruneTelegramChatHoldsParams{OrgID: org, Due: now, Before: s.real.Now().UTC().Add(-TelegramWindow), BatchSize: limit})
+	n, err := s.store.q().PruneTelegramChatHolds(ctx, dbgen.PruneTelegramChatHoldsParams{OrgID: org, Due: now, Before: s.real.Now().UTC().Add(-TelegramWindow - Lease), BatchSize: limit})
 	if err != nil {
 		return 0, fmt.Errorf("prune Telegram holds: %w", err)
 	}

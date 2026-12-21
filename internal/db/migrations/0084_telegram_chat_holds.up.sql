@@ -12,8 +12,11 @@ CREATE TABLE telegram_chat_holds (
     chat_id       text NOT NULL CHECK (chat_id <> ''),
     held_until    timestamptz NOT NULL, -- business clock
     limited_at    timestamptz NOT NULL, -- real clock
-    PRIMARY KEY (org_id, connection_id, chat_id)
+    -- Keep overlapping answers paired with their own deadlines. Only simultaneous
+    -- answers for the same chat share a row, with the longer deadline.
+    PRIMARY KEY (org_id, connection_id, chat_id, limited_at)
 );
+CREATE INDEX telegram_chat_holds_window ON telegram_chat_holds (org_id, connection_id, limited_at);
 CREATE INDEX telegram_chat_holds_expiry ON telegram_chat_holds (org_id, limited_at);
 
 COMMIT;

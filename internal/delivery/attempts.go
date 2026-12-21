@@ -404,6 +404,10 @@ func (g *gate) answered(d Destination, out Outcome, now time.Time) time.Time {
 	k := limiterKey{id: d.ID}
 	if out.Scope == ScopeConnection && d.Connection != nil {
 		k = limiterKey{connection: true, id: *d.Connection}
+		if !out.connectionUntil.IsZero() {
+			g.hold(k, out, out.connectionUntil)
+			return out.heldUntil // the row itself waits for its chat
+		}
 	}
 	return g.hold(k, out, retryAfterEnd(out, now))
 }

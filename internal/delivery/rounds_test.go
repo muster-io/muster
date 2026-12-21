@@ -1978,24 +1978,28 @@ func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *g
 func (q *directQueue) SavepointDirectBucket(context.Context) error { return q.failure("savepoint") }
 func (q *directQueue) RollbackDirectBucket(context.Context) error  { return q.failure("rollback") }
 
-func (q *directQueue) LockTelegramBucket(ctx context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
+func (q *directQueue) LockTelegramBucket(ctx context.Context, _ dbgen.LockTelegramBucketParams) (time.Time, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return time.Time{}, err
 	}
 	if q.hasBucket != nil && !q.hasBucket() {
-		return 0, pgx.ErrNoRows
+		return time.Time{}, pgx.ErrNoRows
 	}
 	if q.onLock != nil {
 		q.onLock()
 	}
-	return p.ConnectionID, q.failure("bucket")
+	return time.Time{}, q.failure("bucket")
 }
 func (q *directQueue) HoldTelegramChat(_ context.Context, p dbgen.HoldTelegramChatParams) (time.Time, error) {
 	q.holdUntil = p.Until
 	return p.Until, q.failure("hold")
 }
-func (q *directQueue) AnotherTelegramChat(context.Context, dbgen.AnotherTelegramChatParams) (bool, error) {
-	return q.wide, q.failure("window")
+func (q *directQueue) TelegramDeadlines(context.Context, dbgen.TelegramDeadlinesParams) (dbgen.TelegramDeadlinesRow, error) {
+	d := dbgen.TelegramDeadlinesRow{ChatUntil: q.holdUntil}
+	if q.wide {
+		d.ConnectionUntil = q.holdUntil
+	}
+	return d, q.failure("window")
 }
 func (q *directQueue) PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error) {
 	return 1, q.failure("prune")

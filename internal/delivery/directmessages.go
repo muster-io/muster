@@ -39,11 +39,11 @@ type directQueries interface {
 	RecordDirectAttempt(context.Context, dbgen.RecordDirectAttemptParams) (int64, error)
 	SpaceDirectMessages(context.Context, dbgen.SpaceDirectMessagesParams) error
 	StartDirectSend(context.Context, dbgen.StartDirectSendParams) (int64, error)
-	AnotherTelegramChat(context.Context, dbgen.AnotherTelegramChatParams) (bool, error)
+	TelegramDeadlines(context.Context, dbgen.TelegramDeadlinesParams) (dbgen.TelegramDeadlinesRow, error)
 	HoldTelegramChat(context.Context, dbgen.HoldTelegramChatParams) (time.Time, error)
 	SavepointDirectBucket(context.Context) error
 	RollbackDirectBucket(context.Context) error
-	LockTelegramBucket(context.Context, dbgen.LockTelegramBucketParams) (int64, error)
+	LockTelegramBucket(context.Context, dbgen.LockTelegramBucketParams) (time.Time, error)
 	PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error)
 	TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error)
 }
@@ -232,13 +232,12 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			}
 		} else {
 			if answer.Kind == OutcomeRetryAfter {
-				wide, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
+				deadlines, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
 				if err != nil {
 					return err
 				}
-				if wide {
-					wideUntil = answer.heldUntil
-				}
+				wideUntil = deadlines.ConnectionUntil
+				answer.heldUntil = deadlines.ChatUntil
 			}
 			w.directResult(g, row, answer.DirectOutcome, &record)
 		}

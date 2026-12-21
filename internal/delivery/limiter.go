@@ -82,6 +82,9 @@ func holdBucket(ctx context.Context, q queries, orgID int64, d Destination, o Ou
 	kind, id := string(ScopeDestination), d.ID
 	if o.Scope == ScopeConnection && d.Connection != nil {
 		kind, id = string(ScopeConnection), *d.Connection
+		if !o.connectionUntil.IsZero() {
+			until = o.connectionUntil
+		}
 	}
 	if err := q.HoldBucket(ctx, dbgen.HoldBucketParams{OrgID: orgID, SubjectKind: kind, SubjectID: id,
 		Until: until}); err != nil {
