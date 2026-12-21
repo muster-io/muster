@@ -1767,6 +1767,116 @@ func TestIntegrationDirectEdit(t *testing.T) {
 	})
 }
 
+// Re-linking the same Telegram account through another bot retains the
+// Account link id. Moving it back must never make Resolve replace Ack.
+func TestIntegrationDirectEditRelink(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"before", "sending", "transient", "429", "accepted", "unlink", "chat"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				other := l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
+ bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+ VALUES ($1,'CN0000000000B8','telegram','second pager','http://tg2','long_polling','\x02','k1',$2,15,1,$2,$2) RETURNING id`, l.orgID, t0)
+				m := l.queue(t, "Relink", false)
+				unblock, started := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(unblock) })
+				defer release()
+				if name == "sending" {
+					l.sender.send = func(c delivery.DirectContent) delivery.DirectOutcome {
+						close(started)
+						<-unblock
+						return acceptedDirect(c)
+					}
+				} else {
+					l.round(t, l.a)
+					l.want(t, m.Page, "sent", "")
+					l.ack(t, m.GroupPublicID)
+				}
+				var calls atomic.Int32
+				l.sender.edit = func(c delivery.DirectContent) delivery.DirectOutcome {
+					if calls.Add(1) == 1 && name != "sending" {
+						close(started)
+						<-unblock
+						switch name {
+						case "transient", "unlink":
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+						case "429":
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+						}
+					}
+					return acceptedDirect(c)
+				}
+				work := make(chan error, 1)
+				before := name == "before" || name == "chat"
+				if !before {
+					go func() { _, err := l.a.Round(t.Context()); work <- err }()
+					select {
+					case <-started:
+					case err := <-work:
+						t.Fatalf("call never started: %v", err)
+					}
+					if name == "sending" {
+						l.ack(t, m.GroupPublicID)
+					}
+				}
+				switch name {
+				case "unlink":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+				case "chat":
+					l.exec(t, `UPDATE account_links SET external_id='85296375' WHERE id=$1`, l.link)
+				default:
+					l.exec(t, `UPDATE account_links SET connection_id=$1 WHERE id=$2`, other, l.link)
+				}
+				release()
+				if !before {
+					if err := <-work; err != nil {
+						t.Fatal(err)
+					}
+				}
+				l.round(t, l.b)
+				l.want(t, m.Page, "sent", "")
+				state, reason, attempts, edits := "failed", groups.PageNoAccountLink, 1, int32(1)
+				switch name {
+				case "before", "sending", "chat":
+					attempts, edits = 0, 0
+				case "accepted":
+					state, reason = "edited", ""
+				case "unlink":
+					state, reason = "none", ""
+				case "429":
+					attempts = 0
+					if l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1 AND chat_id='85296374' AND held_until=$2`, l.tg, t0.Add(7*time.Second)) != 1 {
+						t.Error("lost the original chat hold")
+					}
+				}
+				check := func(stage string) {
+					t.Helper()
+					if calls.Load() != edits || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent'
+ AND connection_id=$2 AND chat_id='85296374' AND message_id='81' AND edit_state=$3 AND coalesce(edit_error,'')=$4
+ AND edit_attempts=$5 AND edit_next_attempt_at IS NULL AND lease_until IS NULL
+ AND ((account_link_id=$6 AND edit_status='acknowledged' AND edit_at=$7 AND edit_actor_user_id=$8 AND edit_state<>'none')
+ OR (account_link_id IS NULL AND edit_state='none' AND edit_status IS NULL AND edit_at IS NULL AND edit_actor_user_id IS NULL))`,
+						m.Page, l.tg, state, reason, attempts, l.link, t0, l.user) != 1 {
+						t.Errorf("%s: want %s/%s in %d attempts, calls %d, want %d", stage, state, reason, attempts, calls.Load(), edits)
+					}
+				}
+				check("first change")
+				if name == "unlink" {
+					l.exec(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+ VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296374',$4)`, l.orgID, l.user, l.tg, t0)
+				} else {
+					l.exec(t, `UPDATE account_links SET connection_id=$1,external_id='85296374' WHERE id=$2`, l.tg, l.link)
+				}
+				l.business.Advance(time.Minute)
+				l.resolve(t, m.GroupPublicID)
+				l.both(t)
+				check("Resolve after moving back")
+				l.want(t, m.Page, "sent", "")
+			})
+		}
+	})
+}
+
 func TestIntegrationDirectEditLease(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
