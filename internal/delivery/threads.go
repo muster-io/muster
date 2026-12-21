@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -63,9 +62,18 @@ func (w *Worker) claimReplies(until time.Time) claimFunc {
 // wait only until one of the hidden heads can be checked again. The fixed
 // count and time bound also apply if new work arrives while we wait.
 type editVisit struct {
+	flight  *flight
+	hidden  editStops
 	left    int64
 	pending []attemptKey
 	trimmed bool
+}
+
+// An edit behind a send still precedes later replies and configuration
+// edits on this Connection. Keep its due time for the worker's next wake.
+type editStops struct {
+	connections []int64
+	through     []time.Time
 }
 
 func (v *editVisit) again(ctx context.Context, f *flight, full bool) bool {
@@ -80,7 +88,13 @@ func (v *editVisit) again(ctx context.Context, f *flight, full bool) bool {
 func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
+		var owners map[attemptKey]string
+		var hidden editStops
+		var pending []attemptKey
 		if visit != nil {
+			if w.DirectPages != nil {
+				owners = visit.flight.directOwners()
+			}
 			for _, key := range visit.pending {
 				conns = append(conns, key.id)
 			}
@@ -100,10 +114,28 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					limit = min(limit, visit.left)
 				}
 				var err error
-				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: pgtype.Timestamptz{Time: due, Valid: true}, Now: pgtype.Timestamptz{Time: p.Now, Valid: true}, SkipConnections: conns, Lim: limit})
+				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: due, Now: p.Now, SkipConnections: conns, Lim: limit})
 				if err != nil {
 					return nil, err
 				}
+				// Hidden rows mark a boundary only. Never lease one or
+				// wait on the owner of another round's lease.
+				eligible := edits[:0]
+				for _, edit := range edits {
+					if edit.Blocker == "" {
+						eligible = append(eligible, edit)
+						continue
+					}
+					hidden.connections = append(hidden.connections, edit.ConnectionID)
+					hidden.through = append(hidden.through, edit.DueAt)
+					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
+					if owners[key] == edit.Blocker {
+						pending = append(pending, key)
+					}
+				}
+				edits = eligible
+				stopConnections = append(stopConnections, hidden.connections...)
+				stopAt = append(stopAt, hidden.through...)
 				// Compare replies with the entire batch before shortening
 				// it. A head outside the batch on another Connection could
 				// be older than a reply taking one of the freed places.
@@ -153,6 +185,10 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("claim the due thread replies and direct message edits: %w", err)
+		}
+		if visit != nil {
+			visit.hidden = hidden
+			visit.pending = append(visit.pending, pending...)
 		}
 		slices.SortFunc(rows, func(a, b dbgen.ClaimDueRepliesRow) int {
 			return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))

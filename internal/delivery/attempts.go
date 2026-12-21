@@ -23,9 +23,32 @@ type flight struct {
 	full     int
 	attempts sync.WaitGroup
 	mu       sync.Mutex
-	running  map[attemptKey]chan struct{}
+	running  map[attemptKey]activeAttempt
 	changed  chan struct{}
 	gate     *gate
+}
+
+type activeAttempt struct {
+	done        chan struct{}
+	directOwner string
+}
+
+// directOwners snapshots only this round's active leases before a claim.
+// A send can settle after the claim's snapshot and before it returns.
+// Waiting by person alone could mistake a foreign lease for the local one.
+func (f *flight) directOwners() map[attemptKey]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var owners map[attemptKey]string
+	for key, a := range f.running {
+		if a.directOwner != "" {
+			if owners == nil {
+				owners = make(map[attemptKey]string)
+			}
+			owners[key] = a.directOwner
+		}
+	}
+	return owners
 }
 
 // attemptKey is what an attempt keeps in order: a Root message (id, its delivery), whose own attempts and those of its
@@ -55,7 +78,7 @@ type workFunc func(ctx context.Context, org, id int64) func(ctx context.Context)
 
 // newFlight is the flight of a reconcile that makes up to concurrency attempts at once, at least one.
 func newFlight(concurrency int) *flight {
-	return &flight{slots: make(chan struct{}, max(concurrency, 1)), running: map[attemptKey]chan struct{}{},
+	return &flight{slots: make(chan struct{}, max(concurrency, 1)), running: map[attemptKey]activeAttempt{},
 		gate: newGate()}
 }
 
@@ -112,7 +135,7 @@ func (f *flight) fullClaim() {
 // ctx ended first. Only the round's goroutine starts attempts, so none of key starts meanwhile.
 func (f *flight) await(ctx context.Context, key attemptKey, waiting func()) bool {
 	f.mu.Lock()
-	done := f.running[key]
+	done := f.running[key].done
 	f.mu.Unlock()
 	if done == nil {
 		return true
@@ -133,7 +156,7 @@ func (f *flight) await(ctx context.Context, key attemptKey, waiting func()) bool
 func (f *flight) active(ctx context.Context, keys []attemptKey, wait bool) []attemptKey {
 	for len(keys) > 0 {
 		f.mu.Lock()
-		active := slices.DeleteFunc(keys, func(k attemptKey) bool { return f.running[k] == nil })
+		active := slices.DeleteFunc(keys, func(k attemptKey) bool { return f.running[k].done == nil })
 		if !wait || len(active) < len(keys) {
 			f.mu.Unlock()
 			return active
@@ -154,10 +177,14 @@ func (f *flight) active(ctx context.Context, keys []attemptKey, wait bool) []att
 
 // start runs finish, the rest of the attempt of key, whose preparation holds a slot, in a goroutine of its own, which
 // marks the attempt ended and gives the slot back once finish returned.
-func (f *flight) start(ctx context.Context, key attemptKey, finish func(ctx context.Context)) {
-	done := make(chan struct{})
+func (f *flight) start(ctx context.Context, row claimedRow, finish func(ctx context.Context)) {
+	key := row.key
+	a := activeAttempt{done: make(chan struct{})}
+	if row.direct != nil {
+		a.directOwner = row.direct.owner
+	}
 	f.mu.Lock()
-	f.running[key] = done
+	f.running[key] = a
 	f.mu.Unlock()
 	f.attempts.Go(func() {
 		defer func() {
@@ -168,7 +195,7 @@ func (f *flight) start(ctx context.Context, key attemptKey, finish func(ctx cont
 				f.changed = nil
 			}
 			f.mu.Unlock()
-			close(done)
+			close(a.done)
 			f.free()
 		}()
 		finish(ctx)
@@ -211,7 +238,7 @@ func (w *Worker) batchOnce(ctx context.Context, f *flight, org int64, claim clai
 			f.free()
 			continue
 		}
-		f.start(ctx, r.key, func(ctx context.Context) {
+		f.start(ctx, r, func(ctx context.Context) {
 			hook(roundRuns, r.id)
 			finish(ctx)
 		})

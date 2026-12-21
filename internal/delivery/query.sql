@@ -1140,7 +1140,22 @@ RETURNING r.id, r.next_attempt_at, r.delivery_id;
 -- Keep only the head of each person's queue. A row already leased by a send
 -- or an edit on any replica excludes every other candidate until reclaimed.
 -- name: LockDueDirectEdits :many
-WITH heads AS MATERIALIZED (
+WITH hidden AS MATERIALIZED (
+    -- A send may hold the shared lease when an older message needs an
+    -- edit. One boundary per Connection suffices. Return it separately
+    -- from the batch so it takes no place from other Connections.
+    SELECT DISTINCT ON (m.connection_id) m.id, m.edit_next_attempt_at AS due_at, m.connection_id,
+           m.user_id, m.alert_group_id, busy.lease_owner AS blocker
+    FROM direct_messages m
+    JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until > @now::timestamptz
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = @org_id AND m.edit_state = 'due' AND m.edit_next_attempt_at <= @due::timestamptz
+      AND m.lease_until IS NULL
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+    ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
+), heads AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
@@ -1151,23 +1166,31 @@ WITH heads AS MATERIALIZED (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+      AND NOT EXISTS (SELECT 1 FROM hidden h
+                      WHERE h.connection_id = m.connection_id AND h.due_at < m.edit_next_attempt_at)
     ORDER BY m.connection_id, m.user_id, m.edit_next_attempt_at, m.id
+), claimed AS (
+    SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
+           -- Bound a drain even if new edits arrive at the very same clock instant.
+           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
+              AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
+           EXISTS (SELECT 1 FROM direct_messages other
+                   WHERE other.org_id = d.org_id AND other.connection_id = d.connection_id
+                     AND other.user_id = d.user_id AND other.id <> d.id
+                     AND other.edit_state = 'due' AND other.edit_next_attempt_at <= @due) AS more,
+           ''::text AS blocker
+    FROM direct_messages d
+    JOIN heads h ON h.id = d.id
+    WHERE d.org_id = @org_id AND d.edit_state = 'due'
+      AND d.edit_next_attempt_at <= @due AND (d.lease_until IS NULL OR d.lease_until <= @now)
+    ORDER BY d.edit_next_attempt_at, d.id
+    LIMIT @lim::bigint
+    FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
-       -- Bound a drain even if new edits arrive at the very same clock instant.
-       (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
-          AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
-       EXISTS (SELECT 1 FROM direct_messages other
-               WHERE other.org_id = d.org_id AND other.connection_id = d.connection_id
-                 AND other.user_id = d.user_id AND other.id <> d.id
-                 AND other.edit_state = 'due' AND other.edit_next_attempt_at <= @due) AS more
-FROM direct_messages d
-JOIN heads h ON h.id = d.id
-WHERE d.org_id = @org_id AND d.edit_state = 'due'
-  AND d.edit_next_attempt_at <= @due AND (d.lease_until IS NULL OR d.lease_until <= @now)
-ORDER BY d.edit_next_attempt_at, d.id
-LIMIT @lim::bigint
-FOR NO KEY UPDATE OF d SKIP LOCKED;
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, more, blocker FROM claimed
+UNION ALL
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, false, blocker FROM hidden
+ORDER BY due_at, id;
 
 -- name: LeaseDirectEdits :execrows
 UPDATE direct_messages
@@ -1351,6 +1374,9 @@ WITH due AS (
     WHERE m.org_id = @org_id AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+      AND (m.edit_state <> 'due' OR CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE m.edit_next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], m.connection_id)], 'infinity'::timestamptz) END)
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
@@ -1363,6 +1389,8 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = @org_id AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
@@ -1379,6 +1407,8 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                           AND (y.desired_retire OR y.published_at IS NULL)
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
@@ -1404,6 +1434,9 @@ WITH due AS (
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
        AND ds.health = 'healthy'
+       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE y.next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
        AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                 ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
        AND (ds.connection_id IS NULL
@@ -1478,6 +1511,9 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = p.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE p.at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE p.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
@@ -1520,6 +1556,9 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = u.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE u.at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE u.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
@@ -1582,6 +1621,8 @@ WITH RECURSIVE reply_first AS (
                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                          AND y.next_attempt_at < 'infinity'
                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                         AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                          AND CASE WHEN ds.deleted_at IS NULL THEN true
                                   ELSE y.desired_retire OR y.published_at IS NULL END
                          AND (y.lease_until IS NULL OR y.lease_until <= @now::timestamptz)
