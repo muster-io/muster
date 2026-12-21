@@ -13,6 +13,7 @@ files_touched:
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - design/db/schema.md
+  - docs/install/versions.md
   - internal/delivery/directmessages.go
   - internal/delivery/directmessages_probe.go
   - internal/delivery/directmessages_test.go
@@ -126,7 +127,8 @@ issue: 933
   that message. Mark the snapshot confirmed only when this binary records success, so an older replica
   recording delivery cannot vouch for a different keyboard. With the Alert Group locked, require the same
   duration at the signed index on both the sent keyboard and the current Route. Without a confirmed
-  snapshot, refuse only Snooze. Keep the signed format and the behaviour of Root messages.
+  snapshot, refuse only Snooze. Keep the signed format and the behaviour of Root messages. Document
+  the rolling upgrade and recovery from a dirty version 85 in the installation guide.
 - **Commands** (`internal/groups/commands.go`): `Caller` gains `NoTakeover`, which a press on a direct message sets:
   Acknowledge and Snooze both refuse an Alert Group another User owns with `owned_by_other` and the Owner
   (C-43.FR-15). The dispatcher checks this on the locked Alert Group, rechecking the live User and Permissions,
