@@ -577,7 +577,7 @@ var (
 var Pages = newCounter(Definition{
 	Name: "muster_pages_total",
 	Help: "Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind " +
-		"(mention, call) and the outcome (delivered, not_delivered); a Page whose chain was deleted is not counted.",
+		"(mention, call, direct_message) and the outcome (delivered, not_delivered). A Page whose chain was deleted is not counted.",
 	Labels: []Label{
 		entity("chain"),
 		closed("kind", "mention, a Thread reply that mentions; call, a call through a Notification gateway; direct_message, a Page in a private chat", PageKinds...),

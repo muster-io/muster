@@ -370,7 +370,7 @@ Background re-checks of OIDC users at the identity provider, by outcome.
 
 counter · labels: `chain`, `kind`, `outcome` · C-32 · exported by every replica
 
-Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call) and the outcome (delivered, not_delivered); a Page whose chain was deleted is not counted.
+Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call, direct_message) and the outcome (delivered, not_delivered). A Page whose chain was deleted is not counted.
 
 - `chain` (entity): the public_id of the chain
 - `kind`: `mention`, `call`, `direct_message` — mention, a Thread reply that mentions; call, a call through a Notification gateway; direct_message, a Page in a private chat
