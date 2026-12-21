@@ -53,6 +53,7 @@ files_touched:
   - web/src/test/fixtures/escalation-chains.tsx
   - AGENTS.md
   - test/e2e/direct_messages_telegram_presses_test.go
+  - test/e2e/telegram_test.go
 acceptance:
   - "[C-43.FR-8, C-11.FR-2, C-43.AC-3] When an Alert Group stops being firing for its sent direct messages — Acknowledge, Snooze or Resolve, by anyone, from any Transport, a system resolve and following a main Alert Group included — the change marks each of them due for its one edit in the dispatcher's transaction, and the delivery worker edits it with `editMessageText` without `reply_markup`, so the buttons go, to its lines with \"Acknowledged by {name} at {time}\", \"Snoozed by {name} until {time}\" or \"Resolved at {time}\" under the first line, times in the person's time zone, else the Organization's; the fake Telegram server shows one edit and no other request about the message (`directmessages_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-1, C-43.FR-8, C-43.AC-3] A message is edited at most once: a Reopen, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a new Owner and a Takeover edit nothing, and a Reopen that Pages again sends a new message; a send in flight retains the first change even across Acknowledge, Resolve and Reopen, and only success makes that edit due, including a Snooze without an end; a second direct-message action never edits or deletes an earlier message (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
@@ -120,7 +121,7 @@ issue: 933
   and message id, and its person. The pressing account's User comes from the link in the Identity space `telegram`;
   answers go through the interactive path with `answerCallbackQuery` (C-14.FR-5, F-010). `telegram_press` gains the
   outcome `other_user` and the attribute `direct_message`, the direct message's `public_id`, empty for a press on any
-  other message.
+  other message. Check the empty value on the refused answer to a Root message in `test/e2e/telegram_test.go`.
 - **Snooze buttons** (migration 0085, C-43.FR-7 and FR-14). The signed argument is the index in the
   Route's durations. A direct message keeps its keyboard until the first change out of firing. Store the
   durations offered, up to the button limit, when preparing the first send and reuse them for any retry of
