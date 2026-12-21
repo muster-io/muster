@@ -23,6 +23,7 @@ files_touched:
   - internal/delivery/worker.go
   - internal/delivery/worker_test.go
   - internal/delivery/rounds_test.go
+  - internal/delivery/gate_test.go
   - internal/delivery/query.sql
   - internal/messages/directmessage.go
   - internal/messages/directmessage_test.go
