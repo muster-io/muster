@@ -1975,6 +1975,9 @@ func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *g
 	return func(context.Context) { q.ended = append(q.ended, o) }, q.failure("settle")
 }
 
+func (q *directQueue) SavepointDirectBucket(context.Context) error { return q.failure("savepoint") }
+func (q *directQueue) RollbackDirectBucket(context.Context) error { return q.failure("rollback") }
+
 func (q *directQueue) LockTelegramBucket(ctx context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -2194,11 +2197,14 @@ func TestDirectMessageCancelledAfter429(t *testing.T) {
 }
 
 func TestDirectMessageAttemptErrors(t *testing.T) {
-	for _, name := range []string{"group", "lease", "read", "held", "owner", "start", "expired", "late", "record", "space", "settle", "hold", "window", "bucket", "EnsureBuckets", "TakeTokens", "HoldBucket"} {
+	for _, name := range []string{"group", "lease", "read", "held", "owner", "start", "expired", "late", "record", "space", "settle", "hold", "window", "bucket", "savepoint", "rollback", "EnsureBuckets", "TakeTokens", "HoldBucket"} {
 		t.Run(name, func(t *testing.T) {
 			e := roundEnv(t, 0)
 			q := addDirectQueue(e, 1)
 			q.fail = name
+			if name == "rollback" {
+				q.row.Eligible = false
+			}
 			e.db.fail[name] = errBoom
 			if slices.Contains([]string{"hold", "window", "bucket", "HoldBucket"}, name) {
 				q.wide = true

@@ -41,6 +41,8 @@ type directQueries interface {
 	StartDirectSend(context.Context, dbgen.StartDirectSendParams) (int64, error)
 	AnotherTelegramChat(context.Context, dbgen.AnotherTelegramChatParams) (bool, error)
 	HoldTelegramChat(context.Context, dbgen.HoldTelegramChatParams) (time.Time, error)
+	SavepointDirectBucket(context.Context) error
+	RollbackDirectBucket(context.Context) error
 	LockTelegramBucket(context.Context, dbgen.LockTelegramBucketParams) (int64, error)
 	PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error)
 	TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error)
@@ -221,6 +223,13 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			if err != nil || content != nil {
 				return err
 			}
+			if record.State != "waiting" {
+				// A refusal can re-render a Root message. Release the bucket
+				// before touching its delivery, keeping both earlier locks.
+				if err := q.RollbackDirectBucket(ctx); err != nil {
+					return fmt.Errorf("release the direct message limiter: %w", err)
+				}
+			}
 		} else {
 			if answer.Kind == OutcomeRetryAfter {
 				wide, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
@@ -296,6 +305,9 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 	}
 	if !prepare {
 		return read()
+	}
+	if err := q.SavepointDirectBucket(ctx); err != nil {
+		return dbgen.GetDirectAttemptRow{}, time.Time{}, fmt.Errorf("save the direct message locks: %w", err)
 	}
 	bucket := dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: c.ConnectionID}
 	_, err := q.LockTelegramBucket(ctx, bucket)

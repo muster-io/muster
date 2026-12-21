@@ -16,14 +16,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/muster-io/muster/internal/delivery/deliverytest"
-	"github.com/muster-io/muster/internal/outbound"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/outbound"
 )
 
 // Two identical actions at the same instant. Only the first has a lease when the Alert Group stops escalating.
@@ -689,6 +691,103 @@ func TestIntegrationTelegramHoldWindow(t *testing.T) {
 		if callErr != nil || out.Scope != delivery.ScopeDestination || l.count(t, `SELECT count(*) FROM rate_limit_buckets
 			WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=15`, l.orgID, l.tg) != 1 {
 			t.Fatalf("first chat settled last: %v, %v", out.Scope, callErr)
+		}
+	})
+}
+
+// A pending edit owns the delivery before taking the Connection token. A refusal
+// of a Page of the same Alert Group re-renders that delivery under the group lock.
+func TestIntegrationDirectRefusalLockOrder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		dest := l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+			telegram_channel_id, telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts', $2,
+			'`muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
+			l.orgID, l.tg, faketelegram.ChannelID, faketelegram.GroupID, t0)
+		l.attach(t, dest)
+		m := l.queue(t, "Refused", false)
+		l.exec(t, `UPDATE direct_messages SET next_attempt_at=$1 WHERE page_id=$2`, l.business.Now().Add(time.Minute), m.Page)
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.fire(t, "Refused", "Refused", "Refused/b")
+		l.business.Advance(time.Minute)
+		id := l.count(t, `UPDATE deliveries SET lease_owner='editor', lease_until=$1
+			WHERE alert_group_id=$2 AND destination_id=$3 AND published_at IS NOT NULL AND state='pending' RETURNING id`,
+			l.real.Now().Add(delivery.Lease), m.Group, dest)
+		l.exec(t, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+
+		tx, err := l.d.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		q := dbgen.New(tx)
+		var pid int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.GetLeasedDelivery(ctx, dbgen.GetLeasedDeliveryParams{OrgID: l.orgID, ID: id,
+			Owner: "editor", Now: l.real.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		var roundErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, roundErr = l.b.Round(ctx)
+		}()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the refusal did not wait for the pending edit")
+		}
+		// Fail immediately on inversion instead of waiting for deadlock detection.
+		var bucket int64
+		err = tx.QueryRow(ctx, `SELECT subject_id FROM rate_limit_buckets WHERE org_id=$1
+			AND subject_kind='connection' AND subject_id=$2 FOR UPDATE NOWAIT`, l.orgID, l.tg).Scan(&bucket)
+		if err == nil {
+			var take dbgen.TakeTokensRow
+			take, err = q.TakeTokens(ctx, dbgen.TakeTokensParams{OrgID: l.orgID, Now: l.business.Now(),
+				ConnectionID: pgtype.Int8{Int64: l.tg, Valid: true}, DestinationID: pgtype.Int8{Int64: dest, Valid: true}})
+			if err == nil && !take.Taken {
+				t.Error("the edit was denied a token")
+			}
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		} else {
+			_ = tx.Rollback(ctx)
+		}
+		<-done
+		if err != nil || roundErr != nil {
+			t.Fatalf("edit: %v, worker: %v", err, roundErr)
+		}
+		l.noDeadlock(t)
+		l.want(t, m.Page, "not_delivered", groups.PageNoAccountLink)
+	})
+}
+
+// A 429 after the run stopped still holds the chat. Dropping the Page records
+// no Timeline entry, so the dispatcher never re-renders while holding the bucket.
+func TestIntegrationDirectStopped429(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Stopped", false)
+		var renders atomic.Int32
+		l.groups.SetRerender(func(context.Context, groups.DBTX, groups.Rendering) error {
+			renders.Add(1)
+			return nil
+		})
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			if _, err := l.d.Pool.Exec(t.Context(), `UPDATE notification_rule_runs SET state='stopped' WHERE id=$1`, m.RuleRun); err != nil {
+				t.Error(err)
+			}
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+		}
+		l.round(t, l.a)
+		l.want(t, m.Page, "dropped", "")
+		if renders.Load() != 0 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != 1 {
+			t.Fatal("a stopped Page re-rendered or lost the hold")
 		}
 	})
 }

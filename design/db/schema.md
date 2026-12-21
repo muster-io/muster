@@ -3100,7 +3100,9 @@ Direct message sends come between Urgent Root messages and their configuration e
 then by `next_attempt_at` and id. Claim one head per person and Connection, skipping locked rows. Before HTTP,
 lock the Alert Group, its direct message and then the Connection bucket. On first use create the bucket only
 for an eligible send. Read current settings, the run, the person, the Account link and the chat hold after
-the bucket lock. Check the lease and the one-second interval. Recheck whether a critical
+the bucket lock. On a terminal refusal, roll back to a savepoint just before the bucket lock. The
+dispatcher can then re-render the Root message without reversing the order of delivery and bucket locks.
+Keep the earlier Alert Group and message locks. Check the lease and the one-second interval. Recheck whether a critical
 Page became due after a warning was claimed. Take a Connection token and commit before HTTP. To record the
 result, lock the Alert Group before the message and check the lease again. After success, move that person's
 other waiting messages on the Connection to at least one second after the send. Leave leased or locked rows

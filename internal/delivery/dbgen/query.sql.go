@@ -7851,6 +7851,26 @@ func (q *Queries) RetireStormSummary(ctx context.Context, arg RetireStormSummary
 	return err
 }
 
+const rollbackDirectBucket = `-- name: RollbackDirectBucket :exec
+ROLLBACK TO SAVEPOINT direct_bucket
+`
+
+func (q *Queries) RollbackDirectBucket(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, rollbackDirectBucket)
+	return err
+}
+
+const savepointDirectBucket = `-- name: SavepointDirectBucket :exec
+SAVEPOINT direct_bucket
+`
+
+// Keep the Alert Group and direct message locks if a refusal must re-render
+// the delivery. Root edits take the delivery before the Connection bucket.
+func (q *Queries) SavepointDirectBucket(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, savepointDirectBucket)
+	return err
+}
+
 const setDeliveryUrgent = `-- name: SetDeliveryUrgent :exec
 UPDATE deliveries
 SET urgent = $1, updated_at = $2

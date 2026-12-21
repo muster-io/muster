@@ -3461,6 +3461,14 @@ SELECT coalesce(max(held_until), '0001-01-01 00:00:00+00')::timestamptz AS held_
 FROM telegram_chat_holds
 WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id = @chat_id;
 
+-- Keep the Alert Group and direct message locks if a refusal must re-render
+-- the delivery. Root edits take the delivery before the Connection bucket.
+-- name: SavepointDirectBucket :exec
+SAVEPOINT direct_bucket;
+
+-- name: RollbackDirectBucket :exec
+ROLLBACK TO SAVEPOINT direct_bucket;
+
 -- All replicas take the Connection bucket first, then see the previous writer's chat in a new statement.
 -- name: LockTelegramBucket :one
 SELECT subject_id FROM rate_limit_buckets
