@@ -1364,6 +1364,9 @@ RETURNING id;
 -- deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
 -- (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
 -- that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
+-- While a direct send or edit hides another due edit, keep its lease
+-- expiry in the wake calculation. Only later edits, later replies and
+-- non-urgent configuration edits wait for it, here and in NextLeasedWork.
 -- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
@@ -1374,7 +1377,7 @@ WITH due AS (
     WHERE m.org_id = @org_id AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
-      AND (m.edit_state <> 'due' OR CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+      AND (m.lease_until IS NOT NULL OR m.edit_state <> 'due' OR CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE m.edit_next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
                   sqlc.narg('stop_connections')::bigint[], m.connection_id)], 'infinity'::timestamptz) END)
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (

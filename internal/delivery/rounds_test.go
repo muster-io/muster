@@ -1883,6 +1883,7 @@ type directQueue struct {
 	remaining, next      int64
 	editDue              bool
 	editCount            int64
+	editBlocker          func() string
 	edits                int
 	edited               []dbgen.RecordDirectEditParams
 	due                  time.Time
@@ -2593,7 +2594,11 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
-	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount, More: q.editCount > 1}}, nil
+	row := dbgen.LockDueDirectEditsRow{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount, More: q.editCount > 1}
+	if q.editBlocker != nil {
+		row.Blocker = q.editBlocker()
+	}
+	return []dbgen.LockDueDirectEditsRow{row}, nil
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
@@ -2726,5 +2731,50 @@ func TestDirectMessageEditBoundedVisit(t *testing.T) {
 	e.round(t)
 	if q.edits != 2 || len(q.edited) != 2 || !q.editDue {
 		t.Fatalf("private edits %d, recorded %d, more due %t", q.edits, len(q.edited), q.editDue)
+	}
+}
+
+// The live attempt and the lease must match exactly. An abandoned
+// lease with the same worker name cannot cause another claim in a loop.
+func TestDirectMessageEditBehindSend(t *testing.T) {
+	for _, name := range []string{"released", "abandoned", "foreign"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 8)
+			e.w.Concurrency = 4
+			e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+			q := addDirectEdit(e)
+			q.row.LastSentAt = time.Time{}
+			q.next, q.remaining = 10, 1
+			release := make(chan struct{})
+			q.onSend = func() { <-release }
+			reads := 0
+			q.editBlocker = func() string {
+				reads++
+				if reads == 1 {
+					close(release)
+				}
+				if reads > 2 {
+					return ""
+				}
+				if name == "foreign" {
+					return e.w.Lease.Owner + "/another"
+				}
+				if reads == 1 || name == "abandoned" {
+					return q.claimed.Owner
+				}
+				return ""
+			}
+			e.round(t)
+			wantReads, wantEdits := 2, 0
+			if name == "released" {
+				wantEdits = 1
+			}
+			if name == "foreign" {
+				wantReads = 1
+			}
+			if q.sends != 1 || q.edits != wantEdits || reads != wantReads {
+				t.Fatalf("sends %d, edits %d/%d, reads %d/%d", q.sends, q.edits, wantEdits, reads, wantReads)
+			}
+		})
 	}
 }

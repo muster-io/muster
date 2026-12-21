@@ -5961,7 +5961,7 @@ WITH due AS (
     WHERE m.org_id = $2 AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND ($3::bigint[] IS NULL
            OR m.connection_id <> ALL ($3::bigint[]))
-      AND (m.edit_state <> 'due' OR CASE WHEN $4::bigint[] IS NULL THEN true
+      AND (m.lease_until IS NOT NULL OR m.edit_state <> 'due' OR CASE WHEN $4::bigint[] IS NULL THEN true
               ELSE m.edit_next_attempt_at <= coalesce(($5::timestamptz[])[array_position(
                   $4::bigint[], m.connection_id)], 'infinity'::timestamptz) END)
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
@@ -6112,6 +6112,9 @@ type NextDeliveryWorkRow struct {
 // deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
 // (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
 // that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
+// While a direct send or edit hides another due edit, keep its lease
+// expiry in the wake calculation. Only later edits, later replies and
+// non-urgent configuration edits wait for it, here and in NextLeasedWork.
 func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkParams) (NextDeliveryWorkRow, error) {
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,

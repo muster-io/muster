@@ -76,11 +76,11 @@ type editStops struct {
 	through     []time.Time
 }
 
-func (v *editVisit) again(ctx context.Context, f *flight, full bool) bool {
+func (v *editVisit) again(ctx context.Context, full bool) bool {
 	if len(v.pending) == 0 {
 		return full
 	}
-	v.pending = f.active(ctx, v.pending, !full && !v.trimmed)
+	v.pending = v.flight.active(ctx, v.pending, !full && !v.trimmed)
 	v.trimmed = false
 	return ctx.Err() == nil
 }

@@ -525,7 +525,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 		for full := true; full; {
 			full = once(i, passes[i-2])
 			if i == 3 {
-				full = edits.again(ctx, f, full)
+				full = edits.again(ctx, full)
 			}
 		}
 	}
