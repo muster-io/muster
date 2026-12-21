@@ -2209,3 +2209,46 @@ func TestIntegrationDirectEditTransitionTime(t *testing.T) {
 		}
 	})
 }
+
+// A Thread reply due between two edits of one person's messages takes
+// its turn on the same Connection before the second head becomes eligible.
+func TestIntegrationDirectEditReplyOrder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, concurrency := range []int{1, 4} {
+			t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch, l.a.Concurrency = 8, concurrency
+				dest := l.destination(t)
+				l.attach(t, dest)
+				l.fire(t, "Reply", "Reply")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				l.round(t, l.a)
+				l.attach(t)
+				first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
+				l.round(t, l.a)
+				l.business.Advance(time.Second)
+				l.round(t, l.a)
+				l.want(t, first.Page, "sent", "")
+				l.want(t, second.Page, "sent", "")
+				l.ack(t, first.GroupPublicID)
+				l.business.Advance(2 * time.Second)
+				l.ack(t, second.GroupPublicID)
+				l.attach(t, dest)
+				l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+                    event_seqs, loudness, state, next_attempt_at, created_at)
+                    SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+                    FROM deliveries WHERE destination_id=$2`, l.business.Now().Add(-time.Second), dest)
+				l.business.Advance(time.Minute)
+				var before []int
+				l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+					before = append(before, l.rec.Count(deliverytest.MethodReply))
+					return acceptedDirect(m)
+				}
+				l.round(t, l.a)
+				if !slices.Equal(before, []int{0, 1}) || l.rec.Count(deliverytest.MethodReply) != 1 {
+					t.Fatalf("reply counts before each private edit %v, all calls %s", before, methods(l.rec.Calls()))
+				}
+			})
+		}
+	})
+}
