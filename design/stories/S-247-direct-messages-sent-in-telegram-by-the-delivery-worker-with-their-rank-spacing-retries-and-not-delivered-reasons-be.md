@@ -7,6 +7,12 @@ layer: L2
 depends_on: [S-246, S-034, S-035, S-042, S-067, S-088, S-167, S-168]
 covers: [C-43.FR-1, C-43.FR-5, C-43.FR-6, C-43.FR-7, C-43.FR-9, C-43.FR-10, C-43.FR-11, C-43.FR-12, C-43.FR-13, C-43.FR-17, C-43.FR-18, C-43.FR-22, C-43.FR-23, C-43.FR-24, C-43.AC-1, C-43.AC-2, C-43.AC-5, C-43.AC-7, C-43.AC-8, C-43.AC-9, C-43.AC-11, C-43.AC-12, C-11.FR-2, C-11.FR-3, C-14.FR-7, C-23.FR-3, C-32.FR-10, C-32.FR-12, C-32.FR-19]
 files_touched:
+  - internal/db/migrations/0084_telegram_chat_holds.up.sql
+  - internal/db/migrations/0084_telegram_chat_holds.down.sql
+  - internal/db/db_test.go
+  - internal/db/migrate_test.go
+  - internal/delivery/attempts.go
+  - internal/delivery/telegram.go
   - internal/delivery/directmessages.go
   - internal/delivery/directmessages_test.go
   - internal/delivery/directmessages_integration_test.go
@@ -25,6 +31,7 @@ files_touched:
   - internal/telegram/client.go
   - internal/telegram/classify.go
   - internal/telegram/adapter.go
+  - internal/telegram/adapter_test.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/groups/query.sql
@@ -33,16 +40,21 @@ files_touched:
   - internal/fakes/faketelegram/faketelegram_test.go
   - internal/fakes/fakeserver/fakeserver.go
   - internal/fakes/fakeserver/fakeserver_test.go
+  - internal/requestlog/requestlog.go
   - internal/requestlog/mask.go
   - internal/requestlog/mask_test.go
   - internal/logging/events.go
   - internal/metrics/catalogue.go
   - internal/runtime/runtime.go
   - internal/archlint/archlint.go
+  - internal/archlint/archlint_test.go
+  - internal/archlint/callrules.go
+  - internal/archlint/secretleak.go
   - internal/archlint/testdata/rule3/**
   - AGENTS.md
   - design/db/schema.md
   - design/prd/l1/reference.md
+  - test/e2e/direct_message_pages_test.go
   - test/e2e/direct_messages_telegram_test.go
 acceptance:
   - "[C-43.FR-1, C-43.FR-9, C-43.FR-13, C-11.FR-2, C-32.FR-19, C-43.AC-1] The delivery worker of any replica claims a `waiting` direct message with a lease on the real clock, takes one token of its Connection's limiter and none of a Destination's, and sends it in the delivery client class: through a Telegram Connection with `sendMessage` to the private chat whose id is the Account link's Telegram user id, with the inline keyboard and without `disable_notification`; the row becomes `sent` with the chat and message ids, the Page and its person `delivered`, and `muster_pages_total{kind=\"direct_message\",outcome=\"delivered\"}` counts it; with the rule of S-246, the fake Telegram server receives one message at once, one after the development clock moves by 3 minutes and none after an Acknowledge in between, and the dropped one is counted nowhere (`directmessages_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
@@ -85,27 +97,32 @@ issue: 932
 ## Contracts
 
 - **Worker** (`internal/delivery/directmessages.go`, `worker.go`, `query.sql`): `ClaimDueDirectMessages` claims due
-  rows `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
+  Telegram rows only until other messengers have senders. It takes at most one candidate per Organization,
+  Connection and User with `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
   rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
-  which the comment of `Round` describes as the ranks are. A row is due no earlier than the last send to the same
+  with bounded visits so other ranks and other people keep moving. The claim passes its own fresh owner through
+  `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
+  Lock the Alert Group before the direct message and verify the owner and lease at preparation and settlement.
+  Ignore a stale result. Call the messenger outside a transaction. Wake delivery on queueing even without a
+  Destination and include the next send and lease expiry in the worker's next wake. A row is due no earlier than the last send to the same
   person through the same Connection plus `direct_message.person_spacing`; one claimed earlier is put back to that
   time without an attempt. Each attempt first applies the stop check of S-246 to a row never sent (`dropped`), then
-  the Organization's setting, the link and the Connection (`direct_messages_disabled`, `account_link_deleted`,
+  the User's status and Role, the Organization's setting, the exact link and the Connection (`direct_messages_disabled`, `account_link_deleted`,
   `connection_deleted`, `no_account_link`), then takes a token of the Connection's limiter only (`subject{connection}`
   of `limiter.go`), and sends. Classification follows the Thread replies' (C-11.FR-8): Transient retried within
   `delivery.transient_backoff` and `delivery.transient_budget` (`direct_budget_used`), Fatal to the reasons of FR-12
   and FR-17. A direct message has no Destination, is never part of a Broken front and is never probed; nothing it
   answers records a Broken state.
 - **Adapter interface** (`internal/delivery/delivery.go`): `DirectMessenger`, an optional interface of an `Adapter`
-  as `Idempotent` is, with `SendDirect(ctx, c Call, m DirectMessage) DirectOutcome` (`EditDirect` comes with S-248);
-  `DirectMessage` holds the account's id in the messenger, the language, the lines and the buttons; `DirectOutcome`
+  as `Idempotent` is, with `SendDirect(ctx, c Call, m DirectContent) DirectOutcome` (`EditDirect` comes with S-248);
+  `DirectMessage` remains the queue identity and `DirectContent` holds the account's id in the messenger, the language, the lines and the buttons; `DirectOutcome`
   the chat and message ids or the `Outcome` with a reason. The person's account id is personal data: no log line and no
   error carries it.
 - **Settle** (`internal/groups/pages.go`, `query.sql`): `SettleDirectMessage`, through the dispatcher as a system
   transition in delivery's transaction, as `SettleCall` is: delivered — the person `delivered`, an Assignee of the
   Page's run (`reachAssignees`, C-32.FR-12), the Page `delivered`; Not delivered — `page_not_delivered` with the
   person and the reason, once per Page; `dropped` — no reason, nothing recorded; `countPages` counts the first two with
-  the kind `direct_message`.
+  the kind `direct_message`. Count an immediate `no_account_link` once after commit too.
 - **Message** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the lines of C-43.FR-6 from the
   Page, the run's chain, the Schedule and its Team, the Alert Group's Severity level, title, number, link, Route and
   Team, in the person's language (`users.language`, else English), the title cut by `direct_message.title`; the
@@ -118,7 +135,11 @@ issue: 932
   changes elsewhere" — `403` blocked `bot_blocked`, `403` deactivated and `400` "chat not found" `account_unavailable`,
   `403` "can't initiate conversation" `direct_messages_not_accepted` — while "bot was kicked" stays Fatal for the chats
   of Destinations; the scope tracker of a `429` keys on the chat, the person's private chat for a direct message, so
-  two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7).
+  two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7). Expand migration 0084 stores
+  `telegram_chat_holds` by Organization, Connection and chat, for ordinary chats and private chats alike. Keep
+  the deadline on the business clock and the last 429 on the real clock, prune after both expire. A new send
+  or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
+  of the same chat count as one chat. Use the existing Connection bucket, with no synthetic Destination.
 - **Fake Telegram** (`internal/fakes/faketelegram/`): the messages to a person's private chat are listed by the
   existing `GET /_fake/messages` (their `chat` is the person's id, with the text, `reply_markup`,
   `disable_notification` and edits); new is the state of a person towards a bot, `PUT /_fake/people/{user}` with
@@ -127,13 +148,15 @@ issue: 932
   (`internal/fakes/fakeserver/fakeserver.go`) gains `body_contains`, a text the request's body must contain for the
   fault to hit, so that `/_fake/faults` scripts `429`, Transient and Fatal answers on one person's `sendMessage`
   (`"chat_id":<id>`) without hitting every other one; every fake takes it. AGENTS.md's paragraph on the fakes names
-  them.
+  them. Match both path and body and answer a Telegram 429 with its JSON parameters.
 - **Request log** (`internal/requestlog/mask.go`): the `chat_id` of a `sendMessage` to a person's private chat, and the
   chat and user ids of its answer, are masked as a gateway's contact is (C-23.FR-3 as revised; C-43.FR-24).
+  Mask echoes before truncation. The lint 5 probe in `secretleak.go` checks the sender, errors and Request log,
+  including the URL. Account ids and tokens stay out of log fields and metrics.
 - **Lint 3** (`internal/archlint/archlint.go`, a third `MessengerConfig` for `DirectMessenger` with `SendDirect` only,
   allowed only in `internal/delivery/directmessages.go` — the lint fails on a configured method the interface lacks
   (`callrules.go`), so `EditDirect` joins the configuration with the method, in S-248; fixtures in `testdata/rule3/`);
-  AGENTS.md's row of lint 3 names the direct message as a send that only the delivery worker makes.
+  check allowed and forbidden calls through the actual walk of `callrules.go`. AGENTS.md's row of lint 3 names the direct message as a send that only the delivery worker makes.
 - **Metrics and log events**: `muster_pages_total`'s `kind` gains `direct_message` (`PageKinds` in
   `internal/metrics/catalogue.go`, its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
   and `direct_message_attempt_failed` with the Connection, the Alert Group, the `public_id`, the reason or the error
@@ -152,7 +175,9 @@ issue: 932
 3. Write the Telegram sender, its mapping, the fake server's people and the faults by body. Check:
    `directmessages_test.go` of `telegram`, `faketelegram_test.go`, `fakeserver_test.go`.
 4. Write the masking, the metric, the log events, lint 3 and the wiring. Check: `mask_test.go`, `make lint-arch`, the
-   metric catalogue check of `make ci`.
+   metric catalogue check of `make ci`. Check 0084 up/down/up, the previous replica's writes and two replicas
+  sharing spacing and holds (two private chats, a private and an ordinary chat, two Destinations of one chat).
+  Check a stopped Page followed by a new one, expiry and a late answer, relinking and a change of Role.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
@@ -188,7 +213,10 @@ curl -s "${A[@]}" $API/request-log/$R | jq -r '.request_body, .response_body' | 
 `test/e2e/direct_messages_telegram_test.go` repeats these and adds each fault of AC-5 through `/_fake/faults`, a `429`
 on two chats within a minute holding the Connection, a Broken Destination of the same Connection while a direct
 message is delivered, the setting turned off while a row waits, and the Acknowledge while a Page waits for the
-spacing. The pull request attaches the load-test result against `master`.
+spacing. Keep `TestDirectMessagePages`'s pending and stop checks deterministic by
+holding Telegram on the real limiter or with a scripted 429. Distinguish Account link replies from Pages.
+Check the ten sends on the business clock and the stored rows on two replicas. The pull request attaches the
+load-test result against `master`.
 
 ## Open questions
 
@@ -197,8 +225,8 @@ None.
 ## Notes
 
 - Suggested commit: `feat(delivery): send pages by direct message in telegram from the delivery worker`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration: the
-  table of S-246 has every column this story uses.
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. Migration 0084 adds the
+  shared chat holds. 0083 remains unchanged.
 - Hot path (lead rules): the rank and the claim are in `Round`, so the pull request attaches `make load-test` against
   `master` on a lab VM (NFR-2), on the common path without direct messages.
 - The interim on `edge` until S-248: the buttons are sent and signed, and a press on them, whose subject the press
