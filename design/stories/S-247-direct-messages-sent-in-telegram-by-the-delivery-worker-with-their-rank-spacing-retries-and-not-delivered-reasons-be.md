@@ -138,7 +138,12 @@ issue: 932
   Take a savepoint before the limiter. On a terminal refusal release the bucket by rolling back to that
   savepoint before dispatching the outcome. Keep the Alert Group and message locks. A concurrent Root
   edit takes the delivery row before the bucket. Never re-render while holding the bucket.
-  Ignore a stale result. Call the messenger outside a transaction. Wake delivery on queueing even without a
+  Ignore a stale result. Call the messenger outside a transaction under the worker's context. Once the
+  adapter returns an answer, allow up to one `outbound.CallTimeout` to record it even during graceful
+  shutdown, under the original owner and lease. A cancelled call with no Telegram answer (Transient
+  with no status) keeps the existing lease recovery without spending a retry. Bound the storage of a
+  received 429 in the Telegram adapter and interactive path by the same timeout.
+  Wake delivery on queueing even without a
   Destination and include the next send and lease expiry in the worker's next wake. A row is due no earlier than the last send to the same
   person through the same Connection plus `direct_message.person_spacing`; one claimed earlier is put back to that
   time without an attempt. Each attempt first applies the stop check of S-246 to a row never sent (`dropped`), then
@@ -243,6 +248,9 @@ issue: 932
   Destination test run, arrival during a backlog and a refused Connection token across rounds. Advance the
   clock during a batch of Urgent configuration edits, then queue a Page. Cancel after a 429 while the
   Connection bucket is locked. Check the shared chat's request, metric, log and retry time.
+  Cancel the worker as Telegram confirms delivery. Advance the real clock beyond the lease and run a
+  second replica. Check one send, the delivered Page and person, and one increment of the metric.
+  Check an interrupted request without an answer separately from a received refusal or Transient answer.
   With a Connection bucket locked, disable direct messages, demote the User or set a hold before releasing
   the lock and verify no token or call is spent. Of a seven-second hold only two seconds remain after a
   five-second lock wait. Two chats limited 59 seconds apart share a Connection hold despite a late settlement.
