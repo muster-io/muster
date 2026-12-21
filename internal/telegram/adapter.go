@@ -219,7 +219,8 @@ func (a *Adapter) sent(ctx context.Context, t Target, chat string, r Result, m s
 	return o
 }
 
-// held covers the same chat through a different Destination. It is a wait, never a new 429.
+// held checks the chat and Connection at the last turn before HTTP.
+// A hold committed by another replica is a wait, never a new 429.
 func (a *Adapter) held(ctx context.Context, t Target, chat string) *delivery.Outcome {
 	if a.Holds == nil {
 		return nil

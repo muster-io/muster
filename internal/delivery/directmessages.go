@@ -46,6 +46,7 @@ type directQueries interface {
 	LockTelegramBucket(context.Context, dbgen.LockTelegramBucketParams) (time.Time, error)
 	PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error)
 	TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error)
+	TelegramSendHold(context.Context, dbgen.TelegramSendHoldParams) (dbgen.TelegramSendHoldRow, error)
 }
 
 // DirectMessage is the identity of a Page to queue. Its content is rendered only when sent.

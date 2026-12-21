@@ -8591,6 +8591,37 @@ func (q *Queries) TelegramDeadlines(ctx context.Context, arg TelegramDeadlinesPa
 	return i, err
 }
 
+const telegramSendHold = `-- name: TelegramSendHold :one
+SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
+                 WHERE h.org_id = $1 AND h.connection_id = $2 AND h.chat_id = $3),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce((SELECT b.refilled_at FROM rate_limit_buckets b
+                 WHERE b.org_id = $1 AND b.subject_kind = 'connection'
+                   AND b.subject_id = $2 AND b.tokens = 1),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until
+`
+
+type TelegramSendHoldParams struct {
+	OrgID        int64
+	ConnectionID int64
+	ChatID       string
+}
+
+type TelegramSendHoldRow struct {
+	ChatUntil       time.Time
+	ConnectionUntil time.Time
+}
+
+// A prepared post, edit or reply can wait for its turn after taking a token.
+// Read the latest chat hold and the Connection bucket in a single snapshot
+// before HTTP. A future refill with one token is the hold set by HoldBucket.
+func (q *Queries) TelegramSendHold(ctx context.Context, arg TelegramSendHoldParams) (TelegramSendHoldRow, error) {
+	row := q.db.QueryRow(ctx, telegramSendHold, arg.OrgID, arg.ConnectionID, arg.ChatID)
+	var i TelegramSendHoldRow
+	err := row.Scan(&i.ChatUntil, &i.ConnectionUntil)
+	return i, err
+}
+
 const tryShareUpdateLock = `-- name: TryShareUpdateLock :one
 SELECT pg_try_advisory_xact_lock_shared($1::int, hashint8($2::bigint))::boolean AS free
 `

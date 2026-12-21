@@ -3464,6 +3464,18 @@ SELECT coalesce(max(held_until), '0001-01-01 00:00:00+00')::timestamptz AS held_
 FROM telegram_chat_holds
 WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id = @chat_id;
 
+-- A prepared post, edit or reply can wait for its turn after taking a token.
+-- Read the latest chat hold and the Connection bucket in a single snapshot
+-- before HTTP. A future refill with one token is the hold set by HoldBucket.
+-- name: TelegramSendHold :one
+SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
+                 WHERE h.org_id = @org_id AND h.connection_id = @connection_id AND h.chat_id = @chat_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce((SELECT b.refilled_at FROM rate_limit_buckets b
+                 WHERE b.org_id = @org_id AND b.subject_kind = 'connection'
+                   AND b.subject_id = @connection_id AND b.tokens = 1),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until;
+
 -- Keep the Alert Group and direct message locks if a refusal must re-render
 -- the delivery. Root edits take the delivery before the Connection bucket.
 -- name: SavepointDirectBucket :exec

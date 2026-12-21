@@ -1885,6 +1885,7 @@ type directQueue struct {
 	row                  dbgen.GetDirectAttemptRow
 	claimed              dbgen.ClaimDueDirectMessagesParams
 	holdUntil, limitedAt time.Time
+	connectionUntil      time.Time
 	wide                 bool
 	recorded             []dbgen.RecordDirectAttemptParams
 	ended                []groups.DirectOutcome
@@ -2009,6 +2010,10 @@ func (q *directQueue) PruneTelegramChatHolds(context.Context, dbgen.PruneTelegra
 }
 func (q *directQueue) TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error) {
 	return q.holdUntil, q.failure("held")
+}
+
+func (q *directQueue) TelegramSendHold(context.Context, dbgen.TelegramSendHoldParams) (dbgen.TelegramSendHoldRow, error) {
+	return dbgen.TelegramSendHoldRow{ChatUntil: q.holdUntil, ConnectionUntil: q.connectionUntil}, q.failure("held")
 }
 
 func (q *directQueue) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {

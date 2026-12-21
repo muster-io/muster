@@ -14,19 +14,27 @@ import (
 // TelegramWindow is the real-clock window for two different chats to hold the Connection (C-14.FR-7).
 const TelegramWindow = time.Minute
 
-// TelegramHold gives the RetryAfter of an ordinary Telegram chat held by another
-// Destination or replica, or the zero outcome when free. Preserve the deadline
-// itself, even if the worker records the remaining wait later.
+// TelegramHold checks the chat and Connection at an ordinary call's turn,
+// after another replica may have held either one. Reschedule the row for the
+// later deadline without extending the Connection to a longer chat hold.
 func (s *Service) TelegramHold(ctx context.Context, connection int64, chat string) (Outcome, error) {
-	until, err := s.store.q().TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: s.orgID, ConnectionID: connection, ChatID: chat})
+	d, err := s.store.q().TelegramSendHold(ctx, dbgen.TelegramSendHoldParams{OrgID: s.orgID, ConnectionID: connection, ChatID: chat})
 	if err != nil {
 		return Outcome{}, fmt.Errorf("read the Telegram hold: %w", err)
 	}
-	wait := until.Sub(s.clock.Now())
-	if wait <= 0 {
+	now := s.clock.Now()
+	out := Outcome{Kind: OutcomeRetryAfter, Scope: ScopeDestination, NotSent: true, heldUntil: d.ChatUntil}
+	if d.ConnectionUntil.After(now) {
+		out.Scope, out.connectionUntil = ScopeConnection, d.ConnectionUntil
+		if d.ConnectionUntil.After(out.heldUntil) {
+			out.heldUntil = d.ConnectionUntil
+		}
+	}
+	if !out.heldUntil.After(now) {
 		return Outcome{}, nil
 	}
-	return Outcome{Kind: OutcomeRetryAfter, RetryAfter: wait, Scope: ScopeDestination, NotSent: true, heldUntil: until}, nil
+	out.RetryAfter = out.heldUntil.Sub(now)
+	return out, nil
 }
 
 // DateRetryAfter fixes the window and deadline at receipt, before the Request log
