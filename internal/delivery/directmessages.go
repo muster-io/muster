@@ -308,10 +308,6 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		if err != nil {
 			return err
 		}
-		row, now, err := w.readDirect(ctx, q, org, g, c, answer == nil)
-		if err != nil {
-			return fmt.Errorf("read the direct message: %w", err)
-		}
 		if answer != nil && answer.NotSent {
 			// The Page waits for the later deadline. Only the Connection's
 			// own hold applies to other chats. There is no new receipt.
@@ -323,6 +319,12 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			}
 			wideUntil = deadlines.ConnectionUntil
 			answer.heldUntil = deadlines.ChatUntil
+		}
+		// A 429 can wait on the Connection bucket. Read the Account link
+		// after that wait, even though the hold belongs to the original chat.
+		row, now, err := w.readDirect(ctx, q, org, g, c, answer == nil)
+		if err != nil {
+			return fmt.Errorf("read the direct message: %w", err)
 		}
 		if c.edit {
 			content, after, err = w.directEdit(ctx, q, org, c, g, row, now, answer)
