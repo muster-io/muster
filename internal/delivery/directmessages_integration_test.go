@@ -742,17 +742,22 @@ func TestIntegrationTelegramHoldWindow(t *testing.T) {
 	})
 }
 
+func (l *directLive) destination(t *testing.T) int64 {
+	t.Helper()
+	return l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+			telegram_channel_id, telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts', $2,
+			'@muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
+		l.orgID, l.tg, faketelegram.ChannelID, faketelegram.GroupID, t0)
+}
+
 // A pending edit owns the delivery before taking the Connection token. A refusal
 // of a Page of the same Alert Group re-renders that delivery under the group lock.
 func TestIntegrationDirectRefusalLockOrder(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
 		ctx := t.Context()
-		dest := l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
-			telegram_channel_id, telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit,
-			limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts', $2,
-			'@muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
-			l.orgID, l.tg, faketelegram.ChannelID, faketelegram.GroupID, t0)
+		dest := l.destination(t)
 		l.attach(t, dest)
 		m := l.queue(t, "Refused", false)
 		l.exec(t, `UPDATE direct_messages SET next_attempt_at=$1 WHERE page_id=$2`, l.business.Now().Add(time.Minute), m.Page)
@@ -1051,6 +1056,46 @@ func TestIntegrationTelegramRecorder(t *testing.T) {
 					t.Fatal("chat or Connection deadline changed during recording")
 				}
 			})
+		}
+	})
+}
+
+// One head does not mean one due Page. A deleted link is a terminal refusal
+// without a token, leaving it for the same person's next Page before rank 2.
+func TestIntegrationDirectReplacementLink(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.a.Batch = 2
+		dest := l.destination(t)
+		l.attach(t, dest)
+		l.fire(t, "Edit", "Edit")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.fire(t, "Edit", "Edit", "Edit/b")
+		l.business.Advance(time.Minute)
+		edit := l.count(t, `UPDATE deliveries SET urgent=true, configuration_only=true, next_attempt_at=$1
+			WHERE destination_id=$2 AND published_at IS NOT NULL AND state='pending' RETURNING id`, l.business.Now(), dest)
+		l.attach(t)
+		first := l.queue(t, "Before", true)
+		l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+		l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+			VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, l.business.Now())
+		next := l.queue(t, "After", false)
+		l.attach(t, dest)
+		l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=1, refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`,
+			l.business.Now(), l.tg)
+		l.round(t, l.a)
+		l.want(t, first.Page, "not_delivered", groups.PageAccountLinkDeleted)
+		l.want(t, next.Page, "sent", "")
+		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`,
+			edit, l.business.Now().Add(time.Second+delivery.TokenMargin)); n != 1 || l.rec.Count(deliverytest.MethodUpdate) != 0 {
+			t.Fatal("configuration edit did not wait for the next token")
+		}
+		l.business.Advance(time.Second + delivery.TokenMargin)
+		l.round(t, l.a)
+		if l.rec.Count(deliverytest.MethodUpdate) != 1 {
+			t.Fatal("configuration edit did not get the next token")
 		}
 	})
 }
