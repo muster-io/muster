@@ -169,6 +169,15 @@ func TestDirectMessagesTelegramRefusals(t *testing.T) {
 	}
 	g, m := x.privatePage("refused")
 	x.pressPage(m, 7002, "Acknowledge", "This message was not sent to you")
+	eventually(t, "the refusal logged against the direct message", func() bool {
+		for _, r := range x.h.Replicas {
+			if strings.Contains(r.Output(), `"event":"telegram_press","connection":"`+x.conn+`","group":"`+g+
+				`","command":"acknowledge","outcome":"other_user","direct_message":"DM`) {
+				return true
+			}
+		}
+		return false
+	})
 	x.pressPage(m, 7003, "Acknowledge", "/profile")
 	path := "/api/v1/users/" + x.ivan.id
 	role := func(value string) {
