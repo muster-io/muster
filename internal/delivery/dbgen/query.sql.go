@@ -8593,7 +8593,13 @@ func (q *Queries) TelegramDeadlines(ctx context.Context, arg TelegramDeadlinesPa
 
 const telegramSendHold = `-- name: TelegramSendHold :one
 SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
-                 WHERE h.org_id = $1 AND h.connection_id = $2 AND h.chat_id = $3),
+                 WHERE h.org_id = $1 AND h.connection_id = $2
+                   AND h.chat_id = CASE WHEN $3::bigint = 0 THEN $4::text ELSE (
+                       SELECT CASE WHEN $5::boolean THEN d.telegram_discussion_chat_id::text
+                                   ELSE coalesce(d.telegram_channel_chat_id::text, d.telegram_channel_id) END
+                       FROM destinations d
+                       WHERE d.org_id = $1 AND d.id = $3 AND d.connection_id = $2
+                   ) END),
                 '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
        coalesce((SELECT b.refilled_at FROM rate_limit_buckets b
                  WHERE b.org_id = $1 AND b.subject_kind = 'connection'
@@ -8602,9 +8608,11 @@ SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
 `
 
 type TelegramSendHoldParams struct {
-	OrgID        int64
-	ConnectionID int64
-	ChatID       string
+	OrgID         int64
+	ConnectionID  int64
+	DestinationID int64
+	ChatID        string
+	Discussion    bool
 }
 
 type TelegramSendHoldRow struct {
@@ -8615,8 +8623,16 @@ type TelegramSendHoldRow struct {
 // A prepared post, edit or reply can wait for its turn after taking a token.
 // Read the latest chat hold and the Connection bucket in a single snapshot
 // before HTTP. A future refill with one token is the hold set by HoldBucket.
+// The adapter supplies the chat. When the local gate prevents calling it,
+// use the channel or discussion group of the Destination on this Connection.
 func (q *Queries) TelegramSendHold(ctx context.Context, arg TelegramSendHoldParams) (TelegramSendHoldRow, error) {
-	row := q.db.QueryRow(ctx, telegramSendHold, arg.OrgID, arg.ConnectionID, arg.ChatID)
+	row := q.db.QueryRow(ctx, telegramSendHold,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.DestinationID,
+		arg.ChatID,
+		arg.Discussion,
+	)
 	var i TelegramSendHoldRow
 	err := row.Scan(&i.ChatUntil, &i.ConnectionUntil)
 	return i, err

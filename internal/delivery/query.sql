@@ -3467,9 +3467,17 @@ WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id = @chat_id
 -- A prepared post, edit or reply can wait for its turn after taking a token.
 -- Read the latest chat hold and the Connection bucket in a single snapshot
 -- before HTTP. A future refill with one token is the hold set by HoldBucket.
+-- The adapter supplies the chat. When the local gate prevents calling it,
+-- use the channel or discussion group of the Destination on this Connection.
 -- name: TelegramSendHold :one
 SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
-                 WHERE h.org_id = @org_id AND h.connection_id = @connection_id AND h.chat_id = @chat_id),
+                 WHERE h.org_id = @org_id AND h.connection_id = @connection_id
+                   AND h.chat_id = CASE WHEN @destination_id::bigint = 0 THEN @chat_id::text ELSE (
+                       SELECT CASE WHEN @discussion::boolean THEN d.telegram_discussion_chat_id::text
+                                   ELSE coalesce(d.telegram_channel_chat_id::text, d.telegram_channel_id) END
+                       FROM destinations d
+                       WHERE d.org_id = @org_id AND d.id = @destination_id AND d.connection_id = @connection_id
+                   ) END),
                 '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
        coalesce((SELECT b.refilled_at FROM rate_limit_buckets b
                  WHERE b.org_id = @org_id AND b.subject_kind = 'connection'

@@ -22,19 +22,47 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 	if err != nil {
 		return Outcome{}, fmt.Errorf("read the Telegram hold: %w", err)
 	}
-	now := s.clock.Now()
-	out := Outcome{Kind: OutcomeRetryAfter, Scope: ScopeDestination, NotSent: true, heldUntil: d.ChatUntil}
+	return telegramWait(d, s.clock.Now(), Outcome{}), nil
+}
+
+// heldCall is the outcome of a prepared call stopped at its local gate.
+// Telegram's chat can be held longer than the Connection, even on the second
+// call in a round. Look it up without invoking the adapter or taking a token.
+func (w *Worker) heldCall(ctx context.Context, org int64, d Destination, discussion bool, local Outcome) (Outcome, error) {
+	if d.Type != TypeTelegram || d.Connection == nil {
+		return local, nil
+	}
+	holds, err := w.Store.q().TelegramSendHold(ctx, dbgen.TelegramSendHoldParams{
+		OrgID: org, ConnectionID: *d.Connection, DestinationID: d.ID, Discussion: discussion,
+	})
+	if err != nil {
+		return Outcome{}, fmt.Errorf("read the Telegram hold at the gate: %w", err)
+	}
+	local.NotSent = true
+	return telegramWait(holds, w.Lease.Clocks.Business.Now(), local), nil
+}
+
+// Keep the Connection deadline separate. A longer chat wait belongs only
+// to this row. Never shorten a local hold while its record is still in flight.
+func telegramWait(d dbgen.TelegramSendHoldRow, now time.Time, local Outcome) Outcome {
+	if local.Scope == ScopeConnection && local.heldUntil.After(d.ConnectionUntil) {
+		d.ConnectionUntil = local.heldUntil
+	}
+	out := Outcome{Kind: OutcomeRetryAfter, Scope: ScopeDestination, NotSent: true, heldUntil: d.ChatUntil, Error: local.Error}
 	if d.ConnectionUntil.After(now) {
 		out.Scope, out.connectionUntil = ScopeConnection, d.ConnectionUntil
 		if d.ConnectionUntil.After(out.heldUntil) {
 			out.heldUntil = d.ConnectionUntil
 		}
 	}
+	if local.heldUntil.After(out.heldUntil) {
+		out.heldUntil = local.heldUntil
+	}
 	if !out.heldUntil.After(now) {
-		return Outcome{}, nil
+		return local
 	}
 	out.RetryAfter = out.heldUntil.Sub(now)
-	return out, nil
+	return out
 }
 
 // DateRetryAfter fixes the window and deadline at receipt, before the Request log

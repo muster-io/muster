@@ -1179,79 +1179,120 @@ func TestIntegrationDirectReplacementLink(t *testing.T) {
 	})
 }
 
-// Replica A already owns a token and has committed its preparation. While its
-// call waits to enter the line, two private chats on B hold the Connection.
-// Neither A's local gate nor the channel's own hold knows those private chats.
+// Pause A after it took its tokens. Two 429s on B hold the Connection.
+// The first prepared call discovers the hold in the adapter. A second one
+// reaches the local gate with the Connection held, possibly for less time
+// than its own channel. Neither may spend another token until both expire.
 func TestIntegrationTelegramPreparedHold(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		l := newDirectLive(t, s)
-		dest := l.destination(t)
-		l.attach(t, dest)
-		l.fire(t, "Prepared", "Prepared")
-		channel := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
-		private := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
-		a, f := telegram429(t, l.tg, channel)
-		f.ResetFaults()
-		l.a.Adapters[delivery.TypeTelegram] = a
-		attempts := metrics.DeliveryAttempts.With("DSAAAAAAAAAAT1", "publication", "retry_after")
-		before := attempts.Get()
-		ready, resume := make(chan struct{}), make(chan struct{})
-		pause := sync.OnceFunc(func() {
-			close(ready)
-			<-resume
-		})
-		ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
-			if event == delivery.RoundRuns {
-				pause()
-			}
-		})
-		done := make(chan error, 1)
-		go func() {
-			_, err := l.a.Round(ctx)
-			done <- err
-		}()
-		select {
-		case <-ready:
-		case err := <-done:
-			t.Fatalf("no prepared delivery: %v", err)
-		}
-		release := sync.OnceFunc(func() { close(resume) })
-		defer release()
-		if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_id=$2
-			AND subject_kind='connection' AND tokens=14`, l.orgID, l.tg); n != 1 {
-			t.Fatal("the first replica did not take a token")
-		}
-		for i, scope := range []delivery.Scope{delivery.ScopeDestination, delivery.ScopeConnection} {
-			out, err := private.TelegramLimited(t.Context(), l.tg, fmt.Sprint(85296374+i),
-				deliverytest.RetryAfter(7*time.Second, delivery.ScopeDestination).Outcome)
-			if err != nil || out.Scope != scope {
-				t.Fatalf("private hold %d: %s, %v", i, out.Scope, err)
-			}
-			l.real.Advance(time.Second)
-		}
-		until := l.business.Now().Add(7 * time.Second)
-		l.business.Advance(2 * time.Second)
-		release()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND state='pending'
-			AND lease_owner IS NULL AND attempts=0 AND next_attempt_at=$2`, dest, until.Add(delivery.TokenMargin)); n != 1 {
-			t.Fatal("the prepared delivery did not wait for the original Connection deadline")
-		}
-		if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1
-			AND refilled_at=$2`, l.tg, until) != 1 || l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 2 {
-			t.Fatal("the prepared delivery changed a hold")
-		}
-		l.business.Set(until.Add(-time.Millisecond))
-		l.round(t, l.a)
-		if len(f.Requests()) != 0 || len(attemptLines(t, l.log.String())) != 0 || attempts.Get() != before {
-			t.Fatal("a prepared delivery made or counted a call during a shared Connection hold")
-		}
-		l.business.Set(until.Add(delivery.TokenMargin))
-		l.round(t, l.a)
-		if len(f.Requests()) != 1 || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != 1 {
-			t.Fatal("the prepared delivery did not publish once after expiry")
+		for _, tc := range []struct {
+			name             string
+			chat, connection int
+		}{
+			{"two private chats", 0, 7},
+			{"longer channel hold", 30, 7},
+			{"longer Connection hold", 7, 30},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.preparedHold(t, tc.chat, tc.connection)
+			})
 		}
 	})
+}
+
+func (l *directLive) preparedHold(t *testing.T, chat, connection int) {
+	t.Helper()
+	dest := l.destination(t)
+	l.attach(t, dest)
+	l.fire(t, "Prepared", "Prepared")
+	want := int64(1)
+	if chat > 0 {
+		l.fire(t, "Another", "Another")
+		want = 2
+	}
+	l.a.Concurrency = 2
+	channel := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+	private := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+	a, f := telegram429(t, l.tg, channel)
+	f.ResetFaults()
+	l.a.Adapters[delivery.TypeTelegram] = a
+	attempts := metrics.DeliveryAttempts.With("DSAAAAAAAAAAT1", "publication", "retry_after")
+	before := attempts.Get()
+	ready, resume := make(chan struct{}), make(chan struct{})
+	var prepared atomic.Int64
+	ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+		switch event {
+		case delivery.RoundPrepared:
+			if prepared.Add(1) == want {
+				close(ready)
+			}
+		case delivery.RoundRuns:
+			<-resume
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.a.Round(ctx)
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("no prepared delivery: %v", err)
+	}
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_id=$2
+			AND subject_kind='connection' AND tokens=$3`, l.orgID, l.tg, float64(15-want)); n != 1 {
+		t.Fatal("the first replica did not take a token")
+	}
+	for i, scope := range []delivery.Scope{delivery.ScopeDestination, delivery.ScopeConnection} {
+		target, delay := fmt.Sprint(85296374+i), connection
+		if i == 0 && chat > 0 {
+			target, delay = fmt.Sprint(faketelegram.ChannelID), chat
+		}
+		out, err := private.TelegramLimited(t.Context(), l.tg, target,
+			deliverytest.RetryAfter(time.Duration(delay)*time.Second, delivery.ScopeDestination).Outcome)
+		if err != nil || out.Scope != scope {
+			t.Fatalf("private hold %d: %s, %v", i, out.Scope, err)
+		}
+		l.real.Advance(time.Second)
+	}
+	wide := l.business.Now().Add(time.Duration(connection) * time.Second)
+	until := l.business.Now().Add(time.Duration(max(chat, connection)) * time.Second)
+	l.business.Advance(2 * time.Second)
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND state='pending'
+			AND lease_owner IS NULL AND attempts=0 AND next_attempt_at=$2`, dest, until.Add(delivery.TokenMargin)); n != want {
+		t.Fatalf("%d of %d prepared deliveries waited for both holds", n, want)
+	}
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1
+			AND refilled_at=$2`, l.tg, wide) != 1 || l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 2 {
+		t.Fatal("the prepared delivery changed a hold")
+	}
+	if wide.Before(until) {
+		l.business.Set(wide.Add(delivery.TokenMargin))
+		l.round(t, l.a)
+		if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1
+				AND refilled_at=$2 AND tokens=1`, l.tg, wide) != 1 {
+			t.Fatal("a held row spent the next Connection token")
+		}
+		if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, l.business.Now()); err != nil || !ok {
+			t.Fatalf("another chat cannot use the Connection: %v", err)
+		}
+	}
+	l.business.Set(until.Add(-time.Millisecond))
+	l.round(t, l.a)
+	if len(f.Requests()) != 0 || len(attemptLines(t, l.log.String())) != 0 || attempts.Get() != before {
+		t.Fatal("a prepared delivery made or counted a call during a shared Connection hold")
+	}
+	l.business.Set(until.Add(delivery.TokenMargin))
+	l.round(t, l.a)
+	if int64(len(f.Requests())) != want || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != want {
+		t.Fatal("the prepared delivery did not publish once after expiry")
+	}
 }

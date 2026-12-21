@@ -1327,7 +1327,11 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	var out Outcome
 	var rejected *Outcome
 	if held != nil {
-		out = *held
+		out, err = w.heldCall(ctx, org, a.destination, a.finalReply, *held)
+		if err != nil {
+			leave()
+			return err
+		}
 	} else {
 		out = w.send(ctx, a, c)
 		if out.Kind == OutcomeMarkupRejected {
