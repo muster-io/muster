@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
@@ -138,6 +139,8 @@ type Worker struct {
 	// replies of Pages (pages.go). Without Pages no Page settles.
 	TeamMentions mentions.TeamMentions
 	Pages        PageSettler
+	DirectPages  *groups.Service
+	DirectKeys   buttons.Keys
 	Log          *logging.Logger
 	// MaxWait bounds the wait between rounds, Batch the rows one claim takes, and Concurrency the attempts a round makes
 	// at once; zero is the default, and a round with the default Concurrency makes one attempt at a time until a
@@ -238,7 +241,9 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 }
 
 // Round probes every Broken Destination whose probe is due, then attempts the due work of every Organization, claiming
-// Batch at a time, in six ranks: 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
+// Batch at a time, in the ranks below. Between ranks 1 and 2 it drains direct message sends due at the start
+// of the visit, critical first. Between full batches it checks rank 1 again.
+// 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
 // edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies; 5, the
 // head events of outgoing webhooks; 6, last, the other configuration edits. Then it drops the Page replies of the
 // Broken Destinations and settles their Pages (dropBrokenPages), and settles the Pages whose replies all ended
@@ -416,7 +421,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	start := w.Lease.Clocks.Business.Now()
 	memo, memoErr := w.memoOf(ctx, org, start)
 	defer w.keepMemo(org, memo)
-	broken, frontsErr := w.brokenFronts(ctx, org, start)
+	broken, directDue, frontsErr := w.brokenFronts(ctx, org, start)
 	ctx = context.WithValue(ctx, refusedKey{}, memo)
 	ctx = context.WithValue(ctx, frontsKey{}, broken)
 	f := newFlight(w.concurrency())
@@ -439,7 +444,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// The first error of each rank, rank 1's at 0, the memo's and the Broken fronts': the loops may claim a rank many
 	// times.
 	errs := make([]error, 2+len(passes), 4+len(passes))
-	errs = append(errs, memoErr, frontsErr)
+	errs = append(errs, memoErr, frontsErr, nil)
 	keep := func(i int, err error) {
 		if errs[i] == nil {
 			errs[i] = err
@@ -465,6 +470,14 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 			at := w.Lease.Clocks.Business.Now()
 			keep(0, w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery))
 			full := now1()
+			for directDue && w.DirectPages != nil {
+				n, err := w.batchOnce(ctx, f, org, w.claimDirect(until), nil)
+				keep(len(errs)-1, err)
+				if n < int(w.batch()) || err != nil {
+					break
+				}
+				now1()
+			}
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
 			if n < int(w.batch()) {
@@ -727,18 +740,20 @@ type frontsKey struct{}
 // due deliveries all belong to Broken Destinations (BrokenFronts). The round claims them past that run
 // (claimDeliveries). A failed read names none, so that ClaimDueDeliveries claims every rank, the same rows, only
 // slower behind such a run; the round goes on and fails, as when the memo cannot be read.
-func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, error) {
+func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, bool, error) {
 	rows, err := w.Store.q().BrokenFronts(ctx, dbgen.BrokenFrontsParams{OrgID: org, Due: due.UTC()})
 	if err != nil {
-		return nil, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
+		return nil, false, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
 	}
+	var directDue bool
 	broken := map[rank]bool{}
 	for _, r := range rows {
+		directDue = directDue || r.DirectDue
 		if r.Broken.Bool {
 			broken[rank{urgent: r.Urgent, configurationOnly: r.ConfigurationOnly}] = true
 		}
 	}
-	return broken, nil
+	return broken, directDue, nil
 }
 
 // claimDeliveries is the claim of the due deliveries of an Organization of one rank — Urgent or not, configuration

@@ -130,6 +130,31 @@ func (q *Queries) AbandonWebhookEvents(ctx context.Context, arg AbandonWebhookEv
 	return items, nil
 }
 
+const anotherTelegramChat = `-- name: AnotherTelegramChat :one
+SELECT EXISTS (SELECT 1 FROM telegram_chat_holds
+               WHERE org_id = $1 AND connection_id = $2 AND chat_id <> $3
+                 AND limited_at >= $4::timestamptz)
+`
+
+type AnotherTelegramChatParams struct {
+	OrgID        int64
+	ConnectionID int64
+	ChatID       string
+	Since        time.Time
+}
+
+func (q *Queries) AnotherTelegramChat(ctx context.Context, arg AnotherTelegramChatParams) (bool, error) {
+	row := q.db.QueryRow(ctx, anotherTelegramChat,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.Since,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const appendDeliveryEntries = `-- name: AppendDeliveryEntries :exec
 UPDATE deliveries
 SET entries = entries || coalesce((SELECT jsonb_agg(e.value)
@@ -266,7 +291,10 @@ SELECT r.urgent::boolean AS urgent, r.configuration_only::boolean AS configurati
                     AND z.urgent = r.urgent AND z.configuration_only = r.configuration_only
                     AND z.next_attempt_at <= $2::timestamptz
                   ORDER BY z.next_attempt_at
-                  LIMIT 32) n) AS broken
+                  LIMIT 32) n) AS broken,
+       EXISTS (SELECT 1 FROM direct_messages m
+               WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
+                 AND m.next_attempt_at <= $2::timestamptz) AS direct_due
 FROM (VALUES (true, false), (true, true), (false, false), (false, true)) AS r (urgent, configuration_only)
 `
 
@@ -279,6 +307,7 @@ type BrokenFrontsRow struct {
 	Urgent            bool
 	ConfigurationOnly bool
 	Broken            pgtype.Bool
+	DirectDue         bool
 }
 
 // BrokenFronts says, for each rank of ClaimDueDeliveries, whether its front is Broken: whether the first 32 pending
@@ -310,7 +339,12 @@ func (q *Queries) BrokenFronts(ctx context.Context, arg BrokenFrontsParams) ([]B
 	items := []BrokenFrontsRow{}
 	for rows.Next() {
 		var i BrokenFrontsRow
-		if err := rows.Scan(&i.Urgent, &i.ConfigurationOnly, &i.Broken); err != nil {
+		if err := rows.Scan(
+			&i.Urgent,
+			&i.ConfigurationOnly,
+			&i.Broken,
+			&i.DirectDue,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -694,6 +728,86 @@ func (q *Queries) ClaimDueDeliveriesPastBroken(ctx context.Context, arg ClaimDue
 	for rows.Next() {
 		var i ClaimDueDeliveriesPastBrokenRow
 		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.LastDeliveredAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimDueDirectMessages = `-- name: ClaimDueDirectMessages :many
+WITH heads AS MATERIALIZED (
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    FROM direct_messages m
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
+      AND m.next_attempt_at <= $2::timestamptz
+      AND (m.lease_until <= $3::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
+          SELECT 1 FROM direct_messages busy
+          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+    ORDER BY m.connection_id, m.user_id, m.critical DESC, m.next_attempt_at, m.id
+), due AS MATERIALIZED (
+    SELECT d.id FROM direct_messages d
+    JOIN heads h ON h.id = d.id
+    WHERE d.org_id = $1 AND d.state IN ('waiting', 'sending')
+      AND d.next_attempt_at <= $2::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= $3)
+    ORDER BY d.critical DESC, d.next_attempt_at, d.id
+    LIMIT $4::integer
+    FOR NO KEY UPDATE OF d SKIP LOCKED
+), claimed AS (
+    UPDATE direct_messages x
+    SET lease_owner = $5::text, lease_until = $6::timestamptz
+    FROM due
+    WHERE x.org_id = $1 AND x.id = due.id
+    RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
+)
+SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical DESC, next_attempt_at, id
+`
+
+type ClaimDueDirectMessagesParams struct {
+	OrgID     int64
+	Due       time.Time
+	RealNow   time.Time
+	BatchSize int32
+	Owner     string
+	Until     time.Time
+}
+
+type ClaimDueDirectMessagesRow struct {
+	ID           int64
+	ConnectionID int64
+	AlertGroupID int64
+	UserID       int64
+}
+
+// Pick a single head before skipping locks so another replica never takes a second
+// row of a person. The partial unique index covers concurrent inserts and future edits.
+func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirectMessagesParams) ([]ClaimDueDirectMessagesRow, error) {
+	rows, err := q.db.Query(ctx, claimDueDirectMessages,
+		arg.OrgID,
+		arg.Due,
+		arg.RealNow,
+		arg.BatchSize,
+		arg.Owner,
+		arg.Until,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDueDirectMessagesRow{}
+	for rows.Next() {
+		var i ClaimDueDirectMessagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConnectionID,
+			&i.AlertGroupID,
+			&i.UserID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1932,6 +2046,109 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 	return i, err
 }
 
+const getDirectAttempt = `-- name: GetDirectAttempt :one
+SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
+       c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
+       (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
+       r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
+       p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
+       coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
+       rt.name AS route, rt.snooze_durations_seconds,
+       coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
+                 FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
+                 WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
+       coalesce((SELECT max(prev.sent_at) FROM direct_messages prev
+                 WHERE prev.org_id = m.org_id AND prev.connection_id = m.connection_id AND prev.user_id = m.user_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS last_sent_at
+FROM direct_messages m
+JOIN organizations o ON o.id = m.org_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
+JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
+JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
+JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
+JOIN routes rt ON rt.org_id = m.org_id AND rt.id = $1
+LEFT JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id
+    AND a.user_id = m.user_id AND a.connection_id = m.connection_id
+LEFT JOIN schedules s ON s.org_id = p.org_id AND s.id = p.schedule_id
+LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
+WHERE m.org_id = $2 AND m.id = $3
+`
+
+type GetDirectAttemptParams struct {
+	RouteID int64
+	OrgID   int64
+	ID      int64
+}
+
+type GetDirectAttemptRow struct {
+	ID                     int64
+	PublicID               string
+	PageID                 int64
+	UserID                 int64
+	ConnectionID           int64
+	Attempts               int32
+	FirstFailedAt          pgtype.Timestamptz
+	ConnectionPublicID     string
+	ConnectionName         string
+	Messenger              string
+	Deleted                bool
+	Enabled                bool
+	Account                string
+	Language               string
+	Eligible               bool
+	ChainName              string
+	Generation             int64
+	Stopped                bool
+	StepNumber             int32
+	Again                  bool
+	Importance             string
+	Schedule               string
+	OnCallTeam             string
+	Route                  string
+	SnoozeDurationsSeconds []int64
+	Teams                  string
+	LastSentAt             time.Time
+}
+
+// Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
+func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptParams) (GetDirectAttemptRow, error) {
+	row := q.db.QueryRow(ctx, getDirectAttempt, arg.RouteID, arg.OrgID, arg.ID)
+	var i GetDirectAttemptRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.PageID,
+		&i.UserID,
+		&i.ConnectionID,
+		&i.Attempts,
+		&i.FirstFailedAt,
+		&i.ConnectionPublicID,
+		&i.ConnectionName,
+		&i.Messenger,
+		&i.Deleted,
+		&i.Enabled,
+		&i.Account,
+		&i.Language,
+		&i.Eligible,
+		&i.ChainName,
+		&i.Generation,
+		&i.Stopped,
+		&i.StepNumber,
+		&i.Again,
+		&i.Importance,
+		&i.Schedule,
+		&i.OnCallTeam,
+		&i.Route,
+		&i.SnoozeDurationsSeconds,
+		&i.Teams,
+		&i.LastSentAt,
+	)
+	return i, err
+}
+
 const getGroupForDeliveries = `-- name: GetGroupForDeliveries :one
 SELECT id
 FROM alert_groups
@@ -3110,6 +3327,37 @@ func (q *Queries) HoldLeased(ctx context.Context, arg HoldLeasedParams) (bool, e
 	var held bool
 	err := row.Scan(&held)
 	return held, err
+}
+
+const holdTelegramChat = `-- name: HoldTelegramChat :one
+INSERT INTO telegram_chat_holds (org_id, connection_id, chat_id, held_until, limited_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (org_id, connection_id, chat_id) DO UPDATE
+    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until),
+        limited_at = greatest(telegram_chat_holds.limited_at, excluded.limited_at)
+WHERE telegram_chat_holds.org_id = $1
+RETURNING held_until
+`
+
+type HoldTelegramChatParams struct {
+	OrgID        int64
+	ConnectionID int64
+	ChatID       string
+	Until        time.Time
+	At           time.Time
+}
+
+func (q *Queries) HoldTelegramChat(ctx context.Context, arg HoldTelegramChatParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, holdTelegramChat,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.Until,
+		arg.At,
+	)
+	var held_until time.Time
+	err := row.Scan(&held_until)
+	return held_until, err
 }
 
 const insertDeliveryEvent = `-- name: InsertDeliveryEvent :exec
@@ -4978,6 +5226,26 @@ func (q *Queries) LockDeliveryThread(ctx context.Context, arg LockDeliveryThread
 	return i, err
 }
 
+const lockDirectMessage = `-- name: LockDirectMessage :one
+SELECT lease_until FROM direct_messages
+WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text AND state IN ('waiting', 'sending')
+FOR NO KEY UPDATE
+`
+
+type LockDirectMessageParams struct {
+	OrgID int64
+	ID    int64
+	Owner string
+}
+
+// Lock only after the dispatcher locked the Alert Group. Check expiry after acquiring the lock.
+func (q *Queries) LockDirectMessage(ctx context.Context, arg LockDirectMessageParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, lockDirectMessage, arg.OrgID, arg.ID, arg.Owner)
+	var lease_until pgtype.Timestamptz
+	err := row.Scan(&lease_until)
+	return lease_until, err
+}
+
 const lockPostCopy = `-- name: LockPostCopy :exec
 
 SELECT pg_advisory_xact_lock($1::int, hashtext(format('%s/%s/%s', $2::bigint,
@@ -5183,6 +5451,25 @@ func (q *Queries) LockStorm(ctx context.Context, arg LockStormParams) (LockStorm
 	return i, err
 }
 
+const lockTelegramBucket = `-- name: LockTelegramBucket :one
+SELECT subject_id FROM rate_limit_buckets
+WHERE org_id = $1 AND subject_kind = 'connection' AND subject_id = $2
+FOR UPDATE
+`
+
+type LockTelegramBucketParams struct {
+	OrgID        int64
+	ConnectionID int64
+}
+
+// All replicas take the Connection bucket first, then see the previous writer's chat in a new statement.
+func (q *Queries) LockTelegramBucket(ctx context.Context, arg LockTelegramBucketParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockTelegramBucket, arg.OrgID, arg.ConnectionID)
+	var subject_id int64
+	err := row.Scan(&subject_id)
+	return subject_id, err
+}
+
 const markDeletedInMessenger = `-- name: MarkDeletedInMessenger :execrows
 UPDATE deliveries
 SET state = 'deleted_in_messenger', lease_owner = NULL, lease_until = NULL, updated_at = $1
@@ -5320,6 +5607,16 @@ func (q *Queries) MarkProbeOnNextDelivery(ctx context.Context, arg MarkProbeOnNe
 
 const nextDeliveryWork = `-- name: NextDeliveryWork :one
 WITH due AS (
+    -- A free message behind a lease of the same person must not make another replica spin.
+    SELECT 'direct', m.next_attempt_at, m.lease_until, NULL::bigint
+    FROM direct_messages m
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = $2 AND m.state IN ('waiting', 'sending')
+      AND (m.lease_until IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM direct_messages busy
+          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL))
+    UNION ALL
     SELECT 'delivery' AS kind, f.at, f.lease_until, ds.id AS destination_id
     FROM destinations ds
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
@@ -5773,6 +6070,35 @@ func (q *Queries) PrunePostCopies(ctx context.Context, arg PrunePostCopiesParams
 	return result.RowsAffected(), nil
 }
 
+const pruneTelegramChatHolds = `-- name: PruneTelegramChatHolds :execrows
+DELETE FROM telegram_chat_holds h
+WHERE h.org_id = $1 AND (h.connection_id, h.chat_id) IN (
+    SELECT v.connection_id, v.chat_id FROM telegram_chat_holds v
+    WHERE v.org_id = $1 AND v.limited_at < $2::timestamptz AND v.held_until <= $3::timestamptz
+    ORDER BY v.limited_at LIMIT $4::integer FOR UPDATE SKIP LOCKED
+)
+`
+
+type PruneTelegramChatHoldsParams struct {
+	OrgID     int64
+	Before    time.Time
+	Due       time.Time
+	BatchSize int32
+}
+
+func (q *Queries) PruneTelegramChatHolds(ctx context.Context, arg PruneTelegramChatHoldsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneTelegramChatHolds,
+		arg.OrgID,
+		arg.Before,
+		arg.Due,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const quietStormSummaries = `-- name: QuietStormSummaries :exec
 UPDATE deliveries
 SET publication_loud = false, updated_at = $1
@@ -6002,6 +6328,55 @@ func (q *Queries) RecordDeliveryRetry(ctx context.Context, arg RecordDeliveryRet
 	var i RecordDeliveryRetryRow
 	err := row.Scan(&i.Attempts, &i.FirstFailedAt)
 	return i, err
+}
+
+const recordDirectAttempt = `-- name: RecordDirectAttempt :execrows
+UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_until = NULL,
+    ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
+    next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
+    sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
+    attempts = attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
+    last_error_class = $8::text,
+    first_failed_at = CASE WHEN $8::text = 'transient'
+                           THEN coalesce(first_failed_at, $3::timestamptz) ELSE first_failed_at END
+WHERE org_id = $9 AND id = $10 AND lease_owner = $11::text AND lease_until > $12::timestamptz
+`
+
+type RecordDirectAttemptParams struct {
+	State      string
+	Reason     pgtype.Text
+	At         time.Time
+	Due        time.Time
+	ChatID     pgtype.Text
+	MessageID  pgtype.Text
+	Counted    bool
+	ErrorClass pgtype.Text
+	OrgID      int64
+	ID         int64
+	Owner      string
+	RealNow    time.Time
+}
+
+// A refusal by the limiter or a 429 does not spend a retry.
+func (q *Queries) RecordDirectAttempt(ctx context.Context, arg RecordDirectAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordDirectAttempt,
+		arg.State,
+		arg.Reason,
+		arg.At,
+		arg.Due,
+		arg.ChatID,
+		arg.MessageID,
+		arg.Counted,
+		arg.ErrorClass,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordEditWindowClosed = `-- name: RecordEditWindowClosed :execrows
@@ -7851,6 +8226,33 @@ func (q *Queries) ShareTeamMembership(ctx context.Context, arg ShareTeamMembersh
 	return err
 }
 
+const startDirectSend = `-- name: StartDirectSend :execrows
+UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz
+WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz
+`
+
+type StartDirectSendParams struct {
+	Until   time.Time
+	OrgID   int64
+	ID      int64
+	Owner   string
+	RealNow time.Time
+}
+
+func (q *Queries) StartDirectSend(ctx context.Context, arg StartDirectSendParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startDirectSend,
+		arg.Until,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const startPublication = `-- name: StartPublication :execrows
 UPDATE deliveries
 SET publication_started_at = CASE
@@ -8060,6 +8462,25 @@ func (q *Queries) TakeTokens(ctx context.Context, arg TakeTokensParams) (TakeTok
 		&i.ConnectionDue,
 	)
 	return i, err
+}
+
+const telegramChatHold = `-- name: TelegramChatHold :one
+SELECT coalesce(max(held_until), '0001-01-01 00:00:00+00')::timestamptz AS held_until
+FROM telegram_chat_holds
+WHERE org_id = $1 AND connection_id = $2 AND chat_id = $3
+`
+
+type TelegramChatHoldParams struct {
+	OrgID        int64
+	ConnectionID int64
+	ChatID       string
+}
+
+func (q *Queries) TelegramChatHold(ctx context.Context, arg TelegramChatHoldParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, telegramChatHold, arg.OrgID, arg.ConnectionID, arg.ChatID)
+	var held_until time.Time
+	err := row.Scan(&held_until)
+	return held_until, err
 }
 
 const tryShareUpdateLock = `-- name: TryShareUpdateLock :one

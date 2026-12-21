@@ -886,6 +886,16 @@ var DirectMessageDropped = newEvent("direct_message_dropped", LevelInfo, "C-43",
 	"The rule or chain stopped before the Page's direct message was sent.",
 	"public_id", "connection", "group")
 
+var DirectMessageSent = newEvent("direct_message_sent", LevelInfo, "C-43",
+	"The messenger accepted a Page by direct message.", "public_id", "connection", "group")
+
+var DirectMessageNotDelivered = newEvent("direct_message_not_delivered", LevelWarn, "C-43",
+	"A Page by direct message ended Not delivered with its reason.", "public_id", "connection", "group", "reason")
+
+var DirectMessageAttemptFailed = newEvent("direct_message_attempt_failed", LevelWarn, "C-43",
+	"A direct message will be retried. The error class identifies a Transient answer or RetryAfter.",
+	"public_id", "connection", "group", "error_class")
+
 // GatewayCallQueued is logged for each Page queued as a call through a Notification gateway (C-30.FR-4, FR-10).
 var GatewayCallQueued = newEvent("gateway_call_queued", LevelInfo, "C-30",
 	"A Page through a Notification gateway joined the call that waits for its first attempt, or started one: call is "+

@@ -266,17 +266,35 @@ INFO · fields: `offset_seconds` · C-01
 
 Development mode only: this process runs on the development clock, offset_seconds ahead of the system time, as stored in the database for every replica; logged at start and after each advance.
 
+### `direct_message_attempt_failed`
+
+WARN · fields: `public_id`, `connection`, `group`, `error_class` · C-43
+
+A direct message will be retried. The error class identifies a Transient answer or RetryAfter.
+
 ### `direct_message_dropped`
 
 INFO · fields: `public_id`, `connection`, `group` · C-43
 
 The rule or chain stopped before the Page's direct message was sent.
 
+### `direct_message_not_delivered`
+
+WARN · fields: `public_id`, `connection`, `group`, `reason` · C-43
+
+A Page by direct message ended Not delivered with its reason.
+
 ### `direct_message_queued`
 
 INFO · fields: `public_id`, `connection`, `group` · C-43
 
 A Page queued a direct message. The public ids identify the direct message, Connection and Alert Group.
+
+### `direct_message_sent`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The messenger accepted a Page by direct message.
 
 ### `downtime_recorded`
 

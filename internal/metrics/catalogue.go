@@ -564,7 +564,7 @@ var ScheduleGap = newGauge(Definition{
 
 // The kinds and outcomes of muster_pages_total.
 var (
-	PageKinds    = []string{"mention", "call"}
+	PageKinds    = []string{"mention", "call", "direct_message"}
 	PageOutcomes = []string{"delivered", "not_delivered"}
 )
 
@@ -580,7 +580,7 @@ var Pages = newCounter(Definition{
 		"(mention, call) and the outcome (delivered, not_delivered); a Page whose chain was deleted is not counted.",
 	Labels: []Label{
 		entity("chain"),
-		closed("kind", "mention, a Thread reply that mentions; call, a call through a Notification gateway", PageKinds...),
+		closed("kind", "mention, a Thread reply that mentions; call, a call through a Notification gateway; direct_message, a Page in a private chat", PageKinds...),
 		closed("outcome", "delivered, or not_delivered", PageOutcomes...),
 	},
 	Capability: "C-32",

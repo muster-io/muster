@@ -833,10 +833,15 @@ func TestDirectMessagePages(t *testing.T) {
 			queued = append(queued, id)
 			return func(context.Context) { committed = append(committed, id) }, nil
 		}}}
+	counter := metrics.Pages.With(page.ChainPublicID, PageKindDirectMessage, PageNotDelivered)
+	before := counter.Get()
 	unsupported := page
 	unsupported.Direct = &StepDirect{Connection: PageConnection{ID: 34, PublicID: "CN000000000034", Type: "bridge", Name: "Ops"}}
 	if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{page, page, unsupported}}); err != nil {
 		t.Fatal(err)
+	}
+	if counter.Get() != before+1 {
+		t.Fatal("an immediate failure must be counted once")
 	}
 	if got := h.escalationEntries(g); !slices.Equal(got, []string{"paged//alice", "paged//alice", "page_not_delivered/no_account_link/alice"}) {
 		t.Fatalf("Timeline: %v", got)
@@ -889,5 +894,67 @@ func TestDirectMessageFailures(t *testing.T) {
 		if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{page}}); !errors.Is(err, fail) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestDirectMessageSettlement(t *testing.T) {
+	for _, reason := range []string{"", PageBotBlocked, "dropped"} {
+		t.Run(cmp.Or(reason, "delivered"), func(t *testing.T) {
+			h, g, _ := assigneeHarness(t)
+			conn := PageConnection{ID: 33, PublicID: "CN000000000033", Name: "Support", Type: "telegram"}
+			p := StepPage{ChainEntry: ChainEntry{Run: runID, Chain: 5, ChainPublicID: "EC0000000000PA", ChainName: "payments", Step: 1}, People: []int64{bobID}, RuleRun: 83, RunStepSeq: 1, Direct: &StepDirect{Connection: conn, Queue: func(context.Context, DBTX, int64) (func(context.Context), error) { return nil, nil }}}
+			if err := h.step(t, g, ChainProgress{Pages: []StepPage{p}}); err != nil {
+				t.Fatal(err)
+			}
+			page := h.db.pages.list[0]
+			o := DirectOutcome{Page: page.id, User: bobID, Connection: conn, Delivered: reason == "", Reason: reason}
+			outcome := PageNotDelivered
+			if o.Delivered {
+				outcome = PageDelivered
+			}
+			if reason == "dropped" {
+				o.Reason = ""
+			}
+			counter := metrics.Pages.With(p.ChainPublicID, PageKindDirectMessage, outcome)
+			before := counter.Get()
+			for i := range 2 {
+				locked, err := h.svc.LockDirectGroup(t.Context(), nil, g.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after, err := h.svc.SettleDirectMessage(t.Context(), nil, locked, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && counter.Get() != before {
+					t.Fatal("counted before commit")
+				}
+				after(t.Context())
+			}
+			count := uint64(1)
+			person := outcome
+			if reason == "dropped" {
+				count, person = 0, PagePending
+			}
+			if counter.Get() != before+count || page.State != outcome || page.users[0].outcome != person || page.users[0].reason != o.Reason {
+				t.Fatalf("outcome %s, person %+v, count %d", page.State, page.users[0], counter.Get()-before)
+			}
+			var want []string
+			if o.Delivered {
+				want = []string{"pay:bob"}
+			}
+			if got := h.assignees(g); !slices.Equal(got, want) {
+				t.Fatalf("Assignees %v", got)
+			}
+			missed := 0
+			for _, e := range h.entriesOf(g) {
+				if e.Event.String == string(EventPageNotDelivered) && e.DirectPageID.Int64 == page.id {
+					missed++
+				}
+			}
+			if (o.Reason != "" && missed != 1) || (o.Reason == "" && missed != 0) {
+				t.Fatalf("page_not_delivered entries %d", missed)
+			}
+		})
 	}
 }

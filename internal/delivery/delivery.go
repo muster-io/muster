@@ -31,6 +31,7 @@ import (
 	"github.com/muster-io/muster/internal/internalalerts"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
@@ -908,4 +909,22 @@ func nonEmpty(s string) pgtype.Text {
 		return pgtype.Text{}
 	}
 	return pgtype.Text{String: s, Valid: true}
+}
+
+// DirectMessenger sends a Page in a person's chat without a Destination. A messenger
+// adapter implements it only once it supports Pages by direct message.
+type DirectMessenger interface {
+	SendDirect(context.Context, Call, DirectContent) DirectOutcome
+}
+
+// DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
+type DirectContent struct {
+	ConnectionPublicID, Account string
+	Message                     messages.Message
+}
+
+// DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.
+type DirectOutcome struct {
+	Outcome
+	ChatID, Reason string
 }
