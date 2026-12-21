@@ -458,3 +458,26 @@ func TestTelegramStepCancelledAfter429(t *testing.T) {
 		t.Fatalf("step %s, shared chat hold %s for %v: %v", classesOf(out), h.seen, h.wait, err)
 	}
 }
+
+func TestTelegramStepHeldPlainRetry(t *testing.T) {
+	for _, step := range []string{messages.StepCreated, messages.StepSnooze, messages.StepReminder} {
+		t.Run(step, func(t *testing.T) {
+			e := newStepEnv(t)
+			if step != messages.StepCreated {
+				e.step(t, messages.StepCreated, "")
+			}
+			method := "sendMessage"
+			if step == messages.StepSnooze {
+				method = "editMessageText"
+			}
+			e.adapter.Holds = &holdPlainRetry{}
+			fault(t, e.fake, method, 400, rejectedHTML, 1)
+			before := len(e.fake.Requests())
+			out := e.step(t, step, "")
+			if !out.Sent {
+				t.Fatal("the HTML request left Muster")
+			}
+			e.checkRejectedHTML(t, before, out.Requests)
+		})
+	}
+}

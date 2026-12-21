@@ -181,3 +181,37 @@ func TestPressTestMessageTelegram(t *testing.T) {
 		t.Errorf("subject %+v", s)
 	}
 }
+
+// The HTML request leaves and gets a 400. A different Destination has
+// triggered a shared hold by the time the plain retry would leave.
+type holdPlainRetry struct{ chatHolds }
+
+func (h *holdPlainRetry) TelegramHold(ctx context.Context, id int64, chat string) (delivery.Outcome, error) {
+	if h.seen != "" {
+		h.wait = time.Minute
+	}
+	return h.chatHolds.TelegramHold(ctx, id, chat)
+}
+
+const rejectedHTML = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unsupported start tag"}`
+
+func (e *testerEnv) checkRejectedHTML(t *testing.T, before int, steps []delivery.TestStep) {
+	t.Helper()
+	requests := e.fake.Requests()
+	if len(requests) != before+1 || len(steps) != 1 {
+		t.Fatalf("%d requests and %d steps", len(requests)-before, len(steps))
+	}
+	st := steps[0]
+	if st.ErrorClass != "retry_after" || st.ResponseStatus != 400 || st.ResponseBody == nil || *st.ResponseBody != rejectedHTML ||
+		st.Request == nil || st.Request.Body == nil || *st.Request.Body != requests[before].Body ||
+		!strings.Contains(*st.Request.Body, `"parse_mode":"HTML"`) {
+		t.Fatal("the rejected HTML request and 400 response must stay together")
+	}
+}
+
+func TestTelegramTestHeldPlainRetry(t *testing.T) {
+	e := newTesterEnv(t)
+	e.adapter.Holds = &holdPlainRetry{}
+	fault(t, e.fake, "sendMessage", 400, rejectedHTML, 1)
+	e.checkRejectedHTML(t, 0, e.run(t))
+}

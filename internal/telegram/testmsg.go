@@ -69,13 +69,13 @@ func (p *testPublisher) Publish(ctx context.Context, c delivery.Call, _ delivery
 
 // send sends the prepared test message in the client class of c, its plain text when plain is set.
 func (p *testPublisher) send(ctx context.Context, c delivery.Call, plain bool) delivery.Outcome {
-	p.sent = p.out
-	if plain {
-		p.sent = p.plain
-	}
 	chat := p.target.channel()
 	if held := p.adapter.held(ctx, p.target, chat); held != nil {
 		return *held
+	}
+	p.sent = p.out
+	if plain {
+		p.sent = p.plain
 	}
 	var m sentMessage
 	m, p.result = p.target.Client.sendMessage(ctx, c.Class, p.sent)
@@ -118,6 +118,9 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	st, err := delivery.Step(StepMessage, out, err, t.real().Now().Sub(start))
 	if err != nil {
 		return nil, err
+	}
+	if pub.sent.ChatID == nil {
+		pub.sent = pub.out // No request left. Show the one the test would have sent.
 	}
 	st.Request = sendRequest(tg, pub.sent)
 	st.ResponseStatus, st.ResponseBody = pub.result.Status, delivery.ResponseText(pub.result.Body, tg.mask)

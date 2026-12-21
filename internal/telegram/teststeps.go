@@ -85,12 +85,11 @@ func (s *stepSender) Publish(ctx context.Context, c delivery.Call, _ delivery.Me
 }
 
 func (s *stepSender) sendMessage(ctx context.Context, c delivery.Call) delivery.Outcome {
-	out := s.pick()
-	chat := fmt.Sprint(out.ChatID)
+	chat := fmt.Sprint(s.out.ChatID)
 	if held := s.adapter.held(ctx, s.target, chat); held != nil {
 		return *held
 	}
-	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, out)
+	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, s.pick())
 	s.left = s.left || !s.result.Blocked
 	return s.adapter.sent(ctx, s.target, chat, s.result, s.answer)
 }
