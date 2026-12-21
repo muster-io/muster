@@ -227,9 +227,11 @@
   [`0081_team_webhook_membership`](../../internal/db/migrations/0081_team_webhook_membership.up.sql)
   (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6),
   [`0082_organization_direct_messages`](../../internal/db/migrations/0082_organization_direct_messages.up.sql)
-  (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23), and
+  (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23),
   [`0083_direct_messages`](../../internal/db/migrations/0083_direct_messages.up.sql)
-  (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24), in
+  (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24), and
+  [`0084_telegram_chat_holds`](../../internal/db/migrations/0084_telegram_chat_holds.up.sql)
+  (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -360,6 +362,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Open Alert Group updates | `open_group_updates` | routing, organization, destinations, teams, links, users, account links, tokens and maintenance insert, `groups` claims and deletes | deleted with the last batch of its run; the rows of a Maintenance window with the window |
 | Teams | `teams`, `team_users`, `team_matchers`, `team_idp_entries`, `team_mentions`, `team_escalation_chains` | teams, called by OIDC at a sign-in or a re-check for the membership through the identity provider; users takes a deleted user out of `team_users` through the Teams; connections deletes the `team_mentions` of a Connection it deletes and gives each Team they belonged to a new `version` | deleted Teams kept, marked deleted; `team_mentions` with their Team or Connection |
 | Notification gateways | `gateway_contacts`, `gateway_contact_codes`, `gateway_calls`, `gateway_call_items` | gateways; users erases a deleted user's rows through the gateways | codes pruned a day after they expired, with the Account link requests; contacts with their removal or their User's deletion; items with their Alert Group, ended calls once they have none |
+| Telegram | `telegram_chat_holds` | delivery | short-lived pruning after both deadlines |
 | Direct messages | `direct_messages` | delivery, in the dispatcher’s transaction when queued or stopped | with the Page and its Alert Group |
 | Paging | `notification_rules`, `escalation_chains`, `escalation_steps`, `escalation_step_users`, `escalation_runs`, `escalation_run_steps`, `notification_rule_runs`, `pages`, `page_users` | notificationrules, its rule runs in the dispatcher's transaction; users deletes a deleted user's row through the Notification rules; escalation, the runs in the dispatcher's transaction; `groups` deletes `escalation_run_steps` in the retention of the details, and writes `pages` and `page_users`, a Page as its dispatcher records it and its outcome as delivery reports it | `notification_rules` with "Reset to the Organization's rules" or the User's deletion; steps with their chain; run steps with the details (`retention.alert_details`, by the Leader task `alert_group_retention`); runs, rule runs and Pages with their Alert Group |
 | Schedules | `schedules`, `rotation_layers`, `rotation_layer_users`, `schedule_overrides`, `ical_feeds` | schedules; users deletes a deleted user's `ical_feeds` row through the Schedules | deleted with their Schedule; a feed with its revocation or its User's deletion |
@@ -2109,6 +2112,10 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   `bridge.event_dedup_window` after `seen_at` (index `(org_id, seen_at)`), so an id stays handled at least that long.
   Its foreign key to `connections` takes `FOR KEY SHARE`, which a save of the Connection (`FOR NO KEY UPDATE`) does not
   wait for. Written by `internal/connections`, whose table it is, like the cursor.
+- **`telegram_chat_holds`** (migration 0084, C-14.FR-7 and C-43.FR-11). A 429 holds its chat until
+  `held_until` on the business clock across all replicas and Destinations of a Connection, private chats included.
+  Serialize writes on the Connection bucket. A different chat within 60 real seconds of `limited_at` holds the
+  Connection bucket too. Short-lived pruning removes rows once both the hold and the real-clock window end.
 - **`rate_limit_buckets`** — token buckets of the limiters per Destination and per Connection, shared by all replicas
   so that two replicas do not double a messenger's rate; the interactive path takes its token from the same bucket,
   ahead of waiting deliveries. Limiter settings themselves are columns of `destinations` and `connections`.
@@ -3088,6 +3095,10 @@ For direct messages the dispatcher locks the Alert Group, then rule runs and the
 The partial unique `direct_messages_lease_key` allows one lease per Organization, Connection and User. Reclaim
 an expired lease with a fresh `lease_owner` and guard completion by the owner and the real-clock `lease_until`.
 The other times use the business clock. `direct_messages_person_idx` supports the spacing check by `sent_at`.
+Direct message sends come between Urgent Root messages and their configuration edits, critical first and
+then by `next_attempt_at` and id. Claim one head per person and Connection, skipping locked rows. Before HTTP,
+check the lease, the run, the person, the Account link and the one-second interval, and take a Connection
+token. Commit before HTTP. To record the result, lock the Alert Group before the message and check the lease again.
 
 A waiting call whose previous call is still being sent has no `next_attempt_at` and is never claimed; the end of that
 call sets its `not_before` and `next_attempt_at` to the end plus `gateway.combine_window`. Lock order: the Alert Groups

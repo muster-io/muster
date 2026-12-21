@@ -2766,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (83)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (84)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":83`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":84`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":83`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":84`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (83)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (84)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":83`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":84`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7678,5 +7678,28 @@ func TestIntegrationDirectMessagePages(t *testing.T) {
 			t.Fatalf("earlier schema or Pages lost after down: %s", got)
 		}
 		e.step(t, 1)
+	})
+}
+
+func TestIntegrationTelegramChatHolds(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 84))
+		e.step(t, 1)
+		// A write from an earlier replica uses only columns known before this expansion.
+		e.exec(t, `INSERT INTO connections (org_id, public_id, type, name, telegram_bot_api_base_url,
+ telegram_update_mode, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at, limiter_limit,
+ limiter_per_seconds, created_at, updated_at)
+ SELECT id, 'CN0000000000TG', 'telegram', 'tg', 'http://tg', 'long_polling', '\x01', 'k1', created_at, 1, 1,
+ created_at, updated_at FROM organizations`)
+		e.exec(t, `INSERT INTO telegram_chat_holds (org_id,connection_id,chat_id,limited_at,held_until)
+ SELECT org_id,id,'12345',created_at,created_at FROM connections`)
+		e.step(t, -1)
+		if e.count(t, `SELECT count(*) FROM connections WHERE type='telegram'`) != 1 {
+			t.Fatal("lost the earlier replica's Connection")
+		}
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 0 {
+			t.Fatal("hold survived a rollback and upgrade")
+		}
 	})
 }
