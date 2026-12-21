@@ -4,6 +4,7 @@
  */
 import type { ConnectionRef } from './connectionRef';
 import type { EntityRef } from './entityRef';
+import type { EscalationRunPageDirectEdit } from './escalationRunPageDirectEdit';
 import type { EscalationRunPageKind } from './escalationRunPageKind';
 import type { EscalationRunPageOutcome } from './escalationRunPageOutcome';
 import type { EscalationRunPagePerson } from './escalationRunPagePerson';
@@ -19,6 +20,11 @@ import type { UserRef } from './userRef';
 export interface EscalationRunPage {
   /** `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through the Account link of a person, pending until sent or ended. A stop before the send gives `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an unknown one as it is. */
   kind: EscalationRunPageKind;
+  /**
+     * The outcome of the single edit of a delivered direct message (C-43.FR-8). Null until the edit ends or when no edit applies. A failed edit leaves the Page delivered.
+     * @nullable
+     */
+  direct_edit: EscalationRunPageDirectEdit;
   /** The Connection of a direct message, deleted ones included. Null for every other kind. */
   direct_connection: ConnectionRef | null;
   /** The Notification gateway of a call, deleted ones included; null for other Pages. */

@@ -673,6 +673,7 @@ type RunPageView struct {
 	Everyone         string
 	Gateway          *GatewayRef
 	DirectConnection *groups.PageConnection
+	DirectEdit       string
 	DestinationTypes []string
 	Outcome          string
 	Reason           string
@@ -857,6 +858,9 @@ func pageOf(row dbgen.ListRunPagesRow) RunPageView {
 			Deleted: row.TeamDeleted}
 	}
 	if row.DirectPublicID.Valid {
+		if row.DirectEdit == "edited" || row.DirectEdit == "failed" {
+			p.DirectEdit = row.DirectEdit
+		}
 		p.DirectConnection = &groups.PageConnection{PublicID: row.DirectPublicID.String,
 			Name: row.DirectName.String, Type: row.DirectType.String}
 	}

@@ -149,6 +149,7 @@ export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationR
     kind: "mention",
     gateway: null,
     direct_connection: null,
+    direct_edit: null,
     users: overrides.people?.map((p) => p.user) ?? [PETR],
     people: [],
     team: null,

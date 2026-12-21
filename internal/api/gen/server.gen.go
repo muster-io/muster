@@ -1313,6 +1313,27 @@ func (e EscalationChainWarningKind) Valid() bool {
 	}
 }
 
+// Defines values for EscalationRunPageDirectEdit.
+const (
+	EscalationRunPageDirectEditEdited      EscalationRunPageDirectEdit = "edited"
+	EscalationRunPageDirectEditFailed      EscalationRunPageDirectEdit = "failed"
+	EscalationRunPageDirectEditLessThannil EscalationRunPageDirectEdit = "<nil>"
+)
+
+// Valid indicates whether the value is a known member of the EscalationRunPageDirectEdit enum.
+func (e EscalationRunPageDirectEdit) Valid() bool {
+	switch e {
+	case EscalationRunPageDirectEditEdited:
+		return true
+	case EscalationRunPageDirectEditFailed:
+		return true
+	case EscalationRunPageDirectEditLessThannil:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for EscalationRunPageKind.
 const (
 	EscalationRunPageKindCall          EscalationRunPageKind = "call"
@@ -7663,6 +7684,9 @@ type EscalationRunPage struct {
 	// DirectConnection The Connection of a direct message, deleted ones included. Null for every other kind.
 	DirectConnection nullable.Nullable[ConnectionRef] `json:"direct_connection"`
 
+	// DirectEdit The outcome of the single edit of a delivered direct message (C-43.FR-8). Null until the edit ends or when no edit applies. A failed edit leaves the Page delivered.
+	DirectEdit nullable.Nullable[EscalationRunPageDirectEdit] `json:"direct_edit"`
+
 	// Everyone The word for everyone in the chat that a `page_team` step wrote instead of a Team mention; null otherwise.
 	Everyone nullable.Nullable[PageEveryone] `json:"everyone"`
 
@@ -7685,6 +7709,9 @@ type EscalationRunPage struct {
 	// Users The people the Page names; empty for a Page of a Team or of everyone in the chat.
 	Users []UserRef `json:"users"`
 }
+
+// EscalationRunPageDirectEdit The outcome of the single edit of a delivered direct message (C-43.FR-8). Null until the edit ends or when no edit applies. A failed edit leaves the Page delivered.
+type EscalationRunPageDirectEdit string
 
 // EscalationRunPageKind `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through the Account link of a person, pending until sent or ended. A stop before the send gives `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an unknown one as it is.
 type EscalationRunPageKind string
