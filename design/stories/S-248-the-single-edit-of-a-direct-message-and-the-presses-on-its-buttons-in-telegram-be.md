@@ -111,15 +111,17 @@ issue: 933
   (`threads.go`), observe the chat and Connection holds of S-247 and recheck the exact Account link after any
   wait. A short batch can expose another due edit of the same person. Recheck those heads within a
   bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
-  Test two overdue edits and a lower-ranked configuration edit competing for two tokens.
+  Test two overdue edits and a lower-ranked configuration edit competing for two tokens. Also test a Thread
+  reply due between the edits, with a serial and a concurrent worker.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
   interface lacks —, allowed only in `internal/delivery/directmessages.go`. Exercise the existing traversal of
   `callrules.go` with allowed and forbidden calls. Lint 5 probes the edit and press. Mask account ids, signed
   button data and provider echoes before truncation in the Request log and keep them out of failures and events.
-  Recognize private callbacks by decoded JSON keys and values in webhooks and polling, keeping other
-  updates readable and retaining the masking of incomplete records.
+  Match the Telegram decoder's case-insensitive JSON keys and decode escaped keys and values for
+  private callbacks in webhooks and polling. Keep unrelated updates readable. Cover incomplete
+  callbacks, truncation and a real `getUpdates` request through outbound masking.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
