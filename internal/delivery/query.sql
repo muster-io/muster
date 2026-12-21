@@ -1157,7 +1157,7 @@ JOIN heads h ON h.id = d.id
 WHERE d.org_id = @org_id AND d.edit_state = 'due'
   AND d.edit_next_attempt_at <= @due AND (d.lease_until IS NULL OR d.lease_until <= @now)
 ORDER BY d.edit_next_attempt_at, d.id
-LIMIT @lim
+LIMIT @lim::bigint
 FOR NO KEY UPDATE OF d SKIP LOCKED;
 
 -- name: LeaseDirectEdits :execrows

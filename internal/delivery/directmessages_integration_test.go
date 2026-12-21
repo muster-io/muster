@@ -2121,6 +2121,9 @@ func TestIntegrationDirectEditHeads(t *testing.T) {
 				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
 				l.round(t, l.a)
 				l.fire(t, "Config", "Config", "Config/b")
+				// This additional Alert also queues a Thread reply. It must
+				// not consume one of the two tokens reserved for this check.
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, t0.Add(time.Hour), dest)
 				config := l.count(t, `UPDATE deliveries SET urgent=false,configuration_only=true,next_attempt_at=$1
                     WHERE destination_id=$2 AND state='pending' AND published_at IS NOT NULL RETURNING id`, t0.Add(time.Hour), dest)
 				l.attach(t)
@@ -2139,10 +2142,13 @@ func TestIntegrationDirectEditHeads(t *testing.T) {
 				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
 				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
 				l.round(t, l.a)
-				if l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1`) != 2 ||
-					l.rec.Count(deliverytest.MethodUpdate) != 0 ||
-					l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`, config, now.Add(time.Second+delivery.TokenMargin)) != 1 {
-					t.Fatal("a configuration edit took the second private edit's token")
+				edits := l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1`)
+				updates := l.rec.Count(deliverytest.MethodUpdate)
+				waiting := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`, config, now.Add(time.Second+delivery.TokenMargin))
+				if edits != 2 || updates != 0 || waiting != 1 {
+					delay := l.count(t, `SELECT (1000*extract(epoch FROM next_attempt_at-$1::timestamptz))::bigint FROM deliveries WHERE id=$2`, now, config)
+					tokens := l.count(t, `SELECT tokens::bigint FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1`, l.tg)
+					t.Fatalf("edits %d/2, configuration updates %d/0, waiting until refill %d/1, delay %d ms, tokens %d, calls %s", edits, updates, waiting, delay, tokens, methods(l.rec.Calls()))
 				}
 				l.business.Advance(time.Second + delivery.TokenMargin)
 				l.round(t, l.a)

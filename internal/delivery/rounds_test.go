@@ -1882,6 +1882,7 @@ type directQueue struct {
 	delivery.Adapter
 	remaining, next      int64
 	editDue              bool
+	editCount            int64
 	edits                int
 	edited               []dbgen.RecordDirectEditParams
 	due                  time.Time
@@ -2592,7 +2593,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due.Time) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
-	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: 1}}, nil
+	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount, More: q.editCount > 1}}, nil
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
@@ -2607,6 +2608,7 @@ func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEdi
 func addDirectEdit(e *eventsEnv) *directQueue {
 	q := addDirectQueue(e, 0)
 	q.editDue = true
+	q.editCount = 1
 	q.due = e.business.Now()
 	q.row.ChatID = pgtype.Text{String: q.row.Account, Valid: true}
 	q.row.MessageID = pgtype.Text{String: "41", Valid: true}
@@ -2709,5 +2711,19 @@ func TestDirectMessageWakeAfterSend(t *testing.T) {
 				t.Fatalf("sent %d, wakes %d", q.sends, e.db.notified-before)
 			}
 		})
+	}
+}
+
+// Each completion exposes another head while the clock stays still.
+// The round must stop after the two edits due when the visit began.
+func TestDirectMessageEditBoundedVisit(t *testing.T) {
+	e := roundEnv(t, 0)
+	e.w.Batch, e.w.Concurrency = 8, 4
+	q := addDirectEdit(e)
+	q.editCount = 2
+	q.onSend = func() { q.editDue = q.edits < 3 }
+	e.round(t)
+	if q.edits != 2 || len(q.edited) != 2 || !q.editDue {
+		t.Fatalf("private edits %d, recorded %d, more due %t", q.edits, len(q.edited), q.editDue)
 	}
 }

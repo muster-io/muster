@@ -90,9 +90,9 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			due := dueBy(p.Due, until)
 			var times []time.Time
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
-				limit := p.Limit
-				if visit != nil && visit.left > 0 && visit.left < int64(limit) {
-					limit = int32(visit.left)
+				limit := int64(p.Limit)
+				if visit != nil && visit.left > 0 {
+					limit = min(limit, visit.left)
 				}
 				var err error
 				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: pgtype.Timestamptz{Time: due, Valid: true}, Now: pgtype.Timestamptz{Time: p.Now, Valid: true}, SkipConnections: conns, Lim: limit})

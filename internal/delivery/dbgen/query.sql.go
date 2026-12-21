@@ -5496,7 +5496,7 @@ JOIN heads h ON h.id = d.id
 WHERE d.org_id = $1 AND d.edit_state = 'due'
   AND d.edit_next_attempt_at <= $2 AND (d.lease_until IS NULL OR d.lease_until <= $3)
 ORDER BY d.edit_next_attempt_at, d.id
-LIMIT $4
+LIMIT $4::bigint
 FOR NO KEY UPDATE OF d SKIP LOCKED
 `
 
@@ -5504,7 +5504,7 @@ type LockDueDirectEditsParams struct {
 	OrgID           int64
 	Due             pgtype.Timestamptz
 	Now             pgtype.Timestamptz
-	Lim             int32
+	Lim             int64
 	SkipConnections []int64
 }
 
