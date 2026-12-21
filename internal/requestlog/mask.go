@@ -335,8 +335,9 @@ func maskNotification(s string) string {
 // its marker and mask other user and chat ids, including a partial answer. Keep
 // the text and message_id as for a channel post.
 var (
-	privateNames  = outbound.NewMemberMasker("chat_instance", "first_name", "last_name", "username", "data", "callback_data")
-	privateUpdate = regexp.MustCompile(`"type"\s*:\s*"private"`)
+	callbackKey   = regexp.MustCompile(`(?i)"callback_query"\s*:`)
+	memberKey     = regexp.MustCompile(`("(?:[^"\\]|\\.)*")\s*:`)
+	privateFields = []string{"id", "user_id", "chat_id", "first_name", "last_name", "username", "chat_instance", "data", "callback_data"}
 	privateChat   = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
 	privateID     = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
 )
@@ -393,15 +394,11 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 // getUpdates. Replace only the private callback object. Neighbouring channel
 // updates, whitespace, numeric ids and message text keep their original bytes.
 func maskPrivatePresses(s string) string {
-	if !strings.Contains(s, `"callback_query"`) && !strings.Contains(s, `\u`) {
+	if !strings.Contains(s, `\u`) && !callbackKey.MatchString(s) {
 		return s
 	}
 	if !json.Valid([]byte(s)) {
-		// A short or invalid provider response cannot be decoded as JSON.
-		if strings.Contains(s, `"callback_query"`) && privateUpdate.MatchString(s) {
-			return privateID.ReplaceAllString(privateNames.Mask(s), `$1"[redacted]"`)
-		}
-		return s
+		return maskIncompleteCallback(s)
 	}
 	d := json.NewDecoder(strings.NewReader(s))
 	d.UseNumber()
@@ -412,7 +409,7 @@ func maskPrivatePresses(s string) string {
 		if err != nil {
 			break
 		}
-		if tok != "callback_query" {
+		if key, ok := tok.(string); !ok || !strings.EqualFold(key, "callback_query") {
 			continue
 		}
 		const space = " \t\r\n"
@@ -425,15 +422,16 @@ func maskPrivatePresses(s string) string {
 		if d.Decode(&v) != nil {
 			break
 		}
-		callback, _ := v.(map[string]any)
-		message, _ := callback["message"].(map[string]any)
-		chat, _ := message["chat"].(map[string]any)
-		if chat["type"] != "private" {
+		// Match the same case-insensitive fields as the Telegram decoder.
+		var press struct {
+			Message struct{ Chat struct{ Type string } }
+		}
+		if json.Unmarshal([]byte(s[start:d.InputOffset()]), &press) != nil || press.Message.Chat.Type != "private" {
 			continue
 		}
-		maskPrivateFields(callback)
+		maskPrivateFields(v)
 		out.WriteString(s[last:start])
-		masked, _ := json.Marshal(callback) // The value came from JSON with UseNumber.
+		masked, _ := json.Marshal(v) // The value came from JSON with UseNumber.
 		out.Write(masked)
 		last = int(d.InputOffset())
 	}
@@ -448,10 +446,9 @@ func maskPrivateFields(v any) {
 	switch x := v.(type) {
 	case map[string]any:
 		for k, field := range x {
-			switch k {
-			case "id", "user_id", "chat_id", "first_name", "last_name", "username", "chat_instance", "data", "callback_data":
+			if slices.ContainsFunc(privateFields, func(name string) bool { return strings.EqualFold(name, k) }) {
 				x[k] = redacted
-			default:
+			} else {
 				maskPrivateFields(field)
 			}
 		}
@@ -460,4 +457,22 @@ func maskPrivateFields(v any) {
 			maskPrivateFields(field)
 		}
 	}
+}
+
+// A cut or malformed record may end before the chat type, or an upstream
+// mask may already have replaced a number with an unquoted marker. Keep
+// the prefix but drop the incomplete callback from its first member key.
+func maskIncompleteCallback(s string) string {
+	for rest := s; len(rest) > 0; {
+		match := memberKey.FindStringSubmatchIndex(rest)
+		if match == nil {
+			break
+		}
+		var key string
+		if json.Unmarshal([]byte(rest[match[2]:match[3]]), &key) == nil && strings.EqualFold(key, "callback_query") {
+			return s[:len(s)-len(rest)+match[1]] + quote(redacted)
+		}
+		rest = rest[match[1]:]
+	}
+	return s
 }

@@ -5,6 +5,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -215,5 +216,36 @@ func TestEditDirect(t *testing.T) {
 	m.ChatID = "1"
 	if edit().Kind != delivery.OutcomeFatal {
 		t.Fatal("edited another chat")
+	}
+}
+
+// Outbound masks the bot token before the Request log reads the poll.
+// Both the Telegram decoder and the log must still see the private callback.
+func TestPrivateTelegramPollRecord(t *testing.T) {
+	const body = `{"ok":true,"result":[{"update_id":17,"CaLlBaCk_Query":{"ID":"press","FROM":{"I\u0044":500190823},` +
+		`"MESSAGE":{"message_id":42,"ChAt":{"Type":"pri\u0076ate","iD":500190824},"text":"` + testToken + `"}}}]}`
+	_, base := serve(t, jsonAnswer(200, body))
+	rec := &records{}
+	n := network(t, nil)
+	n.Recorder = rec
+	c, err := NewClient(n, Settings{BaseURL: base, Token: testToken, Owner: outbound.Owner{Connection: 9}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates, result := c.GetUpdates(t.Context(), nil, 0)
+	if !result.OK() || len(updates) != 1 || updates[0].CallbackQuery == nil || updates[0].CallbackQuery.Message == nil ||
+		updates[0].CallbackQuery.Message.Text != testToken {
+		t.Fatal("the poll did not return the original private press")
+	}
+	got := rec.got()
+	if len(got) != 1 || got[0].Operation != "getUpdates" || !json.Valid(got[0].ResponseBody) ||
+		string(got[0].ResponseBody) != strings.ReplaceAll(body, testToken, "[redacted]") {
+		t.Fatal("the poll record was not masked JSON")
+	}
+	var poll struct{ Result []Update }
+	if json.Unmarshal(got[0].ResponseBody, &poll) != nil || len(poll.Result) != 1 || poll.Result[0].CallbackQuery == nil ||
+		poll.Result[0].CallbackQuery.From.ID != 500190823 || poll.Result[0].CallbackQuery.Message == nil ||
+		poll.Result[0].CallbackQuery.Message.Chat.Type != "private" {
+		t.Fatal("outbound masking lost the callback needed for Request log masking")
 	}
 }

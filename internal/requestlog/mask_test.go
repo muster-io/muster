@@ -497,40 +497,51 @@ func TestPrivateTelegramEscapedCallbacks(t *testing.T) {
 	private := `{"\u0063allback_qu\u0065ry":{"\u0069d":"cq-500190823","chat_instanc\u0065":"ci-500190824","d\u0061ta":"private-value",` +
 		`"fr\u006fm":{"i\u0064":500190823,"u\u0073ername":"private-user","first_n\u0061me":"private-name"},` +
 		`"m\u0065ssage":{"ch\u0061t":{"t\u0079pe":"pri\u0076ate","\u0069d":"500190824"},"message_id":42,"text":"Page"}}}`
+	mixed := `{"CaLlBaCk_Query":{"Id":"cq-500190823","CHAT_Instance":"ci-500190824","DATA":"private-value",` +
+		`"From":{"ID":500190823,"USERNAME":"private-user","fIRSt_Name":"private-name"},` +
+		`"MESSAGE":{"ChAt":{"Type":"private","iD":500190824},"message_id":42,"text":"Page"}}}`
 	for _, op := range []string{OperationUpdate, "getUpdates"} {
-		for _, long := range []bool{false, true} {
-			body := private
-			if long {
-				body = strings.Replace(body, `"text":"Page"`, `"text":"Page`+strings.Repeat("a", BodyMax)+`"`, 1)
-			}
-			direction := DirectionInbound
-			r := outbound.Record{Operation: op, RequestBody: []byte(body)}
-			if op == "getUpdates" {
-				direction = DirectionOutbound
-				body = `{"ok":true,"result":[` + channel + "," + body + `]}`
-				r.RequestBody = nil
-				r.Status = 200
-				r.ResponseBody = []byte(body)
-			}
-			row := w.paramsOf(direction, r)
-			got, cut, size := row.RequestBody, row.RequestBodyTruncated, row.RequestBodyBytes
-			if op == "getUpdates" {
-				got, cut, size = row.ResponseBody.String, row.ResponseBodyTruncated, row.ResponseBodyBytes
-				if !strings.Contains(got, channel) {
-					t.Error("masked an unrelated channel update")
+		for _, input := range []string{mixed, private, strings.Replace(mixed, "CaLlBaCk_Query", `\u0043ALLBACK_QUEry`, 1)} {
+			for _, long := range []bool{false, true} {
+				body := input
+				if long {
+					body = strings.Replace(body, `"text":"Page"`, `"text":"Page`+strings.Repeat("a", BodyMax)+`"`, 1)
 				}
-			}
-			if cut != long || size != int64(len(body)) || !strings.Contains(got, redacted) ||
-				strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
-				!strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
-				(!long && !json.Valid([]byte(got))) {
-				t.Errorf("%s, truncated %t: did not protect the private callback", op, long)
+				direction := DirectionInbound
+				r := outbound.Record{Operation: op, RequestBody: []byte(body)}
+				if op == "getUpdates" {
+					direction = DirectionOutbound
+					body = `{"ok":true,"result":[` + channel + "," + body + `]}`
+					r.RequestBody = nil
+					r.Status = 200
+					r.ResponseBody = []byte(body)
+				}
+				row := w.paramsOf(direction, r)
+				got, cut, size := row.RequestBody, row.RequestBodyTruncated, row.RequestBodyBytes
+				if op == "getUpdates" {
+					got, cut, size = row.ResponseBody.String, row.ResponseBodyTruncated, row.ResponseBodyBytes
+					if !strings.Contains(got, channel) {
+						t.Error("masked an unrelated channel update")
+					}
+				}
+				if cut != long || size != int64(len(body)) || !strings.Contains(got, redacted) ||
+					strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
+					!strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
+					(!long && !json.Valid([]byte(got))) {
+					t.Errorf("%s, truncated %t: did not protect the private callback", op, long)
+				}
 			}
 		}
 	}
-	malformed := `{"callback_query":{"message":{"chat":{"type":"private","id":500190824`
-	if got, _, _ := textOf([]byte(malformed)); strings.Contains(got, "50019") || !strings.Contains(got, redacted) {
-		t.Fatal("incomplete private callback leaked")
+	for _, malformed := range []string{
+		`{"callback_query":{"message":{"chat":{"type":"private","id":500190824`,
+		`{"\u0043allback_que\u0072y":{"From":{"I\u0044":500190823,"UserNAME":"private-user"},"MESSAGE":{"chat":{"type":"pri\u0076ate"`,
+		`{"update_id":[redacted],"CALLBA\u0043K_QUERY":{"FROM":{"Id":500190823,"USERNAME":"private-user"`,
+		`{"ok":true,"result":[{"callback_query":{"from":{"ID":500190823},"message":{"chat":{"TYPE":"pri\u00`,
+	} {
+		if got, _, _ := textOf([]byte(malformed)); strings.Contains(got, "50019") || strings.Contains(got, "private-user") || !strings.Contains(got, redacted) {
+			t.Fatal("incomplete private callback leaked")
+		}
 	}
 	other := `{"label":"callback_query","id":123,"chat":{"type":"private"},"result":[` + channel + `]}`
 	if got, _, _ := textOf([]byte(other)); got != other {
