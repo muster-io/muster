@@ -390,6 +390,99 @@ func TestHeldCallsAreRecordedAsTheirRetryAfter(t *testing.T) {
 	}
 }
 
+type telegramGateStore struct {
+	heldStore
+	target dbgen.TelegramSendHoldParams
+	waits  dbgen.TelegramSendHoldRow
+	err    error
+}
+
+func (s *telegramGateStore) TelegramSendHold(_ context.Context, p dbgen.TelegramSendHoldParams) (dbgen.TelegramSendHoldRow, error) {
+	s.target = p
+	return s.waits, s.err
+}
+
+// A local refusal skips the adapter. Roots and edits still consult the channel's hold,
+// Thread replies the discussion group's, without extending the Connection to either.
+func TestGateTelegramPreparedRows(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		scope                   Scope
+		local, chat, connection int
+	}{
+		{"longer chat", ScopeConnection, 7, 30, 7},
+		{"longer Connection", ScopeConnection, 30, 7, 30},
+		{"Connection extended by another replica", ScopeDestination, 7, 0, 30},
+		{"local hold ahead of the record", ScopeConnection, 30, 7, 0},
+		{"longer local Destination", ScopeDestination, 30, 7, 7},
+		{"only the chat", ScopeDestination, 7, 30, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk, conn := clock.NewManual(gate0), int64(5)
+			d := Destination{ID: 11, PublicID: "DSAAAAAAAAAAG1", Type: TypeTelegram, Connection: &conn}
+			at := func(seconds int) time.Time { return gate0.Add(time.Duration(seconds) * time.Second) }
+			s := &telegramGateStore{waits: dbgen.TelegramSendHoldRow{ChatUntil: at(tc.chat), ConnectionUntil: at(tc.connection)}}
+			var log bytes.Buffer
+			w := &Worker{Store: &Store{begin: heldBeginner{func() {}}, queries: func(dbgen.DBTX) queries { return s }},
+				Lease:    db.Lease{Owner: "r1", Duration: Lease, Clocks: clock.Clocks{Business: clk, Real: clk}},
+				Adapters: Adapters{TypeTelegram: noCalls{t}}, Log: logging.New(&log, logging.LevelInfo)}
+			g := newGate()
+			g.answered(d, Outcome{Kind: OutcomeRetryAfter, Scope: tc.scope, RetryAfter: time.Duration(tc.local) * time.Second}, gate0)
+			clk.Advance(time.Second)
+			ctx := withGate(t.Context(), g)
+			a := attempt{row: dbgen.GetLeasedDeliveryRow{ID: 1}, destination: d}
+			target := dbgen.TelegramSendHoldParams{OrgID: 1, ConnectionID: conn, DestinationID: d.ID}
+			for _, publish := range []bool{true, false} {
+				a.publication = publish
+				s.target = dbgen.TelegramSendHoldParams{}
+				if err := w.call(ctx, 1, a); err != nil || s.target != target {
+					t.Fatalf("publication %v: target %+v, %v", publish, s.target, err)
+				}
+			}
+			reply := replyAttempt{row: dbgen.GetLeasedReplyRow{ID: 9, DeliveryID: 1}, destination: d}
+			target.Discussion = true
+			if ended, err := w.sendReply(ctx, 1, reply); ended || err != nil || s.target != target {
+				t.Fatalf("reply: ended %v, target %+v, %v", ended, s.target, err)
+			}
+			if len(s.retries) != 2 || len(s.replyRetries) != 1 || len(s.holds) != 3 {
+				t.Fatalf("deliveries %+v, replies %+v, holds %+v", s.retries, s.replyRetries, s.holds)
+			}
+			deadline := at(max(tc.local, tc.chat, tc.connection))
+			for _, r := range s.retries {
+				if !r.At.Equal(deadline.Add(TokenMargin)) || r.Counted {
+					t.Errorf("delivery retry %+v", r)
+				}
+			}
+			if r := s.replyRetries[0]; !r.At.Equal(deadline.Add(TokenMargin)) || r.Counted {
+				t.Errorf("reply retry %+v", r)
+			}
+			broad := tc.connection
+			if tc.scope == ScopeConnection {
+				broad = max(broad, tc.local)
+			}
+			scope, id, until := ScopeConnection, conn, at(broad)
+			if broad == 0 {
+				scope, id, until = ScopeDestination, d.ID, deadline
+			}
+			for _, h := range s.holds {
+				if !h.Until.Equal(until) || h.SubjectKind != string(scope) || h.SubjectID != id {
+					t.Errorf("hold %+v", h)
+				}
+			}
+			s.err = errors.New("read failed")
+			if err := w.call(ctx, 1, a); !errors.Is(err, s.err) {
+				t.Errorf("delivery: %v", err)
+			}
+			if _, err := w.sendReply(ctx, 1, reply); !errors.Is(err, s.err) {
+				t.Errorf("reply: %v", err)
+			}
+			if strings.Contains(log.String(), logging.DeliveryAttempt.Name()) {
+				t.Errorf("logged as an attempt: %s", log.String())
+			}
+		})
+	}
+}
+
 // answering is an adapter that answers every call with out, a republication's pointer reply with pointer, and counts
 // the calls.
 type answering struct {
