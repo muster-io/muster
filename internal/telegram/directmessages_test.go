@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -265,5 +268,134 @@ func TestPrivateTelegramPollRecord(t *testing.T) {
 		poll.Result[0].CallbackQuery.From.ID != 500190823 || poll.Result[0].CallbackQuery.Message == nil ||
 		poll.Result[0].CallbackQuery.Message.Chat.Type != "private" {
 		t.Fatal("outbound masking lost the callback needed for Request log masking")
+	}
+}
+
+// The provider can repeat account and action ids in a refusal or even
+// in extra fields of a successful result. Only the matching sent text
+// and safe diagnostics belong in the private record.
+func TestPrivateTelegramMessageRecords(t *testing.T) {
+	const (
+		person  = "500190824"
+		action  = "private-action"
+		escaped = `5001\u00390824 private-act\u0069on`
+		sent    = "Page 14 · critical"
+		ok      = `{"ok":true,"result":{"message_id":42,"chat":{"id":500190824,"type":"private"},"text":"Page 14 · critical","extra":"` + escaped + `"}}`
+		refusal = `{"ok":false,"error_code":400,"description":"refused ` + escaped + `"}`
+	)
+	for _, method := range []string{"sendMessage", "editMessageText"} {
+		for _, tc := range []struct {
+			name   string
+			status int
+			body   string
+			kind   delivery.OutcomeKind
+		}{
+			{"ok", 200, ok, delivery.OutcomeOK},
+			{"escaped", 400, refusal, delivery.OutcomeUnknown},
+			{"duplicate", 400, `{"description":"` + escaped + `","DESCRIPTION":"refused","ok":false,"error_code":400}`, delivery.OutcomeUnknown},
+			{"limited", 200, `{"ok":false,"error_code":429,"description":"` + escaped + `","parameters":{"retry_after":14}}`, delivery.OutcomeRetryAfter},
+			{"malformed", 400, `{"description":"` + escaped, delivery.OutcomeTransient},
+			{"unexpected text", 200, strings.Replace(ok, sent, escaped, 1), delivery.OutcomeOK},
+		} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					b, _ := io.ReadAll(r.Body)
+					if !strings.HasSuffix(r.URL.Path, "/"+method) || !strings.Contains(string(b), person) ||
+						!strings.Contains(string(b), sent) || strings.Contains(string(b), action) != (method == "sendMessage") {
+						t.Error("the record mask changed the original private message")
+					}
+					w.Header().Set("X-Echo", escaped)
+					w.Header().Set("X-"+person, action)
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+				rec := &records{}
+				n := network(t, nil)
+				n.Recorder = rec
+				c, err := NewClient(n, Settings{BaseURL: srv.URL, Token: testToken, Owner: outbound.Owner{Connection: 5}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := Adapter{Conns: conns{conn: Conn{ID: 5, PublicID: "CN000000000005", Client: c}}}
+				m := delivery.DirectContent{ConnectionPublicID: "CN000000000005", Account: person, Message: messages.Message{Lines: []string{sent}, Buttons: []messages.Button{
+					{Command: buttons.CommandAcknowledge, Label: "Ack", ActionID: action},
+				}}}
+				call := delivery.Call{Class: outbound.ClassDelivery}
+				var outcome delivery.DirectOutcome
+				if method == "sendMessage" {
+					outcome = a.SendDirect(t.Context(), call, m)
+				} else {
+					m.ChatID, m.MessageID = person, "42"
+					outcome = a.EditDirect(t.Context(), call, m)
+				}
+				if outcome.Kind != tc.kind || outcome.Error != "" || tc.kind == delivery.OutcomeRetryAfter && outcome.RetryAfter != 14*time.Second {
+					t.Fatal("unexpected private message outcome", outcome.Kind)
+				}
+				got := rec.got()
+				if len(got) != 1 || got[0].Status != tc.status || got[0].Operation != method {
+					t.Fatal("missing private message record")
+				}
+				r := got[0]
+				var response any
+				if json.Unmarshal(r.ResponseBody, &response) != nil {
+					t.Fatal("expected valid masked response JSON")
+				}
+				resp := string(r.ResponseBody)
+				record := fmt.Sprint(string(r.RequestBody), r.RequestHeader, r.ResponseHeader, r.Error, resp, response)
+				if strings.Contains(record, person) || strings.Contains(record, action) || strings.Contains(record, escaped) {
+					t.Fatal("private chat or callback data reached a record")
+				}
+				if !json.Valid(r.RequestBody) || !strings.Contains(string(r.RequestBody), `"chat_id":"[redacted]"`) ||
+					!strings.Contains(string(r.RequestBody), sent) || method == "sendMessage" && !strings.Contains(string(r.RequestBody), `"callback_data":"[redacted]"`) ||
+					method == "editMessageText" && !strings.Contains(string(r.RequestBody), `"message_id":42`) {
+					t.Fatal("lost the request text or field masking")
+				}
+				if tc.name == "ok" && (!strings.Contains(resp, `"message_id":42`) || !strings.Contains(resp, `"id":"[redacted]"`) || !strings.Contains(resp, sent)) ||
+					tc.kind == delivery.OutcomeUnknown && !strings.Contains(resp, `"error_code":400`) ||
+					tc.kind == delivery.OutcomeRetryAfter && !strings.Contains(resp, `"retry_after":14`) {
+					t.Fatal("lost sent text, message id or provider diagnostics")
+				}
+			})
+		}
+	}
+}
+
+// Positive chat ids also serve the reply to /start. A short id must
+// not corrupt the message id, a duration or the code of a refusal.
+func TestPrivateTelegramLinkedChatAndChannel(t *testing.T) {
+	const (
+		private = `{"ok":true,"result":{"message_id":44,"text":"Linked for 14 seconds","chat":{"type":"private","id":4}}}`
+		refused = `{"ok":false,"error_code":400,"description":"Bad Request: channel diagnostic 4\u0032"}`
+	)
+	_, base := serve(t, jsonAnswer(200, private), jsonAnswer(400, refused), jsonAnswer(400, refused))
+	rec := &records{}
+	n := network(t, nil)
+	n.Recorder = rec
+	c, err := NewClient(n, Settings{BaseURL: base, Token: testToken, Owner: outbound.Owner{Connection: 5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := c.sendPrivate(t.Context(), outbound.ClassInteractive, 4, "Linked for 14 seconds")
+	if !res.OK() || string(res.Body) != private {
+		t.Fatal("private records changed the account link reply")
+	}
+	for _, method := range []string{"sendMessage", "editMessageText"} {
+		_, r := c.sendText(t.Context(), outbound.ClassDelivery, method, outgoing{ChatID: int64(-104), Text: "Channel 42"})
+		if r.Code != 400 || r.Description != "Bad Request: channel diagnostic 42" || string(r.Body) != refused {
+			t.Fatal("changed the channel result")
+		}
+	}
+	got := rec.got()
+	if len(got) != 3 || !strings.Contains(string(got[0].ResponseBody), `"message_id":44`) ||
+		!strings.Contains(string(got[0].ResponseBody), "Linked for 14 seconds") ||
+		!strings.Contains(string(got[0].RequestBody), `"chat_id":"[redacted]"`) {
+		t.Fatal("lost account linking diagnostics")
+	}
+	for _, r := range got[1:] {
+		if string(r.ResponseBody) != refused || !strings.Contains(string(r.RequestBody), `"chat_id":-104`) ||
+			!strings.Contains(string(r.RequestBody), "Channel 42") {
+			t.Fatal("changed channel diagnostics")
+		}
 	}
 }

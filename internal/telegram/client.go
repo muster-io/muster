@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -390,21 +391,6 @@ func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoi
 }
 
 func (c *Client) sendText(ctx context.Context, class outbound.Class, method string, m outgoing) (sentMessage, Result) {
-	if id, ok := m.ChatID.(int64); ok && id > 0 {
-		// A person's Telegram id is the private chat address. Mask it in the
-		// entire outbound record, including echoes in an error or response header.
-		secrets := []logging.Secret{logging.Secret(strconv.FormatInt(id, 10))}
-		// A short numeric id can occur inside a signed action. Redact complete
-		// signatures before replacing the id so it cannot obscure their shape.
-		if m.ReplyMarkup != nil {
-			for _, row := range m.ReplyMarkup.InlineKeyboard {
-				for _, button := range row {
-					secrets = append(secrets, logging.Secret(button.CallbackData))
-				}
-			}
-		}
-		ctx = outbound.WithSecrets(ctx, secrets...)
-	}
 	var out sentMessage
 	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, method, m, &out)
 }
@@ -436,13 +422,53 @@ func (c *Client) answerCallbackQuery(ctx context.Context, class outbound.Class, 
 		callbackAnswer{ID: id, Text: text, private: private}, nil)
 }
 
-var callbackID = outbound.NewMemberMasker("callback_query_id")
+var (
+	callbackID = outbound.NewMemberMasker("callback_query_id")
+	decimalID  = regexp.MustCompile(`[0-9]+`)
+)
+
+func maskPrivateAnswer(r *outbound.Record) {
+	r.RequestBody = []byte(callbackID.Mask(string(r.RequestBody)))
+	maskPrivateResponse(r, nil)
+}
+
+// The request already has the outbound client's Secrets masked. Remove
+// the address and every callback by field so a short chat id cannot
+// corrupt a different number in the text, message id or response.
+func (m outgoing) maskPrivateMessage(r *outbound.Record) {
+	var logged outgoing
+	if json.Unmarshal(r.RequestBody, &logged) != nil {
+		r.RequestBody = []byte(`"[redacted]"`)
+		maskPrivateResponse(r, nil)
+		return
+	}
+	logged.ChatID = "[redacted]"
+	if logged.ReplyMarkup != nil {
+		for _, row := range logged.ReplyMarkup.InlineKeyboard {
+			for i := range row {
+				if data := row[i].CallbackData; data != "" {
+					logged.Text = strings.ReplaceAll(logged.Text, data, "[redacted]")
+				}
+				row[i].CallbackData = "[redacted]"
+			}
+		}
+	}
+	account := fmt.Sprint(m.ChatID)
+	logged.Text = decimalID.ReplaceAllStringFunc(logged.Text, func(n string) string {
+		if n == account {
+			return "[redacted]"
+		}
+		return n
+	})
+	r.RequestBody, _ = json.Marshal(logged)
+	m.Text = logged.Text
+	maskPrivateResponse(r, &m)
+}
 
 // Only the request is ours. A provider can echo any part of an earlier
 // update in a header, an error, an unknown field or broken JSON. Keep
 // the normal success response and only typed diagnostics otherwise.
-func maskPrivateAnswer(r *outbound.Record) {
-	r.RequestBody = []byte(callbackID.Mask(string(r.RequestBody)))
+func maskPrivateResponse(r *outbound.Record, sent *outgoing) {
 	if r.Error != "" {
 		r.Error = "[redacted]"
 	}
@@ -466,15 +492,16 @@ func maskPrivateAnswer(r *outbound.Record) {
 	}
 	// No duplicate or extra member can hide behind a later true value.
 	var compact bytes.Buffer
-	if json.Compact(&compact, r.ResponseBody) == nil {
+	if sent == nil && json.Compact(&compact, r.ResponseBody) == nil {
 		switch compact.String() {
 		case `{"ok":true,"result":true}`, `{"result":true,"ok":true}`:
 			return
 		}
 	}
 	var info struct {
-		OK         bool `json:"ok"`
-		Code       int  `json:"error_code"`
+		OK         bool            `json:"ok"`
+		Result     json.RawMessage `json:"result"`
+		Code       int             `json:"error_code"`
 		Parameters struct {
 			RetryAfter int64 `json:"retry_after"`
 		} `json:"parameters"`
@@ -483,11 +510,23 @@ func maskPrivateAnswer(r *outbound.Record) {
 		r.ResponseBody = []byte(`"[redacted]"`)
 		return
 	}
+	if info.OK && r.Outcome == outbound.OutcomeOK && sent != nil {
+		var msg Message
+		if json.Unmarshal(info.Result, &msg) == nil && msg.Chat.Type == "private" && msg.Chat.ID == sent.ChatID &&
+			msg.MessageID > 0 && (sent.MessageID == 0 || msg.MessageID == sent.MessageID) {
+			result := map[string]any{"message_id": msg.MessageID, "chat": map[string]string{"id": "[redacted]", "type": "private"}}
+			if msg.Text == sent.Text {
+				result["text"] = sent.Text
+			}
+			r.ResponseBody, _ = json.Marshal(map[string]any{"ok": true, "result": result})
+			return
+		}
+	}
 	body := map[string]any{"ok": info.OK, "description": "[redacted]"}
 	if info.Code >= 100 && info.Code < 600 {
 		body["error_code"] = info.Code
 	}
-	if delay := info.Parameters.RetryAfter; delay > 0 {
+	if delay := info.Parameters.RetryAfter; r.Outcome == outbound.OutcomeRetryAfter && delay > 0 {
 		body["parameters"] = map[string]int64{"retry_after": delay}
 	}
 	r.ResponseBody, _ = json.Marshal(body)
@@ -546,8 +585,15 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 	req := outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
 		SkipRecord: skip, OnRetryAfter: onRetryAfter}
-	if a, ok := body.(callbackAnswer); ok && a.private {
-		req.MaskRecord = maskPrivateAnswer
+	switch m := body.(type) {
+	case callbackAnswer:
+		if m.private {
+			req.MaskRecord = maskPrivateAnswer
+		}
+	case outgoing:
+		if id, ok := m.ChatID.(int64); ok && id > 0 {
+			req.MaskRecord = m.maskPrivateMessage
+		}
 	}
 	res, err := oc.Do(ctx, req)
 	r := resultOf(res, err)
