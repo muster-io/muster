@@ -522,7 +522,10 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// untilShort claims rank i+1 of ranks 3 to 5, one batch at a time, until a claim comes back short.
 	untilShort := func(i int) {
 		for full := true; full; {
-			full = once(i, passes[i-2]) || (i == 3 && edits.again(ctx, f))
+			full = once(i, passes[i-2])
+			if i == 3 {
+				full = edits.again(ctx, f, full)
+			}
 		}
 	}
 	urgent(start)

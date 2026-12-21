@@ -6,6 +6,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -23,6 +24,7 @@ type flight struct {
 	attempts sync.WaitGroup
 	mu       sync.Mutex
 	running  map[attemptKey]chan struct{}
+	changed  chan struct{}
 	gate     *gate
 }
 
@@ -124,6 +126,32 @@ func (f *flight) await(ctx context.Context, key attemptKey, waiting func()) bool
 	}
 }
 
+// active keeps only keys still in flight. Once the claim has examined
+// every other Connection, wait for any of the pending heads to finish.
+// Only the round starts attempts. Observe the running set and subscribe
+// under the same lock so that a completion cannot be missed.
+func (f *flight) active(ctx context.Context, keys []attemptKey, wait bool) []attemptKey {
+	for len(keys) > 0 {
+		f.mu.Lock()
+		active := slices.DeleteFunc(keys, func(k attemptKey) bool { return f.running[k] == nil })
+		if !wait || len(active) < len(keys) {
+			f.mu.Unlock()
+			return active
+		}
+		if f.changed == nil {
+			f.changed = make(chan struct{})
+		}
+		changed := f.changed
+		f.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+		}
+	}
+	return nil
+}
+
 // start runs finish, the rest of the attempt of key, whose preparation holds a slot, in a goroutine of its own, which
 // marks the attempt ended and gives the slot back once finish returned.
 func (f *flight) start(ctx context.Context, key attemptKey, finish func(ctx context.Context)) {
@@ -135,6 +163,10 @@ func (f *flight) start(ctx context.Context, key attemptKey, finish func(ctx cont
 		defer func() {
 			f.mu.Lock()
 			delete(f.running, key)
+			if f.changed != nil {
+				close(f.changed)
+				f.changed = nil
+			}
 			f.mu.Unlock()
 			close(done)
 			f.free()

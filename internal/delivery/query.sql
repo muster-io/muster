@@ -1109,6 +1109,15 @@ WITH replies AS MATERIALIZED (
                                    OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
                                            ELSE h.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[])
                                       END)) END
+      -- The next edit of a person cannot be claimed yet. Compare
+      -- later replies on this Connection again once it can be claimed.
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+               ELSE NOT EXISTS (
+                 SELECT 1 FROM (
+                   SELECT unnest(sqlc.narg('stop_connections')::bigint[]) AS connection_id,
+                          unnest(@stop_at::timestamptz[]) AS through
+                 ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
+               ) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'

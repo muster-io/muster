@@ -854,19 +854,28 @@ WITH replies AS MATERIALIZED (
                                    OR CASE WHEN $7::bigint[] IS NULL THEN true
                                            ELSE h.connection_id <> ALL ($7::bigint[])
                                       END)) END
+      -- The next edit of a person cannot be claimed yet. Compare
+      -- later replies on this Connection again once it can be claimed.
+      AND CASE WHEN $8::bigint[] IS NULL THEN true
+               ELSE NOT EXISTS (
+                 SELECT 1 FROM (
+                   SELECT unnest($8::bigint[]) AS connection_id,
+                          unnest($9::timestamptz[]) AS through
+                 ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
+               ) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
                         AND p.id < x.id)
     ORDER BY x.next_attempt_at, x.id
-    LIMIT $8
+    LIMIT $10
     FOR UPDATE OF x SKIP LOCKED
 ), due AS MATERIALIZED (
     SELECT id, next_attempt_at, false AS edit FROM replies
     UNION ALL
-    SELECT 0::bigint, unnest($9::timestamptz[]), true AS edit
+    SELECT 0::bigint, unnest($11::timestamptz[]), true AS edit
     ORDER BY next_attempt_at, edit, id
-    LIMIT $8
+    LIMIT $10
 )
 UPDATE thread_replies r
 SET lease_owner = $1::text, lease_until = $2::timestamptz, state = 'pending'
@@ -882,6 +891,8 @@ type ClaimDueRepliesParams struct {
 	Now              time.Time
 	SkipDestinations []int64
 	SkipConnections  []int64
+	StopConnections  []int64
+	StopAt           []time.Time
 	Lim              int32
 	EditTimes        []time.Time
 }
@@ -917,6 +928,8 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 		arg.Now,
 		arg.SkipDestinations,
 		arg.SkipConnections,
+		arg.StopConnections,
+		arg.StopAt,
 		arg.Lim,
 		arg.EditTimes,
 	)

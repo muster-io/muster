@@ -58,37 +58,41 @@ func (w *Worker) claimReplies(until time.Time) claimFunc {
 	return w.claimReplyBatch(until, nil)
 }
 
-// An edit claim contains at most one row per person and Connection. A short
-// batch can leave another row of that person due. Wait only for the heads
-// known to hide such work, then check again under the same time and count
-// bounds. A failed or still leased attempt cannot make the visit spin.
+// The first edit hiding another due edit closes its Connection for the
+// rest of this batch. Claim other Connections until a short batch, then
+// wait only until one of the hidden heads can be checked again. The fixed
+// count and time bound also apply if new work arrives while we wait.
 type editVisit struct {
 	left    int64
 	pending []attemptKey
+	trimmed bool
 }
 
-func (v *editVisit) again(ctx context.Context, f *flight) bool {
-	if v.left <= 0 || len(v.pending) == 0 {
-		return false
+func (v *editVisit) again(ctx context.Context, f *flight, full bool) bool {
+	if len(v.pending) == 0 {
+		return full
 	}
-	for _, key := range v.pending {
-		if !f.await(ctx, key, func() {}) {
-			return false
-		}
-	}
-	v.pending = v.pending[:0]
-	return true
+	v.pending = f.active(ctx, v.pending, !full && !v.trimmed)
+	v.trimmed = false
+	return ctx.Err() == nil
 }
 
 func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
+		if visit != nil {
+			for _, key := range visit.pending {
+				conns = append(conns, key.id)
+			}
+		}
+		var trimmed bool
 		var edits []dbgen.LockDueDirectEditsRow
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
 			q := w.Store.queries(tx)
 			due := dueBy(p.Due, until)
-			var times []time.Time
+			var times, stopAt []time.Time
+			var stopConnections []int64
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
 				limit := int64(p.Limit)
 				if visit != nil && visit.left > 0 {
@@ -99,11 +103,29 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				if err != nil {
 					return nil, err
 				}
+				// A second edit of this person could precede a later
+				// reply or another person's edit. Compare them only after
+				// this attempt releases its lease. Replies win ties.
+				visible := edits[:0]
 				for _, edit := range edits {
+					if slices.Contains(stopConnections, edit.ConnectionID) {
+						continue
+					}
+					visible = append(visible, edit)
 					times = append(times, edit.DueAt)
+					if edit.More {
+						stopConnections = append(stopConnections, edit.ConnectionID)
+						stopAt = append(stopAt, edit.DueAt)
+					}
 				}
+				trimmed = int64(len(edits)) == limit && len(visible) < len(edits)
+				edits = visible
 			}
-			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now, SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit, EditTimes: times})
+			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{
+				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
+				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit, EditTimes: times,
+				StopConnections: stopConnections, StopAt: stopAt,
+			})
 			if err != nil || len(edits) == 0 {
 				return replies, err
 			}
@@ -140,6 +162,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					}
 					visit.left--
 					if e.More {
+						visit.trimmed = trimmed
 						visit.pending = append(visit.pending, row.key)
 					}
 				}
