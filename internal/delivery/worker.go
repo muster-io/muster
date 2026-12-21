@@ -282,11 +282,12 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 //
 // The round starts with a visit of the Urgent ranks: rank 1 is drained, then one batch of rank 1 due now is claimed,
 // then Pages and one batch of rank 2. While that batch comes back full the visit repeats these steps. At its end, after
-// a short one that claimed a row or after a full batch due now, it claims one more batch of rank 1 due now. Each drain
-// of rank 1 or Pages claims only rows due when it starts, and rank 2 only those due when the visit started, the round's
-// start for the first; a batch due now is never repeated while full. Ranks 3, 4 and 5 then go in this order, each
-// claimed one batch at a time until a claim comes back short, and only the rows due when the round started; after every
-// batch of ranks 3 to 6 that claimed a row, a short one included, the round visits the Urgent ranks again, due by then.
+// a short one that claimed a row or after a full batch due now, it claims one more batch of rank 1 due now and
+// checks Pages again. Each drain of rank 1 or Pages claims only rows due when it starts, and rank 2 only those
+// due when the visit started, the round's start for the first. A batch due now never repeats while full.
+// Ranks 3, 4 and 5 then go in this order, each claimed one batch at a time until a claim comes back short,
+// and only the rows due when the round started. After every batch of ranks 3 to 6 that claimed a row,
+// a short one included, the round visits the Urgent ranks again, due by then.
 // So Urgent work that comes due during the round goes within one claimed batch, behind the rows of its rank due before
 // it: in the next batch of rank 1 due now of a visit, or in the next visit after a batch of a later rank, and behind a
 // limiter that refused during the visit once its token is due; a visit leaves for the next visit, after
@@ -457,11 +458,34 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		keep(0, err)
 		return n
 	}
+	// Check Pages after rank 1 even on an empty first visit and once more after
+	// the last short batch of rank 2. Each drain fixes its cutoff and amount of
+	// work. A short claim can expose another Page after a terminal refusal.
+	now1AndPages := func(at time.Time) int {
+		recent := now1()
+		if w.DirectPages == nil {
+			return recent
+		}
+		by := w.Lease.Clocks.Business.Now().UTC()
+		left, err := w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: by})
+		keep(len(errs)-1, err)
+		for left > 0 && err == nil {
+			var n int
+			n, err = w.batchOnce(ctx, f, org, w.claimDirect(by, at, left), nil)
+			keep(len(errs)-1, err)
+			if n == 0 {
+				break
+			}
+			left -= int64(n)
+			recent = now1()
+		}
+		return recent
+	}
 	// urgent visits the Urgent ranks: rank 1 drained, due by the start of each drain, then one batch of rank 1 due
 	// now, then a bounded drain of Pages with a fresh rank 1 batch after each nonempty batch of Pages, then a
 	// batch of rank 2 due by until, again while that comes back full; after a short batch of rank 2 that
-	// claimed a row, or after a full batch due now, one more batch of rank 1 due now, never repeated while full: with a
-	// limiter that has a token again after every batch it would stay full. The bounded claims skip the limiters that
+	// claimed a row, or after a full batch due now, one more check of rank 1 and Pages. A batch due now never
+	// repeats while full. With a token again after every batch it would stay full. The bounded claims skip the limiters that
 	// refused a take during the visit, and those refused earlier whose token is not due yet at the start of the step,
 	// at. A refusal of a higher rank keeps its token until its due time plus TokenMargin. The batches due now skip a
 	// refused limiter only until its token is due (refusedUrgent).
@@ -471,30 +495,12 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 			at := w.Lease.Clocks.Business.Now()
 			err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
 			keep(0, err)
-			recent := now1()
-			if w.DirectPages != nil {
-				// Read after rank 1 even on an empty first visit. Fix the cutoff
-				// and the amount of work here. One head per person means a short
-				// batch can expose another Page after a terminal refusal.
-				by := w.Lease.Clocks.Business.Now().UTC()
-				left, err := w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: by})
-				keep(len(errs)-1, err)
-				for left > 0 && err == nil {
-					var n int
-					n, err = w.batchOnce(ctx, f, org, w.claimDirect(by, at, left), nil)
-					keep(len(errs)-1, err)
-					if n == 0 {
-						break
-					}
-					left -= int64(n)
-					recent = now1()
-				}
-			}
+			recent := now1AndPages(at)
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
 			if n < int(w.batch()) {
 				if n > 0 || recent == int(w.batch()) {
-					now1()
+					now1AndPages(w.Lease.Clocks.Business.Now())
 				}
 				return
 			}

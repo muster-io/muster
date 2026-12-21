@@ -2366,6 +2366,48 @@ func TestDirectMessageArrivals(t *testing.T) {
 			}
 		})
 	}
+	// A short batch ends the Urgent visit. Even when ranks 3 to 5 are
+	// empty, the final token goes to the Page before a rank 6 edit.
+	for _, configuration := range []bool{true, false} {
+		t.Run(fmt.Sprintf("Page during short Urgent edits before configuration %t", configuration), func(t *testing.T) {
+			e := roundEnv(t, 3)
+			for i := range 3 {
+				e.enqueue(t, newGroupOf(e.env, i, "first", i < 2), groups.System, created())
+			}
+			e.round(t)
+			e.rec.Reset()
+			for i := range 3 {
+				g := newGroupOf(e.env, i, fmt.Sprintf("edit-%d", i), i < 2)
+				if i == 2 && !configuration {
+					e.enqueue(t, g, groups.System, annotatedEvent())
+				} else if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{
+					Group: g, Actor: groups.System, Configuration: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q := addDirectQueue(e, 0)
+			q.row.ConnectionID = connID
+			e.db.connLimits[connID] = [2]int64{3, 1}
+			e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 3, refilled: e.business.Now()}
+			e.db.before["TakeTokens"] = func() {
+				e.business.Advance(time.Millisecond)
+				q.due, q.remaining = e.business.Now(), 1
+			}
+			before := -1
+			q.onSend = func() { before = len(e.rec.Calls()) }
+			e.round(t)
+			calls := e.rec.Calls()
+			if before != 2 || q.sends != 1 || len(calls) != 2 ||
+				!strings.Contains(textOf(calls[0]), "edit-0") || !strings.Contains(textOf(calls[1]), "edit-1") {
+				t.Fatalf("Page after %d of %d edits, sent %d times", before, len(calls), q.sends)
+			}
+			e.business.Advance(time.Second)
+			e.round(t)
+			if calls = e.rec.Calls(); len(calls) != 3 || !strings.Contains(textOf(calls[2]), "edit-2") {
+				t.Fatal("non-Urgent edit did not get the next token")
+			}
+		})
+	}
 	t.Run("Page during non-urgent batches", func(t *testing.T) {
 		e := roundEnv(t, 2)
 		q := addDirectQueue(e, 0)
