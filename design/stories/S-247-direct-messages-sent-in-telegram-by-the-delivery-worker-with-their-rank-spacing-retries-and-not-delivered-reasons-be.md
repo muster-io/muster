@@ -14,6 +14,7 @@ files_touched:
   - internal/delivery/attempts.go
   - internal/delivery/telegram.go
   - internal/delivery/directmessages.go
+  - internal/delivery/directmessages_probe.go
   - internal/delivery/directmessages_test.go
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/delivery.go
@@ -153,7 +154,7 @@ issue: 932
 - **Request log** (`internal/requestlog/mask.go`): the `chat_id` of a `sendMessage` to a person's private chat, and the
   chat and user ids of its answer, are masked as a gateway's contact is (C-23.FR-3 as revised; C-43.FR-24).
   Mask echoes before truncation. The lint 5 probe in `secretleak.go` checks the sender, errors and Request log,
-  including the URL. Account ids and tokens stay out of log fields and metrics.
+  including the URL. A lint-only entry exercises the worker’s send without a database. Account ids and tokens stay out of log fields and metrics.
 - **Lint 3** (`internal/archlint/archlint.go`, a third `MessengerConfig` for `DirectMessenger` with `SendDirect` only,
   allowed only in `internal/delivery/directmessages.go` — the lint fails on a configured method the interface lacks
   (`callrules.go`), so `EditDirect` joins the configuration with the method, in S-248; fixtures in `testdata/rule3/`);
