@@ -402,12 +402,27 @@ func maskPrivatePresses(s string) string {
 	}
 	d := json.NewDecoder(strings.NewReader(s))
 	d.UseNumber()
-	var out strings.Builder
-	last := 0
+	// A Telegram update may split a single press across repeated members.
+	// Group them by the opening brace of their enclosing object. A private
+	// chat in any part protects them all, including the parts seen earlier.
+	type part struct {
+		update   int64
+		from, to int
+		data     any
+	}
+	var parts []part
+	var objects []int64
+	private := make(map[int64]bool)
 	for {
 		tok, err := d.Token()
 		if err != nil {
 			break
+		}
+		switch tok {
+		case json.Delim('{'):
+			objects = append(objects, d.InputOffset())
+		case json.Delim('}'):
+			objects = objects[:len(objects)-1]
 		}
 		if key, ok := tok.(string); !ok || !strings.EqualFold(key, "callback_query") {
 			continue
@@ -426,14 +441,23 @@ func maskPrivatePresses(s string) string {
 		var press struct {
 			Message struct{ Chat struct{ Type string } }
 		}
-		if json.Unmarshal([]byte(s[start:d.InputOffset()]), &press) != nil || press.Message.Chat.Type != "private" {
+		update := objects[len(objects)-1]
+		if json.Unmarshal([]byte(s[start:d.InputOffset()]), &press) == nil && press.Message.Chat.Type == "private" {
+			private[update] = true
+		}
+		parts = append(parts, part{update: update, from: start, to: int(d.InputOffset()), data: v})
+	}
+	var out strings.Builder
+	last := 0
+	for _, p := range parts {
+		if !private[p.update] {
 			continue
 		}
-		maskPrivateFields(v)
-		out.WriteString(s[last:start])
-		masked, _ := json.Marshal(v) // The value came from JSON with UseNumber.
+		maskPrivateFields(p.data)
+		out.WriteString(s[last:p.from])
+		masked, _ := json.Marshal(p.data) // The value came from JSON with UseNumber.
 		out.Write(masked)
-		last = int(d.InputOffset())
+		last = p.to
 	}
 	if last == 0 {
 		return s

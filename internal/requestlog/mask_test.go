@@ -548,3 +548,33 @@ func TestPrivateTelegramEscapedCallbacks(t *testing.T) {
 		t.Fatal("unrelated record changed")
 	}
 }
+
+// Telegram merges repeated callback_query, message, chat and from keys.
+// The part holding the account need not carry the chat type.
+func TestPrivateTelegramCallbackParts(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	person := `"callback_query":{"from":{"id":500190823},"FROM":{"username":"private-user"},"DATA":"private-button","ID":"private-callback"}`
+	chat := `"CaLLBaCk_\u0051ueRY":{"message":{"chat":{"t\u0059pe":"private"},"CHAT":{"I\u0044":500190824}},"MESSAGE":{"message_id":42,"text":"Page"}}`
+	channel := `{"update_id":8,"callback_query":{"from":{"id":8765},"message":{"chat":{"id":-1234,"type":"channel"}}}}`
+	for i, parts := range []string{
+		person + "," + chat, chat + "," + person,
+		person + `,"callback_query":{"message":{"chat":{"type":"private"}},"message":{"chat":{"id":500190824},"message_id":42,"text":"Page"}}`,
+		`"CALLBACK_QUERY":{"message":{"chat":{"id":500190824}},"from":{"ID":500190823}},"callback_query":{"MESSAGE":{"chat":{"type":"private"},"message_id":42,"text":"Page"},"DATA":"private-button"}`,
+	} {
+		update := `{"update_id":9,` + parts + `}`
+		for _, poll := range []bool{false, true} {
+			var got string
+			if poll {
+				body := `{"ok":true,"result":[` + channel + "," + update + "," + channel + `]}`
+				got = w.paramsOf(DirectionOutbound, outbound.Record{Operation: "getUpdates", Status: 200, ResponseBody: []byte(body)}).ResponseBody.String
+			} else {
+				got = w.paramsOf(DirectionInbound, outbound.Record{Operation: OperationUpdate, RequestBody: []byte(update)}).RequestBody
+			}
+			if !json.Valid([]byte(got)) || strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
+				!strings.Contains(got, redacted) || !strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
+				(poll && strings.Count(got, channel) != 2) {
+				t.Errorf("callback parts %d, polling %t: private data exposed or unrelated data changed", i, poll)
+			}
+		}
+	}
+}
