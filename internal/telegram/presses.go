@@ -387,11 +387,14 @@ func (p *Presses) notVerified(ctx context.Context, c Conn, q *CallbackQuery, r p
 // late one included, is r's error.
 func (p *Presses) answer(ctx context.Context, c Conn, q *CallbackQuery, r *pressed, text string) {
 	if r.private {
-		secrets := append(r.secrets, logging.Secret(q.ID), logging.Secret(q.Data), logging.Secret(strconv.FormatInt(q.From.ID, 10)))
-		if q.Message != nil {
-			secrets = append(secrets, logging.Secret(strconv.FormatInt(q.Message.Chat.ID, 10)))
+		r.secrets = append(r.secrets, logging.Secret(q.ID), logging.Secret(q.Data))
+		if q.From.ID != 0 {
+			r.secrets = append(r.secrets, logging.Secret(strconv.FormatInt(q.From.ID, 10)))
 		}
-		ctx = outbound.WithSecrets(ctx, secrets...)
+		if q.Message != nil && q.Message.Chat.ID != 0 {
+			r.secrets = append(r.secrets, logging.Secret(strconv.FormatInt(q.Message.Chat.ID, 10)))
+		}
+		ctx = outbound.WithSecrets(ctx, r.secrets...)
 	}
 	text = cut(text, MaxAnswerLength)
 	id := c.ID
