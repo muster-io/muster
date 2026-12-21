@@ -194,9 +194,9 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
-	// heldUntil is set in a round on a RetryAfter — an answer, or the outcome that stands for a call the round's gate
-	// held (gate): the end of the hold the gate keeps, on the business clock, which its record takes as is instead of
-	// measuring the delay again, so that every row of one hold becomes due at the same time.
+	// heldUntil is the business deadline of a RetryAfter, captured at receipt before a shared
+	// Telegram hold can wait on a lock, or when a round's gate first sees another adapter's answer.
+	// The gate, record and interactive path all take this deadline as is.
 	heldUntil time.Time
 }
 

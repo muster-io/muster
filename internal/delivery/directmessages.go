@@ -161,12 +161,15 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		defer leave()
 		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: c.AlertGroupID})
 
-		out := sendDirect(ctx, sender, *content)
-		if out.Kind == OutcomeRetryAfter {
-			// Preserve Telegram's hold across shutdown, under the same owner and lease.
+		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: content.Account}
+		if answer.Kind == OutcomeRetryAfter {
+			// Date the answer before waiting for the Alert Group, message or bucket.
+			// Preserve it across shutdown, under the same owner and lease.
+			answer.limitedAt = w.Lease.Clocks.Real.Now().UTC()
+			answer.heldUntil = w.Lease.Clocks.Business.Now().UTC().Add(answer.RetryAfter)
 			ctx = context.WithoutCancel(ctx)
 		}
-		_, err := w.directAttempt(ctx, org, c, &directAnswer{out, content.Account})
+		_, err := w.directAttempt(ctx, org, c, &answer)
 		w.directFailed(ctx, err)
 	}
 }
@@ -181,6 +184,7 @@ func (w *Worker) directFailed(ctx context.Context, err error) {
 type directAnswer struct {
 	DirectOutcome
 	account string
+	limitedAt time.Time
 }
 
 const personSpacing = time.Second // direct_message.person_spacing
@@ -219,13 +223,12 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			}
 		} else {
 			if answer.Kind == OutcomeRetryAfter {
-				until := now.Add(answer.RetryAfter)
-				wide, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, w.Lease.Clocks.Real.Now().UTC(), until)
+				wide, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
 				if err != nil {
 					return err
 				}
 				if wide {
-					wideUntil = until
+					wideUntil = answer.heldUntil
 				}
 			}
 			w.directResult(g, row, answer.DirectOutcome, &record)
@@ -379,7 +382,7 @@ func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, ou
 	case directStopped(g, row):
 		p.State = "dropped"
 	case out.Kind == OutcomeRetryAfter:
-		p.State, p.Due = "waiting", p.At.Add(out.RetryAfter)
+		p.State, p.Due = "waiting", out.heldUntil
 	case out.Kind == OutcomeTransient:
 		attempts := int64(row.Attempts) + 1
 		if exhausted(attempts, row.FirstFailedAt, p.At) {

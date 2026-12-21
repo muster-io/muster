@@ -3987,3 +3987,36 @@ func TestHeldPointerAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestTelegramDeadlineAfterWait(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		for _, delay := range []time.Duration{5 * time.Second, 9 * time.Second} {
+			t.Run(fmt.Sprintf("interactive %v lock %s", interactive, delay), func(t *testing.T) {
+				e := newEnv(t)
+				e.db.directQueue = &directQueue{onLock: func() { e.business.Advance(delay) }}
+				e.db.dests[destMM].typ = delivery.TypeTelegram
+				a, f := telegram429(t, connID, e.svc)
+				until := e.business.Now().Add(7 * time.Second)
+				if interactive {
+					path := &delivery.Interactive{OrgID: orgID, Store: e.store, Clocks: e.w.Lease.Clocks}
+					d := delivery.Destination{ID: destMM, Type: delivery.TypeTelegram, Connection: e.db.dests[destMM].connection}
+					out, err := path.Do(t.Context(), delivery.Subject{Destination: &d}, delivery.PublishOp(a, delivery.Message{Lines: []string{"test"}}))
+					if err != nil || out.Status != 429 {
+						t.Fatalf("interactive: %d, %v", out.Status, err)
+					}
+				} else {
+					e.w.Adapters[delivery.TypeTelegram] = a
+					e.enqueue(t, e.group(groups.StatusFiring, "test"), groups.System, created())
+					e.round(t)
+					if got := e.only(t).next; !got.Equal(until.Add(delivery.TokenMargin)) {
+						t.Errorf("retry %s, want %s plus the token margin", got, until)
+					}
+				}
+				b := e.db.buckets[bucketKey{"destination", destMM}]
+				if len(f.Requests()) != 1 || !e.db.holdUntil.Equal(until) || b == nil || !b.refilled.Equal(until) {
+					t.Fatalf("lock %s, bucket %+v, shared deadline %s, want %s", delay, b, e.db.holdUntil, until)
+				}
+			})
+		}
+	}
+}

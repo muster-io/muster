@@ -399,13 +399,13 @@ func (g *gate) held(d Destination, now time.Time) *Outcome {
 // got the answer and the rows the gate holds become due together; the zero time when it holds nothing.
 func (g *gate) answered(d Destination, out Outcome, now time.Time) time.Time {
 	if g == nil || out.Kind != OutcomeRetryAfter {
-		return time.Time{}
+		return out.heldUntil
 	}
 	k := limiterKey{id: d.ID}
 	if out.Scope == ScopeConnection && d.Connection != nil {
 		k = limiterKey{connection: true, id: *d.Connection}
 	}
-	return g.hold(k, out, now.Add(out.RetryAfter))
+	return g.hold(k, out, retryAfterEnd(out, now))
 }
 
 func (g *gate) hold(k limiterKey, out Outcome, until time.Time) time.Time {

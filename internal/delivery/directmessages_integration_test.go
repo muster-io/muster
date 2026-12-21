@@ -366,14 +366,16 @@ func TestIntegrationDirectHolds(t *testing.T) {
 		l.round(t, l.b)
 		l.want(t, next.Page, "waiting", "")
 		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
-		if d, err := svc.TelegramHold(t.Context(), l.tg, "85296374"); d != 5*time.Second || err != nil {
+		if d, err := svc.TelegramHold(t.Context(), l.tg, "85296374"); d.RetryAfter != 5*time.Second || err != nil {
 			t.Fatalf("chat hold %v, %v", d, err)
 		}
-		if wide, err := svc.TelegramLimited(t.Context(), l.tg, "85296374", time.Second); wide || err != nil {
-			t.Fatalf("one chat: %v, %v", wide, err)
+		first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(t.Context(), l.tg, "85296374", first); out.Scope != delivery.ScopeDestination || err != nil {
+			t.Fatalf("one chat: %v, %v", out, err)
 		}
-		if wide, err := svc.TelegramLimited(t.Context(), l.tg, "-10099", 9*time.Second); !wide || err != nil {
-			t.Fatalf("two chats: %v, %v", wide, err)
+		second := deliverytest.RetryAfter(9*time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(t.Context(), l.tg, "-10099", second); out.Scope != delivery.ScopeConnection || err != nil {
+			t.Fatalf("two chats: %v, %v", out, err)
 		}
 		l.business.Advance(5 * time.Second)
 		l.round(t, l.b)
@@ -493,9 +495,11 @@ func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
 			{delivery.ReplyOp(a, delivery.Root{}, msg), faketelegram.GroupID, delivery.ScopeConnection},
 		} {
 			ctx, cancel := context.WithCancel(t.Context())
+			until := l.business.Now().Add(7 * time.Second)
 			var out delivery.Outcome
 			var callErr error
 			l.withBucketLocked(t, func() { out, callErr = path.Do(ctx, sub, step.op) }, func(groups.DBTX) error {
+				l.business.Advance(5 * time.Second)
 				cancel()
 				return nil
 			})
@@ -504,11 +508,11 @@ func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
 				len(f.Requests()) != i+1 {
 				t.Fatalf("response %d: %s, %d, %s: %v", i, out.Kind, out.Status, out.Scope, callErr)
 			}
-			if d, err := svc.TelegramHold(t.Context(), l.tg, fmt.Sprint(step.chat)); err != nil || d != 7*time.Second {
+			if d, err := svc.TelegramHold(t.Context(), l.tg, fmt.Sprint(step.chat)); err != nil || d.RetryAfter != 2*time.Second {
 				t.Fatalf("shared hold after cancellation: %v, %v", d, err)
 			}
 			if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection'
-				AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, l.business.Now().Add(7*time.Second)); n != int64(i) {
+				AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, until); n != int64(i) {
 				t.Fatalf("after %d chats: %d held Connection buckets", i+1, n)
 			}
 		}
@@ -591,5 +595,75 @@ func TestIntegrationDirectBlockedBucket(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// The second chat is limited 59 real seconds after the first. A five-second
+// lock wait puts settlement outside the window but must not move either clock
+// reading of the 429 or extend its seven-second hold.
+func TestIntegrationDirectDelayed429(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.seedBucket(t)
+		m := l.queue(t, "LateHold", true)
+		ctx := t.Context()
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(ctx, l.tg, "12345678", first); err != nil || out.Scope != delivery.ScopeDestination {
+			t.Fatalf("first chat: %v, %v", out, err)
+		}
+		l.real.Advance(59 * time.Second)
+		at, until := l.real.Now(), l.business.Now().Add(7*time.Second)
+		start, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			close(start)
+			<-release
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+		}
+		var roundErr error
+		go func() {
+			defer close(done)
+			_, roundErr = l.a.Round(ctx)
+		}()
+		select {
+		case <-start:
+		case <-done:
+			t.Fatalf("no direct send: %v", roundErr)
+		}
+		unblock := sync.OnceFunc(func() { close(release) })
+		err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM alert_groups
+				WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE`, l.orgID, m.Group).Scan(&pid); err != nil {
+				return err
+			}
+			unblock()
+			if !l.blockedOrDone(t, done, pid) {
+				t.Error("the response did not wait for the Alert Group")
+			}
+			l.business.Advance(5 * time.Second)
+			l.real.Advance(5 * time.Second)
+			return nil
+		})
+		unblock()
+		<-done
+		if err != nil || roundErr != nil {
+			t.Fatalf("locking and settling the Page: %v, %v", err, roundErr)
+		}
+		l.want(t, m.Page, "waiting", "")
+		if d, err := svc.TelegramHold(ctx, l.tg, "85296374"); err != nil || d.RetryAfter != 2*time.Second {
+			t.Fatalf("remaining private hold %v: %v", d.RetryAfter, err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM telegram_chat_holds h
+			JOIN rate_limit_buckets b ON b.org_id=h.org_id AND b.subject_id=h.connection_id AND b.subject_kind='connection'
+			JOIN direct_messages m ON m.org_id=h.org_id AND m.connection_id=h.connection_id
+			WHERE h.org_id=$1 AND h.chat_id='85296374' AND m.page_id=$2 AND h.limited_at=$3
+			  AND b.refilled_at=$4 AND h.held_until=$4 AND m.next_attempt_at=$4 AND m.attempts=0`, l.orgID, m.Page, at, until); n != 1 {
+			t.Fatal("the private chat, Connection or retry did not use the receipt time")
+		}
+		l.sender.send = acceptedDirect
+		l.business.Advance(2 * time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
 	})
 }

@@ -421,11 +421,11 @@ func TestTelegramStepSharedHold(t *testing.T) {
 
 type groupHold struct{ chatHolds }
 
-func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (time.Duration, error) {
+func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (delivery.Outcome, error) {
 	if chat == strconv.FormatInt(faketelegram.GroupID, 10) {
-		return time.Minute, nil
+		return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Minute, Scope: delivery.ScopeDestination, NotSent: true}, nil
 	}
-	return 0, nil
+	return delivery.Outcome{}, nil
 }
 
 type cancelOnLimit struct {
@@ -433,12 +433,12 @@ type cancelOnLimit struct {
 	cancel context.CancelFunc
 }
 
-func (h *cancelOnLimit) TelegramLimited(ctx context.Context, id int64, chat string, d time.Duration) (bool, error) {
+func (h *cancelOnLimit) TelegramLimited(ctx context.Context, id int64, chat string, out delivery.Outcome) (delivery.Outcome, error) {
 	h.cancel() // The test budget ends after receipt of the answer.
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return out, err
 	}
-	return h.chatHolds.TelegramLimited(ctx, id, chat, d)
+	return h.chatHolds.TelegramLimited(ctx, id, chat, out)
 }
 
 func TestTelegramStepCancelledAfter429(t *testing.T) {

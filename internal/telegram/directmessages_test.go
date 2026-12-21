@@ -89,13 +89,17 @@ type chatHolds struct {
 	wait time.Duration
 }
 
-func (h *chatHolds) TelegramHold(_ context.Context, _ int64, chat string) (time.Duration, error) {
+func (h *chatHolds) TelegramHold(_ context.Context, _ int64, chat string) (delivery.Outcome, error) {
 	h.seen = chat
-	return h.wait, nil
+	if h.wait <= 0 {
+		return delivery.Outcome{}, nil
+	}
+	return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: h.wait, Scope: delivery.ScopeDestination, NotSent: true}, nil
 }
-func (h *chatHolds) TelegramLimited(_ context.Context, _ int64, chat string, d time.Duration) (bool, error) {
-	h.seen, h.wait = chat, d
-	return true, nil
+func (h *chatHolds) TelegramLimited(_ context.Context, _ int64, chat string, o delivery.Outcome) (delivery.Outcome, error) {
+	h.seen, h.wait = chat, o.RetryAfter
+	o.Scope = delivery.ScopeConnection
+	return o, nil
 }
 
 func TestTelegramChatHolds(t *testing.T) {

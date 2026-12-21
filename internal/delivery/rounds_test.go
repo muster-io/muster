@@ -2220,10 +2220,11 @@ func TestTelegramChatHolds(t *testing.T) {
 	ctx := t.Context()
 	for _, wide := range []bool{false, true} {
 		q.wide = wide
-		if got, err := e.svc.TelegramLimited(ctx, 33, "-101", time.Minute); err != nil || got != wide {
+		out := deliverytest.RetryAfter(time.Minute, delivery.ScopeDestination).Outcome
+		if got, err := e.svc.TelegramLimited(ctx, 33, "-101", out); err != nil || (got.Scope == delivery.ScopeConnection) != wide {
 			t.Fatalf("hold: %v, %v", got, err)
 		}
-		if d, err := e.svc.TelegramHold(ctx, 33, "-101"); err != nil || d != time.Minute {
+		if d, err := e.svc.TelegramHold(ctx, 33, "-101"); err != nil || d.RetryAfter != time.Minute || !d.NotSent {
 			t.Fatalf("wait: %v, %v", d, err)
 		}
 	}

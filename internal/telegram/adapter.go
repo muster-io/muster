@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
@@ -52,8 +51,8 @@ type Targets interface {
 
 // ChatHolds keeps Telegram's RetryAfter across all replicas and all chats of a Connection.
 type ChatHolds interface {
-	TelegramHold(context.Context, int64, string) (time.Duration, error)
-	TelegramLimited(context.Context, int64, string, time.Duration) (bool, error)
+	TelegramHold(context.Context, int64, string) (delivery.Outcome, error)
+	TelegramLimited(context.Context, int64, string, delivery.Outcome) (delivery.Outcome, error)
 }
 
 // Adapter is the delivery adapter of Telegram Destinations (C-11.FR-7, C-14): Publish and Update of Root messages as
@@ -225,13 +224,13 @@ func (a *Adapter) held(ctx context.Context, t Target, chat string) *delivery.Out
 	if a.Holds == nil {
 		return nil
 	}
-	wait, err := a.Holds.TelegramHold(ctx, t.ConnectionID, chat)
+	held, err := a.Holds.TelegramHold(ctx, t.ConnectionID, chat)
 	if err != nil {
 		return &delivery.Outcome{Kind: delivery.OutcomeTransient, Error: "could not read the Telegram chat hold"}
 	}
-	if wait > 0 {
-		return &delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeDestination, RetryAfter: wait,
-			Error: "Telegram chat is rate limited", NotSent: true}
+	if held.Kind == delivery.OutcomeRetryAfter {
+		held.Error = "Telegram chat is rate limited"
+		return &held
 	}
 	return nil
 }
@@ -249,11 +248,9 @@ func (a *Adapter) outcome(ctx context.Context, t Target, chat string, r Result) 
 	}
 	// Telegram already answered. As in Interactive.Do, preserve the hold even if
 	// the caller's budget ends while the Connection bucket is locked.
-	wide, err := a.Holds.TelegramLimited(context.WithoutCancel(ctx), t.ConnectionID, chat, o.RetryAfter)
+	o, err := a.Holds.TelegramLimited(context.WithoutCancel(ctx), t.ConnectionID, chat, o)
 	if err != nil {
 		o.Error = "could not record the Telegram chat hold"
-	} else if wide {
-		o.Scope = delivery.ScopeConnection
 	}
 	return o
 }
