@@ -1881,6 +1881,7 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 type directQueue struct {
 	delivery.Adapter
 	remaining, next int64
+	due             time.Time
 	row             dbgen.GetDirectAttemptRow
 	claimed         dbgen.ClaimDueDirectMessagesParams
 	holdUntil       time.Time
@@ -1911,11 +1912,11 @@ func (q *directQueue) failure(name string) error {
 }
 
 func (q *directQueue) HasDueDirectMessages(_ context.Context, p dbgen.HasDueDirectMessagesParams) (bool, error) {
-	return p.OrgID == orgID && q.remaining > 0, nil
+	return p.OrgID == orgID && q.remaining > 0 && !q.due.After(p.Due), nil
 }
 
 func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
-	if p.OrgID != orgID || q.remaining == 0 || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
+	if p.OrgID != orgID || q.remaining == 0 || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
 	q.claimed = p
@@ -2241,6 +2242,52 @@ func TestDirectMessageTokenMargin(t *testing.T) {
 }
 
 func TestDirectMessageArrivals(t *testing.T) {
+	for _, phase := range []string{"Urgent configuration edits", "Urgent Publication", "Pages"} {
+		t.Run("Page during "+phase, func(t *testing.T) {
+			e := roundEnv(t, 2)
+			for i := range 7 {
+				e.enqueue(t, newGroupOf(e.env, i, "first", true), groups.System, created())
+			}
+			e.round(t)
+			e.rec.Reset()
+			for i := range 7 {
+				if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{
+					Group: newGroupOf(e.env, i, "configuration", true), Actor: groups.System, Configuration: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q := addDirectQueue(e, 0)
+			queue := func() {
+				e.business.Advance(time.Second)
+				q.due, q.remaining = e.business.Now(), 1
+			}
+			wantBefore, wantTotal := []int{2}, 7
+			switch phase {
+			case "Urgent configuration edits":
+				e.db.before["TakeTokens"] = queue
+			case "Urgent Publication":
+				e.enqueue(t, newGroupOf(e.env, 8, "urgent", true), groups.System, created())
+				e.db.before["TakeTokens"] = queue
+				wantBefore, wantTotal = []int{1}, 8
+			case "Pages":
+				// A Page that arrives after a full batch was claimed must not extend
+				// the drain forever. Rank 2 gets a batch before this Page's turn.
+				q.remaining = 2
+				wantBefore = []int{0, 0, 2}
+			}
+			var before []int
+			q.onSend = func() {
+				before = append(before, len(e.rec.Calls()))
+				if phase == "Pages" && q.sends == 1 {
+					queue()
+				}
+			}
+			e.round(t)
+			if n := len(e.rec.Calls()); !slices.Equal(before, wantBefore) || n != wantTotal {
+				t.Fatalf("Pages after %v of %d Root messages, want %v of %d", before, n, wantBefore, wantTotal)
+			}
+		})
+	}
 	t.Run("Page during non-urgent batches", func(t *testing.T) {
 		e := roundEnv(t, 2)
 		q := addDirectQueue(e, 0)

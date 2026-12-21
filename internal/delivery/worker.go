@@ -242,7 +242,7 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 
 // Round probes every Broken Destination whose probe is due, then attempts the due work of every Organization, claiming
 // Batch at a time, in the ranks below. Between ranks 1 and 2 it drains direct message sends due at the start
-// of the visit, critical first. After each nonempty batch it checks rank 1 again.
+// of each Page drain, critical first. After each nonempty batch it checks rank 1 again.
 // 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
 // edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies; 5, the
 // head events of outgoing webhooks; 6, last, the other configuration edits. Then it drops the Page replies of the
@@ -281,9 +281,9 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // rank 1 due now can take it, then until that time plus TokenMargin (next), and a NOTIFY still wakes it at once.
 //
 // The round starts with a visit of the Urgent ranks: rank 1 is drained, then one batch of rank 1 due now is claimed,
-// then one batch of rank 2; while that batch comes back full the visit repeats these three steps, and at its end, after
+// then Pages and one batch of rank 2. While that batch comes back full the visit repeats these steps. At its end, after
 // a short one that claimed a row or after a full batch due now, it claims one more batch of rank 1 due now. Each drain
-// of rank 1 claims only the rows due when it starts, and rank 2 only those due when the visit started, the round's
+// of rank 1 or Pages claims only rows due when it starts, and rank 2 only those due when the visit started, the round's
 // start for the first; a batch due now is never repeated while full. Ranks 3, 4 and 5 then go in this order, each
 // claimed one batch at a time until a claim comes back short, and only the rows due when the round started; after every
 // batch of ranks 3 to 6 that claimed a row, a short one included, the round visits the Urgent ranks again, due by then.
@@ -314,7 +314,7 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // during such a round goes after 3 to 13 takes, against 852.
 //
 // Termination. Every claim of the round but the batches due now is bounded: those of ranks 3 to 6 by the start, those
-// of rank 2 by the start of their visit, those of a drain of rank 1 by the start of the drain. A row that a bounded
+// of rank 2 by the start of their visit, those of rank 1 and Pages by the start of each drain. A row that a bounded
 // claim took leaves the claims of that bound: it is delivered or ended; or rescheduled — to its token's time plus
 // TokenMargin, a backoff or a Retry-After — after the bound; or it keeps a lease past now; or its Destination became
 // Broken or is skipped by the memo, its Root message is gone or a Storm holds it, which the claims skip. A row that
@@ -451,14 +451,14 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		}
 	}
 	// now1 claims one batch of rank 1 due now, which skips a refused limiter only until its token is due, and says
-	// whether it was full.
-	now1 := func() bool {
+	// how many rows it claimed.
+	now1 := func() int {
 		n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, false, time.Time{}, time.Time{}), w.startDelivery)
 		keep(0, err)
-		return n == int(w.batch())
+		return n
 	}
 	// urgent visits the Urgent ranks: rank 1 drained, due by the start of each drain, then one batch of rank 1 due
-	// now, then direct messages due by until with a fresh rank 1 batch after each nonempty batch of Pages, then a
+	// now, then a bounded drain of Pages with a fresh rank 1 batch after each nonempty batch of Pages, then a
 	// batch of rank 2 due by until, again while that comes back full; after a short batch of rank 2 that
 	// claimed a row, or after a full batch due now, one more batch of rank 1 due now, never repeated while full: with a
 	// limiter that has a token again after every batch it would stay full. The bounded claims skip the limiters that
@@ -470,22 +470,23 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		visitRefused(ctx)
 		for {
 			at := w.Lease.Clocks.Business.Now()
-			keep(0, w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery))
-			full := now1()
+			worked, err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
+			keep(0, err)
+			recent := now1()
 			if w.DirectPages != nil {
-				// The first visit already checked with BrokenFronts. Refresh once per
-				// later visit, so new Pages do not wait behind a whole backlog.
-				if !firstVisit {
-					var err error
-					directDue, err = w.Store.q().HasDueDirectMessages(ctx, dbgen.HasDueDirectMessagesParams{OrgID: org, Due: until.UTC()})
+				// Each Page drain has its own cutoff, even within a long visit of rank 2.
+				// Reuse the check in BrokenFronts only until the first batch of work.
+				by := w.Lease.Clocks.Business.Now()
+				if !firstVisit || worked || recent > 0 {
+					directDue, err = w.Store.q().HasDueDirectMessages(ctx, dbgen.HasDueDirectMessagesParams{OrgID: org, Due: by.UTC()})
 					keep(len(errs)-1, err)
 				}
 				firstVisit = false
 				for directDue {
-					n, err := w.batchOnce(ctx, f, org, w.claimDirect(until, at), nil)
+					n, err := w.batchOnce(ctx, f, org, w.claimDirect(by, at), nil)
 					keep(len(errs)-1, err)
 					if n > 0 {
-						full = now1()
+						recent = now1()
 					}
 					if n < int(w.batch()) || err != nil {
 						break
@@ -495,7 +496,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
 			if n < int(w.batch()) {
-				if n > 0 || full {
+				if n > 0 || recent == int(w.batch()) {
 					now1()
 				}
 				return
