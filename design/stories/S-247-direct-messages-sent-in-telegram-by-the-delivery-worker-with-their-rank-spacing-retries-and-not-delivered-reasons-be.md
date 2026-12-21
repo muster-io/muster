@@ -40,6 +40,7 @@ files_touched:
   - internal/telegram/adapter.go
   - internal/telegram/adapter_test.go
   - internal/telegram/testmsg.go
+  - internal/telegram/testmsg_test.go
   - internal/telegram/teststeps.go
   - internal/telegram/teststeps_test.go
   - internal/groups/pages.go
@@ -114,12 +115,17 @@ issue: 932
   Telegram rows only until other messengers have senders. It takes at most one candidate per Organization,
   Connection and User with `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
   rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
-  with bounded visits so other ranks and other people keep moving. Recheck for Pages between batches of
-  Urgent configuration edits as well as after later ranks. Each Page drain takes its own cutoff when it starts
-  and keeps it until the drain ends. Revisit rank 1 after each batch of Pages, including a short batch. On one
-  replica, a Connection
+  with bounded visits so other ranks and other people keep moving. Check for Pages after rank 1 on every
+  visit, including an empty first claim, between batches of Urgent configuration edits and after later ranks.
+  Each Page drain takes its own cutoff when it starts and keeps it until the drain ends. Revisit rank 1
+  after each nonempty batch of Pages. One head per person means a short batch can still expose a due
+  successor, for example after refusing a Page whose Account link was deleted. Give that successor a turn
+  before an Urgent configuration edit can take the token. On one replica, a Connection
   token refused to a row of an earlier rank stays reserved through `TokenMargin` for that row. Include direct
-  messages in the worker's refusal memo, between rank 1 and rank 2. The claim passes its own fresh owner through
+  messages in the worker's refusal memo, between rank 1 and rank 2. Across replicas keep a person's
+  critical Pages ahead of warnings on the same Connection throughout a limiter wait, including the
+  margin. This covers both the existing queue and warnings arriving during the margin. A critical Page
+  in Transient backoff keeps its own retry deadline and leaves due warnings eligible. The claim passes its own fresh owner through
   `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
   Lock the Alert Group before the direct message and verify the owner and lease at preparation and settlement.
   At preparation lock the Connection bucket next, then read eligibility and the chat hold again under
@@ -181,7 +187,9 @@ issue: 932
   bucket, with no synthetic Destination. A shared chat hold before HTTP reschedules the work without counting
   a `muster_delivery_attempts_total` attempt or logging `delivery_attempt`, including an edit, a reply, a
   pointer or a fallback. A prior request still counts. In a Destination test run a hold makes no
-  `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10).
+  `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10). When a
+  shared hold prevents a plain retry after a rejected HTML request, the Destination test and each step
+  show the actual HTML request with its 400 response. The step still counts that request as sent.
 - **Fake Telegram** (`internal/fakes/faketelegram/`): the messages to a person's private chat are listed by the
   existing `GET /_fake/messages` (their `chat` is the person's id, with the text, `reply_markup`,
   `disable_notification` and edits); new is the state of a person towards a bot, `PUT /_fake/people/{user}` with
@@ -229,6 +237,10 @@ issue: 932
   five-second lock wait. Two chats limited 59 seconds apart share a Connection hold despite a late settlement.
   Test swapped delays and commit orders, a third chat, repeated and simultaneous answers, and an enabled
   Request log that advances both clocks. Race a refused Page against a pending edit on the same Connection.
+  Test a one-token-per-second limiter with a second replica at the token boundary, a new warning before the
+  margin ends and a Transient backoff. Queue a Page during an empty rank 1 claim and replace a link with
+  a second Page already due for that person. Check the HTML request and 400 response when the plain
+  retry is held on the Destination test, the post, the edit and the reply of a test run.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
