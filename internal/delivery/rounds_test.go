@@ -1910,8 +1910,12 @@ func (q *directQueue) failure(name string) error {
 	return nil
 }
 
+func (q *directQueue) HasDueDirectMessages(_ context.Context, p dbgen.HasDueDirectMessagesParams) (bool, error) {
+	return p.OrgID == orgID && q.remaining > 0, nil
+}
+
 func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
-	if p.OrgID != orgID || q.remaining == 0 {
+	if p.OrgID != orgID || q.remaining == 0 || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
 	q.claimed = p
@@ -2187,4 +2191,85 @@ func TestTelegramChatHolds(t *testing.T) {
 	if _, err := e.svc.PruneTelegramHolds(ctx, orgID, e.business.Now(), 10); err == nil {
 		t.Fatal("lost the prune error")
 	}
+}
+
+// A limiter's next token is available before the row that was refused becomes
+// due. It must remain available to the higher rank across an early wake.
+func TestDirectMessageTokenMargin(t *testing.T) {
+	for _, rootFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("urgent root first %v", rootFirst), func(t *testing.T) {
+			e := roundEnv(t, 2)
+			g := newGroupOf(e.env, 0, "initial", true)
+			e.enqueue(t, g, groups.System, created())
+			e.round(t)
+			e.rec.Reset()
+			q := addDirectQueue(e, 1)
+			q.row.ConnectionID = connID
+			e.db.connLimits[connID] = [2]int64{1, 1}
+			at := e.business.Now()
+			e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 0, refilled: at}
+			if rootFirst {
+				e.enqueue(t, newGroupOf(e.env, 1, "urgent", true), groups.System, created())
+			} else if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{
+				Group: newGroupOf(e.env, 0, "configuration", true), Actor: groups.System, Configuration: true}); err != nil {
+				t.Fatal(err)
+			}
+			if d := e.round(t); d != time.Second {
+				t.Fatalf("wake %s, want one second", d)
+			}
+			if rootFirst {
+				if q.remaining != 1 || len(q.recorded) != 0 {
+					t.Fatal("a refused Urgent Root message left the Connection open to a Page")
+				}
+			} else if len(q.recorded) != 1 || !q.recorded[0].Due.Equal(at.Add(time.Second+delivery.TokenMargin)) || !e.db.deliveries[0].next.Equal(at) {
+				t.Fatal("a refused Page left the Connection open to a configuration edit")
+			}
+			e.business.Advance(time.Second + delivery.TokenMargin/2)
+			if d := e.round(t); d != delivery.TokenMargin/2 || q.sends != 0 || len(e.rec.Calls()) != 0 {
+				t.Fatalf("early wake: next %s, %d Pages, %d Root messages", d, q.sends, len(e.rec.Calls()))
+			}
+			e.business.Advance(delivery.TokenMargin / 2)
+			if !rootFirst {
+				q.remaining = 1
+			} // The refused Page is due for its retry.
+			e.round(t)
+			if rootFirst && (len(e.rec.Calls()) != 1 || q.sends != 0) || !rootFirst && (len(e.rec.Calls()) != 0 || q.sends != 1) {
+				t.Fatalf("wrong first token: %d Pages and %d Root messages", q.sends, len(e.rec.Calls()))
+			}
+		})
+	}
+}
+
+func TestDirectMessageArrivals(t *testing.T) {
+	t.Run("Page during non-urgent batches", func(t *testing.T) {
+		e := roundEnv(t, 2)
+		q := addDirectQueue(e, 0)
+		for i := range 7 {
+			e.enqueue(t, newGroup(e.env, i, "ordinary"), groups.System, created())
+		}
+		e.db.before["TakeTokens"] = func() { q.remaining = 1 }
+		before := -1
+		q.onSend = func() { before = len(e.rec.Calls()) }
+		e.round(t)
+		if before != 2 || q.sends != 1 || len(e.rec.Calls()) != 7 {
+			t.Fatalf("Page after %d of %d Root messages", before, len(e.rec.Calls()))
+		}
+	})
+	t.Run("urgent Root message during a short batch of Pages", func(t *testing.T) {
+		e := roundEnv(t, 2)
+		e.enqueue(t, newGroupOf(e.env, 0, "first", true), groups.System, created())
+		e.round(t)
+		e.rec.Reset()
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{
+			Group: newGroupOf(e.env, 0, "configuration", true), Actor: groups.System, Configuration: true}); err != nil {
+			t.Fatal(err)
+		}
+		q := addDirectQueue(e, 1)
+		q.onSend = func() { e.enqueue(t, newGroupOf(e.env, 1, "urgent", true), groups.System, created()) }
+		e.round(t)
+		calls := e.rec.Calls()
+		if q.sends != 1 || len(calls) != 2 || calls[0].Method != deliverytest.MethodPublish || calls[1].Method != deliverytest.MethodUpdate {
+			t.Fatalf("order: %+v", calls)
+		}
+	})
 }

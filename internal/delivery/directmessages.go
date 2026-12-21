@@ -32,6 +32,7 @@ type DirectPageSettler interface {
 }
 
 type directQueries interface {
+	HasDueDirectMessages(context.Context, dbgen.HasDueDirectMessagesParams) (bool, error)
 	ClaimDueDirectMessages(context.Context, dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error)
 	GetDirectAttempt(context.Context, dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error)
 	LockDirectMessage(context.Context, dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error)
@@ -108,11 +109,13 @@ type directClaim struct {
 	owner string
 }
 
-func (w *Worker) claimDirect(until time.Time) claimFunc {
+func (w *Worker) claimDirect(until, at time.Time) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
+		_, skip := refusedUrgent(ctx, at, true, directSend)
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
-			return w.Store.queries(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until), RealNow: p.Now, Until: p.LeaseUntil, BatchSize: p.Limit})
+			return w.Store.queries(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until),
+				SkipConnections: skip, RealNow: p.Now, Until: p.LeaseUntil, BatchSize: p.Limit})
 		})
 		if err != nil {
 			// A higher-ranked head inserted between two snapshots can race a claim of the older head.
@@ -306,6 +309,9 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		return nil, err
 	}
 	if !token.ok {
+		if memo, ok := ctx.Value(refusedKey{}).(*refused); ok {
+			memo.note(limiterKey{connection: true, id: row.ConnectionID}, token.due, directSend)
+		}
 		p.State, p.Due = "waiting", token.due.Add(TokenMargin)
 		return nil, nil
 	}

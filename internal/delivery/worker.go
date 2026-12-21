@@ -242,7 +242,7 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 
 // Round probes every Broken Destination whose probe is due, then attempts the due work of every Organization, claiming
 // Batch at a time, in the ranks below. Between ranks 1 and 2 it drains direct message sends due at the start
-// of the visit, critical first. Between full batches it checks rank 1 again.
+// of the visit, critical first. After each nonempty batch it checks rank 1 again.
 // 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
 // edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies; 5, the
 // head events of outgoing webhooks; 6, last, the other configuration edits. Then it drops the Page replies of the
@@ -458,25 +458,39 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		return n == int(w.batch())
 	}
 	// urgent visits the Urgent ranks: rank 1 drained, due by the start of each drain, then one batch of rank 1 due
-	// now, then one batch of rank 2 due by until, again while that comes back full; after a short batch of rank 2 that
+	// now, then direct messages due by until with a fresh rank 1 batch after each nonempty batch of Pages, then a
+	// batch of rank 2 due by until, again while that comes back full; after a short batch of rank 2 that
 	// claimed a row, or after a full batch due now, one more batch of rank 1 due now, never repeated while full: with a
 	// limiter that has a token again after every batch it would stay full. The bounded claims skip the limiters that
 	// refused a take during the visit, and those refused earlier whose token is not due yet at the start of the step,
-	// at, rank 2 one that refused a row of rank 1 until its token's time plus TokenMargin; the batches due now skip a
+	// at. A refusal of a higher rank keeps its token until its due time plus TokenMargin. The batches due now skip a
 	// refused limiter only until its token is due (refusedUrgent).
+	firstVisit := true
 	urgent := func(until time.Time) {
 		visitRefused(ctx)
 		for {
 			at := w.Lease.Clocks.Business.Now()
 			keep(0, w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery))
 			full := now1()
-			for directDue && w.DirectPages != nil {
-				n, err := w.batchOnce(ctx, f, org, w.claimDirect(until), nil)
-				keep(len(errs)-1, err)
-				if n < int(w.batch()) || err != nil {
-					break
+			if w.DirectPages != nil {
+				// The first visit already checked with BrokenFronts. Refresh once per
+				// later visit, so new Pages do not wait behind a whole backlog.
+				if !firstVisit {
+					var err error
+					directDue, err = w.Store.q().HasDueDirectMessages(ctx, dbgen.HasDueDirectMessagesParams{OrgID: org, Due: until.UTC()})
+					keep(len(errs)-1, err)
 				}
-				now1()
+				firstVisit = false
+				for directDue {
+					n, err := w.batchOnce(ctx, f, org, w.claimDirect(until, at), nil)
+					keep(len(errs)-1, err)
+					if n > 0 {
+						full = now1()
+					}
+					if n < int(w.batch()) || err != nil {
+						break
+					}
+				}
 			}
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
@@ -523,11 +537,11 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 // refused is the memo of the reconcile of one Organization: the limiters — of a Destination or of a Connection — that
 // refused a take, in the order they were added, with the latest due time of the tokens it refused (until), when its
 // next token is due by the current limits (token, until itself unless a limit raised since brought it forward), the
-// number of its latest refusal and whether one refused a row of rank 1. The rows it refused are due again
+// number of its latest refusal and the highest priority it refused. The rows it refused are due again
 // at until plus TokenMargin. The claims of the work that is not Urgent skip their Destinations, untouched, for the rest
 // of the round and, carried, until then. The bounded Urgent claims of a visit of the Urgent ranks skip those refused
-// during the visit and, until their token is due, the others; those of rank 2 skip a limiter that refused a row of
-// rank 1 until until plus TokenMargin, judged at the start of the step of the visit, as the drain before them is. The
+// during the visit and, until their token is due, the others. A lower priority also skips a limiter that refused a
+// higher one until its due time plus TokenMargin, judged at the start of the step of the visit, as the drain before them is. The
 // batches of rank 1 due now skip them only until their token is due, so that Urgent work still gets the next token
 // within one claimed batch of it being due. A limiter whose until plus TokenMargin is still to come when a round starts
 // stays in the memo for that round, as refused before its first visit, its token read again first (memoOf). It lives
@@ -539,16 +553,26 @@ type refused struct {
 	keys  []limiterKey
 	// seq numbers the refusals, last is each limiter's latest, and visit the last one before the current visit of the
 	// Urgent ranks.
-	seq   int
-	last  map[limiterKey]int
-	visit int
-	rank1 map[limiterKey]bool
+	seq      int
+	last     map[limiterKey]int
+	visit    int
+	priority map[limiterKey]tokenPriority
 }
+
+// tokenPriority protects the next token through TokenMargin when a higher
+// priority was refused. The zero value includes Urgent configuration edits.
+type tokenPriority int
+
+const (
+	otherWork tokenPriority = iota
+	directSend
+	urgentRoot
+)
 
 // newRefused is an empty memo.
 func newRefused() *refused {
 	return &refused{until: map[limiterKey]time.Time{}, token: map[limiterKey]time.Time{}, last: map[limiterKey]int{},
-		rank1: map[limiterKey]bool{}}
+		priority: map[limiterKey]tokenPriority{}}
 }
 
 // limiterKey names the limiter of a Destination, or of a Connection.
@@ -579,7 +603,7 @@ func (w *Worker) memoOf(ctx context.Context, org int64, start time.Time) (*refus
 	}
 	carry := func(k limiterKey, token time.Time) {
 		if old.until[k].Add(TokenMargin).After(start) {
-			r.until[k], r.token[k], r.rank1[k] = old.until[k], token, old.rank1[k]
+			r.until[k], r.token[k], r.priority[k] = old.until[k], token, old.priority[k]
 			r.keys = append(r.keys, k)
 		}
 	}
@@ -669,26 +693,31 @@ func noteRefused(ctx context.Context, d Destination, t taken, rank1 bool) {
 	if !ok {
 		return
 	}
-	note := func(k limiterKey, due time.Time) {
-		if _, seen := r.until[k]; !seen {
-			r.keys = append(r.keys, k)
-		}
-		if due.After(r.until[k]) {
-			r.until[k] = due
-		}
-		if due.After(r.token[k]) {
-			r.token[k] = due
-		}
-		r.seq++
-		r.last[k] = r.seq
-		r.rank1[k] = r.rank1[k] || rank1
+	priority := otherWork
+	if rank1 {
+		priority = urgentRoot
 	}
 	if t.connection.IsZero() || d.Connection == nil {
-		note(limiterKey{id: d.ID}, cmp.Or(t.destination, t.due))
+		r.note(limiterKey{id: d.ID}, cmp.Or(t.destination, t.due), priority)
 		return
 	}
-	note(limiterKey{id: d.ID}, t.due)
-	note(limiterKey{connection: true, id: *d.Connection}, t.connection)
+	r.note(limiterKey{id: d.ID}, t.due, priority)
+	r.note(limiterKey{connection: true, id: *d.Connection}, t.connection, priority)
+}
+
+func (r *refused) note(k limiterKey, due time.Time, priority tokenPriority) {
+	if _, seen := r.until[k]; !seen {
+		r.keys = append(r.keys, k)
+	}
+	if due.After(r.until[k]) {
+		r.until[k] = due
+	}
+	if due.After(r.token[k]) {
+		r.token[k] = due
+	}
+	r.seq++
+	r.last[k] = r.seq
+	r.priority[k] = max(r.priority[k], priority)
 }
 
 // visitRefused starts a visit of the Urgent ranks in the memo of the reconcile of ctx.
@@ -712,16 +741,16 @@ func refusedOf(ctx context.Context) (dests, conns []int64) {
 
 // refusedUrgent is the Destinations and the Connections of the memo of the reconcile of ctx that an Urgent claim skips
 // at at: those whose token is not due yet; for a claim bounded by the start of a drain or a visit, also those refused
-// during the current visit of the Urgent ranks, and for one of rank 2 (configurationOnly) those that refused a row of
-// rank 1 until their until plus TokenMargin, when those rows are due again.
-func refusedUrgent(ctx context.Context, at time.Time, bounded, configurationOnly bool) (dests, conns []int64) {
+// during the current visit of the Urgent ranks, and those that refused a higher priority until the rows they refused
+// become due again after TokenMargin.
+func refusedUrgent(ctx context.Context, at time.Time, bounded bool, priority tokenPriority) (dests, conns []int64) {
 	r, ok := ctx.Value(refusedKey{}).(*refused)
 	if !ok {
 		return nil, nil
 	}
 	for _, k := range r.keys {
 		due := r.token[k]
-		if configurationOnly && r.rank1[k] {
+		if r.priority[k] > priority {
 			due = r.until[k].Add(TokenMargin)
 		}
 		if bounded && r.last[k] > r.visit || due.After(at) {
@@ -767,8 +796,11 @@ func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
 		if urgent {
-			dests, conns = refusedUrgent(ctx, cmp.Or(at, w.Lease.Clocks.Business.Now()), !until.IsZero(),
-				configurationOnly)
+			priority := urgentRoot
+			if configurationOnly {
+				priority = otherWork
+			}
+			dests, conns = refusedUrgent(ctx, cmp.Or(at, w.Lease.Clocks.Business.Now()), !until.IsZero(), priority)
 		}
 		broken, _ := ctx.Value(frontsKey{}).(map[rank]bool)
 		past := broken[rank{urgent: urgent, configurationOnly: configurationOnly}]

@@ -1298,6 +1298,8 @@ WITH due AS (
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
@@ -3342,6 +3344,14 @@ FROM waiting w, connections c
 WHERE d.org_id = @org_id AND d.id = w.id AND c.org_id = @org_id AND c.id = d.connection_id
 RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id;
 
+-- The first visit reads this with BrokenFronts. After a batch of a later rank
+-- check again so a newly queued Page need not wait for the entire backlog.
+-- name: HasDueDirectMessages :one
+SELECT EXISTS (SELECT 1 FROM direct_messages m
+               JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+               WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+                 AND m.next_attempt_at <= @due::timestamptz);
+
 -- Pick a single head before skipping locks so another replica never takes a second
 -- row of a person. The partial unique index covers concurrent inserts and future edits.
 -- name: ClaimDueDirectMessages :many
@@ -3351,6 +3361,8 @@ WITH heads AS MATERIALIZED (
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
       AND m.next_attempt_at <= @due::timestamptz
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
       AND (m.lease_until <= @real_now::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id

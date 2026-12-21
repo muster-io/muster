@@ -746,7 +746,9 @@ WITH heads AS MATERIALIZED (
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
       AND m.next_attempt_at <= $2::timestamptz
-      AND (m.lease_until <= $3::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
+      AND ($3::bigint[] IS NULL
+           OR m.connection_id <> ALL ($3::bigint[]))
+      AND (m.lease_until <= $4::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
@@ -755,13 +757,13 @@ WITH heads AS MATERIALIZED (
     SELECT d.id FROM direct_messages d
     JOIN heads h ON h.id = d.id
     WHERE d.org_id = $1 AND d.state IN ('waiting', 'sending')
-      AND d.next_attempt_at <= $2::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= $3)
+      AND d.next_attempt_at <= $2::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= $4)
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
-    LIMIT $4::integer
+    LIMIT $5::integer
     FOR NO KEY UPDATE OF d SKIP LOCKED
 ), claimed AS (
     UPDATE direct_messages x
-    SET lease_owner = $5::text, lease_until = $6::timestamptz
+    SET lease_owner = $6::text, lease_until = $7::timestamptz
     FROM due
     WHERE x.org_id = $1 AND x.id = due.id
     RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
@@ -770,12 +772,13 @@ SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical
 `
 
 type ClaimDueDirectMessagesParams struct {
-	OrgID     int64
-	Due       time.Time
-	RealNow   time.Time
-	BatchSize int32
-	Owner     string
-	Until     time.Time
+	OrgID           int64
+	Due             time.Time
+	SkipConnections []int64
+	RealNow         time.Time
+	BatchSize       int32
+	Owner           string
+	Until           time.Time
 }
 
 type ClaimDueDirectMessagesRow struct {
@@ -791,6 +794,7 @@ func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirect
 	rows, err := q.db.Query(ctx, claimDueDirectMessages,
 		arg.OrgID,
 		arg.Due,
+		arg.SkipConnections,
 		arg.RealNow,
 		arg.BatchSize,
 		arg.Owner,
@@ -3259,6 +3263,27 @@ func (q *Queries) GetTestDestination(ctx context.Context, arg GetTestDestination
 	return i, err
 }
 
+const hasDueDirectMessages = `-- name: HasDueDirectMessages :one
+SELECT EXISTS (SELECT 1 FROM direct_messages m
+               JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+               WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
+                 AND m.next_attempt_at <= $2::timestamptz)
+`
+
+type HasDueDirectMessagesParams struct {
+	OrgID int64
+	Due   time.Time
+}
+
+// The first visit reads this with BrokenFronts. After a batch of a later rank
+// check again so a newly queued Page need not wait for the entire backlog.
+func (q *Queries) HasDueDirectMessages(ctx context.Context, arg HasDueDirectMessagesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasDueDirectMessages, arg.OrgID, arg.Due)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const holdBucket = `-- name: HoldBucket :exec
 UPDATE rate_limit_buckets
 SET tokens = 1, refilled_at = $1
@@ -5626,6 +5651,8 @@ WITH due AS (
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = $2 AND m.state IN ('waiting', 'sending')
+      AND ($3::bigint[] IS NULL
+           OR m.connection_id <> ALL ($3::bigint[]))
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
@@ -5641,11 +5668,11 @@ WITH due AS (
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN $3::bigint[] IS NULL THEN true
-               ELSE ds.id <> ALL ($3::bigint[]) END
+      AND CASE WHEN $4::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($4::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $4::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+           OR CASE WHEN $3::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($3::bigint[]) END)
     UNION ALL
     SELECT 'delivery', f.at, f.lease_until, ds.id
     FROM destinations ds
@@ -5659,11 +5686,11 @@ WITH due AS (
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NOT NULL
       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN $3::bigint[] IS NULL THEN true
-               ELSE ds.id <> ALL ($3::bigint[]) END
+      AND CASE WHEN $4::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($4::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $4::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+           OR CASE WHEN $3::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($3::bigint[]) END)
     UNION ALL
     SELECT 'probe', b.next_probe_at, NULL::timestamptz, NULL::bigint
     FROM destinations b
@@ -5679,11 +5706,11 @@ WITH due AS (
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
        AND ds.health = 'healthy'
-       AND CASE WHEN $3::bigint[] IS NULL THEN true
-                ELSE y.destination_id <> ALL ($3::bigint[]) END
+       AND CASE WHEN $4::bigint[] IS NULL THEN true
+                ELSE y.destination_id <> ALL ($4::bigint[]) END
        AND (ds.connection_id IS NULL
-            OR CASE WHEN $4::bigint[] IS NULL THEN true
-                    ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+            OR CASE WHEN $3::bigint[] IS NULL THEN true
+                    ELSE ds.connection_id <> ALL ($3::bigint[]) END)
        AND NOT EXISTS (SELECT 1
                        FROM thread_replies p
                        WHERE p.org_id = y.org_id AND p.delivery_id = y.delivery_id AND p.state = 'pending'
@@ -5696,8 +5723,8 @@ WITH due AS (
      JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
      WHERE e.org_id = $2 AND e.state = 'pending' AND ds.deleted_at IS NULL
        AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-       AND CASE WHEN $3::bigint[] IS NULL THEN true
-                ELSE e.destination_id <> ALL ($3::bigint[]) END
+       AND CASE WHEN $4::bigint[] IS NULL THEN true
+                ELSE e.destination_id <> ALL ($4::bigint[]) END
        AND NOT EXISTS (SELECT 1
                        FROM webhook_events p
                        WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
@@ -5720,8 +5747,8 @@ FROM due
 type NextDeliveryWorkParams struct {
 	Now              time.Time
 	OrgID            int64
-	SkipDestinations []int64
 	SkipConnections  []int64
+	SkipDestinations []int64
 }
 
 type NextDeliveryWorkRow struct {
@@ -5769,8 +5796,8 @@ func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkPara
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,
 		arg.OrgID,
-		arg.SkipDestinations,
 		arg.SkipConnections,
+		arg.SkipDestinations,
 	)
 	var i NextDeliveryWorkRow
 	err := row.Scan(
