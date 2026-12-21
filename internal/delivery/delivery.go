@@ -922,12 +922,15 @@ func nonEmpty(s string) pgtype.Text {
 // adapter implements it only once it supports Pages by direct message.
 type DirectMessenger interface {
 	SendDirect(context.Context, Call, DirectContent) DirectOutcome
+	EditDirect(context.Context, Call, DirectContent) DirectOutcome
 }
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
 	ConnectionPublicID, Account string
-	Message                     messages.Message
+	// ChatID and MessageID identify the sent message for its one edit.
+	ChatID, MessageID string
+	Message           messages.Message
 	// CheckTelegram runs after the bot lookup, immediately before sendMessage.
 	// A non-nil result prevents HTTP and goes back to the worker unchanged.
 	CheckTelegram func(context.Context) *DirectOutcome

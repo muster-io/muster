@@ -349,6 +349,45 @@ func (q *Queries) ButtonKeyInUse(ctx context.Context, arg ButtonKeyInUseParams) 
 	return in_use, err
 }
 
+const captureDirectEdits = `-- name: CaptureDirectEdits :execrows
+UPDATE direct_messages
+SET edit_status = $1::text, edit_actor_user_id = $2::bigint,
+    edit_actor_service_account_id = $3::bigint,
+    edit_at = $4::timestamptz, edit_until = $5::timestamptz,
+    edit_state = CASE WHEN state = 'sent' THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN state = 'sent' THEN $4::timestamptz END
+WHERE org_id = $6 AND alert_group_id = $7 AND account_link_id IS NOT NULL
+  AND edit_status IS NULL AND (state = 'sent' OR (state = 'sending' AND lease_until IS NOT NULL))
+`
+
+type CaptureDirectEditsParams struct {
+	Status                string
+	ActorUserID           pgtype.Int8
+	ActorServiceAccountID pgtype.Int8
+	At                    time.Time
+	Until                 pgtype.Timestamptz
+	OrgID                 int64
+	AlertGroupID          int64
+}
+
+// A send in flight keeps the first change provisional until its outcome.
+// Only a sent message goes due. Later changes cannot overwrite either.
+func (q *Queries) CaptureDirectEdits(ctx context.Context, arg CaptureDirectEditsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, captureDirectEdits,
+		arg.Status,
+		arg.ActorUserID,
+		arg.ActorServiceAccountID,
+		arg.At,
+		arg.Until,
+		arg.OrgID,
+		arg.AlertGroupID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimBrokenProbes = `-- name: ClaimBrokenProbes :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -789,8 +828,8 @@ func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirect
 }
 
 const claimDueReplies = `-- name: ClaimDueReplies :many
-WITH due AS MATERIALIZED (
-    SELECT x.id
+WITH replies AS MATERIALIZED (
+    SELECT x.id, x.next_attempt_at
     FROM thread_replies x
     JOIN deliveries d ON d.org_id = x.org_id AND d.id = x.delivery_id
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
@@ -820,10 +859,16 @@ WITH due AS MATERIALIZED (
     ORDER BY x.next_attempt_at, x.id
     LIMIT $8
     FOR UPDATE OF x SKIP LOCKED
+), due AS MATERIALIZED (
+    SELECT id, next_attempt_at, false AS edit FROM replies
+    UNION ALL
+    SELECT 0::bigint, unnest($9::timestamptz[]), true AS edit
+    ORDER BY next_attempt_at, edit, id
+    LIMIT $8
 )
 UPDATE thread_replies r
 SET lease_owner = $1::text, lease_until = $2::timestamptz, state = 'pending'
-WHERE r.org_id = $3 AND r.id = ANY (ARRAY(SELECT due.id FROM due))
+WHERE r.org_id = $3 AND r.id = ANY (ARRAY(SELECT due.id FROM due WHERE NOT due.edit))
 RETURNING r.id, r.next_attempt_at, r.delivery_id
 `
 
@@ -836,6 +881,7 @@ type ClaimDueRepliesParams struct {
 	SkipDestinations []int64
 	SkipConnections  []int64
 	Lim              int32
+	EditTimes        []time.Time
 }
 
 type ClaimDueRepliesRow struct {
@@ -858,6 +904,8 @@ type ClaimDueRepliesRow struct {
 // them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 // Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 // back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
+// A direct message edit and a Thread reply compete on due time in the same
+// batch. Lock up to a batch of each, then lease only the first @lim of both.
 func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams) ([]ClaimDueRepliesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueReplies,
 		arg.Owner,
@@ -868,6 +916,7 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 		arg.SkipDestinations,
 		arg.SkipConnections,
 		arg.Lim,
+		arg.EditTimes,
 	)
 	if err != nil {
 		return nil, err
@@ -2040,6 +2089,9 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 const getDirectAttempt = `-- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
+       coalesce(actor.name, sa.name, '')::text AS edit_actor,
+       coalesce(u.time_zone, o.time_zone)::text AS time_zone,
        (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
        coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
        (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
@@ -2067,6 +2119,8 @@ FROM direct_messages m
 JOIN organizations o ON o.id = m.org_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
+LEFT JOIN users actor ON actor.org_id = m.org_id AND actor.id = m.edit_actor_user_id
+LEFT JOIN service_accounts sa ON sa.org_id = m.org_id AND sa.id = m.edit_actor_service_account_id
 JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
 JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
 JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
@@ -2096,6 +2150,15 @@ type GetDirectAttemptRow struct {
 	ConnectionPublicID     string
 	ConnectionName         string
 	Messenger              string
+	ChatID                 pgtype.Text
+	MessageID              pgtype.Text
+	EditStatus             pgtype.Text
+	EditAt                 pgtype.Timestamptz
+	EditUntil              pgtype.Timestamptz
+	EditAttempts           int32
+	EditFirstFailedAt      pgtype.Timestamptz
+	EditActor              string
+	TimeZone               string
 	Deleted                bool
 	Enabled                bool
 	Account                string
@@ -2136,6 +2199,15 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.ConnectionPublicID,
 		&i.ConnectionName,
 		&i.Messenger,
+		&i.ChatID,
+		&i.MessageID,
+		&i.EditStatus,
+		&i.EditAt,
+		&i.EditUntil,
+		&i.EditAttempts,
+		&i.EditFirstFailedAt,
+		&i.EditActor,
+		&i.TimeZone,
 		&i.Deleted,
 		&i.Enabled,
 		&i.Account,
@@ -2154,6 +2226,56 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.Teams,
 		&i.CriticalAt,
 		&i.LastSentAt,
+	)
+	return i, err
+}
+
+const getDirectBinding = `-- name: GetDirectBinding :one
+SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
+       coalesce(u.language, 'en')::text AS language, r.snooze_durations_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
+JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+WHERE m.org_id = $1 AND m.public_id = $2 AND m.state = 'sent' AND m.connection_id = $3
+  AND m.chat_id = $4::text AND m.message_id = $5::text
+`
+
+type GetDirectBindingParams struct {
+	OrgID        int64
+	PublicID     string
+	ConnectionID int64
+	ChatID       string
+	MessageID    string
+}
+
+type GetDirectBindingRow struct {
+	UserID                 int64
+	AccountLinkID          pgtype.Int8
+	AlertGroupID           int64
+	GroupPublicID          string
+	Language               string
+	SnoozeDurationsSeconds []int64
+}
+
+// A press on an unlinked message still gets a private answer.
+func (q *Queries) GetDirectBinding(ctx context.Context, arg GetDirectBindingParams) (GetDirectBindingRow, error) {
+	row := q.db.QueryRow(ctx, getDirectBinding,
+		arg.OrgID,
+		arg.PublicID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.MessageID,
+	)
+	var i GetDirectBindingRow
+	err := row.Scan(
+		&i.UserID,
+		&i.AccountLinkID,
+		&i.AlertGroupID,
+		&i.GroupPublicID,
+		&i.Language,
+		&i.SnoozeDurationsSeconds,
 	)
 	return i, err
 }
@@ -3626,6 +3748,32 @@ func (q *Queries) JoinStorm(ctx context.Context, arg JoinStormParams) (JoinStorm
 		&i.UrgentCount,
 	)
 	return i, err
+}
+
+const leaseDirectEdits = `-- name: LeaseDirectEdits :execrows
+UPDATE direct_messages
+SET lease_owner = $1::text, lease_until = $2::timestamptz
+WHERE org_id = $3 AND id = ANY($4::bigint[]) AND edit_state = 'due'
+`
+
+type LeaseDirectEditsParams struct {
+	Owner      string
+	LeaseUntil time.Time
+	OrgID      int64
+	Ids        []int64
+}
+
+func (q *Queries) LeaseDirectEdits(ctx context.Context, arg LeaseDirectEditsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, leaseDirectEdits,
+		arg.Owner,
+		arg.LeaseUntil,
+		arg.OrgID,
+		arg.Ids,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const leaseOldestWaiting = `-- name: LeaseOldestWaiting :one
@@ -5236,7 +5384,8 @@ func (q *Queries) LockDeliveryThread(ctx context.Context, arg LockDeliveryThread
 
 const lockDirectMessage = `-- name: LockDirectMessage :one
 SELECT lease_until FROM direct_messages
-WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text AND state IN ('waiting', 'sending')
+WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text
+  AND (state IN ('waiting', 'sending') OR edit_state = 'due')
 FOR NO KEY UPDATE
 `
 
@@ -5252,6 +5401,136 @@ func (q *Queries) LockDirectMessage(ctx context.Context, arg LockDirectMessagePa
 	var lease_until pgtype.Timestamptz
 	err := row.Scan(&lease_until)
 	return lease_until, err
+}
+
+const lockDirectPress = `-- name: LockDirectPress :one
+SELECT u.role, u.status, r.snooze_durations_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.user_id = m.user_id
+    AND a.connection_id = m.connection_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+JOIN routes r ON r.org_id = m.org_id AND r.id = $1
+WHERE m.org_id = $2 AND m.public_id = $3 AND m.alert_group_id = $4
+  AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
+  AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
+  AND a.identity_space = $10 AND a.external_id = $11
+FOR SHARE OF a, c, m, u
+`
+
+type LockDirectPressParams struct {
+	RouteID       int64
+	OrgID         int64
+	PublicID      string
+	AlertGroupID  int64
+	UserID        int64
+	LinkID        int64
+	ConnectionID  int64
+	ChatID        string
+	MessageID     string
+	IdentitySpace string
+	ExternalID    string
+}
+
+type LockDirectPressRow struct {
+	Role                   string
+	Status                 string
+	SnoozeDurationsSeconds []int64
+}
+
+// Recheck the exact sent message and the original Account link in the
+// dispatcher's transaction. A new link to the same person cannot substitute.
+func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams) (LockDirectPressRow, error) {
+	row := q.db.QueryRow(ctx, lockDirectPress,
+		arg.RouteID,
+		arg.OrgID,
+		arg.PublicID,
+		arg.AlertGroupID,
+		arg.UserID,
+		arg.LinkID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.MessageID,
+		arg.IdentitySpace,
+		arg.ExternalID,
+	)
+	var i LockDirectPressRow
+	err := row.Scan(&i.Role, &i.Status, &i.SnoozeDurationsSeconds)
+	return i, err
+}
+
+const lockDueDirectEdits = `-- name: LockDueDirectEdits :many
+WITH heads AS MATERIALIZED (
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    FROM direct_messages m
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = $1 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $2::timestamptz
+      AND ($5::bigint[] IS NULL
+           OR m.connection_id <> ALL ($5::bigint[]))
+      AND (m.lease_until <= $3::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
+          SELECT 1 FROM direct_messages busy
+          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+    ORDER BY m.connection_id, m.user_id, m.edit_next_attempt_at, m.id
+)
+SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id
+FROM direct_messages d
+JOIN heads h ON h.id = d.id
+WHERE d.org_id = $1 AND d.edit_state = 'due'
+  AND d.edit_next_attempt_at <= $2 AND (d.lease_until IS NULL OR d.lease_until <= $3)
+ORDER BY d.edit_next_attempt_at, d.id
+LIMIT $4
+FOR NO KEY UPDATE OF d SKIP LOCKED
+`
+
+type LockDueDirectEditsParams struct {
+	OrgID           int64
+	Due             pgtype.Timestamptz
+	Now             pgtype.Timestamptz
+	Lim             int32
+	SkipConnections []int64
+}
+
+type LockDueDirectEditsRow struct {
+	ID           int64
+	DueAt        time.Time
+	ConnectionID int64
+	UserID       int64
+	AlertGroupID int64
+}
+
+// Keep only the head of each person's queue. A row already leased by a send
+// or an edit on any replica excludes every other candidate until reclaimed.
+func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEditsParams) ([]LockDueDirectEditsRow, error) {
+	rows, err := q.db.Query(ctx, lockDueDirectEdits,
+		arg.OrgID,
+		arg.Due,
+		arg.Now,
+		arg.Lim,
+		arg.SkipConnections,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockDueDirectEditsRow{}
+	for rows.Next() {
+		var i LockDueDirectEditsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DueAt,
+			&i.ConnectionID,
+			&i.UserID,
+			&i.AlertGroupID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockPostCopy = `-- name: LockPostCopy :exec
@@ -5616,10 +5895,11 @@ func (q *Queries) MarkProbeOnNextDelivery(ctx context.Context, arg MarkProbeOnNe
 const nextDeliveryWork = `-- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
-    SELECT 'direct' AS kind, m.next_attempt_at AS at, m.lease_until, NULL::bigint AS destination_id
+    SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
+           m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
-    WHERE m.org_id = $2 AND m.state IN ('waiting', 'sending')
+    WHERE m.org_id = $2 AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND ($3::bigint[] IS NULL
            OR m.connection_id <> ALL ($3::bigint[]))
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
@@ -6345,6 +6625,13 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
     next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
     sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
+    edit_state = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN $3::timestamptz END,
+    edit_status = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
+    edit_at = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_at END,
+    edit_until = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_until END,
+    edit_actor_user_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
     attempts = attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
     last_error_class = $8::text,
     first_failed_at = CASE WHEN $8::text = 'transient'
@@ -6378,6 +6665,53 @@ func (q *Queries) RecordDirectAttempt(ctx context.Context, arg RecordDirectAttem
 		arg.MessageID,
 		arg.Counted,
 		arg.ErrorClass,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordDirectEdit = `-- name: RecordDirectEdit :execrows
+UPDATE direct_messages
+SET lease_owner = NULL, lease_until = NULL, edit_state = $1,
+    edit_error = $2::text,
+    edit_next_attempt_at = CASE WHEN $1 = 'due' THEN $3::timestamptz END,
+    edit_attempts = edit_attempts + CASE WHEN $4::boolean THEN 1 ELSE 0 END,
+    edit_first_failed_at = coalesce(edit_first_failed_at, $5::timestamptz),
+    edit_status = CASE WHEN $1 <> 'none' THEN edit_status END,
+    edit_at = CASE WHEN $1 <> 'none' THEN edit_at END,
+    edit_until = CASE WHEN $1 <> 'none' THEN edit_until END,
+    edit_actor_user_id = CASE WHEN $1 <> 'none' THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN $1 <> 'none' THEN edit_actor_service_account_id END
+WHERE org_id = $6 AND id = $7 AND edit_state = 'due'
+  AND lease_owner = $8::text AND lease_until > $9::timestamptz
+`
+
+type RecordDirectEditParams struct {
+	State    string
+	Error    pgtype.Text
+	Due      time.Time
+	Counted  bool
+	FailedAt pgtype.Timestamptz
+	OrgID    int64
+	ID       int64
+	Owner    string
+	RealNow  time.Time
+}
+
+// A removed Account link retires a pending edit. No change touches the Page.
+func (q *Queries) RecordDirectEdit(ctx context.Context, arg RecordDirectEditParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordDirectEdit,
+		arg.State,
+		arg.Error,
+		arg.Due,
+		arg.Counted,
+		arg.FailedAt,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,
@@ -7313,6 +7647,34 @@ func (q *Queries) RenewDeliveryLease(ctx context.Context, arg RenewDeliveryLease
 		arg.Owner,
 	)
 	return err
+}
+
+const renewDirectEdit = `-- name: RenewDirectEdit :execrows
+UPDATE direct_messages SET lease_until = $1::timestamptz
+WHERE org_id = $2 AND id = $3 AND edit_state = 'due' AND account_link_id IS NOT NULL
+  AND lease_owner = $4::text AND lease_until > $5::timestamptz
+`
+
+type RenewDirectEditParams struct {
+	Until   time.Time
+	OrgID   int64
+	ID      int64
+	Owner   string
+	RealNow time.Time
+}
+
+func (q *Queries) RenewDirectEdit(ctx context.Context, arg RenewDirectEditParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewDirectEdit,
+		arg.Until,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const renewHeldDeliveryLease = `-- name: RenewHeldDeliveryLease :execrows

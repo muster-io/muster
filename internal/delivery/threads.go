@@ -6,12 +6,14 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -55,21 +57,59 @@ func (s *Service) ReminderReached(ctx context.Context, db groups.DBTX, groupID, 
 func (w *Worker) claimReplies(until time.Time) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
-		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(),
-			func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
-				return w.Store.queries(tx).ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: org,
-					Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: dueBy(p.Due, until), Now: p.Now,
-					SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit})
-			})
+		var edits []dbgen.LockDueDirectEditsRow
+		owner := w.Lease.Owner + "/" + rand.Text()
+		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
+			q := w.Store.queries(tx)
+			due := dueBy(p.Due, until)
+			var times []time.Time
+			if w.DirectPages != nil {
+				var err error
+				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: pgtype.Timestamptz{Time: due, Valid: true}, Now: pgtype.Timestamptz{Time: p.Now, Valid: true}, SkipConnections: conns, Lim: p.Limit})
+				if err != nil {
+					return nil, err
+				}
+				for _, edit := range edits {
+					times = append(times, edit.DueAt)
+				}
+			}
+			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now, SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit, EditTimes: times})
+			if err != nil || len(edits) == 0 {
+				return replies, err
+			}
+			// The query yielded places to the earliest edits, with replies first on ties.
+			edits = edits[:min(len(edits), int(p.Limit)-len(replies))]
+			if len(edits) > 0 {
+				ids := make([]int64, len(edits))
+				for i, edit := range edits {
+					ids[i] = edit.ID
+				}
+				if _, err := q.LeaseDirectEdits(ctx, dbgen.LeaseDirectEditsParams{OrgID: org, Owner: owner, LeaseUntil: p.LeaseUntil, Ids: ids}); err != nil {
+					return nil, err
+				}
+			}
+			return replies, nil
+		})
 		if err != nil {
-			return nil, fmt.Errorf("claim the due thread replies: %w", err)
+			if directConflict(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("claim the due thread replies and direct message edits: %w", err)
 		}
 		slices.SortFunc(rows, func(a, b dbgen.ClaimDueRepliesRow) int {
 			return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
 		})
-		out := make([]claimedRow, len(rows))
-		for i, r := range rows {
-			out[i] = claimedRow{id: r.ID, key: attemptKey{id: r.DeliveryID}}
+		out := make([]claimedRow, 0, len(rows)+len(edits))
+		for len(rows) > 0 || len(edits) > 0 {
+			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
+				e := edits[0]
+				out = append(out, directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true))
+				edits = edits[1:]
+			} else {
+				r := rows[0]
+				out = append(out, claimedRow{id: r.ID, key: attemptKey{id: r.DeliveryID}})
+				rows = rows[1:]
+			}
 		}
 		return out, nil
 	}

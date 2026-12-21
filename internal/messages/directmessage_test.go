@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
 )
@@ -50,6 +51,34 @@ func TestDirectMessageDurationArguments(t *testing.T) {
 			if err != nil || a.Subject != buttons.SubjectDirect || a.Command != buttons.CommandSnooze || a.Argument != i || a.Argument >= buttons.ArgumentTomorrow {
 				t.Fatalf("Route with %d durations, button %d: %+v, %v", n, i, a, err)
 			}
+		}
+	}
+}
+
+func TestEditedDirectMessage(t *testing.T) {
+	at := time.Date(2026, 4, 5, 0, 21, 0, 0, time.UTC)
+	until := at.Add(4 * time.Hour)
+	for _, tc := range []struct {
+		lang, status, want string
+		until              *time.Time
+	}{
+		{"en", "acknowledged", "Acknowledged by Ivan Ivanov at 03:21", nil},
+		{"en", "snoozed", "Snoozed by Ivan Ivanov until 07:21", &until},
+		{"en", "snoozed", "Snoozed by Ivan Ivanov indefinitely", nil},
+		{"en", "resolved", "Resolved at 03:21", nil},
+		{"ru", "acknowledged", "Подтвердил(а) Ivan Ivanov в 03:21", nil},
+		{"ru", "snoozed", "Отложил(а) Ivan Ivanov до 07:21", &until},
+		{"ru", "snoozed", "Отложил(а) Ivan Ivanov без срока", nil},
+		{"ru", "resolved", "Закрыта в 03:21", nil},
+	} {
+		in := DirectInput{Language: tc.lang, PublicID: "DMK7M3QX9P2RTA", Severity: "critical", Number: 123, Title: "title", Link: "url", Route: "Route", Importance: "important"}
+		sent, err := DirectMessage(in, fakeKeys{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := EditedDirectMessage(in, DirectEdit{Status: tc.status, Actor: "Ivan    Ivanov", TimeZone: "Europe/Moscow", At: at, Until: tc.until})
+		if !slices.Equal(m.Lines, slices.Insert(sent.Lines, 1, tc.want)) || len(m.Buttons) != 0 {
+			t.Errorf("%s %s: %+v", tc.lang, tc.status, m)
 		}
 	}
 }

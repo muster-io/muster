@@ -2550,3 +2550,23 @@ func TestTelegramReceiptBeforeRecorder(t *testing.T) {
 		}
 	}
 }
+
+func (q *directQueue) CaptureDirectEdits(context.Context, dbgen.CaptureDirectEditsParams) (int64, error) {
+	return 0, nil
+}
+func (q *directQueue) RenewDirectEdit(context.Context, dbgen.RenewDirectEditParams) (int64, error) {
+	return 1, nil
+}
+func (q *directQueue) RecordDirectEdit(context.Context, dbgen.RecordDirectEditParams) (int64, error) {
+	return 1, nil
+}
+func (q *directQueue) EditDirect(context.Context, delivery.Call, delivery.DirectContent) delivery.DirectOutcome {
+	return q.answer
+}
+
+func (q *directQueue) LockDueDirectEdits(context.Context, dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error) {
+	return nil, nil
+}
+func (q *directQueue) LeaseDirectEdits(context.Context, dbgen.LeaseDirectEditsParams) (int64, error) {
+	return 0, nil
+}

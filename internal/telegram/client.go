@@ -385,6 +385,10 @@ type sentMessage struct {
 
 // sendMessage sends m. Only the adapter calls it, from the delivery worker and the interactive path (lint 3).
 func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
+	return c.sendText(ctx, class, "sendMessage", m)
+}
+
+func (c *Client) sendText(ctx context.Context, class outbound.Class, method string, m outgoing) (sentMessage, Result) {
 	if id, ok := m.ChatID.(int64); ok && id > 0 {
 		// A person's Telegram id is the private chat address. Mask it in the
 		// entire outbound record, including echoes in an error or response header.
@@ -401,7 +405,7 @@ func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoi
 		ctx = outbound.WithSecrets(ctx, secrets...)
 	}
 	var out sentMessage
-	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "sendMessage", m, &out)
+	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, method, m, &out)
 }
 
 // sendPrivate sends text as plain text, without link previews, to the private chat chatID of a person with the bot,
@@ -414,8 +418,7 @@ func (c *Client) sendPrivate(ctx context.Context, class outbound.Class, chatID i
 // editMessageText edits the message m names to m, which notifies nobody (F-012) and keeps only the keyboard it
 // carries (F-011).
 func (c *Client) editMessageText(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
-	var out sentMessage
-	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "editMessageText", m, &out)
+	return c.sendText(ctx, class, "editMessageText", m)
 }
 
 // answerCallbackQuery answers the press id with text, which the person who pressed sees on the button (C-14.FR-5);

@@ -335,12 +335,13 @@ func maskNotification(s string) string {
 // its marker and mask other user and chat ids, including a partial answer. Keep
 // the text and message_id as for a channel post.
 var (
-	privateChat = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
-	privateID   = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
+	privateUpdate = regexp.MustCompile(`"type"\s*:\s*"private"`)
+	privateChat   = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
+	privateID     = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
 )
 
 func telegramAccount(operation string, request []byte) string {
-	if operation == "sendMessage" {
+	if operation == "sendMessage" || operation == "editMessageText" {
 		if m := privateChat.FindSubmatch(request); m != nil {
 			return string(m[1])
 		}
@@ -362,6 +363,11 @@ func maskedTextOf(body []byte, notification bool) (text string, full int64, cut 
 
 func recordTextOf(body []byte, notification bool, account string) (text string, full int64, cut bool) {
 	text = clean(string(body))
+	// A press can also arrive inside a batch of getUpdates or a webhook.
+	// Mask private callback ids before cutting the record, even for invalid data.
+	if account == "" && strings.Contains(text, `"callback_query"`) && privateUpdate.MatchString(text) {
+		account = redacted
+	}
 	if account != "" {
 		text = privateID.ReplaceAllString(text, `${1}"[redacted]"`)
 		if account != redacted {

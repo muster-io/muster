@@ -244,7 +244,7 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // Batch at a time, in the ranks below. Between ranks 1 and 2 it drains direct message sends due at the start
 // of each Page drain, critical first. After each nonempty batch it checks rank 1 again.
 // 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
-// edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies; 5, the
+// edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies and direct message edits in due order; 5, the
 // head events of outgoing webhooks; 6, last, the other configuration edits. Then it drops the Page replies of the
 // Broken Destinations and settles their Pages (dropBrokenPages), and settles the Pages whose replies all ended
 // (settlePages). It returns how long until the next one can be claimed, at most MaxWait, or at most MinWait when it
@@ -1240,8 +1240,13 @@ func pressPending(ctx context.Context, q queries, row dbgen.GetLeasedDeliveryRow
 	if !row.MessageID.Valid || row.DestinationType != TypeTelegram || !row.ConnectionID.Valid {
 		return false, nil
 	}
+	return telegramPressPending(ctx, q, row.ConnectionID.Int64)
+}
+
+// Hold a direct message edit behind the private answer just like a Root message edit.
+func telegramPressPending(ctx context.Context, q queries, connectionID int64) (bool, error) {
 	free, err := q.TryShareUpdateLock(ctx, dbgen.TryShareUpdateLockParams{LockClass: db.TelegramUpdateLockClass,
-		ConnectionID: row.ConnectionID.Int64})
+		ConnectionID: connectionID})
 	if err != nil {
 		return false, fmt.Errorf("try the update lock of the connection: %w", err)
 	}

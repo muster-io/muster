@@ -100,7 +100,7 @@ func DefaultConfig() Config {
 			Belongs:      "the interactive path and the gateway sender",
 		},
 		DirectMessenger: MessengerConfig{
-			Package: "internal/delivery", Interface: "DirectMessenger", Methods: []string{"SendDirect"},
+			Package: "internal/delivery", Interface: "DirectMessenger", Methods: []string{"SendDirect", "EditDirect"},
 			AllowedFiles: []string{"internal/delivery/directmessages.go"},
 			Does:         "sends a Page by direct message", Belongs: "the delivery worker",
 		},

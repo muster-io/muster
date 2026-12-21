@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/publicid"
@@ -110,5 +111,42 @@ func TestQueueDirectAndDrop(t *testing.T) {
 	}
 	if ids, after, err := s.DropForGroup(ctx, tx, g, at); !errors.Is(err, tx.err) || len(ids) != 0 || after != nil {
 		t.Errorf("drop failure: %v, %v", ids, err)
+	}
+}
+
+type editCapture struct {
+	queries
+	p   dbgen.CaptureDirectEditsParams
+	err error
+}
+
+func (e *editCapture) CaptureDirectEdits(_ context.Context, p dbgen.CaptureDirectEditsParams) (int64, error) {
+	e.p = p
+	return 1, e.err
+}
+
+func TestDirectMessageCapture(t *testing.T) {
+	at := time.Date(2026, 10, 1, 16, 0, 0, 0, time.UTC)
+	q := &editCapture{}
+	account, user := int64(1), int64(2)
+	g := &groups.Group{ID: 3, Status: groups.StatusSnoozed, SnoozedByServiceAccount: &account, SnoozeUntil: &at}
+	if n, err := captureDirectEdits(t.Context(), q, 4, g, at); n != 1 || err != nil || q.p.ActorServiceAccountID.Int64 != account || q.p.Until.Time != at || q.p.ActorUserID.Valid || q.p.OrgID != 4 || q.p.AlertGroupID != 3 {
+		t.Fatalf("snooze %+v %v", q.p, err)
+	}
+	g.Status, g.SnoozeUntil, g.OwnerUserID = groups.StatusAcknowledged, nil, &user
+	if _, err := captureDirectEdits(t.Context(), q, 4, g, at); err != nil || q.p.ActorUserID.Int64 != user || q.p.Until.Valid || q.p.ActorServiceAccountID.Valid {
+		t.Fatalf("ack %+v %v", q.p, err)
+	}
+	g.Status = groups.StatusResolved
+	if _, err := captureDirectEdits(t.Context(), q, 4, g, at); err != nil || q.p.ActorUserID.Valid || q.p.ActorServiceAccountID.Valid {
+		t.Fatalf("system resolve %+v %v", q.p, err)
+	}
+	q.err = errors.New("write failure")
+	if _, err := captureDirectEdits(t.Context(), q, 4, g, at); !errors.Is(err, q.err) {
+		t.Fatalf("error %v", err)
+	}
+	g.Status = groups.StatusFiring
+	if n, err := captureDirectEdits(t.Context(), q, 4, g, at); n != 0 || err != nil {
+		t.Fatalf("firing: %d %v", n, err)
 	}
 }

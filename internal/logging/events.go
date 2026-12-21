@@ -896,6 +896,12 @@ var DirectMessageAttemptFailed = newEvent("direct_message_attempt_failed", Level
 	"A direct message will be retried. The error class identifies a Transient answer or RetryAfter.",
 	"public_id", "connection", "group", "error_class")
 
+var DirectMessageEdited = newEvent("direct_message_edited", LevelInfo, "C-43",
+	"The messenger accepted the single edit of a Page by direct message.", "public_id", "connection", "group")
+
+var DirectMessageEditFailed = newEvent("direct_message_edit_failed", LevelWarn, "C-43",
+	"The edit of a direct message failed. The Page stays delivered.", "public_id", "connection", "group", "error_class")
+
 // GatewayCallQueued is logged for each Page queued as a call through a Notification gateway (C-30.FR-4, FR-10).
 var GatewayCallQueued = newEvent("gateway_call_queued", LevelInfo, "C-30",
 	"A Page through a Notification gateway joined the call that waits for its first attempt, or started one: call is "+

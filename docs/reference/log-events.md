@@ -278,6 +278,18 @@ INFO · fields: `public_id`, `connection`, `group` · C-43
 
 The rule or chain stopped before the Page's direct message was sent.
 
+### `direct_message_edit_failed`
+
+WARN · fields: `public_id`, `connection`, `group`, `error_class` · C-43
+
+The edit of a direct message failed. The Page stays delivered.
+
+### `direct_message_edited`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The messenger accepted the single edit of a Page by direct message.
+
 ### `direct_message_not_delivered`
 
 WARN · fields: `public_id`, `connection`, `group`, `reason` · C-43

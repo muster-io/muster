@@ -154,6 +154,7 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 type directRecorder struct {
 	*deliverytest.Recorder
 	send func(delivery.DirectContent) delivery.DirectOutcome
+	edit func(delivery.DirectContent) delivery.DirectOutcome
 }
 
 func (r directRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
@@ -1574,4 +1575,234 @@ func (l *directLive) preparedHold(t *testing.T, chat, connection int) {
 	if int64(len(f.Requests())) != want || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != want {
 		t.Fatal("the prepared delivery did not publish once after expiry")
 	}
+}
+
+func (r directRecorder) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || len(m.Message.Buttons) != 0 || m.ConnectionPublicID != "CN0000000000TG" || m.ChatID != "85296374" || m.MessageID != "81" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	if r.edit != nil {
+		return r.edit(m)
+	}
+	return acceptedDirect(m)
+}
+
+// Block the HTTP response while the other replica changes the Alert Group.
+// Only acceptance of the send can turn the first status change into one edit.
+func TestIntegrationDirectEditDuringSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"ack and reopen", "indefinite snooze", "not sent", "unlink"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, `UPDATE users SET time_zone='Europe/Moscow' WHERE id=$1`, l.user)
+				m := l.queue(t, "Inflight", false)
+				started, release := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				l.sender.send = func(content delivery.DirectContent) delivery.DirectOutcome {
+					close(started)
+					<-release
+					if name == "not sent" {
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+					}
+					return acceptedDirect(content)
+				}
+				var lines []string
+				l.sender.edit = func(content delivery.DirectContent) delivery.DirectOutcome {
+					lines = append(lines, content.Message.Lines[1])
+					return acceptedDirect(content)
+				}
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(t.Context()); done <- err }()
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("send never started: %v", err)
+				}
+				want, status := "Acknowledged by alice at 15:00", "acknowledged"
+				if name == "indefinite snooze" {
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionSnooze)
+					if _, err := l.groups.Snooze(t.Context(), who, m.GroupPublicID, groups.SnoozeEnd{NoEnd: true}); err != nil {
+						t.Fatal(err)
+					}
+					want, status = "Snoozed by alice indefinitely", "snoozed"
+				} else {
+					l.ack(t, m.GroupPublicID)
+				}
+				if name == "ack and reopen" {
+					l.business.Advance(time.Minute)
+					l.snapshotOf(t, "Inflight", "resolved", "2026-10-07T11:00:00Z", "Inflight")
+					l.business.Advance(time.Minute)
+					l.snapshotOf(t, "Inflight", "firing", "2026-10-07T12:02:00Z", "Inflight")
+					if l.count(t, `SELECT reopen_count FROM alert_groups WHERE id=$1`, m.Group) != 1 {
+						t.Fatal("no Reopen during send")
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sending' AND edit_state='none'
+                    AND edit_status=$2 AND edit_at=$3 AND edit_actor_user_id=$4 AND edit_until IS NULL AND edit_next_attempt_at IS NULL`, m.Page, status, t0, l.user) != 1 {
+					t.Fatal("lost or changed the first status while sending")
+				}
+				if name == "unlink" {
+					l.exec(t, "DELETE FROM account_links WHERE id=$1", l.link)
+				}
+				l.round(t, l.b)
+				unblock()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.round(t, l.b)
+				if name == "not sent" || name == "unlink" {
+					if len(lines) != 0 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='none' AND edit_status IS NULL AND edit_at IS NULL AND edit_actor_user_id IS NULL AND lease_until IS NULL`, m.Page) != 1 {
+						t.Fatal("kept a provisional edit")
+					}
+					if name == "not sent" {
+						l.want(t, m.Page, "dropped", "")
+					} else {
+						l.want(t, m.Page, "sent", "")
+					}
+					return
+				}
+				l.want(t, m.Page, "sent", "")
+				l.resolve(t, m.GroupPublicID)
+				l.both(t)
+				if !slices.Equal(lines, []string{want}) || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1 AND edit_at=$2`, m.Page, t0) != 1 {
+					t.Fatalf("one edit, got %v", lines)
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectEdit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"accepted", "fatal", "unlinked", "budget", "retry", "follow"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, "UPDATE organizations SET time_zone='Asia/Tokyo'")
+				m := l.queue(t, "DirectEdit", false)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				var edits atomic.Int32
+				var line string
+				l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+					line = m.Message.Lines[1]
+					n := edits.Add(1)
+					switch name {
+					case "fatal":
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "account"}}
+					case "budget":
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+					case "retry":
+						if n == 1 {
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+						}
+						if n == 2 {
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+						}
+					}
+					return acceptedDirect(m)
+				}
+				if name == "follow" {
+					l.fire(t, "Main", "Main")
+					mainID := l.group(t, "Main")
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionAttach)
+					if _, err := l.groups.Attach(t.Context(), who, m.GroupPublicID, mainID); err != nil {
+						t.Fatal(err)
+					}
+					l.ack(t, mainID)
+				} else {
+					l.ack(t, m.GroupPublicID)
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_status='acknowledged' AND edit_actor_user_id=$2`, m.Page, l.user) != 1 {
+					t.Fatal("no due edit in the dispatcher's transaction")
+				}
+				if name == "unlinked" {
+					l.exec(t, "DELETE FROM account_links WHERE id=$1", l.link)
+				}
+				if name == "budget" {
+					l.exec(t, "UPDATE direct_messages SET edit_attempts=$1 WHERE page_id=$2", delivery.TransientBudgetAttempts-1, m.Page)
+				}
+				l.both(t)
+				state, attempts, calls := "edited", 1, int32(1)
+				switch name {
+				case "fatal":
+					state = "failed"
+				case "unlinked":
+					state, attempts, calls = "none", 0, 0
+				case "budget":
+					state, attempts = "failed", int(delivery.TransientBudgetAttempts)
+				case "retry":
+					l.business.Advance(6 * time.Second)
+					next := l.queue(t, "AfterRateLimit", false)
+					l.round(t, l.b)
+					l.want(t, next.Page, "waiting", "")
+					if edits.Load() != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_attempts=0 AND edit_next_attempt_at=$2`, m.Page, t0.Add(7*time.Second)) != 1 {
+						t.Fatal("429 did not hold the edit and next send together")
+					}
+					l.business.Advance(time.Second)
+					l.round(t, l.a)
+					l.want(t, next.Page, "sent", "")
+					if edits.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_attempts=1 AND edit_first_failed_at=$2`, m.Page, l.business.Now()) != 1 {
+						t.Fatal("retry lost the Transient budget or followed send spacing")
+					}
+					l.business.Advance(time.Minute)
+					l.round(t, l.b)
+					attempts, calls = 2, 3
+				}
+				l.round(t, l.b)
+				l.want(t, m.Page, "sent", "")
+				if edits.Load() != calls || (calls != 0 && line != "Acknowledged by alice at 21:00") || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state=$2 AND edit_attempts=$3 AND edit_next_attempt_at IS NULL AND coalesce(edit_error,'')<>'account' AND chat_id='85296374' AND message_id='81'`, m.Page, state, attempts) != 1 {
+					t.Fatalf("edit %q, calls %d, want %s in %d attempts: %s", line, edits.Load(), state, attempts, l.log.String())
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectEditLease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Lease", false)
+		l.round(t, l.a)
+		l.ack(t, m.GroupPublicID)
+		started, release := make(chan struct{}), make(chan struct{})
+		var calls atomic.Int32
+		l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-release
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Hour}}
+			}
+			return acceptedDirect(m)
+		}
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		done := make(chan error, 1)
+		go func() { _, err := l.a.Round(t.Context()); done <- err }()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("edit never started: %v", err)
+		}
+		l.business.Advance(2 * time.Second)
+		next := l.queue(t, "New", true)
+		l.round(t, l.b)
+		l.want(t, next.Page, "waiting", "")
+		if calls.Load() != 1 {
+			t.Fatal("shared lease lost")
+		}
+		l.real.Advance(delivery.Lease)
+		l.round(t, l.b)
+		l.round(t, l.b)
+		l.want(t, next.Page, "sent", "")
+		unblock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, m.Page) != 1 || l.count(t, "SELECT count(*) FROM telegram_chat_holds") != 0 {
+			t.Fatal("stale settlement changed the edit or chat hold")
+		}
+	})
 }

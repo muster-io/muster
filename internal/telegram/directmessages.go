@@ -88,3 +88,31 @@ func directFailure(r Result) delivery.DirectOutcome {
 	o.Kind = delivery.OutcomeFatal
 	return o
 }
+
+// EditDirect removes the keyboard by omitting reply_markup (F-133). A deleted
+// direct message is never republished. A repeated identical edit is success.
+func (a *Adapter) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	chat, err := strconv.ParseInt(m.ChatID, 10, 64)
+	id, errID := strconv.ParseInt(m.MessageID, 10, 64)
+	if err != nil || errID != nil || chat <= 0 || id <= 0 || m.ChatID != m.Account || strconv.FormatInt(chat, 10) != m.ChatID || strconv.FormatInt(id, 10) != m.MessageID {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}}
+	}
+	conn, err := a.Conns.TelegramConn(ctx, m.ConnectionPublicID)
+	if err != nil {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	}
+	sent, result := conn.Client.editMessageText(ctx, c.Class, outgoing{ChatID: chat, MessageID: id, Text: cutEnd(strings.Join(m.Message.Lines, "\n"), LengthLimit, true), LinkPreview: linkPreview{IsDisabled: true}})
+	if result.OK() {
+		if sent.MessageID != id || sent.Chat.ID != chat || sent.Chat.Type != "private" {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+		}
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK}}
+	}
+	if result.Code == http.StatusBadRequest && says(result.Description, notModified) {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK}}
+	}
+	if result.Code == http.StatusBadRequest && says(result.Description, goneRoot) {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}}
+	}
+	return directFailure(result)
+}

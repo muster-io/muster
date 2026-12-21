@@ -166,3 +166,54 @@ func TestSendDirectLongTeams(t *testing.T) {
 		})
 	}
 }
+
+func TestEditDirect(t *testing.T) {
+	e := newAdapter(t)
+	e.adapter.Conns = conns{conn: Conn{ID: 5, PublicID: "CN000000000005", Client: e.targets.byID[1].Client}}
+	const person = "981347451"
+	if _, _, err := e.fake.SendPrivate(t.Context(), faketelegram.Private{Token: testToken, From: faketelegram.Sender{ID: 981347451, FirstName: "Bob"}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	c := delivery.Call{Class: outbound.ClassDelivery}
+	m := delivery.DirectContent{Account: person, ConnectionPublicID: "CN000000000005", Message: messages.Message{Lines: []string{"Page"}, Buttons: []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Ack", ActionID: "a"}}}}
+	sent := e.adapter.SendDirect(t.Context(), c, m)
+	m.ChatID, m.MessageID = sent.ChatID, sent.MessageID
+	m.Message.Lines = []string{"Page", "Resolved at 03:21"}
+	edit := func() delivery.DirectOutcome { return e.adapter.EditDirect(t.Context(), c, m) }
+	for range 2 {
+		if o := edit(); o.Kind != delivery.OutcomeOK {
+			t.Fatalf("edit: %+v", o)
+		}
+	}
+	msgs := e.fake.Messages(981347451)
+	if len(msgs) != 2 || len(msgs[1].ReplyMarkup) != 0 || len(msgs[1].Edits) != 1 || msgs[1].Edits[0].Text != "Page\nResolved at 03:21" {
+		t.Fatalf("edit: %+v", msgs)
+	}
+	for _, tc := range []struct {
+		code        int
+		description string
+		kind        delivery.OutcomeKind
+	}{
+		{400, "message to edit not found", delivery.OutcomeFatal},
+		{400, "unclassified", delivery.OutcomeUnknown},
+		{429, "slow down", delivery.OutcomeRetryAfter},
+		{503, "failed", delivery.OutcomeTransient},
+	} {
+		fault(t, e.fake, "editMessageText", 200, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":"%s %s","parameters":{"retry_after":7}}`, tc.code, tc.description, person), 1)
+		if o := edit(); o.Kind != tc.kind || o.Error != "" || tc.code == 429 && o.RetryAfter != 7*time.Second {
+			t.Errorf("edit %d: %+v", tc.code, o)
+		}
+	}
+	fault(t, e.fake, "editMessageText", 200, `{"ok":true,"result":{"message_id":1,"chat":{"id":123,"type":"private"}}}`, 1)
+	if edit().Kind != delivery.OutcomeUnknown {
+		t.Fatal("accepted the wrong chat")
+	}
+	e.adapter.Conns = conns{err: errors.New(person)}
+	if o := edit(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
+		t.Fatal("unsafe lookup failure")
+	}
+	m.ChatID = "1"
+	if edit().Kind != delivery.OutcomeFatal {
+		t.Fatal("edited another chat")
+	}
+}

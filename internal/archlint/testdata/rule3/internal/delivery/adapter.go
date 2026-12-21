@@ -25,4 +25,5 @@ type Gateway interface {
 
 type DirectMessenger interface {
 	SendDirect(ctx context.Context, msg Message) error
+	EditDirect(ctx context.Context, msg Message) error
 }

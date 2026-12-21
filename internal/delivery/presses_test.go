@@ -1133,3 +1133,7 @@ func TestPressTexts(t *testing.T) {
 		t.Errorf("another refusal = %q", got)
 	}
 }
+
+func (f *fakeDB) GetDirectBinding(_ context.Context, arg dbgen.GetDirectBindingParams) (dbgen.GetDirectBindingRow, error) {
+	return dbgen.GetDirectBindingRow{}, pgx.ErrNoRows
+}
