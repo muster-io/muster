@@ -444,3 +444,32 @@ func TestMaskNotificationEscaped(t *testing.T) {
 		t.Errorf("error %s", p.Error.String)
 	}
 }
+
+func TestPrivateTelegramRequest(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
+	for _, account := range []string{"500190823", `"500190823"`, redacted} {
+		r := outbound.Record{Operation: "sendMessage", URL: "https://tg/sendMessage", Status: http.StatusOK,
+			RequestBody:  []byte(`{"chat_id":` + account + `,"text":"Page · critical","callback_data":"` + action + `"}`),
+			ResponseBody: []byte(`{"ok":true,"result":{"message_id":181,"chat":{"id":` + account + `,"type":"private"},"from":{"id":"500190824"},"text":"Page · critical"}}`),
+			Error:        "refused " + account}
+		p := w.paramsOf(DirectionOutbound, r)
+		text := p.RequestBody + p.ResponseBody.String + p.Error.String
+		if strings.Contains(text, "50019082") || strings.Contains(text, action) || !strings.Contains(text, `"message_id":181`) ||
+			strings.Count(text, "Page · critical") != 2 || !json.Valid([]byte(p.RequestBody)) || !json.Valid([]byte(p.ResponseBody.String)) ||
+			p.RequestBodyBytes != int64(len(r.RequestBody)) {
+			t.Fatalf("unexpected masked record: %s", text)
+		}
+		r.ResponseBody = []byte(strings.Repeat("a", BodyMax-11) + `"id":500190824`)
+		p = w.paramsOf(DirectionOutbound, r)
+		if !p.ResponseBodyTruncated || strings.Contains(p.ResponseBody.String, "50019") {
+			t.Fatal("an id survived truncation")
+		}
+	}
+	for _, req := range []string{`{"chat_id":-100005}`, `{"chat_id":"@channel"}`} {
+		p := w.paramsOf(DirectionOutbound, outbound.Record{Operation: "sendMessage", RequestBody: []byte(req), Status: http.StatusOK, ResponseBody: []byte(`{"chat":{"id":-100005}}`)})
+		if p.RequestBody != req || p.ResponseBody.String != `{"chat":{"id":-100005}}` {
+			t.Fatalf("changed a channel post: %s", p.RequestBody)
+		}
+	}
+}

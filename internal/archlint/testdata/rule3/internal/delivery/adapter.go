@@ -22,3 +22,7 @@ type Notification struct {
 type Gateway interface {
 	Notify(ctx context.Context, n Notification) error
 }
+
+type DirectMessenger interface {
+	SendDirect(ctx context.Context, msg Message) error
+}

@@ -11,3 +11,8 @@ func Answer(ctx context.Context, a Adapter, id string, msg Message) error {
 func SendCode(ctx context.Context, g Gateway, n Notification) error {
 	return g.Notify(ctx, n)
 }
+
+func interactiveDirect(ctx context.Context, d DirectMessenger, msg Message) error {
+	send := d.SendDirect // want: 3
+	return send(ctx, msg)
+}

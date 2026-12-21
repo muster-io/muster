@@ -386,7 +386,17 @@ func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoi
 	if id, ok := m.ChatID.(int64); ok && id > 0 {
 		// A person's Telegram id is the private chat address. Mask it in the
 		// entire outbound record, including echoes in an error or response header.
-		ctx = outbound.WithSecrets(ctx, logging.Secret(strconv.FormatInt(id, 10)))
+		secrets := []logging.Secret{logging.Secret(strconv.FormatInt(id, 10))}
+		// A short numeric id can occur inside a signed action. Redact complete
+		// signatures before replacing the id so it cannot obscure their shape.
+		if m.ReplyMarkup != nil {
+			for _, row := range m.ReplyMarkup.InlineKeyboard {
+				for _, button := range row {
+					secrets = append(secrets, logging.Secret(button.CallbackData))
+				}
+			}
+		}
+		ctx = outbound.WithSecrets(ctx, secrets...)
 	}
 	var out sentMessage
 	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "sendMessage", m, &out)

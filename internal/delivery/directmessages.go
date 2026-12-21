@@ -107,6 +107,10 @@ func (w *Worker) claimDirect(until time.Time) claimFunc {
 	}
 }
 
+func sendDirect(ctx context.Context, sender DirectMessenger, content DirectContent) DirectOutcome {
+	return sender.SendDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Loud}, content)
+}
+
 // startDirect takes its token in rank order at its turn on the Connection, so
 // there is no wait on the line between rechecking the run and making the call.
 func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func(context.Context) {
@@ -131,7 +135,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		defer leave()
 		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: c.AlertGroupID})
 
-		out := sender.SendDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Loud}, *content)
+		out := sendDirect(ctx, sender, *content)
 		_, err := w.directAttempt(ctx, org, c, &directAnswer{out, content.Account})
 		w.directFailed(ctx, err)
 	}

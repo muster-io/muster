@@ -5910,6 +5910,8 @@ func (s *probeRotationStore) Reencrypt(_ context.Context, _ string, _ int64, row
 	return 1, nil
 }
 
+const privateTelegramAccount = "817123999991"
+
 // probeRequestLog pushes the secrets through the Request log (C-23.FR-3, AC-3). Clients of every type record their
 // requests with a requestlog.Writer whose INSERTs an in-memory stand-in keeps — the lint has no database — and the
 // probe returns every value an INSERT would store, so that no planted secret may be among them. The first secret is
@@ -6010,6 +6012,18 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 			Connection: &conn}
 		_, _ = path.Do(ctx, delivery.Subject{Destination: &dest}, delivery.PublishOp(a, m))
 	}
+	// Telegram refuses a private Page and repeats its request and token. Neither
+	// the returned error nor the Request log may contain the account or signature.
+	direct, _, err := buttons.Sign(k, buttons.Action{Subject: buttons.SubjectDirect, PublicID: "DMAAAAAAAAAAA1", Command: buttons.CommandAcknowledge})
+	if err != nil {
+		return err
+	}
+	tga := &telegram.Adapter{Conns: probeTGConn{telegram.Conn{ID: 1, PublicID: "CNAAAAAAAAAAA1", Client: tg}}}
+	out := delivery.ProbeDirect(ctx, tga, delivery.DirectContent{ConnectionPublicID: "CNAAAAAAAAAAA1", Account: privateTelegramAccount,
+		Message: delivery.Message{Lines: []string{"Page probe"}, Buttons: []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Acknowledge", ActionID: direct}}}})
+	if out.Kind != delivery.OutcomeFatal || out.Reason != groups.PageBotBlocked || out.Error != "" || out.ChatID != "" || out.MessageID != "" {
+		return &probeIncomplete{"a refused Telegram direct message did not return only its reason and class"}
+	}
 	// Mattermost: an answer that redirects below the server URL's path prefix and echoes it in its body.
 	_, _ = mm.Team(ctx, outbound.ClassInteractive, "t")
 	// Bridge: a batch with the token of an account_link event and a press.
@@ -6038,7 +6052,8 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 	}
 	draftCtx, _ := outbound.StartCheck(ctx, outbound.CheckDraft, 0)
 	_, _ = draft.GetMe(draftCtx, outbound.ClassInteractive)
-	return rows.verdict(stand, signed, probeRLValue{"the key id of a Mattermost button", keyID},
+	return rows.verdict(stand, signed, probeRLValue{"the Telegram account", privateTelegramAccount},
+		probeRLValue{"a direct message button", direct}, probeRLValue{"the key id of a Mattermost button", keyID},
 		probeRLValue{"the callback secret of a Mattermost button", mmSecret})
 }
 
@@ -6146,6 +6161,9 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	person := map[string]any{"external_id": "u-bob", "display_name": "Bob", "handle": "bob"}
 	echo := "echo " + r.URL.Path + " " + string(body) + " " + r.Header.Get("Authorization") + " " + p.token
 	switch rest := r.URL.Path; {
+	case strings.HasSuffix(rest, "/sendMessage") && bytes.Contains(body, []byte(privateTelegramAccount)):
+		w.Header().Set("X-Echo", privateTelegramAccount)
+		answer(http.StatusForbidden, map[string]any{"ok": false, "error_code": 403, "description": "Forbidden: bot was blocked by the user " + echo})
 	case strings.HasPrefix(rest, "/"+p.tg+"/"):
 		switch rest[strings.LastIndex(rest, "/")+1:] {
 		case "getMe":
@@ -6295,6 +6313,9 @@ func (p *probeRLRows) verdict(stand *probeRLServer, signed string, extra ...prob
 		if ops[op] == 0 {
 			missing = append(missing, op)
 		}
+	}
+	if ops["sendMessage"] < 2 {
+		missing = append(missing, "sendMessage of the Root message and of the private Page")
 	}
 	if ops["createPost"] < 2 {
 		missing = append(missing, "createPost of the Root message and of the direct message")

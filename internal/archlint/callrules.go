@@ -60,7 +60,7 @@ func checkGo(root string, cfg Config) ([]Diagnostic, error) {
 		return nil, fmt.Errorf("load packages: %w", errors.Join(errs...))
 	}
 	var adapters []*adapter
-	for _, ac := range []MessengerConfig{cfg.Messenger, cfg.Gateway} {
+	for _, ac := range []MessengerConfig{cfg.Messenger, cfg.Gateway, cfg.DirectMessenger} {
 		a, err := findAdapter(pkgs, cfg.Module, ac)
 		if err != nil {
 			return nil, err

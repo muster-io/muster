@@ -330,6 +330,24 @@ func maskNotification(s string) string {
 	return notificationMembers.Mask(maskMembers(s, notificationRes))
 }
 
+// A positive chat_id names a private Telegram chat. Outbound has already
+// redacted that value throughout a normal request and its answer. Also recognize
+// its marker and mask other user and chat ids, including a partial answer. Keep
+// the text and message_id as for a channel post.
+var (
+	privateChat = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
+	privateID   = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
+)
+
+func telegramAccount(operation string, request []byte) string {
+	if operation == "sendMessage" {
+		if m := privateChat.FindSubmatch(request); m != nil {
+			return string(m[1])
+		}
+	}
+	return ""
+}
+
 // textOf is body as a record stores it (C-23.FR-2, FR-3): shape-masked, sanitized and cut to at most BodyMax bytes at
 // a character boundary, the masking first so that no part of a secret survives the cut; full is the size of body and
 // cut whether the text was cut.
@@ -339,7 +357,17 @@ func textOf(body []byte) (text string, full int64, cut bool) {
 
 // maskedTextOf is textOf, with the members of a notification masked too when notification is set.
 func maskedTextOf(body []byte, notification bool) (text string, full int64, cut bool) {
+	return recordTextOf(body, notification, "")
+}
+
+func recordTextOf(body []byte, notification bool, account string) (text string, full int64, cut bool) {
 	text = clean(string(body))
+	if account != "" {
+		text = privateID.ReplaceAllString(text, `${1}"[redacted]"`)
+		if account != redacted {
+			text = strings.ReplaceAll(text, account, redacted)
+		}
+	}
 	if notification {
 		text = maskNotification(text)
 	}
