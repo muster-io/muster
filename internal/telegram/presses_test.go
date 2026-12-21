@@ -1064,3 +1064,93 @@ func TestPrivateTelegramRejectedPress(t *testing.T) {
 		}
 	}
 }
+
+// The webhook and polling both use ParseUpdate. A repeated field can
+// replace the marker and any of the secrets before the press is handled.
+func TestPrivateTelegramParsedPress(t *testing.T) {
+	const (
+		initial = `"id":"original-query","data":"original-action","from":{"id":500190823,"username":"original-user"}`
+		final   = `"I\u0044":"final-query","DATA":"invalid-direct-action","FROM":{"ID":500190825,"username":"final-user"}`
+		private = `"message":{"message_id":42,"chat":{"ID":500190824,"TYPE":"pri\u0076ate"}}`
+		channel = `"message":{"message_id":43,"chat":{"id":-100190826,"type":"channel"}}`
+		success = `{"ok":true,"result":true}`
+	)
+	values := []string{"original-query", "original-action", "500190823", "original-user", "500190824",
+		"final-query", "invalid-direct-action", "500190825", "final-user", "-100190826"}
+
+	for _, tc := range []struct {
+		name, fields string
+		ordinary     bool
+	}{
+		{"chat type replaced", initial + `,"message":{"message_id":42,"chat":{"id":500190824,"type":"private","TYPE":"channel"}}`, false},
+		{"split", initial + `}, "CaLLBaCk_\u0051ueRY":{` + private + `}, "callback_query":{` + final + "," + channel, false},
+		{"null message", initial + "," + private + `,"MESSAGE":null,` + final, false},
+		{"null between parts", initial + "," + private + `},"CALLBACK_QUERY":null,"callback_query":{` + final, false},
+		{"channel", final + "," + channel, true},
+	} {
+		for _, status := range []int{200, 400} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, status), func(t *testing.T) {
+				e := newPressEnv(t)
+				rec := &records{}
+				n := network(t, e.log)
+				n.Recorder = rec
+				client, err := NewClient(n, Settings{BaseURL: e.fake.URL(), Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := `{"update_id":1,"callback_query":{` + tc.fields + `}}`
+				u, err := ParseUpdate([]byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u.CallbackQuery == nil || u.CallbackQuery.Message != nil && u.CallbackQuery.Message.Chat.Type == "private" {
+					t.Fatal("expected the decoded message to lose the private marker")
+				}
+				body := success
+				if status == 400 {
+					var echo []string
+					for _, v := range values {
+						if strings.Contains(raw, v) {
+							echo = append(echo, v)
+						}
+					}
+					body = fmt.Sprintf(`{"ok":false,"error_code":400,"description":"Bad Request: %s"}`, strings.Join(echo, " "))
+				}
+				fault(t, e.fake, "answerCallbackQuery", status, body, 1)
+				if err := e.presses.Handle(t.Context(), Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: client}, u); err != nil {
+					t.Fatal(err)
+				}
+				event := e.last(t, "telegram_press")
+				got := rec.got()
+				if event["outcome"] != outcomeNotVerified || event["direct_message"] != "" || (event["error"] != nil) != (status == 400) || len(e.commands.calls) != 0 {
+					t.Fatal("an invalid action must stay unverified")
+				}
+				if len(got) != 1 || got[0].Status != status || got[0].Operation != "answerCallbackQuery" ||
+					!strings.Contains(string(got[0].RequestBody), "could not be verified") ||
+					status == 200 && string(got[0].ResponseBody) != success ||
+					status == 400 && !strings.Contains(string(got[0].ResponseBody), `"error_code":400`) {
+					t.Fatal("lost diagnostics of the answer")
+				}
+				r := got[0]
+				record := fmt.Sprint(r.RequestHeader, string(r.RequestBody), r.ResponseHeader, string(r.ResponseBody), r.Error)
+				if tc.ordinary {
+					if !strings.Contains(string(r.RequestBody), u.CallbackQuery.ID) ||
+						status == 400 && (string(r.ResponseBody) != body || !strings.Contains(fmt.Sprint(event["error"]), "final-query")) {
+						t.Error("lost ordinary channel diagnostics")
+					}
+					return
+				}
+				if !strings.Contains(string(r.RequestBody), "[redacted]") ||
+					status == 400 && !strings.Contains(string(r.ResponseBody), "[redacted]") {
+					t.Error("missing redaction of a private answer")
+				}
+				for _, v := range values {
+					if strings.Contains(record, v) || strings.Contains(e.log.String(), v) || strings.Contains(fmt.Sprint(e.path.outcomes), v) {
+						t.Error("a private callback field reached an answer record, outcome or event")
+						break
+					}
+				}
+			})
+		}
+	}
+}
