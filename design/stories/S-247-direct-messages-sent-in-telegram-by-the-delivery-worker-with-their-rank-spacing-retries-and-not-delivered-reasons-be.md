@@ -21,6 +21,7 @@ files_touched:
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/delivery.go
   - internal/delivery/worker.go
+  - internal/delivery/threads.go
   - internal/delivery/worker_test.go
   - internal/delivery/rounds_test.go
   - internal/delivery/gate_test.go
@@ -190,7 +191,10 @@ issue: 932
   bucket, with no synthetic Destination. An ordinary post, edit or reply, including those of Destination
   tests, can wait for its turn after taking a token. Just before HTTP read both the chat and Connection
   holds from one committed snapshot, including a Connection hold another replica set during the wait.
-  Reschedule for the later active deadline, keeping each hold's own expiry. Direct sends already take
+  Reschedule for the later active deadline, keeping each hold's own expiry. A local gate that already
+  prevents a call still checks the shared deadlines for its target, the channel for a post or edit
+  and the discussion group for a reply. A short Connection hold cannot make a prepared row spend a
+  second token during a longer chat hold. Other chats keep their own deadlines. Direct sends already take
   the token after waiting for their turn. A shared hold before HTTP reschedules the work without counting
   a `muster_delivery_attempts_total` attempt or logging `delivery_attempt`, including an edit, a reply, a
   pointer or a fallback. A prior request still counts. In a Destination test run a hold makes no
@@ -253,7 +257,10 @@ issue: 932
   retry is held on the Destination test, the post, the edit and the reply of a test run. Pause a prepared
   Root message before its turn. Have a second replica commit a Connection hold from two private chats.
   Check no HTTP call, attempt metric or attempt log before the deadline, then check delivery. Cover
-  overlapping and expired holds, edits, replies, Destination tests and the already-held path.
+  overlapping and expired holds, edits, replies, Destination tests and the already-held path. Pause two
+  prepared posts for one chat before their turns. Test a 30-second chat hold and a seven-second Connection
+  hold in both orders. Both rows retry after the longer wait. When only the chat remains held, the
+  Connection token stays available to another chat.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
