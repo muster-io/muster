@@ -116,7 +116,15 @@ issue: 933
   budget. Sends and edits use the same per-person lease and check its owner and expiry before the call and
   at settlement. HTTP runs outside both transactions. Edits share a batch with Thread replies in due order
   (`threads.go`), observe the chat and Connection holds of S-247 and recheck the exact Account link after any
-  wait. A short batch can expose another due edit of the same person. Recheck those heads within a
+  wait. Distinguish a removed Account link from a link whose id survives a move to another
+  Connection. Only a null `account_link_id` can retire an edit and clear its first change.
+  If the original link no longer matches the person, Connection or chat, end the edit as
+  `failed` with `no_account_link` and keep the original change and ids. Apply this check
+  before the edit and when an unsuccessful answer arrives, including a 429. An accepted
+  edit stays `edited`. Keep the delivered Page and any Telegram hold. Check two bots before
+  and during the edit, a change during the send, and unlinking. Returning to the original
+  bot and resolving the Alert Group must never replace the first change or trigger another edit.
+  A short batch can expose another due edit of the same person. Recheck those heads within a
   bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
   A later Thread reply or another person's later edit must leave the next token on that Connection to
   an earlier edit that the current lease hides. Keep claiming other Connections while it is in flight.
