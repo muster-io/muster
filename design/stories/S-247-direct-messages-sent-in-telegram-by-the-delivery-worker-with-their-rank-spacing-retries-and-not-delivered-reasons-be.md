@@ -36,6 +36,7 @@ files_touched:
   - internal/telegram/adapter_test.go
   - internal/telegram/testmsg.go
   - internal/telegram/teststeps.go
+  - internal/telegram/teststeps_test.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/fakes/faketelegram/chats.go
@@ -63,9 +64,10 @@ files_touched:
   - design/prd/l1/reference.md
   - test/e2e/direct_message_pages_test.go
   - test/e2e/direct_messages_telegram_test.go
+  - test/e2e/destination_test_runs_telegram_test.go
 acceptance:
   - "[C-43.FR-1, C-43.FR-9, C-43.FR-13, C-11.FR-2, C-32.FR-19, C-43.AC-1] The delivery worker of any replica claims a `waiting` direct message with a lease on the real clock, takes one token of its Connection's limiter and none of a Destination's, and sends it in the delivery client class: through a Telegram Connection with `sendMessage` to the private chat whose id is the Account link's Telegram user id, with the inline keyboard and without `disable_notification`; the row becomes `sent` with the chat and message ids, the Page and its person `delivered`, and `muster_pages_total{kind=\"direct_message\",outcome=\"delivered\"}` counts it; with the rule of S-246, the fake Telegram server receives one message at once, one after the development clock moves by 3 minutes and none after an Acknowledge in between, and the dropped one is counted nowhere (`directmessages_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
-  - "[C-43.FR-6, C-43.FR-7, C-43.FR-22, C-43.AC-2] The message is plain text in the person's profile language, else English, in this order: \"Page · {Severity level}\"; \"Step {n} of the chain {chain} · On-call of {Team} {Schedule} · important\", or \"· important, again\" for a rule's later action, without the On-call part for a step of people; the title cut to 200 characters (`direct_message.title`); \"#{number}\" and the link to the Alert Group page; \"Route {Route} · Team {Team}\", without the Team where the Alert Group has none — and nothing else: a fixture with labels, Alerts, annotations, a description and an Instance label shows none of them; the keyboard has Acknowledge and one Snooze button per Snooze duration of the Alert Group's Route, never Resolve, Takeover, Unacknowledge or a Note; every text exists in English and Russian (`directmessage_test.go`, `directmessages_test.go` of `telegram`)."
+  - "[C-43.FR-6, C-43.FR-7, C-43.FR-22, C-43.AC-2] The message is plain text in the person's profile language, else English, in this order: \"Page · {Severity level}\"; \"Step {n} of the chain {chain} · On-call of {Team} {Schedule} · important\", or \"· important, again\" for a rule's later action, without the On-call part for a step of people; the title cut to 200 characters (`direct_message.title`); \"#{number}\" and the link to the Alert Group page; \"Route {Route} · Team {Team}\", without the Team where the Alert Group has none — and nothing else: a fixture with labels, Alerts, annotations, a description and an Instance label shows none of them; the keyboard has Acknowledge and one Snooze button per Snooze duration of the Alert Group's Route up to the 254 duration arguments of a Root message, never Resolve, Takeover, Unacknowledge or a Note; every text exists in English and Russian (`directmessage_test.go`, `directmessages_test.go` of `telegram`)."
   - "[C-43.FR-9, C-43.FR-10, C-11.FR-3, C-43.AC-8] Direct-message sends are a rank of their own, after the Root-message work of Urgent Alert Groups and before their configuration edits, critical Alert Groups first within it; a person's direct messages through one Connection go at most one per `direct_message.person_spacing` (1 s) and are never dropped for waiting: of ten Pages queued for one person within one second, the fake Telegram server receives ten messages, at least one second apart, the critical Alert Groups' first; a Page held by the spacing is still dropped by an Acknowledge (`rounds_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-12, C-43.FR-13, C-43.FR-17, C-43.FR-18, C-32.FR-10, C-43.AC-5] Telegram's answers end a direct message Not delivered with its reason, recorded once per Page as `page_not_delivered` with the person, never per retry: `403` \"bot was blocked by the user\" `bot_blocked`; `403` \"user is deactivated\" and `400` \"chat not found\" `account_unavailable`; `403` \"bot can't initiate conversation with a user\" `direct_messages_not_accepted`; other Fatal answers `direct_refused`, unknown ones `direct_unknown`; Transient answers are retried within `delivery.transient_backoff` until `delivery.transient_budget`, then `direct_budget_used`; `muster_pages_total{outcome=\"not_delivered\"}` counts each (`classify` tests in `directmessages_test.go` of `telegram`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-11, C-14.FR-7, C-43.AC-5] A `429` with `retry_after` holds the person's private chat — that person's direct messages through the Connection — and the whole Connection only once two chats got one within 60 seconds, as for the chats of Destinations; held rows are due again at the hold's end and nothing is dropped (`directmessages_test.go` of `telegram`, `directmessages_integration_test.go`)."
@@ -107,7 +109,10 @@ issue: 932
   Telegram rows only until other messengers have senders. It takes at most one candidate per Organization,
   Connection and User with `FOR UPDATE SKIP LOCKED` with a lease of the real clock, critical first, then by `next_attempt_at` and id, in a
   rank after rank 1 (the Root-message work of Urgent Alert Groups) and before rank 2 (their configuration edits),
-  with bounded visits so other ranks and other people keep moving. The claim passes its own fresh owner through
+  with bounded visits so other ranks and other people keep moving. Recheck for Pages on every visit of the
+  Urgent ranks and revisit rank 1 after each batch of Pages, including a short batch. On one replica, a Connection
+  token refused to a row of an earlier rank stays reserved through `TokenMargin` for that row. Include direct
+  messages in the worker's refusal memo, between rank 1 and rank 2. The claim passes its own fresh owner through
   `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
   Lock the Alert Group before the direct message and verify the owner and lease at preparation and settlement.
   Ignore a stale result. Call the messenger outside a transaction. Wake delivery on queueing even without a
@@ -134,8 +139,10 @@ issue: 932
   Page, the run's chain, the Schedule and its Team, the Alert Group's Severity level, title, number, link, Route and
   Team, in the person's language (`users.language`, else English), the title cut by `direct_message.title`; the
   buttons Acknowledge and Snooze with the Route's Snooze durations — no Snooze preset, as C-43.FR-7 names only the
-  durations —, signed by `internal/buttons` with the new subject `SubjectDirect` (`d`) and the direct message's
-  `public_id`; where a Connection cannot take presses, the plain-text variant with the link and the built-in line that
+  durations — and at most `buttons.MaxSnoozeDurations` as on a Root message. The remaining arguments 254
+  and 255 are reserved for presets. Leave the Route intact. Sign the buttons with `internal/buttons` with the new subject `SubjectDirect` (`d`) and the direct message's
+  `public_id`. Fit Telegram text to 4096 UTF-16 code units, shortening a long list of Teams at a character
+  boundary and keeping the heading, link and buttons. Where a Connection cannot take presses, the plain-text variant with the link and the built-in line that
   says to act in the web UI.
 - **Telegram** (`internal/telegram/directmessages.go`, `client.go`, `classify.go`, `adapter.go`): `sendMessage` to the
   person's private chat with `reply_markup` and without `disable_notification`; the answers of C-43.FR-13 and "What
@@ -146,7 +153,8 @@ issue: 932
   `telegram_chat_holds` by Organization, Connection and chat, for ordinary chats and private chats alike. Keep
   the deadline on the business clock and the last 429 on the real clock, prune after both expire. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
-  of the same chat count as one chat. Use the existing Connection bucket, with no synthetic Destination.
+  of the same chat count as one chat. In a Destination test run a shared chat hold before HTTP sends nothing
+  and makes no `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10). Use the existing Connection bucket, with no synthetic Destination.
 - **Fake Telegram** (`internal/fakes/faketelegram/`): the messages to a person's private chat are listed by the
   existing `GET /_fake/messages` (their `chat` is the person's id, with the text, `reply_markup`,
   `disable_notification` and edits); new is the state of a person towards a bot, `PUT /_fake/people/{user}` with
@@ -165,7 +173,7 @@ issue: 932
   (`callrules.go`), so `EditDirect` joins the configuration with the method, in S-248; fixtures in `testdata/rule3/`);
   check allowed and forbidden calls through the actual walk of `callrules.go`. AGENTS.md's row of lint 3 names the direct message as a send that only the delivery worker makes.
 - **Metrics and log events**: `muster_pages_total`'s `kind` gains `direct_message` (`PageKinds` in
-  `internal/metrics/catalogue.go`, its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
+  `internal/metrics/catalogue.go`, the HELP text and its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
   and `direct_message_attempt_failed` with the Connection, the Alert Group, the `public_id`, the reason or the error
   class, never the person's account id.
 - **schema.md** §5: the claim of `direct_messages`, its lease, its rank and the spacing.
@@ -185,6 +193,8 @@ issue: 932
    metric catalogue check of `make ci`. Check 0084 up/down/up, the previous replica's writes and two replicas
   sharing spacing and holds (two private chats, a private and an ordinary chat, two Destinations of one chat).
   Check a stopped Page followed by a new one, expiry and a late answer, relinking and a change of Role.
+  Cover 254 through 257 Snooze durations, 21 Team names of 200 characters, a shared chat hold during a
+  Destination test run, arrival during a backlog and a refused Connection token across rounds.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
