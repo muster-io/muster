@@ -32,7 +32,7 @@ type DirectPageSettler interface {
 }
 
 type directQueries interface {
-	HasDueDirectMessages(context.Context, dbgen.HasDueDirectMessagesParams) (bool, error)
+	CountDueDirectMessages(context.Context, dbgen.CountDueDirectMessagesParams) (int64, error)
 	ClaimDueDirectMessages(context.Context, dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error)
 	GetDirectAttempt(context.Context, dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error)
 	LockDirectMessage(context.Context, dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error)
@@ -111,13 +111,13 @@ type directClaim struct {
 	owner string
 }
 
-func (w *Worker) claimDirect(until, at time.Time) claimFunc {
+func (w *Worker) claimDirect(until, at time.Time, left int64) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		_, skip := refusedUrgent(ctx, at, true, directSend)
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
 			return w.Store.queries(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until),
-				SkipConnections: skip, RealNow: p.Now, Until: p.LeaseUntil, BatchSize: p.Limit})
+				SkipConnections: skip, RealNow: p.Now, Until: p.LeaseUntil, BatchSize: int32(min(left, int64(p.Limit)))})
 		})
 		if err != nil {
 			// A higher-ranked head inserted between two snapshots can race a claim of the older head.
@@ -338,8 +338,11 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		return nil, nil
 	}
 	// A critical Page may have arrived or become due since this claim.
-	if row.CriticalDue {
+	if !row.CriticalAt.IsZero() {
 		p.State = "waiting"
+		if row.CriticalAt.After(p.At) {
+			p.Due = row.CriticalAt
+		}
 		return nil, nil
 	}
 	until, err := q.TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: p.OrgID, ConnectionID: row.ConnectionID, ChatID: row.Account})
@@ -362,6 +365,11 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 			memo.note(limiterKey{connection: true, id: row.ConnectionID}, token.due, directSend)
 		}
 		p.State, p.Due = "waiting", token.due.Add(TokenMargin)
+		if err := q.SpaceDirectMessages(ctx, dbgen.SpaceDirectMessagesParams{
+			OrgID: p.OrgID, ConnectionID: row.ConnectionID, UserID: row.UserID, Until: p.Due,
+		}); err != nil {
+			return nil, fmt.Errorf("defer the next direct messages until the token: %w", err)
+		}
 		return nil, nil
 	}
 	m, err := messages.DirectMessage(messages.DirectInput{

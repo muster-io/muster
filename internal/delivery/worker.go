@@ -421,7 +421,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	start := w.Lease.Clocks.Business.Now()
 	memo, memoErr := w.memoOf(ctx, org, start)
 	defer w.keepMemo(org, memo)
-	broken, directDue, frontsErr := w.brokenFronts(ctx, org, start)
+	broken, frontsErr := w.brokenFronts(ctx, org, start)
 	ctx = context.WithValue(ctx, refusedKey{}, memo)
 	ctx = context.WithValue(ctx, frontsKey{}, broken)
 	f := newFlight(w.concurrency())
@@ -465,32 +465,29 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// refused a take during the visit, and those refused earlier whose token is not due yet at the start of the step,
 	// at. A refusal of a higher rank keeps its token until its due time plus TokenMargin. The batches due now skip a
 	// refused limiter only until its token is due (refusedUrgent).
-	firstVisit := true
 	urgent := func(until time.Time) {
 		visitRefused(ctx)
 		for {
 			at := w.Lease.Clocks.Business.Now()
-			worked, err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
+			err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
 			keep(0, err)
 			recent := now1()
 			if w.DirectPages != nil {
-				// Each Page drain has its own cutoff, even within a long visit of rank 2.
-				// Reuse the check in BrokenFronts only until the first batch of work.
-				by := w.Lease.Clocks.Business.Now()
-				if !firstVisit || worked || recent > 0 {
-					directDue, err = w.Store.q().HasDueDirectMessages(ctx, dbgen.HasDueDirectMessagesParams{OrgID: org, Due: by.UTC()})
+				// Read after rank 1 even on an empty first visit. Fix the cutoff
+				// and the amount of work here. One head per person means a short
+				// batch can expose another Page after a terminal refusal.
+				by := w.Lease.Clocks.Business.Now().UTC()
+				left, err := w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: by})
+				keep(len(errs)-1, err)
+				for left > 0 && err == nil {
+					var n int
+					n, err = w.batchOnce(ctx, f, org, w.claimDirect(by, at, left), nil)
 					keep(len(errs)-1, err)
-				}
-				firstVisit = false
-				for directDue {
-					n, err := w.batchOnce(ctx, f, org, w.claimDirect(by, at), nil)
-					keep(len(errs)-1, err)
-					if n > 0 {
-						recent = now1()
-					}
-					if n < int(w.batch()) || err != nil {
+					if n == 0 {
 						break
 					}
+					left -= int64(n)
+					recent = now1()
 				}
 			}
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
@@ -770,20 +767,18 @@ type frontsKey struct{}
 // due deliveries all belong to Broken Destinations (BrokenFronts). The round claims them past that run
 // (claimDeliveries). A failed read names none, so that ClaimDueDeliveries claims every rank, the same rows, only
 // slower behind such a run; the round goes on and fails, as when the memo cannot be read.
-func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, bool, error) {
+func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (map[rank]bool, error) {
 	rows, err := w.Store.q().BrokenFronts(ctx, dbgen.BrokenFrontsParams{OrgID: org, Due: due.UTC()})
 	if err != nil {
-		return nil, false, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
+		return nil, fmt.Errorf("read the broken fronts of the due deliveries: %w", err)
 	}
-	var directDue bool
 	broken := map[rank]bool{}
 	for _, r := range rows {
-		directDue = directDue || r.DirectDue
 		if r.Broken.Bool {
 			broken[rank{urgent: r.Urgent, configurationOnly: r.ConfigurationOnly}] = true
 		}
 	}
-	return broken, directDue, nil
+	return broken, nil
 }
 
 // claimDeliveries is the claim of the due deliveries of an Organization of one rank — Urgent or not, configuration

@@ -241,6 +241,17 @@ func TestIntegrationDirectSpacing(t *testing.T) {
 			got = append(got, m.Message.Lines[2])
 			return acceptedDirect(m)
 		}
+		// At the next token an independent replica has no refusal memo. The
+		// critical head and all its warnings must still be waiting together.
+		l.emptyLimiter(t)
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		if len(got) != 0 || l.count(t, `SELECT count(*) FROM direct_messages WHERE state='waiting'
+			AND next_attempt_at=$1 AND attempts=0`, l.business.Now().Add(delivery.TokenMargin)) != 10 {
+			t.Fatalf("overtook the critical head before the margin: %v", got)
+		}
+		l.business.Advance(delivery.TokenMargin)
 		for i, j := range []int{1, 3, 5, 7, 9, 0, 2, 4, 6, 8} {
 			l.both(t)
 			if len(got) != i+1 || got[i] != fmt.Sprintf("Burst%d", j) {
@@ -270,6 +281,64 @@ func TestIntegrationDirectSpacing(t *testing.T) {
 		if strings.Contains(l.log.String(), "85296374") {
 			t.Fatal("logged the account")
 		}
+	})
+}
+
+func (l *directLive) emptyLimiter(t *testing.T) {
+	t.Helper()
+	l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+	l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
+		VALUES ('connection',$1,$2,0,$3)`, l.tg, l.orgID, l.business.Now())
+}
+
+// This warning missed the bulk update. Only the critical Page's outstanding
+// limiter wait protects its token on the other replica.
+func TestIntegrationDirectTokenMargin(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.emptyLimiter(t)
+		critical := l.queue(t, "Critical", true)
+		l.round(t, l.a)
+		l.business.Advance(time.Second + delivery.TokenMargin/2)
+		warning := l.queue(t, "Warning", false)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "waiting", "")
+		l.want(t, critical.Page, "waiting", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE next_attempt_at=$1 AND attempts=0`,
+			l.business.Now().Add(delivery.TokenMargin/2)) != 2 {
+			t.Fatal("warning did not observe the critical Page's deadline")
+		}
+		l.business.Advance(delivery.TokenMargin / 2)
+		l.both(t)
+		l.want(t, critical.Page, "sent", "")
+		l.want(t, warning.Page, "waiting", "")
+		l.business.Advance(time.Second)
+		l.both(t)
+		l.want(t, warning.Page, "sent", "")
+	})
+}
+
+func TestIntegrationDirectCriticalBackoff(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		critical := l.queue(t, "Critical", true)
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+		}
+		l.round(t, l.a)
+		l.want(t, critical.Page, "waiting", "")
+		// Even just before the critical retry, the warning may use a token.
+		var retry time.Time
+		if err := l.d.Pool.QueryRow(t.Context(), `SELECT next_attempt_at FROM direct_messages WHERE page_id=$1`,
+			critical.Page).Scan(&retry); err != nil {
+			t.Fatal(err)
+		}
+		l.business.Set(retry.Add(-delivery.TokenMargin / 2))
+		l.sender.send = acceptedDirect
+		warning := l.queue(t, "Warning", false)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "sent", "")
+		l.want(t, critical.Page, "waiting", "")
 	})
 }
 

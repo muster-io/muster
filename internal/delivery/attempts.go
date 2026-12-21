@@ -213,14 +213,12 @@ func hookOf(ctx context.Context) func(event string, id int64) {
 	return func(string, int64) {}
 }
 
-// drain works Batch rows at a time until a claim comes back short. It reports whether it claimed any work.
-func (w *Worker) drain(ctx context.Context, f *flight, org int64, claim claimFunc, work workFunc) (bool, error) {
-	worked := false
+// drain works Batch rows at a time until a claim comes back short.
+func (w *Worker) drain(ctx context.Context, f *flight, org int64, claim claimFunc, work workFunc) error {
 	for {
 		n, err := w.batchOnce(ctx, f, org, claim, work)
-		worked = worked || n > 0
 		if err != nil || n < int(w.batch()) {
-			return worked, err
+			return err
 		}
 	}
 }

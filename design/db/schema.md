@@ -3110,7 +3110,10 @@ Keep the earlier Alert Group and message locks. Check the lease and the one-seco
 Page became due after a warning was claimed. Take a Connection token and commit before HTTP. To record the
 result, lock the Alert Group before the message and check the lease again. After success, move that person's
 other waiting messages on the Connection to at least one second after the send. Leave leased or locked rows
-alone. A row queued concurrently checks the interval on its own attempt.
+alone. A row queued concurrently checks the interval on its own attempt. A refused Connection token
+moves the same waiting set to at least the token deadline plus `TokenMargin`. Before taking a token,
+a newly arriving warning observes a waiting critical Page's shared delay on the same Account link.
+The retry after a provider error belongs to the individual Page and only has priority when due.
 
 A waiting call whose previous call is still being sent has no `next_attempt_at` and is never claimed; the end of that
 call sets its `not_before` and `next_attempt_at` to the end plus `gateway.combine_window`. Lock order: the Alert Groups

@@ -1914,8 +1914,11 @@ func (q *directQueue) failure(name string) error {
 	return nil
 }
 
-func (q *directQueue) HasDueDirectMessages(_ context.Context, p dbgen.HasDueDirectMessagesParams) (bool, error) {
-	return p.OrgID == orgID && q.remaining > 0 && !q.due.After(p.Due), nil
+func (q *directQueue) CountDueDirectMessages(_ context.Context, p dbgen.CountDueDirectMessagesParams) (int64, error) {
+	if p.OrgID != orgID || q.due.After(p.Due) {
+		return 0, nil
+	}
+	return q.remaining, q.failure("count")
 }
 
 func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
@@ -2092,7 +2095,7 @@ func TestDirectMessageChecksBeforeSend(t *testing.T) {
 			case "generation":
 				q.row.Generation++
 			case "critical":
-				q.row.CriticalDue = true
+				q.row.CriticalAt = at
 			case "spacing":
 				q.row.LastSentAt = at
 				want = at.Add(time.Second)
@@ -2299,7 +2302,7 @@ func TestDirectMessageTokenMargin(t *testing.T) {
 }
 
 func TestDirectMessageArrivals(t *testing.T) {
-	for _, phase := range []string{"Urgent configuration edits", "Urgent Publication", "Pages"} {
+	for _, phase := range []string{"empty Urgent claim", "Urgent configuration edits", "Urgent Publication", "Pages"} {
 		t.Run("Page during "+phase, func(t *testing.T) {
 			e := roundEnv(t, 2)
 			for i := range 7 {
@@ -2320,6 +2323,9 @@ func TestDirectMessageArrivals(t *testing.T) {
 			}
 			wantBefore, wantTotal := []int{2}, 7
 			switch phase {
+			case "empty Urgent claim":
+				e.db.before["ClaimDueDeliveries"] = queue
+				wantBefore = []int{0}
 			case "Urgent configuration edits":
 				e.db.before["TakeTokens"] = queue
 			case "Urgent Publication":
