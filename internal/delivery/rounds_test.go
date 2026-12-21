@@ -1880,20 +1880,20 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 // of their heads. The real Round here decides their rank against every other one.
 type directQueue struct {
 	delivery.Adapter
-	remaining, next int64
-	due             time.Time
-	row             dbgen.GetDirectAttemptRow
-	claimed         dbgen.ClaimDueDirectMessagesParams
-	holdUntil       time.Time
-	wide            bool
-	recorded        []dbgen.RecordDirectAttemptParams
-	ended           []groups.DirectOutcome
-	sends           int
-	answer          delivery.DirectOutcome
-	onSend          func()
-	hasBucket       func() bool
-	onLock          func()
-	fail            string
+	remaining, next      int64
+	due                  time.Time
+	row                  dbgen.GetDirectAttemptRow
+	claimed              dbgen.ClaimDueDirectMessagesParams
+	holdUntil, limitedAt time.Time
+	wide                 bool
+	recorded             []dbgen.RecordDirectAttemptParams
+	ended                []groups.DirectOutcome
+	sends                int
+	answer               delivery.DirectOutcome
+	onSend               func()
+	hasBucket            func() bool
+	onLock               func()
+	fail                 string
 }
 
 func addDirectQueue(e *eventsEnv, n int64) *directQueue {
@@ -1991,7 +1991,7 @@ func (q *directQueue) LockTelegramBucket(ctx context.Context, _ dbgen.LockTelegr
 	return time.Time{}, q.failure("bucket")
 }
 func (q *directQueue) HoldTelegramChat(_ context.Context, p dbgen.HoldTelegramChatParams) (time.Time, error) {
-	q.holdUntil = p.Until
+	q.holdUntil, q.limitedAt = p.Until, p.At
 	return p.Until, q.failure("hold")
 }
 func (q *directQueue) TelegramDeadlines(context.Context, dbgen.TelegramDeadlinesParams) (dbgen.TelegramDeadlinesRow, error) {
@@ -2376,4 +2376,45 @@ func TestDirectMessageArrivals(t *testing.T) {
 			t.Fatalf("order: %+v", calls)
 		}
 	})
+}
+
+// An enabled Request log takes two seconds. A Page and a Root message must
+// both keep the 429 timestamp and deadline from before that wait.
+func TestTelegramReceiptBeforeRecorder(t *testing.T) {
+	for _, kind := range []string{"Page", "Root"} {
+		for _, delay := range []int{1, 7} {
+			t.Run(fmt.Sprintf("%s %ds", kind, delay), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				q := addDirectQueue(e, 0)
+				q.row.ConnectionID, q.wide = connID, true
+				if kind == "Page" {
+					q.remaining = 1
+				} else {
+					e.db.dests[destMM].typ = delivery.TypeTelegram
+					e.enqueue(t, e.group(groups.StatusFiring, "disk full"), groups.System, created())
+				}
+				e.real.Advance(59 * time.Second)
+				at, until := e.real.Now(), e.business.Now().Add(time.Duration(delay)*time.Second)
+				records := 0
+				a, f := telegram429Recorded(t, connID, e.svc, e.w.Lease.Clocks, delayedRecord(func() {
+					e.real.Advance(2 * time.Second)
+					e.business.Advance(2 * time.Second)
+					records++
+				}), delay)
+				e.w.Adapters[delivery.TypeTelegram] = a
+				e.round(t)
+				if records != 1 || len(f.Requests()) != 1 || !q.limitedAt.Equal(at) || !q.holdUntil.Equal(until) {
+					t.Fatalf("%d records, %d requests, receipt %v until %v, want %v until %v",
+						records, len(f.Requests()), q.limitedAt, q.holdUntil, at, until)
+				}
+				if kind == "Page" {
+					if len(q.recorded) != 1 || !q.recorded[0].Due.Equal(until) {
+						t.Fatalf("Page retries %+v, want %v", q.recorded, until)
+					}
+				} else if next := e.only(t).next; !next.Equal(until.Add(delivery.TokenMargin)) {
+					t.Fatalf("Root retry %v, want %v", next, until.Add(delivery.TokenMargin))
+				}
+			})
+		}
+	}
 }

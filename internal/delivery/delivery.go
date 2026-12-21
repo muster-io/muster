@@ -194,6 +194,8 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
+	// limitedAt is the real-clock receipt time for a Telegram chat's 429.
+	limitedAt time.Time
 	// heldUntil is the business deadline of a RetryAfter, captured at receipt before a shared
 	// Telegram hold can wait on a lock, or when a round's gate first sees another adapter's answer.
 	// The gate, record and interactive path all take this deadline as is.

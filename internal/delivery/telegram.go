@@ -29,15 +29,23 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 	return Outcome{Kind: OutcomeRetryAfter, RetryAfter: wait, Scope: ScopeDestination, NotSent: true, heldUntil: until}, nil
 }
 
+// DateRetryAfter fixes the window and deadline at receipt, before the Request log
+// or the worker can wait for a database lock.
+func (o *Outcome) DateRetryAfter(real, business time.Time) {
+	o.limitedAt = real.UTC()
+	o.heldUntil = business.UTC().Add(o.RetryAfter)
+}
+
 // TelegramLimited records the 429 before releasing the adapter's turn. Keep the
 // original delay for the log, and its business deadline for every limiter and retry.
 func (s *Service) TelegramLimited(ctx context.Context, connection int64, chat string, out Outcome) (Outcome, error) {
-	at := s.real.Now().UTC()
-	out.heldUntil = s.clock.Now().UTC().Add(out.RetryAfter)
+	if out.limitedAt.IsZero() {
+		out.DateRetryAfter(s.real.Now(), s.clock.Now())
+	}
 	var deadlines dbgen.TelegramDeadlinesRow
 	err := s.store.inTx(ctx, func(q queries) error {
 		var err error
-		deadlines, err = holdTelegram(ctx, q, s.orgID, connection, chat, at, out.heldUntil)
+		deadlines, err = holdTelegram(ctx, q, s.orgID, connection, chat, out.limitedAt, out.heldUntil)
 		return err
 	})
 	if err == nil {

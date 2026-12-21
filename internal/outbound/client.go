@@ -295,6 +295,9 @@ type Request struct {
 	// SkipRecord, when set, says of an attempt that succeeded, by its status and body, that the Request log leaves it
 	// out, as it does a long poll that ended without events; a failed attempt is always recorded.
 	SkipRecord func(status int, body []byte) bool
+	// OnRetryAfter receives the real time of a RetryAfter before the Request
+	// log records it. A slow recorder must not restart a provider's delay.
+	OnRetryAfter func(time.Time)
 }
 
 // Result is what a request ended with. Body and Header are those of the last answer, if there was one.
@@ -390,7 +393,11 @@ func (c *Client) target(raw string) (*url.URL, error) {
 func (c *Client) attempt(ctx context.Context, req Request, u *url.URL) (Result, exchange, time.Duration, error) {
 	start := c.cfg.Clock.Now()
 	res, ex, err := c.send(ctx, req, u)
-	elapsed := c.cfg.Clock.Now().Sub(start)
+	at := c.cfg.Clock.Now()
+	if res.Outcome == OutcomeRetryAfter && req.OnRetryAfter != nil {
+		req.OnRetryAfter(at)
+	}
+	elapsed := at.Sub(start)
 	c.observe(res.Outcome, elapsed)
 	return res, ex, elapsed, err
 }

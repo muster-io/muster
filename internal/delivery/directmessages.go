@@ -167,8 +167,9 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		if answer.Kind == OutcomeRetryAfter {
 			// Date the answer before waiting for the Alert Group, message or bucket.
 			// Preserve it across shutdown, under the same owner and lease.
-			answer.limitedAt = w.Lease.Clocks.Real.Now().UTC()
-			answer.heldUntil = w.Lease.Clocks.Business.Now().UTC().Add(answer.RetryAfter)
+			if answer.limitedAt.IsZero() {
+				answer.DateRetryAfter(w.Lease.Clocks.Real.Now(), w.Lease.Clocks.Business.Now())
+			}
 			ctx = context.WithoutCancel(ctx)
 		}
 		_, err := w.directAttempt(ctx, org, c, &answer)
@@ -185,8 +186,7 @@ func (w *Worker) directFailed(ctx context.Context, err error) {
 
 type directAnswer struct {
 	DirectOutcome
-	account   string
-	limitedAt time.Time
+	account string
 }
 
 const personSpacing = time.Second // direct_message.person_spacing

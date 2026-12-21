@@ -3881,14 +3881,28 @@ func (s sharedTarget) TelegramTarget(context.Context, int64) (telegram.Target, e
 	return s.Target, nil
 }
 
+func (s sharedTarget) TelegramConn(_ context.Context, id string) (telegram.Conn, error) {
+	return telegram.Conn{ID: s.ConnectionID, PublicID: id, Client: s.Client}, nil
+}
+
 func telegram429(t *testing.T, connection int64, holds telegram.ChatHolds) (*telegram.Adapter, *faketelegram.Fake) {
+	t.Helper()
+	return telegram429Recorded(t, connection, holds, clock.Clocks{Real: clock.Real{}}, nil, 7)
+}
+
+type delayedRecord func()
+
+func (f delayedRecord) Record(context.Context, outbound.Record) { f() }
+
+func telegram429Recorded(t *testing.T, connection int64, holds telegram.ChatHolds,
+	clocks clock.Clocks, record outbound.Recorder, delay int) (*telegram.Adapter, *faketelegram.Fake) {
 	t.Helper()
 	f := faketelegram.New()
 	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.Close(t.Context()) })
-	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: 7}); err != nil {
+	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: delay}); err != nil {
 		t.Fatal(err)
 	}
 	p, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
@@ -3896,12 +3910,14 @@ func telegram429(t *testing.T, connection int64, holds telegram.ChatHolds) (*tel
 		t.Fatal(err)
 	}
 	c, err := telegram.NewClient(telegram.Network{Policy: outbound.StaticPolicy(p), Log: logging.New(&bytes.Buffer{}, logging.LevelInfo),
-		Real: clock.Real{}}, telegram.Settings{BaseURL: f.URL(), Token: faketelegram.SecondBotToken})
+		Real: clocks.Real, Recorder: record}, telegram.Settings{BaseURL: f.URL(), Token: faketelegram.SecondBotToken,
+		Business: clocks.Business, Owner: outbound.Owner{Connection: connection}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &telegram.Adapter{Holds: holds, Targets: sharedTarget{telegram.Target{
-		Client: c, ConnectionID: connection, ChannelID: faketelegram.ChannelID, GroupID: faketelegram.GroupID}}}, f
+	target := sharedTarget{telegram.Target{
+		Client: c, ConnectionID: connection, ChannelID: faketelegram.ChannelID, GroupID: faketelegram.GroupID}}
+	return &telegram.Adapter{Holds: holds, Targets: target, Conns: target}, f
 }
 
 func TestTelegramSharedHoldAttempts(t *testing.T) {

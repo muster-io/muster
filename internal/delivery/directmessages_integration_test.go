@@ -924,3 +924,60 @@ func TestIntegrationDirectReverseSettlement(t *testing.T) {
 		}
 	})
 }
+
+// A second chat is rate limited at +59s. By the time recording returns the
+// window has closed and even a short RetryAfter has expired.
+func TestIntegrationTelegramRecorder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			kind  string
+			delay int
+		}{{"Page", 1}, {"Root", 7}} {
+			t.Run(tc.kind, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.seedBucket(t)
+				ctx := t.Context()
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+				if out, err := svc.TelegramLimited(ctx, l.tg, "12345678", first); err != nil || out.Scope != delivery.ScopeDestination {
+					t.Fatalf("first chat: %v, %v", out, err)
+				}
+				l.real.Advance(59 * time.Second)
+				l.business.Advance(59 * time.Second)
+				at, until := l.real.Now(), l.business.Now().Add(time.Duration(tc.delay)*time.Second)
+				records := 0
+				a, f := telegram429Recorded(t, l.tg, svc, l.a.Lease.Clocks, delayedRecord(func() {
+					l.real.Advance(2 * time.Second)
+					l.business.Advance(2 * time.Second)
+					records++
+				}), tc.delay)
+				if tc.kind == "Page" {
+					m := l.queue(t, "Logged", true)
+					l.a.Adapters[delivery.TypeTelegram] = a
+					l.round(t, l.a)
+					l.want(t, m.Page, "waiting", "")
+					if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+						m.Page, until) != 1 {
+						t.Fatal("expired retry restarted")
+					}
+				} else {
+					path := deliverytest.Unlimited(l.orgID, l.a.Lease.Clocks)
+					sub := delivery.Subject{Destination: &delivery.Destination{ID: 1, Type: delivery.TypeTelegram, Connection: &l.tg}}
+					out, err := path.Do(ctx, sub, delivery.PublishOp(a, delivery.Message{Lines: []string{"test"}}))
+					if err != nil || out.Kind != delivery.OutcomeRetryAfter || out.Scope != delivery.ScopeConnection {
+						t.Fatalf("ordinary chat: %s, %s, %v", out.Kind, out.Scope, err)
+					}
+				}
+				if records != 1 || len(f.Requests()) != 1 {
+					t.Fatalf("%d records, %d requests", records, len(f.Requests()))
+				}
+				if n := l.count(t, `SELECT count(*) FROM telegram_chat_holds h
+					JOIN rate_limit_buckets b ON b.org_id=h.org_id AND b.subject_id=h.connection_id AND b.subject_kind='connection'
+					WHERE h.org_id=$1 AND h.connection_id=$2 AND h.limited_at=$3 AND h.held_until=$4 AND b.refilled_at=$4`,
+					l.orgID, l.tg, at, until); n != 1 {
+					t.Fatal("chat or Connection deadline changed during recording")
+				}
+			})
+		}
+	})
+}

@@ -46,8 +46,13 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 // Only the closed reason and error class leave the adapter. A provider description
 // can repeat the person's id, the text or the bot token.
 func directFailure(r Result) delivery.DirectOutcome {
-	o := delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: r.Outcome.Kind, Status: r.Outcome.Status, RetryAfter: r.Outcome.RetryAfter}}
-	if o.Kind == delivery.OutcomeRetryAfter || o.Kind == delivery.OutcomeTransient {
+	if r.Outcome.Kind == delivery.OutcomeRetryAfter {
+		// Preserve the receipt clocks. Delivery determines the scope under the lease.
+		r.Outcome.Error, r.Outcome.Scope = "", ""
+		return delivery.DirectOutcome{Outcome: r.Outcome}
+	}
+	o := delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: r.Outcome.Kind, Status: r.Outcome.Status}}
+	if o.Kind == delivery.OutcomeTransient {
 		return o
 	}
 	code := r.Code
