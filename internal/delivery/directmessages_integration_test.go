@@ -1771,7 +1771,7 @@ func TestIntegrationDirectEdit(t *testing.T) {
 // Account link id. Moving it back must never make Resolve replace Ack.
 func TestIntegrationDirectEditRelink(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, name := range []string{"before", "sending", "transient", "429", "accepted", "unlink", "chat"} {
+		for _, name := range []string{"before", "sending", "transient", "429", "blocked 429", "accepted", "unlink", "chat"} {
 			t.Run(name, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				other := l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
@@ -1800,26 +1800,37 @@ func TestIntegrationDirectEditRelink(t *testing.T) {
 						switch name {
 						case "transient", "unlink":
 							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
-						case "429":
+						case "429", "blocked 429":
 							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
 						}
 					}
 					return acceptedDirect(c)
 				}
-				work := make(chan error, 1)
+				done := make(chan struct{})
+				var workErr error
 				before := name == "before" || name == "chat"
 				if !before {
-					go func() { _, err := l.a.Round(t.Context()); work <- err }()
+					go func() { defer close(done); _, workErr = l.a.Round(t.Context()) }()
 					select {
 					case <-started:
-					case err := <-work:
-						t.Fatalf("call never started: %v", err)
+					case <-done:
+						t.Fatalf("call never started: %v", workErr)
 					}
 					if name == "sending" {
 						l.ack(t, m.GroupPublicID)
 					}
 				}
 				switch name {
+				case "blocked 429":
+					// The call has started. Let its answer wait on the bucket,
+					// then move the link before the worker can store the hold.
+					l.withBucketLocked(t, func() {
+						release()
+						<-done
+					}, func(tx groups.DBTX) error {
+						_, err := tx.Exec(t.Context(), `UPDATE account_links SET connection_id=$1 WHERE id=$2`, other, l.link)
+						return err
+					})
 				case "unlink":
 					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
 				case "chat":
@@ -1829,8 +1840,9 @@ func TestIntegrationDirectEditRelink(t *testing.T) {
 				}
 				release()
 				if !before {
-					if err := <-work; err != nil {
-						t.Fatal(err)
+					<-done
+					if workErr != nil {
+						t.Fatal(workErr)
 					}
 				}
 				l.round(t, l.b)
@@ -1843,7 +1855,7 @@ func TestIntegrationDirectEditRelink(t *testing.T) {
 					state, reason = "edited", ""
 				case "unlink":
 					state, reason = "none", ""
-				case "429":
+				case "429", "blocked 429":
 					attempts = 0
 					if l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1 AND chat_id='85296374' AND held_until=$2`, l.tg, t0.Add(7*time.Second)) != 1 {
 						t.Error("lost the original chat hold")
