@@ -9,18 +9,41 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/muster-io/muster/internal/db"
-	"github.com/muster-io/muster/internal/messages"
-	"github.com/muster-io/muster/internal/outbound"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
 )
+
+// DirectPageSettler locks the Alert Group before the worker locks its message.
+// Settlement shares the transaction that records the result of the attempt.
+type DirectPageSettler interface {
+	LockDirectGroup(context.Context, groups.DBTX, int64) (*groups.Group, error)
+	SettleDirectMessage(context.Context, groups.DBTX, *groups.Group, groups.DirectOutcome) (func(context.Context), error)
+}
+
+type directQueries interface {
+	ClaimDueDirectMessages(context.Context, dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error)
+	GetDirectAttempt(context.Context, dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error)
+	LockDirectMessage(context.Context, dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error)
+	RecordDirectAttempt(context.Context, dbgen.RecordDirectAttemptParams) (int64, error)
+	SpaceDirectMessages(context.Context, dbgen.SpaceDirectMessagesParams) error
+	StartDirectSend(context.Context, dbgen.StartDirectSendParams) (int64, error)
+	AnotherTelegramChat(context.Context, dbgen.AnotherTelegramChatParams) (bool, error)
+	HoldTelegramChat(context.Context, dbgen.HoldTelegramChatParams) (time.Time, error)
+	LockTelegramBucket(context.Context, dbgen.LockTelegramBucketParams) (int64, error)
+	PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error)
+	TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error)
+}
 
 // DirectMessage is the identity of a Page to queue. Its content is rendered only when sent.
 type DirectMessage struct {
@@ -89,7 +112,7 @@ func (w *Worker) claimDirect(until time.Time) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
-			return dbgen.New(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until), RealNow: p.Now, Until: p.LeaseUntil, BatchSize: p.Limit})
+			return w.Store.queries(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until), RealNow: p.Now, Until: p.LeaseUntil, BatchSize: p.Limit})
 		})
 		if err != nil {
 			// A higher-ranked head inserted between two snapshots can race a claim of the older head.
@@ -161,12 +184,12 @@ const personSpacing = time.Second // direct_message.person_spacing
 func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, answer *directAnswer) (*DirectContent, error) {
 	var content *DirectContent
 	var after func(context.Context)
-	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, _ queries) error {
+	var wideUntil time.Time
+	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, q queries) error {
 		g, err := w.DirectPages.LockDirectGroup(ctx, tx, c.AlertGroupID)
 		if err != nil || g == nil {
 			return err
 		}
-		q := dbgen.New(tx)
 		lease, err := q.LockDirectMessage(ctx, dbgen.LockDirectMessageParams{OrgID: org, ID: c.ID, Owner: c.owner})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -184,14 +207,19 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		}
 		record := dbgen.RecordDirectAttemptParams{OrgID: org, ID: c.ID, Owner: c.owner, At: now, Due: now}
 		if answer == nil {
-			content, err = w.prepareDirect(ctx, tx, g, row, &record)
+			content, err = w.prepareDirect(ctx, q, g, row, &record)
 			if err != nil || content != nil {
 				return err
 			}
 		} else {
 			if answer.Kind == OutcomeRetryAfter {
-				if _, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, w.Lease.Clocks.Real.Now().UTC(), now.Add(answer.RetryAfter)); err != nil {
+				until := now.Add(answer.RetryAfter)
+				wide, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, w.Lease.Clocks.Real.Now().UTC(), until)
+				if err != nil {
 					return err
+				}
+				if wide {
+					wideUntil = until
 				}
 			}
 			w.directResult(g, row, answer.DirectOutcome, &record)
@@ -214,6 +242,11 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 	})
 	if errors.Is(err, errDirectExpired) {
 		return nil, nil
+	}
+	if err == nil && !wideUntil.IsZero() {
+		// A Root message already prepared on this replica may own a token.
+		// Its turn comes after this commit and must observe the hold too.
+		gateOf(ctx).hold(limiterKey{connection: true, id: c.ConnectionID}, answer.Outcome, wideUntil)
 	}
 	if err == nil && after != nil {
 		after(ctx)
@@ -243,7 +276,7 @@ func directRefusal(row dbgen.GetDirectAttemptRow) string {
 	}
 }
 
-func (w *Worker) prepareDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectAttemptParams) (*DirectContent, error) {
+func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectAttemptParams) (*DirectContent, error) {
 	if directStopped(g, row) {
 		p.State = "dropped"
 		return nil, nil
@@ -257,7 +290,6 @@ func (w *Worker) prepareDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Gro
 		p.State = "waiting"
 		return nil, nil
 	}
-	q := dbgen.New(tx)
 	until, err := q.TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: p.OrgID, ConnectionID: row.ConnectionID, ChatID: row.Account})
 	if err != nil {
 		return nil, fmt.Errorf("read the Telegram hold: %w", err)
@@ -269,12 +301,12 @@ func (w *Worker) prepareDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Gro
 		p.State, p.Due = "waiting", until
 		return nil, nil
 	}
-	ok, due, err := ConnectionToken(ctx, tx, p.OrgID, row.ConnectionID, p.At)
+	token, err := takeTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.At)
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
-		p.State, p.Due = "waiting", due.Add(TokenMargin)
+	if !token.ok {
+		p.State, p.Due = "waiting", token.due.Add(TokenMargin)
 		return nil, nil
 	}
 	m, err := messages.DirectMessage(messages.DirectInput{

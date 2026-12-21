@@ -139,7 +139,7 @@ type Worker struct {
 	// replies of Pages (pages.go). Without Pages no Page settles.
 	TeamMentions mentions.TeamMentions
 	Pages        PageSettler
-	DirectPages  *groups.Service
+	DirectPages  DirectPageSettler
 	DirectKeys   buttons.Keys
 	Log          *logging.Logger
 	// MaxWait bounds the wait between rounds, Batch the rows one claim takes, and Concurrency the attempts a round makes

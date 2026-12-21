@@ -17,7 +17,7 @@ const TelegramWindow = time.Minute
 // TelegramHold gives the remaining RetryAfter for an ordinary Telegram chat, including
 // a hold another Destination or another replica recorded. Private chats check in the attempt.
 func (s *Service) TelegramHold(ctx context.Context, connection int64, chat string) (time.Duration, error) {
-	until, err := dbgen.New(s.store.db).TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: s.orgID, ConnectionID: connection, ChatID: chat})
+	until, err := s.store.q().TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: s.orgID, ConnectionID: connection, ChatID: chat})
 	if err != nil {
 		return 0, fmt.Errorf("read the Telegram hold: %w", err)
 	}
@@ -29,9 +29,9 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 func (s *Service) TelegramLimited(ctx context.Context, connection int64, chat string, delay time.Duration) (bool, error) {
 	var wide bool
 	at, until := s.real.Now().UTC(), s.clock.Now().UTC().Add(delay)
-	err := s.store.inTxWith(ctx, func(tx dbgen.DBTX, _ queries) error {
+	err := s.store.inTx(ctx, func(q queries) error {
 		var err error
-		wide, err = holdTelegram(ctx, dbgen.New(tx), s.orgID, connection, chat, at, until)
+		wide, err = holdTelegram(ctx, q, s.orgID, connection, chat, at, until)
 		return err
 	})
 	return wide, err
@@ -39,7 +39,7 @@ func (s *Service) TelegramLimited(ctx context.Context, connection int64, chat st
 
 // All senders take the same bucket before reading or changing the chat holds, so
 // simultaneous answers in different replicas see one another under READ COMMITTED.
-func holdTelegram(ctx context.Context, q *dbgen.Queries, org, connection int64, chat string, at, until time.Time) (bool, error) {
+func holdTelegram(ctx context.Context, q queries, org, connection int64, chat string, at, until time.Time) (bool, error) {
 	if _, err := q.LockTelegramBucket(ctx, dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: connection}); err != nil {
 		return false, fmt.Errorf("lock the Telegram limiter: %w", err)
 	}
@@ -60,7 +60,7 @@ func holdTelegram(ctx context.Context, q *dbgen.Queries, org, connection int64, 
 
 // PruneTelegramHolds removes only chats whose business-clock hold and real-clock window both ended.
 func (s *Service) PruneTelegramHolds(ctx context.Context, org int64, now time.Time, limit int32) (int64, error) {
-	n, err := dbgen.New(s.store.db).PruneTelegramChatHolds(ctx, dbgen.PruneTelegramChatHoldsParams{OrgID: org, Due: now, Before: s.real.Now().UTC().Add(-TelegramWindow), BatchSize: limit})
+	n, err := s.store.q().PruneTelegramChatHolds(ctx, dbgen.PruneTelegramChatHoldsParams{OrgID: org, Due: now, Before: s.real.Now().UTC().Add(-TelegramWindow), BatchSize: limit})
 	if err != nil {
 		return 0, fmt.Errorf("prune Telegram holds: %w", err)
 	}

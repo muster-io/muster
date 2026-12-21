@@ -15,10 +15,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/outbound"
 )
 
 // The fixtures of the round tests: the Mattermost Destination 13 of Connection 6, alone on Route 2, and the outgoing
@@ -1868,6 +1871,169 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 					t.Fatalf("%d prepared while the attempts were held, want %d; %d of 8 published", atOnce, c.want, n)
 				}
 			})
+		})
+	}
+}
+
+// directQueue supplies a batch of private Pages of different people on one
+// Connection to a single-attempt worker. PostgreSQL tests exercise the selection
+// of their heads. The real Round here decides their rank against every other one.
+type directQueue struct {
+	delivery.Adapter
+	remaining, next int64
+	row             dbgen.GetDirectAttemptRow
+	claimed         dbgen.ClaimDueDirectMessagesParams
+	holdUntil       time.Time
+	wide            bool
+	recorded        []dbgen.RecordDirectAttemptParams
+	ended           []groups.DirectOutcome
+	sends           int
+	answer          delivery.DirectOutcome
+	onSend          func()
+	fail            string
+}
+
+func addDirectQueue(e *eventsEnv, n int64) *directQueue {
+	q := &directQueue{remaining: n, answer: delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "41"}, ChatID: "85296374"},
+		row: dbgen.GetDirectAttemptRow{PublicID: "DM000000000001", ConnectionPublicID: "CN000000000033", Messenger: "telegram",
+			Account: "85296374", ConnectionID: 33, Language: "en", Enabled: true, Eligible: true, ChainName: "payments", StepNumber: 1, Importance: "important", Route: "alerts"}}
+	e.db.directQueue = q
+	e.w.Adapters[delivery.TypeTelegram] = q
+	e.w.DirectPages = q
+	return q
+}
+
+func (q *directQueue) failure(name string) error {
+	if q.fail == name {
+		return errors.New("refused 85296374")
+	}
+	return nil
+}
+
+func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
+	if p.OrgID != orgID || q.remaining == 0 {
+		return nil, nil
+	}
+	q.claimed = p
+	var rows []dbgen.ClaimDueDirectMessagesRow
+	for range min(q.remaining, int64(p.BatchSize)) {
+		q.remaining--
+		q.next++
+		rows = append(rows, dbgen.ClaimDueDirectMessagesRow{ID: q.next, UserID: q.next, ConnectionID: q.row.ConnectionID, AlertGroupID: q.next})
+	}
+	return rows, q.failure("claim")
+}
+
+func (q *directQueue) LockDirectGroup(_ context.Context, _ groups.DBTX, id int64) (*groups.Group, error) {
+	return &groups.Group{ID: id, PublicID: "AG000000000001", Status: groups.StatusFiring}, q.failure("group")
+}
+
+func (q *directQueue) LockDirectMessage(_ context.Context, p dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error) {
+	if p.Owner != q.claimed.Owner || q.fail == "owner" {
+		return pgtype.Timestamptz{}, pgx.ErrNoRows
+	}
+	return pgtype.Timestamptz{Time: q.claimed.Until, Valid: true}, q.failure("lease")
+}
+
+func (q *directQueue) GetDirectAttempt(_ context.Context, p dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error) {
+	r := q.row
+	r.ID, r.UserID, r.PageID = p.ID, p.ID, p.ID
+	return r, q.failure("read")
+}
+
+func (q *directQueue) StartDirectSend(_ context.Context, p dbgen.StartDirectSendParams) (int64, error) {
+	if q.fail == "expired" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	return 1, q.failure("start")
+}
+
+func (q *directQueue) RecordDirectAttempt(_ context.Context, p dbgen.RecordDirectAttemptParams) (int64, error) {
+	if q.fail == "late" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	if err := q.failure("record"); err != nil {
+		return 0, err
+	}
+	q.recorded = append(q.recorded, p)
+	return 1, nil
+}
+
+func (q *directQueue) SpaceDirectMessages(context.Context, dbgen.SpaceDirectMessagesParams) error {
+	return q.failure("space")
+}
+
+func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *groups.Group, o groups.DirectOutcome) (func(context.Context), error) {
+	return func(context.Context) { q.ended = append(q.ended, o) }, q.failure("settle")
+}
+
+func (q *directQueue) LockTelegramBucket(_ context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
+	return p.ConnectionID, q.failure("bucket")
+}
+func (q *directQueue) HoldTelegramChat(_ context.Context, p dbgen.HoldTelegramChatParams) (time.Time, error) {
+	q.holdUntil = p.Until
+	return p.Until, q.failure("hold")
+}
+func (q *directQueue) AnotherTelegramChat(context.Context, dbgen.AnotherTelegramChatParams) (bool, error) {
+	return q.wide, q.failure("window")
+}
+func (q *directQueue) PruneTelegramChatHolds(context.Context, dbgen.PruneTelegramChatHoldsParams) (int64, error) {
+	return 1, q.failure("prune")
+}
+func (q *directQueue) TelegramChatHold(context.Context, dbgen.TelegramChatHoldParams) (time.Time, error) {
+	return q.holdUntil, q.failure("held")
+}
+
+func (q *directQueue) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || outbound.LinksOf(ctx).AlertGroup == 0 ||
+		m.Account != q.row.Account || !strings.HasPrefix(m.Message.Lines[1], "Step 1 of the chain payments") {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	q.sends++
+	if q.onSend != nil {
+		q.onSend()
+	}
+	return q.answer
+}
+
+func TestDirectMessageRank(t *testing.T) {
+	for _, batch := range []int32{1, 4} {
+		t.Run(fmt.Sprint(batch), func(t *testing.T) {
+			e := urgentBacklog(t, 3, 100, true, true)
+			e.w.Batch = batch
+			const n = 9
+			q := addDirectQueue(e, n)
+			var before []int
+			q.onSend = func() {
+				before = append(before, len(e.rec.Calls()))
+				if q.sends == 1 {
+					e.enqueue(t, newGroupOf(e.env, 100, "urgent during Pages", true), groups.System, created())
+				}
+			}
+			e.round(t)
+			calls := e.rec.Calls()
+			if len(calls) != 6 || !strings.Contains(textOf(calls[0]), "buedit") || !strings.Contains(textOf(calls[1]), "urgent during Pages") ||
+				!strings.Contains(textOf(calls[2]), "edit") || !strings.Contains(textOf(calls[5]), "bnedit") {
+				t.Fatalf("Root message order: %+v", calls)
+			}
+			if len(before) != n || len(q.ended) != n {
+				t.Fatalf("Pages: %v / %v", before, q.ended)
+			}
+			for i, got := range before {
+				want := 1
+				if i >= int(batch) {
+					want++
+				}
+				if got != want {
+					t.Fatalf("Page %d after %d Root messages, want %d", i, got, want)
+				}
+			}
+			if !strings.HasPrefix(q.claimed.Owner, "r1/") || !q.claimed.Until.Equal(e.real.Now().Add(delivery.Lease)) || !q.claimed.Due.Equal(e.business.Now()) {
+				t.Fatalf("lease: %+v", q.claimed)
+			}
+			if _, ok := e.db.buckets[bucketKey{"destination", 0}]; ok {
+				t.Fatal("invented a Destination")
+			}
 		})
 	}
 }

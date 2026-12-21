@@ -29,6 +29,7 @@ type flight struct {
 // attemptKey is what an attempt keeps in order: a Root message (id, its delivery), whose own attempts and those of its
 // Thread replies go one at a time, so that a reply sends the `thread_ref` the reply before it stored; or the events of
 // an Alert Group (group) in an outgoing webhook (id, the Destination), whose claim takes the head event only. It also
+// keeps Pages of one person (group) through a Connection (id) in order, and
 // keeps a row whose lease ran out during a slow call from being attempted twice at once by one replica.
 type attemptKey struct {
 	event bool
@@ -402,7 +403,10 @@ func (g *gate) answered(d Destination, out Outcome, now time.Time) time.Time {
 	if out.Scope == ScopeConnection && d.Connection != nil {
 		k = limiterKey{connection: true, id: *d.Connection}
 	}
-	until := now.Add(out.RetryAfter)
+	return g.hold(k, out, now.Add(out.RetryAfter))
+}
+
+func (g *gate) hold(k limiterKey, out Outcome, until time.Time) time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if h, ok := g.holds[k]; !ok || until.After(h.until) {

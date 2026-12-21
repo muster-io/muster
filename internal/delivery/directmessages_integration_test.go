@@ -414,3 +414,35 @@ func TestIntegrationDirectBudget(t *testing.T) {
 		}
 	})
 }
+
+// advanceAtLock advances only the business clock once the warning has a lease,
+// before the worker reads the Page. No scheduler timing is involved.
+type advanceAtLock struct {
+	delivery.DirectPageSettler
+	advance func()
+}
+
+func (s advanceAtLock) LockDirectGroup(ctx context.Context, tx groups.DBTX, id int64) (*groups.Group, error) {
+	s.advance()
+	return s.DirectPageSettler.LockDirectGroup(ctx, tx, id)
+}
+
+func TestIntegrationDirectCriticalDueAtPreparation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		warning := l.queue(t, "Warning", false)
+		critical := l.queue(t, "Critical", true)
+		l.exec(t, `UPDATE direct_messages SET next_attempt_at=$1 WHERE page_id=$2`, l.business.Now().Add(time.Second), critical.Page)
+		l.a.DirectPages = advanceAtLock{l.groups, sync.OnceFunc(func() { l.business.Advance(time.Second) })}
+		l.round(t, l.a)
+		l.round(t, l.b)
+		l.want(t, critical.Page, "sent", "")
+		l.want(t, warning.Page, "waiting", "")
+		if n := l.count(t, `SELECT attempts FROM direct_messages WHERE page_id=$1`, warning.Page); n != 0 {
+			t.Fatal("a warning overtook the critical Page")
+		}
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "sent", "")
+	})
+}

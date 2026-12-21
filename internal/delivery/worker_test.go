@@ -202,6 +202,7 @@ type (
 // fakeDB is the database of the package in memory, with the semantics of its queries: due on the business clock,
 // leased on the real clock, the token buckets of the limiters and the head-of-line order of Thread replies.
 type fakeDB struct {
+	*directQueue
 	mu sync.Mutex
 	// orgButtons is the Organization's button set as organizations.buttons stores it, nil for every button.
 	orgButtons []byte
@@ -760,7 +761,7 @@ func (f *fakeDB) BrokenFronts(_ context.Context, arg dbgen.BrokenFrontsParams) (
 		broken := len(due) >= 32 && !slices.ContainsFunc(due[:32], func(d *fakeDelivery) bool {
 			return f.healthy(d.dest)
 		})
-		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1],
+		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1], DirectDue: f.directQueue != nil && f.directQueue.remaining > 0,
 			Broken: pgtype.Bool{Bool: broken, Valid: true}})
 	}
 	return out, nil
