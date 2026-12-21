@@ -335,7 +335,7 @@ func maskNotification(s string) string {
 // its marker and mask other user and chat ids, including a partial answer. Keep
 // the text and message_id as for a channel post.
 var (
-	privateNames  = outbound.NewMemberMasker("chat_instance", "first_name", "last_name", "username")
+	privateNames  = outbound.NewMemberMasker("chat_instance", "first_name", "last_name", "username", "data", "callback_data")
 	privateUpdate = regexp.MustCompile(`"type"\s*:\s*"private"`)
 	privateChat   = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
 	privateID     = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
@@ -366,9 +366,8 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 	text = clean(string(body))
 	// A press can also arrive inside a batch of getUpdates or a webhook.
 	// Mask private callback ids before cutting the record, even for invalid data.
-	if account == "" && strings.Contains(text, `"callback_query"`) && privateUpdate.MatchString(text) {
-		text = privateNames.Mask(text)
-		account = redacted
+	if account == "" {
+		text = maskPrivatePresses(text)
 	}
 	if account != "" {
 		text = privateID.ReplaceAllString(text, `${1}"[redacted]"`)
@@ -388,4 +387,77 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 		i--
 	}
 	return text[:i], full, true
+}
+
+// Inspect decoded object keys and chat types in both webhook updates and
+// getUpdates. Replace only the private callback object. Neighbouring channel
+// updates, whitespace, numeric ids and message text keep their original bytes.
+func maskPrivatePresses(s string) string {
+	if !strings.Contains(s, `"callback_query"`) && !strings.Contains(s, `\u`) {
+		return s
+	}
+	if !json.Valid([]byte(s)) {
+		// A short or invalid provider response cannot be decoded as JSON.
+		if strings.Contains(s, `"callback_query"`) && privateUpdate.MatchString(s) {
+			return privateID.ReplaceAllString(privateNames.Mask(s), `$1"[redacted]"`)
+		}
+		return s
+	}
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	var out strings.Builder
+	last := 0
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			break
+		}
+		if tok != "callback_query" {
+			continue
+		}
+		const space = " \t\r\n"
+		rest := strings.TrimLeft(s[d.InputOffset():], space)
+		if !strings.HasPrefix(rest, ":") {
+			continue // The string was a value.
+		}
+		start := len(s) - len(strings.TrimLeft(rest[1:], space))
+		var v any
+		if d.Decode(&v) != nil {
+			break
+		}
+		callback, _ := v.(map[string]any)
+		message, _ := callback["message"].(map[string]any)
+		chat, _ := message["chat"].(map[string]any)
+		if chat["type"] != "private" {
+			continue
+		}
+		maskPrivateFields(callback)
+		out.WriteString(s[last:start])
+		masked, _ := json.Marshal(callback) // The value came from JSON with UseNumber.
+		out.Write(masked)
+		last = int(d.InputOffset())
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+func maskPrivateFields(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, field := range x {
+			switch k {
+			case "id", "user_id", "chat_id", "first_name", "last_name", "username", "chat_instance", "data", "callback_data":
+				x[k] = redacted
+			default:
+				maskPrivateFields(field)
+			}
+		}
+	case []any:
+		for _, field := range x {
+			maskPrivateFields(field)
+		}
+	}
 }
