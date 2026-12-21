@@ -624,10 +624,11 @@ func TestIntegrationDirectDelayed429(t *testing.T) {
 		l.delayDirect429(t, m, 7*time.Second, func() error {
 			l.business.Advance(5 * time.Second)
 			l.real.Advance(5 * time.Second)
-			if n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now(), 10); err != nil || n != 0 {
-				return fmt.Errorf("pruned a receipt before delayed settlement: %d, %v", n, err)
+			n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now(), 10)
+			if n != 0 {
+				t.Errorf("pruned %d receipts before delayed settlement", n)
 			}
-			return nil
+			return err
 		})
 		l.want(t, m.Page, "waiting", "")
 		if d, err := svc.TelegramHold(ctx, l.tg, "85296374"); err != nil || d.RetryAfter != 2*time.Second {
@@ -903,8 +904,11 @@ func TestIntegrationDirectReverseSettlement(t *testing.T) {
 					l.business.Advance(time.Second)
 					l.real.Advance(time.Second)
 					out, err := svc.TelegramLimited(ctx, l.tg, "12345678", deliverytest.RetryAfter(second, delivery.ScopeDestination).Outcome)
-					if err != nil || out.Scope != delivery.ScopeDestination {
-						return fmt.Errorf("other chat: %v, %v", out.Scope, err)
+					if err != nil {
+						return fmt.Errorf("record the other chat: %w", err)
+					}
+					if out.Scope != delivery.ScopeDestination {
+						return fmt.Errorf("other chat held %s", out.Scope)
 					}
 					l.business.Advance(2 * time.Second)
 					l.real.Advance(2 * time.Second)

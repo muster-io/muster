@@ -469,19 +469,19 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 	if method == "getUpdates" {
 		skip = noUpdates
 	}
-	var real, business time.Time
+	var received, business time.Time
 	var onRetryAfter func(time.Time)
 	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText") {
 		onRetryAfter = func(at time.Time) {
-			real, business = at, c.settings.Business.Now()
+			received, business = at, c.settings.Business.Now()
 		}
 	}
 	res, err := oc.Do(ctx, outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
 		SkipRecord: skip, OnRetryAfter: onRetryAfter})
 	r := resultOf(res, err)
-	if !real.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
-		r.Outcome.DateRetryAfter(real, business)
+	if !received.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
+		r.Outcome.DateRetryAfter(received, business)
 	}
 	r.Body = res.Body
 	if !r.OK() || out == nil {

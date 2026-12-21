@@ -31,8 +31,8 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 
 // DateRetryAfter fixes the window and deadline at receipt, before the Request log
 // or the worker can wait for a database lock.
-func (o *Outcome) DateRetryAfter(real, business time.Time) {
-	o.limitedAt = real.UTC()
+func (o *Outcome) DateRetryAfter(at, business time.Time) {
+	o.limitedAt = at.UTC()
 	o.heldUntil = business.UTC().Add(o.RetryAfter)
 }
 
