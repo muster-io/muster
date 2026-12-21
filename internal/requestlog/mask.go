@@ -335,6 +335,7 @@ func maskNotification(s string) string {
 // its marker and mask other user and chat ids, including a partial answer. Keep
 // the text and message_id as for a channel post.
 var (
+	privateNames  = outbound.NewMemberMasker("chat_instance", "first_name", "last_name", "username")
 	privateUpdate = regexp.MustCompile(`"type"\s*:\s*"private"`)
 	privateChat   = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
 	privateID     = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
@@ -366,6 +367,7 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 	// A press can also arrive inside a batch of getUpdates or a webhook.
 	// Mask private callback ids before cutting the record, even for invalid data.
 	if account == "" && strings.Contains(text, `"callback_query"`) && privateUpdate.MatchString(text) {
+		text = privateNames.Mask(text)
 		account = redacted
 	}
 	if account != "" {

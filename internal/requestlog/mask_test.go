@@ -473,3 +473,20 @@ func TestPrivateTelegramRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateTelegramEditAndPress(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
+	press := `{"callback_query":{"data":"` + action + `","chat_instance":"ci-500190824","from":{"id":500190823,"first_name":"Presser 500190823"},"message":{"chat":{"id":500190824,"type":"private"},"message_id":42}}}`
+	for _, r := range []outbound.Record{
+		{Operation: "editMessageText", RequestBody: []byte(`{"chat_id":500190824,"message_id":42}`), Status: 400, ResponseBody: []byte(`{"description":"refused 500190824"}`), Error: "failed 500190824"},
+		{Operation: OperationUpdate, RequestBody: []byte(press)},
+		{Operation: "getUpdates", Status: 200, ResponseBody: []byte(`{"ok":true,"result":[` + press + `]}`)},
+	} {
+		row := w.paramsOf(DirectionOutbound, r)
+		text := row.RequestBody + row.ResponseBody.String + row.Error.String
+		if strings.Contains(text, "50019082") || strings.Contains(text, action) || !strings.Contains(text, `"message_id":42`) {
+			t.Errorf("%s: sensitive fields were not masked", r.Operation)
+		}
+	}
+}

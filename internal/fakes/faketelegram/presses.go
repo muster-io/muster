@@ -16,7 +16,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 )
 
-// Button presses (C-01.FR-13): POST /_fake/press presses a button of a message the bot sent — a channel post, or a
+// Button presses (C-01.FR-13): POST /_fake/press presses a button of a message the bot sent — a private Page, a channel post, or a
 // reply in a comment Thread of the discussion group, whose message carries message_thread_id (F-009) — and queues the
 // callback_query for the bot that sent it. answerCallbackQuery answers a press once, with a text of at most 200
 // characters, and only within answer_deadline_ms of the press: later it fails as on the Bot API (F-010). GET

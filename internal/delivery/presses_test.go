@@ -1135,5 +1135,37 @@ func TestPressTexts(t *testing.T) {
 }
 
 func (f *fakeDB) GetDirectBinding(_ context.Context, arg dbgen.GetDirectBindingParams) (dbgen.GetDirectBindingRow, error) {
+	if err := f.call("GetDirectBinding"); err != nil {
+		return dbgen.GetDirectBindingRow{}, err
+	}
+	if arg.OrgID == orgID && arg.ConnectionID == connID && arg.PublicID == "DM0000000000D1" && arg.ChatID == "5001" && arg.MessageID == "81" {
+		return dbgen.GetDirectBindingRow{GroupPublicID: "AG0000000000A1", UserID: 11, AccountLinkID: pgtype.Int8{Int64: 12, Valid: true}, AlertGroupID: 13, Language: "ru", SnoozeDurationsSeconds: []int64{3600}}, nil
+	}
 	return dbgen.GetDirectBindingRow{}, pgx.ErrNoRows
+}
+
+func TestDirectBinding(t *testing.T) {
+	e := newEnv(t)
+	const id = "DM0000000000D1"
+	b, err := e.svc.DirectBinding(t.Context(), connID, id, "5001", "81")
+	if err != nil || b.Direct == nil || b.Direct.GroupPublicID != "AG0000000000A1" || b.Direct.UserID != 11 || b.Direct.LinkID != 12 || b.AlertGroup != 13 || b.Language != "ru" || !slices.Equal(b.SnoozeSeconds, []int64{3600}) {
+		t.Fatalf("binding %+v, %v", b, err)
+	}
+	for _, tc := range []struct {
+		conn              int64
+		id, chat, message string
+	}{
+		{connID + 1, id, "5001", "81"}, {connID, "DM0000000000D2", "5001", "81"}, {connID, id, "5002", "81"}, {connID, id, "5001", "82"},
+	} {
+		if _, err := e.svc.DirectBinding(t.Context(), tc.conn, tc.id, tc.chat, tc.message); !errors.Is(err, delivery.ErrNotBound) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	e.db.fail["GetDirectBinding"] = errBoom
+	if _, err := e.svc.DirectBinding(t.Context(), connID, id, "5001", "81"); !errors.Is(err, errBoom) {
+		t.Fatalf("binding read: %v", err)
+	}
+	if got := delivery.RefusalText("en", &groups.RefusedError{Code: groups.CodeOwnedByOther}); got != "Already taken by another user" {
+		t.Errorf("unknown Owner %q", got)
+	}
 }

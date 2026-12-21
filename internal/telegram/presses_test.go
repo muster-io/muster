@@ -94,9 +94,11 @@ type replyKey struct {
 }
 
 type pressBindings struct {
-	bound   map[[3]int64]delivery.Binding
-	replies map[replyKey]delivery.Binding
-	err     error
+	directMessage string
+	directLink    int64
+	bound         map[[3]int64]delivery.Binding
+	replies       map[replyKey]delivery.Binding
+	err           error
 }
 
 func (f *pressBindings) TelegramReplyBinding(_ context.Context, conn int64, group string, chat, message int64) (
@@ -951,5 +953,79 @@ func TestPressRunTestMessage(t *testing.T) {
 	if l := e.last(t, "telegram_press"); text != want || l["outcome"] != "test" ||
 		l["error"] != "the runs could not be read" || len(e.commands.calls) != 0 {
 		t.Errorf("a press the runs could not record: answer %q, %v", text, l)
+	}
+}
+
+func (f *pressBindings) DirectBinding(_ context.Context, conn int64, id, chat, message string) (delivery.Binding, error) {
+	if f.err != nil {
+		return delivery.Binding{}, f.err
+	}
+	if conn != pressConn || id != "DM0000000000D1" || chat != "5001" || message != f.directMessage {
+		return delivery.Binding{}, delivery.ErrNotBound
+	}
+	return delivery.Binding{Language: "en", SnoozeSeconds: []int64{3600, 14400}, Direct: &delivery.DirectPress{GroupPublicID: pressGroup, UserID: bobUser.ID, LinkID: f.directLink}}, nil
+}
+
+func TestDirectMessagePress(t *testing.T) {
+	e := newPressEnv(t)
+	if _, _, err := e.fake.SendPrivate(t.Context(), faketelegram.Private{Token: testToken, From: faketelegram.Sender{ID: bobTG, FirstName: "Bob"}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.send(t, bobTG, 0, e.keyboard(t, e.keys, buttons.SubjectDirect, "DM0000000000D1"))
+	e.bindings.directMessage, e.bindings.directLink = fmt.Sprint(id), 1
+	press := func(from int64, label string) Update {
+		t.Helper()
+		return e.press(t, fmt.Sprintf(`{"chat":5001,"message_id":%d,"from":{"id":%d},"button":%q}`, id, from, label))
+	}
+	check := func(u Update, text, outcome string) {
+		t.Helper()
+		got := e.handle(t, u)
+		line := e.last(t, "telegram_press")
+		if !strings.Contains(got, text) || line["outcome"] != outcome || line["direct_message"] != "DM0000000000D1" {
+			t.Fatalf("answer %q, event %v", got, line)
+		}
+	}
+	check(press(bobTG, "Ack"), "Done: Acknowledge", "done")
+	check(press(bobTG, "Snooze 4 h"), "Done: Snooze", "done")
+	if len(e.commands.calls) != 2 || e.commands.calls[1].end == nil || !e.commands.calls[1].end.Until.Equal(press0.Add(4*time.Hour)) {
+		t.Fatalf("commands %+v", e.commands.calls)
+	}
+	for _, call := range e.commands.calls {
+		if call.group != pressGroup || call.caller.Actor.ID != bobUser.ID || call.caller.Transport != audit.TransportTelegram || !call.caller.NoTakeover || call.caller.CheckPress == nil {
+			t.Fatalf("caller %+v", call)
+		}
+	}
+	for _, button := range []string{"Resolve", "Unack", "Unsnooze", "Snooze 24 h", "Until tomorrow 09:00"} {
+		check(press(bobTG, button), "could not be verified", "not_verified")
+	}
+	wrongChat := press(bobTG, "Ack")
+	wrongChat.CallbackQuery.Message.Chat.Type = "group"
+	check(wrongChat, "could not be verified", "not_verified")
+	wrongMessage := press(bobTG, "Ack")
+	wrongMessage.CallbackQuery.Message.MessageID++
+	check(wrongMessage, "could not be verified", "not_verified")
+	check(press(carolTG, "Ack"), "/profile", "not_linked")
+	e.links.users["6001"] = accountlinks.User{ID: 8, Status: accountlinks.StatusActive}
+	check(press(carolTG, "Ack"), "This message was not sent to you", "other_user")
+	e.links.users["5001"] = accountlinks.User{ID: 7, Status: accountlinks.StatusDisabled}
+	check(press(bobTG, "Ack"), "Your Muster account is disabled", "disabled")
+	e.links.users["5001"] = bobUser
+	e.bindings.directLink = 0
+	check(press(bobTG, "Ack"), "could not be verified", "not_verified")
+	e.bindings.directLink = 1
+	if len(e.commands.calls) != 2 {
+		t.Fatalf("invalid press reached dispatcher: %+v", e.commands.calls)
+	}
+	e.commands.err = &groups.RefusedError{Code: groups.CodeOwnedByOther, OwnerName: "Alice"}
+	check(press(bobTG, "Ack"), "Already taken by Alice", "refused")
+	check(press(bobTG, "Snooze 1 h"), "Already taken by Alice", "refused")
+	e.commands.err = delivery.ErrNotBound
+	check(press(bobTG, "Ack"), "could not be verified", "not_verified")
+	e.commands.err = delivery.ErrDirectDisabled
+	check(press(bobTG, "Ack"), "Your Muster account is disabled", "disabled")
+	e.bindings.err = errors.New("chat 5001")
+	check(press(bobTG, "Ack"), "could not run this command", "failed")
+	if strings.Contains(e.log.String(), "5001") {
+		t.Fatal("account id in the log")
 	}
 }

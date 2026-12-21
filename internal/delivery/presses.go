@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
@@ -63,6 +65,65 @@ type Binding struct {
 	// AlertGroup is the internal id of the bound delivery's Alert Group, for the Request log (C-23.FR-2); 0 where the
 	// binding does not read it.
 	AlertGroup int64
+	// Direct names the recipient and Alert Group for a Page in a private chat.
+	Direct *DirectPress
+}
+
+// DirectPress retains the exact original message, never just a chat or person.
+type DirectPress struct {
+	UserID, LinkID int64
+	GroupPublicID  string
+	message        dbgen.GetDirectBindingParams
+}
+
+// DirectBinding lets the messenger give a private refusal even after unlinking.
+// Only the subsequent check under the dispatcher's locks can authorize a Command.
+func (s *Service) DirectBinding(ctx context.Context, connection int64, publicID, chatID, messageID string) (Binding, error) {
+	params := dbgen.GetDirectBindingParams{OrgID: s.orgID, ConnectionID: connection, PublicID: publicID, ChatID: chatID, MessageID: messageID}
+	r, err := s.store.q().GetDirectBinding(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Binding{}, ErrNotBound
+	}
+	if err != nil {
+		return Binding{}, fmt.Errorf("read the direct message: %w", err)
+	}
+	return Binding{AlertGroup: r.AlertGroupID, Language: r.Language, SnoozeSeconds: r.SnoozeDurationsSeconds,
+		Direct: &DirectPress{UserID: r.UserID, LinkID: r.AccountLinkID.Int64, GroupPublicID: r.GroupPublicID, message: params}}, nil
+}
+
+// ErrDirectDisabled is a User disabled since the messenger resolved the account.
+var ErrDirectDisabled = errors.New("the recipient is disabled")
+
+// CheckDirect verifies the current Account link, User, Connection and message
+// in the dispatcher's transaction. A change to the Route's durations invalidates
+// a Snooze chosen while the Command waited for the Alert Group lock.
+func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Roles) func(context.Context, groups.DBTX, *groups.Group, auth.Permission) error {
+	return func(ctx context.Context, tx groups.DBTX, g *groups.Group, p auth.Permission) error {
+		d := b.Direct
+		if d == nil || d.LinkID == 0 || d.UserID != userID || b.AlertGroup != g.ID || d.GroupPublicID != g.PublicID {
+			return ErrNotBound
+		}
+		m := d.message
+		r, err := dbgen.New(tx).LockDirectPress(ctx, dbgen.LockDirectPressParams{
+			OrgID: m.OrgID, PublicID: m.PublicID, ConnectionID: m.ConnectionID, ChatID: m.ChatID, MessageID: m.MessageID,
+			IdentitySpace: space, ExternalID: account, LinkID: d.LinkID, UserID: userID, AlertGroupID: g.ID, RouteID: g.RouteID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotBound
+		}
+		if err != nil {
+			return fmt.Errorf("verify the direct message press: %w", err)
+		}
+		if r.Status != "active" {
+			return ErrDirectDisabled
+		}
+		if !roles.Has(r.Role, p) {
+			return &groups.ForbiddenError{Permission: p}
+		}
+		if p == groups.PermissionSnooze && !slices.Equal(b.SnoozeSeconds, r.SnoozeDurationsSeconds) {
+			return ErrNotBound
+		}
+		return nil
+	}
 }
 
 // PressBinding reads the binding of a press on the post postID of the Connection connectionID that names the Alert
@@ -366,6 +427,12 @@ func DoneText(lang, command string, res groups.Result) string {
 // alert_group_attached in lang — "#1288 follows #1287; act on #1287, or detach it first" (C-37.FR-9) — and the
 // refusal's detail otherwise (C-10.FR-2).
 func RefusalText(lang string, r *groups.RefusedError) string {
+	if r.Code == groups.CodeOwnedByOther {
+		if r.OwnerName == "" {
+			return messages.T(lang, "gatewayAck.takenByOther", nil)
+		}
+		return messages.T(lang, "gatewayAck.takenBy", messages.Args{"name": r.OwnerName})
+	}
 	if r.Code == groups.CodeAlertGroupAttached && r.Related != nil && r.Number != 0 {
 		return messages.T(lang, "refused.alertGroupAttached", messages.Args{
 			"number": strconv.FormatInt(r.Number, 10), "main": strconv.FormatInt(r.Related.Number, 10)})

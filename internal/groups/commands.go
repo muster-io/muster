@@ -172,6 +172,12 @@ type Caller struct {
 	// Gateway is the Connection of the Notification gateway of the call that a Command through the Transport gateway
 	// came from, which its Timeline entries name (C-30.FR-6); 0 for any other Transport.
 	Gateway int64
+	// NoTakeover protects an Alert Group another User owns from either button
+	// on a direct message, even if ownership changed after the press arrived.
+	NoTakeover bool
+	// CheckPress revalidates a direct message and its caller under the User
+	// and Alert Group locks, before any precondition or transition.
+	CheckPress func(context.Context, DBTX, *Group, auth.Permission) error
 }
 
 func (c Caller) can(p auth.Permission) bool { return slices.Contains(c.Permissions, p) }
@@ -528,7 +534,7 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 		if err != nil {
 			return fmt.Errorf("read alert group %s: %w", id, err)
 		}
-		if cmd == CommandAcknowledge && c.user() != 0 {
+		if cmd == CommandAcknowledge && c.user() != 0 && c.CheckPress == nil {
 			active, err := s.lockActive(ctx, q, c.user())
 			if err != nil {
 				return err
@@ -537,7 +543,7 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 				return &ForbiddenError{Permission: PermissionAcknowledge}
 			}
 		}
-		if cmd == CommandSnooze || cmd == CommandResolve {
+		if cmd == CommandSnooze || cmd == CommandResolve || c.CheckPress != nil {
 			if err := s.sharePerson(ctx, q, c); err != nil {
 				return err
 			}
@@ -557,6 +563,16 @@ func (s *Service) transact(ctx context.Context, c Caller, cmd Command, publicID 
 			return ErrNotFound
 		}
 		*number = g.Number
+		if c.CheckPress != nil {
+			if err := c.CheckPress(ctx, q.DB(), g, cmd.Permission()); err != nil {
+				return err
+			}
+		}
+		if c.NoTakeover && (cmd == CommandAcknowledge || cmd == CommandSnooze) && g.OwnerUserID != nil && *g.OwnerUserID != c.user() {
+			r := refusal(CodeOwnedByOther)
+			r.owner = *g.OwnerUserID
+			return r
+		}
 		if g.AttachedToID != nil && cmd.refusedWhileAttached() {
 			return s.attachedRefusal(ctx, q, c, g)
 		}

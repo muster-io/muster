@@ -1691,6 +1691,17 @@ func probeTelegramPresses(ctx context.Context, router *telegram.Router, k *keyri
 		_, err = router.Route(ctx, conn, u)
 		errs = append(errs, err)
 	}
+	direct, _, err := buttons.Sign(k, buttons.Action{Subject: buttons.SubjectDirect, PublicID: "DMAAAAAAAAAAA1", Command: buttons.CommandAcknowledge})
+	if err != nil {
+		return err
+	}
+	u, err := telegram.ParseUpdate(fmt.Appendf(nil, `{"update_id":105,"callback_query":{"id":"q5","from":{"id":5001},
+        "message":{"message_id":1,"chat":{"id":5001,"type":"private"}},"data":%q}}`, direct))
+	if err != nil {
+		return err
+	}
+	_, err = router.Route(ctx, conn, u)
+	errs = append(errs, err)
 	return errors.Join(errs...)
 }
 
@@ -1706,6 +1717,10 @@ func (probeTGLinks) Lookup(ctx context.Context, space, external string) (account
 
 // probeTGBindings bind every Telegram press to Destination 1.
 type probeTGBindings struct{}
+
+func (probeTGBindings) DirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{Language: "en", Direct: &delivery.DirectPress{GroupPublicID: "AGAAAAAAAAAAA1", UserID: 1, LinkID: 1}}, nil
+}
 
 func (probeTGBindings) TelegramPressBinding(context.Context, int64, string, int64, int64) (delivery.Binding, error) {
 	conn := int64(1)
