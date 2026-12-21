@@ -205,6 +205,24 @@ func TestEditDirect(t *testing.T) {
 			t.Errorf("edit %d: %+v", tc.code, o)
 		}
 	}
+	for _, tc := range []struct {
+		status int
+		body   string
+		kind   delivery.OutcomeKind
+	}{
+		{400, `{"ok":false,"description":"Bad Request: message is not modified"}`, delivery.OutcomeOK},
+		{400, `{"ok":false,"description":"Bad Request: message to edit not found"}`, delivery.OutcomeFatal},
+		{400, `{"ok":false,"description":"Bad Request: message can't be edited"}`, delivery.OutcomeFatal},
+		{400, `{"ok":false,"description":"Bad Request: another error"}`, delivery.OutcomeUnknown},
+		{403, `{"ok":false,"description":"message is not modified"}`, delivery.OutcomeFatal},
+		{400, `{"ok":false,"error_code":503,"description":"message is not modified"}`, delivery.OutcomeTransient},
+		{503, `{"ok":false,"description":"message to edit not found"}`, delivery.OutcomeTransient},
+	} {
+		fault(t, e.fake, "editMessageText", tc.status, tc.body, 1)
+		if o := edit(); o.Kind != tc.kind || o.Error != "" {
+			t.Errorf("edit status %d with %s: got %s, want %s", tc.status, tc.body, o.Kind, tc.kind)
+		}
+	}
 	fault(t, e.fake, "editMessageText", 200, `{"ok":true,"result":{"message_id":1,"chat":{"id":123,"type":"private"}}}`, 1)
 	if edit().Kind != delivery.OutcomeUnknown {
 		t.Fatal("accepted the wrong chat")

@@ -4,6 +4,7 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strconv"
@@ -66,10 +67,7 @@ func directFailure(r Result) delivery.DirectOutcome {
 	if o.Kind == delivery.OutcomeTransient {
 		return o
 	}
-	code := r.Code
-	if code == 0 {
-		code = r.Status
-	}
+	code := cmp.Or(r.Code, r.Status)
 	d := strings.ToLower(r.Description)
 	switch {
 	case code == http.StatusForbidden && strings.Contains(d, "bot was blocked by the user"):
@@ -108,11 +106,13 @@ func (a *Adapter) EditDirect(ctx context.Context, c delivery.Call, m delivery.Di
 		}
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK}}
 	}
-	if result.Code == http.StatusBadRequest && says(result.Description, notModified) {
-		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK}}
-	}
-	if result.Code == http.StatusBadRequest && says(result.Description, goneRoot) {
-		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}}
+	if cmp.Or(result.Code, result.Status) == http.StatusBadRequest {
+		switch {
+		case says(result.Description, notModified):
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK}}
+		case says(result.Description, goneRoot):
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}}
+		}
 	}
 	return directFailure(result)
 }
