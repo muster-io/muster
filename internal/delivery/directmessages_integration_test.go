@@ -20,6 +20,7 @@ import (
 
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db/dbtest"
@@ -898,6 +899,10 @@ func TestIntegrationDirectLongSnoozeList(t *testing.T) {
 		l.business.Advance(time.Second)
 		l.round(t, l.b)
 		l.want(t, next.Page, "sent", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE snooze_buttons_confirmed
+            AND cardinality(snooze_button_seconds)=$1`, buttons.MaxSnoozeDurations) != 2 {
+			t.Fatal("stored durations not on the keyboard")
+		}
 	})
 }
 
@@ -1803,6 +1808,225 @@ func TestIntegrationDirectEditLease(t *testing.T) {
 		}
 		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, m.Page) != 1 || l.count(t, "SELECT count(*) FROM telegram_chat_holds") != 0 {
 			t.Fatal("stale settlement changed the edit or chat hold")
+		}
+	})
+}
+
+func (l *directLive) binding(t *testing.T, page int64) delivery.Binding {
+	t.Helper()
+	var id string
+	if err := l.d.Pool.QueryRow(t.Context(), `SELECT public_id FROM direct_messages WHERE page_id=$1`, page).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	b, err := l.svc.DirectBinding(t.Context(), l.tg, id, "85296374", "81")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (l *directLive) presser(b delivery.Binding) groups.Caller {
+	who := l.alice
+	who.Transport, who.NoTakeover = audit.TransportTelegram, true
+	roles := auth.Roles{"responder": {groups.PermissionAcknowledge, groups.PermissionSnooze}}
+	who.Permissions = roles.Permissions("responder")
+	who.CheckPress = b.CheckDirect("telegram", "85296374", l.user, roles, 0)
+	return who
+}
+
+// A changed or removed duration cannot give a previously signed index a new
+// meaning. Even if an earlier attempt reached the messenger, retries show the
+// same durations. Earlier replicas cannot confirm a keyboard on settlement.
+func TestIntegrationDirectButtonDurations(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Buttons", false)
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600,14400}' WHERE id=$1`, l.routeID)
+		var labels []string
+		l.sender.send = func(content delivery.DirectContent) delivery.DirectOutcome {
+			for _, b := range content.Message.Buttons {
+				labels = append(labels, b.Label)
+			}
+			if len(labels) == 3 {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Second}}
+			}
+			return acceptedDirect(content)
+		}
+		l.round(t, l.a)
+		l.want(t, m.Page, "waiting", "")
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds='{7200}' WHERE id=$1`, l.routeID)
+		l.business.Advance(2 * time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+		if len(labels) != 6 || !slices.Equal(labels[:3], labels[3:]) {
+			t.Fatalf("retry buttons %v", labels)
+		}
+		ctx := t.Context()
+		until := l.business.Now().Add(time.Hour)
+		for _, step := range []string{"changed", "removed", "older"} {
+			switch step {
+			case "removed":
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{}' WHERE id=$1`, l.routeID)
+			case "older":
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
+				l.exec(t, `UPDATE direct_messages SET snooze_buttons_confirmed=false WHERE page_id=$1`, m.Page)
+			}
+			b := l.binding(t, m.Page)
+			if step == "older" && len(b.SnoozeSeconds) != 0 || step != "older" && !slices.Equal(b.SnoozeSeconds, []int64{3600, 14400}) {
+				t.Fatalf("%s: %v", step, b.SnoozeSeconds)
+			}
+			who := l.presser(b)
+			if _, err := l.groups.Snooze(ctx, who, m.GroupPublicID, groups.SnoozeEnd{Until: &until}); !errors.Is(err, delivery.ErrNotBound) {
+				t.Fatalf("%s: %v", step, err)
+			}
+		}
+		if _, err := l.groups.Acknowledge(ctx, l.presser(l.binding(t, m.Page)), m.GroupPublicID); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The messenger found a live User and binding. An Admin commits a change
+// before the dispatcher can acquire the User lock. Both Commands must see it.
+func TestIntegrationDirectPressRace(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"viewer", "disabled", "deleted", "relinked", "connection", "message", "chat", "duration", "owned ack", "owned snooze"} {
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Press", false)
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
+				l.round(t, l.a)
+				who := l.presser(l.binding(t, m.Page))
+				var other int64
+				if strings.HasPrefix(name, "owned") {
+					other = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+                        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+				}
+				var pressErr error
+				done := make(chan struct{})
+				err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+					var pid int32
+					if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM users WHERE id=$1 FOR UPDATE`, l.user).Scan(&pid); err != nil {
+						return err
+					}
+					go func() {
+						defer close(done)
+						if name == "duration" || name == "owned snooze" || name == "disabled" {
+							until := l.business.Now().Add(time.Hour)
+							_, pressErr = l.groups.Snooze(ctx, who, m.GroupPublicID, groups.SnoozeEnd{Until: &until})
+						} else {
+							_, pressErr = l.groups.Acknowledge(ctx, who, m.GroupPublicID)
+						}
+					}()
+					if !l.blockedOrDone(t, done, pid) {
+						return errors.New("press passed the held User lock")
+					}
+					var err error
+					switch name {
+					case "viewer":
+						_, err = tx.Exec(ctx, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+					case "disabled":
+						_, err = tx.Exec(ctx, `UPDATE users SET status='disabled' WHERE id=$1`, l.user)
+					case "deleted", "relinked":
+						if _, err = tx.Exec(ctx, `DELETE FROM account_links WHERE id=$1`, l.link); err != nil {
+							return err
+						}
+						if name == "deleted" {
+							_, err = tx.Exec(ctx, `UPDATE users SET status='deleted',deleted_at=$2 WHERE id=$1`, l.user, t0)
+						} else {
+							_, err = tx.Exec(ctx, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+                                VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296374',$4)`, l.orgID, l.user, l.tg, t0)
+						}
+					case "connection":
+						_, err = tx.Exec(ctx, `UPDATE connections SET deleted_at=$2 WHERE id=$1`, l.tg, t0)
+					case "message":
+						_, err = tx.Exec(ctx, `UPDATE direct_messages SET message_id='82' WHERE page_id=$1`, m.Page)
+					case "chat":
+						_, err = tx.Exec(ctx, `UPDATE direct_messages SET chat_id='85296375' WHERE page_id=$1`, m.Page)
+					case "duration":
+						_, err = tx.Exec(ctx, `UPDATE routes SET snooze_durations_seconds='{7200}' WHERE id=$1`, l.routeID)
+					case "owned ack", "owned snooze":
+						bob := l.alice
+						bob.Actor = audit.User(other, "SR0000000000B1")
+						_, err = l.groups.Acknowledge(ctx, bob, m.GroupPublicID)
+					}
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-done
+				var forbidden *groups.ForbiddenError
+				var refused *groups.RefusedError
+				switch name {
+				case "viewer":
+					if !errors.As(pressErr, &forbidden) {
+						t.Fatalf("viewer: %v", pressErr)
+					}
+				case "disabled":
+					if !errors.Is(pressErr, delivery.ErrDirectDisabled) {
+						t.Fatalf("disabled: %v", pressErr)
+					}
+				case "owned ack", "owned snooze":
+					if !errors.As(pressErr, &refused) || refused.Code != groups.CodeOwnedByOther || refused.OwnerName != "Bob" ||
+						l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status='acknowledged' AND owner_user_id=$2`, m.Group, other) != 1 {
+						t.Fatalf("Owner after delayed press: %v", pressErr)
+					}
+					return
+				default:
+					if !errors.Is(pressErr, delivery.ErrNotBound) {
+						t.Fatalf("stale binding: %v", pressErr)
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status='firing'`, m.Group) != 1 {
+					t.Fatal("press changed state")
+				}
+				if name == "deleted" || name == "relinked" {
+					l.resolve(t, m.GroupPublicID)
+					l.round(t, l.b)
+					if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent' AND account_link_id IS NULL
+                        AND message_id='81' AND chat_id='85296374' AND edit_state='none' AND edit_attempts=0`, m.Page) != 1 {
+						t.Fatal("lost or edited a message of a removed link")
+					}
+				}
+			})
+		}
+	})
+}
+
+// With one place in the batch, the earlier job of either kind wins. Replies
+// win ties. A claim on the next round must not see a stray lease on the loser.
+func TestIntegrationDirectEditRank(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+			t.Run(offset.String(), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch = 1
+				m := l.queue(t, "Edit", false)
+				l.round(t, l.a)
+				l.ack(t, m.GroupPublicID)
+				l.attach(t, l.dests[0])
+				l.fire(t, "Reply", "Reply")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				// Defer the edit while the unrelated Root message is published.
+				l.exec(t, `UPDATE direct_messages SET edit_next_attempt_at=$2 WHERE page_id=$1`, m.Page, t0.Add(time.Minute))
+				l.round(t, l.a)
+				l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+                    event_seqs, loudness, state, next_attempt_at, created_at)
+                    SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+                    FROM deliveries WHERE destination_id=$2`, t0.Add(time.Minute+offset), l.dests[0])
+				l.business.Advance(2 * time.Minute)
+				before := -1
+				l.sender.edit = func(content delivery.DirectContent) delivery.DirectOutcome {
+					before = l.rec.Count(deliverytest.MethodReply)
+					return acceptedDirect(content)
+				}
+				l.round(t, l.a)
+				if l.rec.Count(deliverytest.MethodReply) != 1 || before < 0 || (before == 0) != (offset > 0) {
+					t.Fatalf("replies before edit: %d, all calls %s", before, methods(l.rec.Calls()))
+				}
+			})
 		}
 	})
 }

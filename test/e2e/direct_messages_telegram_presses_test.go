@@ -147,7 +147,7 @@ func TestDirectMessagesTelegramPresses(t *testing.T) {
 	x.notify("resolved", "some alerts resolved")
 	x.checkPageEdit(g, "edited")
 	x.checkPageText(m, "Resolved at ")
-	x.pressPage(m, 7001, "Acknowledge", "already resolved")
+	x.pressPage(m, 7001, "Acknowledge", "Already resolved.")
 	before := len(x.privatePages(7001))
 	x.adv(60)
 	x.alert("resolved", "a", x.labels("direct", "resolved", "warning"), `,"status":"firing","starts_at":"now"`)
