@@ -2287,3 +2287,54 @@ func TestIntegrationDirectEditReplyOrder(t *testing.T) {
 		}
 	})
 }
+
+// Two of Alice's edits precede Bob's edit. The two visible heads fill
+// the batch, but Bob must wait. A reply on another Connection can finish
+// even while the first edit is still in flight.
+func TestIntegrationDirectEditPeople(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.a.Batch, l.a.Concurrency = 2, 4
+		dest := l.dests[0]
+		l.attach(t, dest)
+		l.fire(t, "Other", "Other")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.attach(t)
+		first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
+		l.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+            VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+		l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+            VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+		third := l.queue(t, "Third", false)
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+		l.round(t, l.a)
+		for _, page := range []delivery.DirectMessage{first, second, third} {
+			l.want(t, page.Page, "sent", "")
+			l.ack(t, page.GroupPublicID)
+			l.business.Advance(time.Second)
+		}
+		l.attach(t, dest)
+		l.exec(t, `INSERT INTO thread_replies (org_id,delivery_id,alert_group_id,destination_id,event,
+            event_seqs,loudness,state,next_attempt_at,created_at)
+            SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+            FROM deliveries WHERE destination_id=$2`, l.business.Now(), dest)
+		l.business.Advance(time.Minute)
+		l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, l.business.Now(), l.tg)
+		replied := make(chan struct{})
+		reply := deliverytest.OK()
+		reply.Then = func() { close(replied) }
+		l.rec.Script(deliverytest.MethodReply, reply)
+		l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+			<-replied
+			return acceptedDirect(m)
+		}
+		l.round(t, l.a)
+		if l.rec.Count(deliverytest.MethodReply) != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id IN ($1,$2) AND edit_state='edited' AND edit_attempts=1`, first.Page, second.Page) != 2 ||
+			l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND edit_next_attempt_at=$2 AND lease_owner IS NULL`, third.Page, l.business.Now().Add(time.Second+delivery.TokenMargin)) != 1 {
+			t.Fatal("the third edit must wait for the next token while the independent reply is sent")
+		}
+	})
+}

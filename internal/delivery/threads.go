@@ -93,6 +93,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			due := dueBy(p.Due, until)
 			var times, stopAt []time.Time
 			var stopConnections []int64
+			stops := map[int64]int{}
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
 				limit := int64(p.Limit)
 				if visit != nil && visit.left > 0 {
@@ -103,23 +104,17 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				if err != nil {
 					return nil, err
 				}
-				// A second edit of this person could precede a later
-				// reply or another person's edit. Compare them only after
-				// this attempt releases its lease. Replies win ties.
-				visible := edits[:0]
-				for _, edit := range edits {
-					if slices.Contains(stopConnections, edit.ConnectionID) {
-						continue
-					}
-					visible = append(visible, edit)
+				// Compare replies with the entire batch before shortening
+				// it. A head outside the batch on another Connection could
+				// be older than a reply taking one of the freed places.
+				for i, edit := range edits {
 					times = append(times, edit.DueAt)
-					if edit.More {
+					if _, ok := stops[edit.ConnectionID]; !ok && edit.More {
+						stops[edit.ConnectionID] = i
 						stopConnections = append(stopConnections, edit.ConnectionID)
 						stopAt = append(stopAt, edit.DueAt)
 					}
 				}
-				trimmed = int64(len(edits)) == limit && len(visible) < len(edits)
-				edits = visible
 			}
 			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{
 				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
@@ -131,6 +126,17 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			}
 			// The query yielded places to the earliest edits, with replies first on ties.
 			edits = edits[:min(len(edits), int(p.Limit)-len(replies))]
+			// A second edit of one person could precede another
+			// person's edit on that Connection. Leave later heads for
+			// a fresh comparison once the lease is released.
+			visible := edits[:0]
+			for i, edit := range edits {
+				if last, ok := stops[edit.ConnectionID]; !ok || i <= last {
+					visible = append(visible, edit)
+				}
+			}
+			trimmed = len(visible) < len(edits) && len(edits)+len(replies) == int(p.Limit)
+			edits = visible
 			if len(edits) > 0 {
 				ids := make([]int64, len(edits))
 				for i, edit := range edits {
