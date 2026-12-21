@@ -1029,3 +1029,38 @@ func TestDirectMessagePress(t *testing.T) {
 		t.Fatal("account id in the log")
 	}
 }
+
+// Failed verification leaves no signed subject to log. The chat still
+// marks the answer private if Telegram echoes the rejected data in a 400.
+func TestPrivateTelegramRejectedPress(t *testing.T) {
+	e := newPressEnv(t)
+	rec := &records{}
+	n := network(t, e.log)
+	n.Recorder = rec
+	client, err := NewClient(n, Settings{BaseURL: e.fake.URL(), Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &CallbackQuery{ID: "private-query", Data: "invalid-private-action", From: User{ID: 500190823},
+		Message: &Message{MessageID: 42, Chat: Chat{ID: 500190824, Type: "private"}}}
+	fault(t, e.fake, "answerCallbackQuery", 400, fmt.Sprintf(`{"ok":false,"error_code":400,"description":"Bad Request: %s %s %d %d"}`, q.ID, q.Data, q.From.ID, q.Message.Chat.ID), 1)
+	if err := e.presses.Handle(t.Context(), Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: client}, Update{CallbackQuery: q}); err != nil {
+		t.Fatal(err)
+	}
+	event := e.last(t, "telegram_press")
+	if event["outcome"] != outcomeNotVerified || event["direct_message"] != "" || event["error"] == nil || len(e.commands.calls) > 0 {
+		t.Fatal("a rejected press must log the failed answer without attributing a message or running a command")
+	}
+	got := rec.got()
+	if len(got) != 1 || got[0].Status != 400 || got[0].Operation != "answerCallbackQuery" || !strings.Contains(string(got[0].ResponseBody), "[redacted]") {
+		t.Fatal("expected a masked 400 record of the refused answer")
+	}
+	for _, value := range []string{q.ID, q.Data, fmt.Sprint(q.From.ID), fmt.Sprint(q.Message.Chat.ID)} {
+		if strings.Contains(e.log.String(), value) || strings.Contains(fmt.Sprint(e.path.outcomes), value) {
+			t.Error("the provider's echo reached the event log")
+		}
+		if strings.Contains(fmt.Sprint(got[0].RequestHeader, string(got[0].RequestBody), got[0].ResponseHeader, string(got[0].ResponseBody), got[0].Error), value) {
+			t.Error("private press data reached the Request log")
+		}
+	}
+}

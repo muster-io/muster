@@ -142,6 +142,12 @@ type pressed struct {
 	err                             error
 }
 
+// A failed verification may leave direct empty. The private chat alone
+// is enough to protect the press and any error Telegram sends back.
+func (r pressed) private(q *CallbackQuery) bool {
+	return q.Message != nil && (q.Message.Chat.Type == "private" || r.direct != "")
+}
+
 // Handle handles one callback_query of the Connection c (C-14.FR-4, FR-5). A press whose update arrived after the
 // Connection received no updates for longer than PressMaxAge is dropped unanswered and logged telegram_press_dropped.
 // Otherwise the button data — at most 64 bytes: the compact action id, the key id and the signature — is verified
@@ -176,11 +182,9 @@ func (p *Presses) Handle(ctx context.Context, c Conn, u Update) error {
 	fields := []logging.Field{logging.F("connection", c.PublicID), logging.F("group", r.group),
 		logging.F("command", r.command), logging.F("outcome", r.outcome), logging.F("direct_message", r.direct)}
 	if r.err != nil {
-		detail := r.err.Error()
-		if r.direct != "" {
-			// Neither a database error nor an answer echoed by Telegram may
-			// expose the account, private chat or signed action.
-			detail = "could not handle a direct message press"
+		detail := "could not handle a direct message press"
+		if !r.private(q) {
+			detail = r.err.Error()
 		}
 		fields = append(fields, logging.F("error", detail))
 	}
@@ -379,14 +383,19 @@ func (p *Presses) notVerified(ctx context.Context, c Conn, q *CallbackQuery, r p
 // (C-14.FR-5, D295), and a RetryAfter it gets holds the Connection. An answer that failed, Telegram's refusal of a
 // late one included, is r's error.
 func (p *Presses) answer(ctx context.Context, c Conn, q *CallbackQuery, r *pressed, text string) {
-	if q.Message != nil && q.Message.Chat.Type == "private" {
-		ctx = outbound.WithSecrets(ctx, logging.Secret(q.Data), logging.Secret(strconv.FormatInt(q.From.ID, 10)), logging.Secret(strconv.FormatInt(q.Message.Chat.ID, 10)))
+	private := r.private(q)
+	if private {
+		ctx = outbound.WithSecrets(ctx, logging.Secret(q.ID), logging.Secret(q.Data),
+			logging.Secret(strconv.FormatInt(q.From.ID, 10)), logging.Secret(strconv.FormatInt(q.Message.Chat.ID, 10)))
 	}
 	text = cut(text, MaxAnswerLength)
 	id := c.ID
 	out, err := p.Path.Do(ctx, delivery.Subject{Connection: &id}, delivery.AnswerOp(
 		func(ctx context.Context, call delivery.Call) delivery.Outcome {
 			o := c.Client.answerCallbackQuery(ctx, call.Class, q.ID, text).Outcome
+			if private && o.Error != "" {
+				o.Error = "could not answer a direct message press"
+			}
 			if o.Kind == delivery.OutcomeRetryAfter {
 				o.Scope = delivery.ScopeConnection
 			}
