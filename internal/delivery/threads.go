@@ -55,6 +55,32 @@ func (s *Service) ReminderReached(ctx context.Context, db groups.DBTX, groupID, 
 // of its delivery, so that the replies of one delivery go one after another, each prepared once the one before it
 // recorded its outcome and its `thread_ref` (Round).
 func (w *Worker) claimReplies(until time.Time) claimFunc {
+	return w.claimReplyBatch(until, nil)
+}
+
+// An edit claim contains at most one row per person and Connection. A short
+// batch can leave another row of that person due. Wait only for the heads
+// known to hide such work, then check again under the same time and count
+// bounds. A failed or still leased attempt cannot make the visit spin.
+type editVisit struct {
+	left    int64
+	pending []attemptKey
+}
+
+func (v *editVisit) again(ctx context.Context, f *flight) bool {
+	if v.left <= 0 || len(v.pending) == 0 {
+		return false
+	}
+	for _, key := range v.pending {
+		if !f.await(ctx, key, func() {}) {
+			return false
+		}
+	}
+	v.pending = v.pending[:0]
+	return true
+}
+
+func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
 		var edits []dbgen.LockDueDirectEditsRow
@@ -63,9 +89,13 @@ func (w *Worker) claimReplies(until time.Time) claimFunc {
 			q := w.Store.queries(tx)
 			due := dueBy(p.Due, until)
 			var times []time.Time
-			if w.DirectPages != nil {
+			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
+				limit := p.Limit
+				if visit != nil && visit.left > 0 && visit.left < int64(limit) {
+					limit = int32(visit.left)
+				}
 				var err error
-				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: pgtype.Timestamptz{Time: due, Valid: true}, Now: pgtype.Timestamptz{Time: p.Now, Valid: true}, SkipConnections: conns, Lim: p.Limit})
+				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: pgtype.Timestamptz{Time: due, Valid: true}, Now: pgtype.Timestamptz{Time: p.Now, Valid: true}, SkipConnections: conns, Lim: limit})
 				if err != nil {
 					return nil, err
 				}
@@ -103,7 +133,17 @@ func (w *Worker) claimReplies(until time.Time) claimFunc {
 		for len(rows) > 0 || len(edits) > 0 {
 			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
 				e := edits[0]
-				out = append(out, directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true))
+				row := directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true)
+				if visit != nil {
+					if visit.left < 0 {
+						visit.left = e.DueCount
+					}
+					visit.left--
+					if e.More {
+						visit.pending = append(visit.pending, row.key)
+					}
+				}
+				out = append(out, row)
 				edits = edits[1:]
 			} else {
 				r := rows[0]

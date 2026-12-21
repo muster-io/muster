@@ -566,10 +566,15 @@ func (w *Worker) endDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Group, 
 
 // captureDirectEdits runs under the Alert Group lock. A follower has Muster as
 // the actor of its transition, so take the people from the resulting status.
-func captureDirectEdits(ctx context.Context, q queries, org int64, g *groups.Group, at time.Time) (int64, error) {
-	p := dbgen.CaptureDirectEditsParams{OrgID: org, AlertGroupID: g.ID, Status: string(g.Status), At: at}
+func captureDirectEdits(ctx context.Context, q queries, org int64, g *groups.Group, due time.Time) (int64, error) {
+	// The dispatcher recorded the change before rendering could wait for
+	// locks. The worker is due now, but the status line uses that earlier time.
+	p := dbgen.CaptureDirectEditsParams{OrgID: org, AlertGroupID: g.ID, Status: string(g.Status), At: g.LastChangedAt, Due: due}
 	switch g.Status {
 	case groups.StatusAcknowledged:
+		if g.AcknowledgedAt != nil {
+			p.At = *g.AcknowledgedAt
+		}
 		p.ActorUserID = nullInt(g.OwnerUserID)
 	case groups.StatusSnoozed:
 		p.ActorUserID, p.ActorServiceAccountID = nullInt(g.SnoozedByUserID), nullInt(g.SnoozedByServiceAccount)
@@ -577,6 +582,9 @@ func captureDirectEdits(ctx context.Context, q queries, org int64, g *groups.Gro
 			p.Until = pgtype.Timestamptz{Time: g.SnoozeUntil.UTC(), Valid: true}
 		}
 	case groups.StatusResolved:
+		if g.ResolvedAt != nil {
+			p.At = *g.ResolvedAt
+		}
 		p.ActorUserID, p.ActorServiceAccountID = nullInt(g.ResolvedByUserID), nullInt(g.ResolvedByServiceAccount)
 	default:
 		return 0, nil

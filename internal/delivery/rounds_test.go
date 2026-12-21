@@ -2592,7 +2592,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due.Time) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
-	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due}}, nil
+	return []dbgen.LockDueDirectEditsRow{{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: 1}}, nil
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {

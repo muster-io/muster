@@ -2106,3 +2106,100 @@ func TestIntegrationDirectPressDeletion(t *testing.T) {
 		}
 	})
 }
+
+// A short batch has one head despite two overdue edits. Both must take
+// their tokens before a non-urgent configuration edit on the same Connection.
+func TestIntegrationDirectEditHeads(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, concurrency := range []int{1, 4} {
+			t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch, l.a.Concurrency = 8, concurrency
+				dest := l.destination(t)
+				l.attach(t, dest)
+				l.fire(t, "Config", "Config")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				l.round(t, l.a)
+				l.fire(t, "Config", "Config", "Config/b")
+				config := l.count(t, `UPDATE deliveries SET urgent=false,configuration_only=true,next_attempt_at=$1
+                    WHERE destination_id=$2 AND state='pending' AND published_at IS NOT NULL RETURNING id`, t0.Add(time.Hour), dest)
+				l.attach(t)
+				first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
+				l.round(t, l.a)
+				l.business.Advance(time.Second)
+				l.round(t, l.a)
+				l.want(t, first.Page, "sent", "")
+				l.want(t, second.Page, "sent", "")
+				l.ack(t, first.GroupPublicID)
+				l.ack(t, second.GroupPublicID)
+				l.attach(t, dest)
+				l.business.Advance(time.Minute)
+				now := l.business.Now()
+				l.exec(t, `UPDATE deliveries SET next_attempt_at=$1 WHERE id=$2`, now, config)
+				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+				l.round(t, l.a)
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1`) != 2 ||
+					l.rec.Count(deliverytest.MethodUpdate) != 0 ||
+					l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`, config, now.Add(time.Second+delivery.TokenMargin)) != 1 {
+					t.Fatal("a configuration edit took the second private edit's token")
+				}
+				l.business.Advance(time.Second + delivery.TokenMargin)
+				l.round(t, l.a)
+				if l.rec.Count(deliverytest.MethodUpdate) != 1 {
+					t.Fatal("the configuration edit did not get the next token")
+				}
+			})
+		}
+	})
+}
+
+// Rendering can wait for Route locks across a minute boundary. The line uses
+// the change recorded in the transaction, while scheduling starts after the wait.
+func TestIntegrationDirectEditTransitionTime(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"ack", "resolve", "follow", "snooze"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Transition", false)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				group := m.GroupPublicID
+				if name == "follow" {
+					l.fire(t, "Main", "Main")
+					group = l.group(t, "Main")
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionAttach)
+					if _, err := l.groups.Attach(t.Context(), who, m.GroupPublicID, group); err != nil {
+						t.Fatal(err)
+					}
+				}
+				l.business.Advance(59 * time.Second)
+				changed := l.business.Now()
+				l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+					if r.Group.ID == m.Group {
+						l.business.Advance(2 * time.Second)
+					}
+					return l.svc.Enqueue(ctx, tx, r)
+				})
+				switch name {
+				case "resolve":
+					l.resolve(t, group)
+				case "snooze":
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionSnooze)
+					if _, err := l.groups.Snooze(t.Context(), who, group, groups.SnoozeEnd{NoEnd: true}); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					l.ack(t, group)
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages d JOIN alert_groups g ON g.id=d.alert_group_id
+                    WHERE d.page_id=$1 AND d.edit_at=$2 AND d.edit_at=g.last_changed_at AND d.edit_next_attempt_at=$3`,
+					m.Page, changed, changed.Add(2*time.Second)) != 1 {
+					t.Fatal("edit time or due time changed with the rendering delay")
+				}
+			})
+		}
+	})
+}

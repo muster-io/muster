@@ -7759,7 +7759,7 @@ WHERE org_id = $9 AND id = $10 AND lease_owner = $11::text AND lease_until > $12
 				t.Fatalf("earlier start %v: %v", n, err)
 			}
 			q := deliverydb.New(tx)
-			capture := deliverydb.CaptureDirectEditsParams{OrgID: org, AlertGroupID: group, Status: "snoozed", ActorUserID: pgtype.Int8{Int64: user, Valid: true}, At: now}
+			capture := deliverydb.CaptureDirectEditsParams{OrgID: org, AlertGroupID: group, Status: "snoozed", ActorUserID: pgtype.Int8{Int64: user, Valid: true}, At: now, Due: now}
 			if n, err := q.CaptureDirectEdits(ctx, capture); err != nil || n != 1 {
 				t.Fatalf("capture %d: %v", n, err)
 			}

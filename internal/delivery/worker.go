@@ -286,7 +286,9 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // checks Pages again. Each drain of rank 1 or Pages claims only rows due when it starts, and rank 2 only those
 // due when the visit started, the round's start for the first. A batch due now never repeats while full.
 // Ranks 3, 4 and 5 then go in this order, each claimed one batch at a time until a claim comes back short,
-// and only the rows due when the round started. After every batch of ranks 3 to 6 that claimed a row,
+// and only the rows due when the round started. A short batch at rank 4 can hide more edits of the same
+// private chats. Recheck those once their leases end, up to the number of edits due at the first such claim.
+// After every batch of ranks 3 to 6 that claimed a row,
 // a short one included, the round visits the Urgent ranks again, due by then.
 // So Urgent work that comes due during the round goes within one claimed batch, behind the rows of its rank due before
 // it: in the next batch of rank 1 due now of a visit, or in the next visit after a batch of a later rank, and behind a
@@ -436,8 +438,9 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		work  workFunc
 	}
 	// Ranks 3 to 6, due by the start.
+	edits := editVisit{left: -1}
 	passes := []pass{{w.claimDeliveries(false, false, start, start), w.startDelivery},
-		{w.claimReplies(start), w.startReply}, {w.claimEvents(start), w.startEvent},
+		{w.claimReplyBatch(start, &edits), w.startReply}, {w.claimEvents(start), w.startEvent},
 		{w.claimDeliveries(false, true, start, start), w.startDelivery}}
 	// Ranks 3, 4 and 5 again, due now: one batch of each between two batches of rank 6.
 	live := []pass{{w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery},
@@ -519,7 +522,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	// untilShort claims rank i+1 of ranks 3 to 5, one batch at a time, until a claim comes back short.
 	untilShort := func(i int) {
 		for full := true; full; {
-			full = once(i, passes[i-2])
+			full = once(i, passes[i-2]) || (i == 3 && edits.again(ctx, f))
 		}
 	}
 	urgent(start)

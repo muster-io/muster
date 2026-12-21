@@ -129,8 +129,8 @@ func TestDirectMessageCapture(t *testing.T) {
 	at := time.Date(2026, 10, 1, 16, 0, 0, 0, time.UTC)
 	q := &editCapture{}
 	account, user := int64(1), int64(2)
-	g := &groups.Group{ID: 3, Status: groups.StatusSnoozed, SnoozedByServiceAccount: &account, SnoozeUntil: &at}
-	if n, err := captureDirectEdits(t.Context(), q, 4, g, at); n != 1 || err != nil || q.p.ActorServiceAccountID.Int64 != account || q.p.Until.Time != at || q.p.ActorUserID.Valid || q.p.OrgID != 4 || q.p.AlertGroupID != 3 {
+	g := &groups.Group{ID: 3, LastChangedAt: at.Add(-time.Minute), Status: groups.StatusSnoozed, SnoozedByServiceAccount: &account, SnoozeUntil: &at}
+	if n, err := captureDirectEdits(t.Context(), q, 4, g, at); n != 1 || err != nil || q.p.ActorServiceAccountID.Int64 != account || q.p.Until.Time != at || q.p.ActorUserID.Valid || !q.p.At.Equal(g.LastChangedAt) || !q.p.Due.Equal(at) || q.p.OrgID != 4 || q.p.AlertGroupID != 3 {
 		t.Fatalf("snooze %+v %v", q.p, err)
 	}
 	g.Status, g.SnoozeUntil, g.OwnerUserID = groups.StatusAcknowledged, nil, &user

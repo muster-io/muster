@@ -1144,7 +1144,14 @@ WITH heads AS MATERIALIZED (
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
     ORDER BY m.connection_id, m.user_id, m.edit_next_attempt_at, m.id
 )
-SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id
+SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
+       -- Bound a drain even if new edits arrive at the very same clock instant.
+       (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
+          AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
+       EXISTS (SELECT 1 FROM direct_messages other
+               WHERE other.org_id = d.org_id AND other.connection_id = d.connection_id
+                 AND other.user_id = d.user_id AND other.id <> d.id
+                 AND other.edit_state = 'due' AND other.edit_next_attempt_at <= @due) AS more
 FROM direct_messages d
 JOIN heads h ON h.id = d.id
 WHERE d.org_id = @org_id AND d.edit_state = 'due'
@@ -3428,7 +3435,7 @@ SET edit_status = @status::text, edit_actor_user_id = sqlc.narg('actor_user_id')
     edit_actor_service_account_id = sqlc.narg('actor_service_account_id')::bigint,
     edit_at = @at::timestamptz, edit_until = sqlc.narg('until')::timestamptz,
     edit_state = CASE WHEN state = 'sent' THEN 'due' ELSE 'none' END,
-    edit_next_attempt_at = CASE WHEN state = 'sent' THEN @at::timestamptz END
+    edit_next_attempt_at = CASE WHEN state = 'sent' THEN @due::timestamptz END
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND account_link_id IS NOT NULL
   AND edit_status IS NULL AND (state = 'sent' OR (state = 'sending' AND lease_until IS NOT NULL));
 
