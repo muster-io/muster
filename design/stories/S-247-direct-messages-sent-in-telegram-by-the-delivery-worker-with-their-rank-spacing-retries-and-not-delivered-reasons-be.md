@@ -187,7 +187,11 @@ issue: 932
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
   of the same chat count as one chat. Once Telegram has answered, preserve the shared hold even if a test
   budget or the caller's context ends while waiting for the Connection bucket. Use the existing Connection
-  bucket, with no synthetic Destination. A shared chat hold before HTTP reschedules the work without counting
+  bucket, with no synthetic Destination. An ordinary post, edit or reply, including those of Destination
+  tests, can wait for its turn after taking a token. Just before HTTP read both the chat and Connection
+  holds from one committed snapshot, including a Connection hold another replica set during the wait.
+  Reschedule for the later active deadline, keeping each hold's own expiry. Direct sends already take
+  the token after waiting for their turn. A shared hold before HTTP reschedules the work without counting
   a `muster_delivery_attempts_total` attempt or logging `delivery_attempt`, including an edit, a reply, a
   pointer or a fallback. A prior request still counts. In a Destination test run a hold makes no
   `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10). When a
@@ -246,7 +250,10 @@ issue: 932
   batch of three and verify it takes the last token before a non-Urgent edit. Queue a Page during an
   empty rank 1 claim and replace a link with
   a second Page already due for that person. Check the HTML request and 400 response when the plain
-  retry is held on the Destination test, the post, the edit and the reply of a test run.
+  retry is held on the Destination test, the post, the edit and the reply of a test run. Pause a prepared
+  Root message before its turn. Have a second replica commit a Connection hold from two private chats.
+  Check no HTTP call, attempt metric or attempt log before the deadline, then check delivery. Cover
+  overlapping and expired holds, edits, replies, Destination tests and the already-held path.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
