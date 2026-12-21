@@ -8257,7 +8257,7 @@ func (q *Queries) ShareTeamMembership(ctx context.Context, arg ShareTeamMembersh
 }
 
 const spaceDirectMessages = `-- name: SpaceDirectMessages :exec
-UPDATE direct_messages m SET next_attempt_at = $1::timestamptz
+UPDATE direct_messages m SET next_attempt_at = $1::timestamptz, last_error_class = NULL
 WHERE m.org_id = $2 AND m.id IN (
     SELECT d.id FROM direct_messages d
     WHERE d.org_id = $2 AND d.connection_id = $3 AND d.user_id = $4
@@ -8276,7 +8276,9 @@ type SpaceDirectMessagesParams struct {
 // Move the waiting set to the shared spacing or token deadline together. Otherwise a clock
 // advance between two separate deferrals can let a warning pass a critical Page.
 // Leave a row being stopped by another transaction to that transaction. A row queued
-// concurrently sees the same spacing in GetDirectAttempt.
+// concurrently sees the same shared wait in GetDirectAttempt. When it extends
+// a provider retry, clear the class as on an individual limiter refusal.
+// A longer retry, the attempt count and first failure time stay untouched.
 func (q *Queries) SpaceDirectMessages(ctx context.Context, arg SpaceDirectMessagesParams) error {
 	_, err := q.db.Exec(ctx, spaceDirectMessages,
 		arg.Until,

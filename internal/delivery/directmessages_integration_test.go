@@ -318,27 +318,97 @@ func TestIntegrationDirectTokenMargin(t *testing.T) {
 	})
 }
 
+func (l *directLive) criticalBackoff(t *testing.T) (delivery.DirectMessage, time.Time) {
+	t.Helper()
+	critical := l.queue(t, "Critical", true)
+	l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	}
+	l.round(t, l.a)
+	l.want(t, critical.Page, "waiting", "")
+	var retry time.Time
+	if err := l.d.Pool.QueryRow(t.Context(), `SELECT next_attempt_at FROM direct_messages WHERE page_id=$1`,
+		critical.Page).Scan(&retry); err != nil {
+		t.Fatal(err)
+	}
+	l.sender.send = acceptedDirect
+	return critical, retry
+}
+
 func TestIntegrationDirectCriticalBackoff(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
-		critical := l.queue(t, "Critical", true)
-		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
-			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
-		}
-		l.round(t, l.a)
-		l.want(t, critical.Page, "waiting", "")
+		critical, retry := l.criticalBackoff(t)
 		// Even just before the critical retry, the warning may use a token.
-		var retry time.Time
-		if err := l.d.Pool.QueryRow(t.Context(), `SELECT next_attempt_at FROM direct_messages WHERE page_id=$1`,
-			critical.Page).Scan(&retry); err != nil {
-			t.Fatal(err)
-		}
 		l.business.Set(retry.Add(-delivery.TokenMargin / 2))
-		l.sender.send = acceptedDirect
 		warning := l.queue(t, "Warning", false)
 		l.round(t, l.b)
 		l.want(t, warning.Page, "sent", "")
 		l.want(t, critical.Page, "waiting", "")
+	})
+}
+
+// The worker that sees a new warning has no memory of the limiter's refusal
+// on the first replica. Honor the deadline that actually controls the retry.
+func TestIntegrationDirectExtendedBackoff(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, wait := range []string{"token", "spacing", "longer backoff"} {
+			t.Run(wait, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+				start := l.business.Now()
+				critical, retry := l.criticalBackoff(t)
+				warnAt := retry.Add(-200 * time.Millisecond)
+				until := warnAt.Add(time.Second)
+				switch wait {
+				case "token":
+					l.business.Set(retry.Add(-300 * time.Millisecond))
+					if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, l.business.Now()); err != nil || !ok {
+						t.Fatalf("another caller took a token: %t, %v", ok, err)
+					}
+					until = l.business.Now().Add(time.Second + delivery.TokenMargin)
+				case "longer backoff":
+					warnAt, until = start.Add(100*time.Millisecond), retry
+				}
+				l.business.Set(warnAt)
+				first := l.queue(t, "FirstWarning", false)
+				l.round(t, l.a)
+				if wait == "spacing" {
+					l.want(t, first.Page, "sent", "")
+				} else {
+					l.want(t, first.Page, "waiting", "")
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='waiting'
+					AND next_attempt_at=$2 AND attempts=1 AND first_failed_at=$3
+					AND (last_error_class IS NOT DISTINCT FROM 'transient')=$4`,
+					critical.Page, until, start, wait == "longer backoff") != 1 {
+					t.Error("wrong retry deadline, class or Transient budget")
+				}
+				if wait == "longer backoff" {
+					l.business.Set(start.Add(time.Second + delivery.TokenMargin))
+					l.round(t, l.b)
+					l.want(t, first.Page, "sent", "")
+					l.want(t, critical.Page, "waiting", "")
+					return
+				}
+				l.business.Set(until.Add(-delivery.TokenMargin / 2))
+				next := l.queue(t, "FreshWarning", false)
+				l.round(t, l.b)
+				l.want(t, next.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+					next.Page, until) != 1 {
+					t.Fatal("fresh warning missed the shared deadline")
+				}
+				l.business.Set(until)
+				l.both(t)
+				l.want(t, critical.Page, "sent", "")
+				l.want(t, next.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=2 AND first_failed_at=$2`,
+					critical.Page, start) != 1 {
+					t.Fatal("shared waiting changed the Transient budget")
+				}
+			})
+		}
 	})
 }
 

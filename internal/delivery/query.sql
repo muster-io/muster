@@ -3447,9 +3447,11 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_unt
 -- Move the waiting set to the shared spacing or token deadline together. Otherwise a clock
 -- advance between two separate deferrals can let a warning pass a critical Page.
 -- Leave a row being stopped by another transaction to that transaction. A row queued
--- concurrently sees the same spacing in GetDirectAttempt.
+-- concurrently sees the same shared wait in GetDirectAttempt. When it extends
+-- a provider retry, clear the class as on an individual limiter refusal.
+-- A longer retry, the attempt count and first failure time stay untouched.
 -- name: SpaceDirectMessages :exec
-UPDATE direct_messages m SET next_attempt_at = @until::timestamptz
+UPDATE direct_messages m SET next_attempt_at = @until::timestamptz, last_error_class = NULL
 WHERE m.org_id = @org_id AND m.id IN (
     SELECT d.id FROM direct_messages d
     WHERE d.org_id = @org_id AND d.connection_id = @connection_id AND d.user_id = @user_id
