@@ -165,16 +165,20 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: c.AlertGroupID})
 
 		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: content.Account}
-		if answer.Kind == OutcomeRetryAfter {
-			// Date the answer before waiting for the Alert Group, message or bucket.
-			// Preserve it across shutdown, under the same owner and lease.
-			if answer.limitedAt.IsZero() {
-				answer.DateRetryAfter(w.Lease.Clocks.Real.Now(), w.Lease.Clocks.Business.Now())
-			}
-			ctx = context.WithoutCancel(ctx)
+		if ctx.Err() != nil && answer.Kind == OutcomeTransient && answer.Status == 0 {
+			// The worker interrupted the request without a response. Leave it
+			// to lease recovery without spending the Page's retry budget.
+			return
 		}
-		_, err := w.directAttempt(ctx, org, c, &answer)
-		w.directFailed(ctx, err)
+		if answer.Kind == OutcomeRetryAfter && answer.limitedAt.IsZero() {
+			answer.DateRetryAfter(w.Lease.Clocks.Real.Now(), w.Lease.Clocks.Business.Now())
+		}
+		// Telegram answered. Give only settlement time to finish on shutdown,
+		// under the original owner and lease, so an accepted Page is not sent twice.
+		record, cancel := context.WithTimeout(context.WithoutCancel(ctx), outbound.CallTimeout)
+		defer cancel()
+		_, err := w.directAttempt(record, org, c, &answer)
+		w.directFailed(record, err)
 	}
 }
 

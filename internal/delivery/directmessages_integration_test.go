@@ -452,6 +452,41 @@ func (l *directLive) wantNext(t *testing.T) {
 	l.want(t, next.Page, "sent", "")
 }
 
+// Shutdown can start after Telegram has accepted a Page but before the
+// worker receives its message id. The next replica must never send it again.
+func TestIntegrationDirectShutdown(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Shutdown", false)
+		const chain = "EC0000000000TG"
+		id := l.count(t, `INSERT INTO escalation_chains (org_id,public_id,name,created_at,updated_at)
+			VALUES ($1,$2,'payments',$3,$3) RETURNING id`, l.orgID, chain, t0)
+		l.exec(t, `UPDATE escalation_runs SET chain_id=$1 WHERE id=$2`, id, m.Run)
+		delivered := metrics.Pages.With(chain, groups.PageKindDirectMessage, groups.PageDelivered)
+		before := delivered.Get()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var calls atomic.Int32
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			calls.Add(1)
+			cancel()
+			return acceptedDirect(m)
+		}
+		if _, err := l.a.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		l.want(t, m.Page, "sent", "")
+		l.real.Advance(delivery.Lease + time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+		if calls.Load() != 1 || delivered.Get()-before != 1 || l.count(t, `SELECT count(*) FROM direct_messages d
+			JOIN page_users u ON u.page_id=d.page_id AND u.user_id=d.user_id WHERE d.page_id=$1 AND u.outcome='delivered'
+			AND d.attempts=1 AND d.message_id='81' AND d.chat_id='85296374' AND d.sent_at IS NOT NULL`, m.Page) != 1 {
+			t.Fatalf("after shutdown: %d sends, %d delivered Pages", calls.Load(), delivered.Get()-before)
+		}
+	})
+}
+
 func TestIntegrationDirectLateAnswer(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
