@@ -177,11 +177,11 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		if !db.Held(lease.Time, w.Lease.Clocks.Real.Now()) {
 			return nil
 		}
-		row, err := q.GetDirectAttempt(ctx, dbgen.GetDirectAttemptParams{OrgID: org, ID: c.ID, RouteID: g.RouteID})
+		now := w.Lease.Clocks.Business.Now().UTC()
+		row, err := q.GetDirectAttempt(ctx, dbgen.GetDirectAttemptParams{OrgID: org, ID: c.ID, RouteID: g.RouteID, Due: now})
 		if err != nil {
 			return fmt.Errorf("read the direct message: %w", err)
 		}
-		now := w.Lease.Clocks.Business.Now().UTC()
 		record := dbgen.RecordDirectAttemptParams{OrgID: org, ID: c.ID, Owner: c.owner, At: now, Due: now}
 		if answer == nil {
 			content, err = w.prepareDirect(ctx, tx, g, row, &record)
@@ -203,6 +203,11 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		}
 		if n == 0 {
 			return errDirectExpired
+		}
+		if record.State == "sent" {
+			if err := q.SpaceDirectMessages(ctx, dbgen.SpaceDirectMessagesParams{OrgID: org, ConnectionID: row.ConnectionID, UserID: row.UserID, Until: now.Add(personSpacing)}); err != nil {
+				return fmt.Errorf("space the next direct messages: %w", err)
+			}
 		}
 		after, err = w.endDirect(ctx, tx, g, row, record)
 		return err
@@ -245,6 +250,11 @@ func (w *Worker) prepareDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Gro
 	}
 	if reason := directRefusal(row); reason != "" {
 		p.State, p.Reason = "not_delivered", nonEmpty(reason)
+		return nil, nil
+	}
+	// A critical Page may have arrived or become due since this claim.
+	if row.CriticalDue {
+		p.State = "waiting"
 		return nil, nil
 	}
 	q := dbgen.New(tx)

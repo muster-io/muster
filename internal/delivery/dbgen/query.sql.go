@@ -2060,6 +2060,11 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
+       (NOT m.critical AND EXISTS (
+           SELECT 1 FROM direct_messages earlier
+           WHERE earlier.org_id = m.org_id AND earlier.connection_id = m.connection_id
+             AND earlier.user_id = m.user_id AND earlier.critical AND earlier.state = 'waiting'
+             AND earlier.next_attempt_at <= $1::timestamptz))::boolean AS critical_due,
        coalesce((SELECT max(prev.sent_at) FROM direct_messages prev
                  WHERE prev.org_id = m.org_id AND prev.connection_id = m.connection_id AND prev.user_id = m.user_id),
                 '0001-01-01 00:00:00+00')::timestamptz AS last_sent_at
@@ -2070,15 +2075,16 @@ JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
 JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
 JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
 JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
-JOIN routes rt ON rt.org_id = m.org_id AND rt.id = $1
+JOIN routes rt ON rt.org_id = m.org_id AND rt.id = $2
 LEFT JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id
     AND a.user_id = m.user_id AND a.connection_id = m.connection_id
 LEFT JOIN schedules s ON s.org_id = p.org_id AND s.id = p.schedule_id
 LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
-WHERE m.org_id = $2 AND m.id = $3
+WHERE m.org_id = $3 AND m.id = $4
 `
 
 type GetDirectAttemptParams struct {
+	Due     time.Time
 	RouteID int64
 	OrgID   int64
 	ID      int64
@@ -2111,12 +2117,18 @@ type GetDirectAttemptRow struct {
 	Route                  string
 	SnoozeDurationsSeconds []int64
 	Teams                  string
+	CriticalDue            bool
 	LastSentAt             time.Time
 }
 
 // Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
 func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptParams) (GetDirectAttemptRow, error) {
-	row := q.db.QueryRow(ctx, getDirectAttempt, arg.RouteID, arg.OrgID, arg.ID)
+	row := q.db.QueryRow(ctx, getDirectAttempt,
+		arg.Due,
+		arg.RouteID,
+		arg.OrgID,
+		arg.ID,
+	)
 	var i GetDirectAttemptRow
 	err := row.Scan(
 		&i.ID,
@@ -2145,6 +2157,7 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.Route,
 		&i.SnoozeDurationsSeconds,
 		&i.Teams,
+		&i.CriticalDue,
 		&i.LastSentAt,
 	)
 	return i, err
@@ -8224,6 +8237,37 @@ type ShareTeamMembershipParams struct {
 // are read.
 func (q *Queries) ShareTeamMembership(ctx context.Context, arg ShareTeamMembershipParams) error {
 	_, err := q.db.Exec(ctx, shareTeamMembership, arg.LockClass, arg.TeamID)
+	return err
+}
+
+const spaceDirectMessages = `-- name: SpaceDirectMessages :exec
+UPDATE direct_messages m SET next_attempt_at = $1::timestamptz
+WHERE m.org_id = $2 AND m.id IN (
+    SELECT d.id FROM direct_messages d
+    WHERE d.org_id = $2 AND d.connection_id = $3 AND d.user_id = $4
+      AND d.state = 'waiting' AND d.lease_until IS NULL AND d.next_attempt_at < $1
+    FOR NO KEY UPDATE SKIP LOCKED
+)
+`
+
+type SpaceDirectMessagesParams struct {
+	Until        time.Time
+	OrgID        int64
+	ConnectionID int64
+	UserID       int64
+}
+
+// Move the whole waiting set to the new spacing deadline together. Otherwise a clock
+// advance between two separate deferrals can let a warning pass a critical Page.
+// Leave a row being stopped by another transaction to that transaction. A row queued
+// concurrently sees the same spacing in GetDirectAttempt.
+func (q *Queries) SpaceDirectMessages(ctx context.Context, arg SpaceDirectMessagesParams) error {
+	_, err := q.db.Exec(ctx, spaceDirectMessages,
+		arg.Until,
+		arg.OrgID,
+		arg.ConnectionID,
+		arg.UserID,
+	)
 	return err
 }
 

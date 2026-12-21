@@ -3393,6 +3393,11 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
+       (NOT m.critical AND EXISTS (
+           SELECT 1 FROM direct_messages earlier
+           WHERE earlier.org_id = m.org_id AND earlier.connection_id = m.connection_id
+             AND earlier.user_id = m.user_id AND earlier.critical AND earlier.state = 'waiting'
+             AND earlier.next_attempt_at <= @due::timestamptz))::boolean AS critical_due,
        coalesce((SELECT max(prev.sent_at) FROM direct_messages prev
                  WHERE prev.org_id = m.org_id AND prev.connection_id = m.connection_id AND prev.user_id = m.user_id),
                 '0001-01-01 00:00:00+00')::timestamptz AS last_sent_at
@@ -3425,6 +3430,19 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     first_failed_at = CASE WHEN sqlc.narg('error_class')::text = 'transient'
                            THEN coalesce(first_failed_at, @at::timestamptz) ELSE first_failed_at END
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
+
+-- Move the whole waiting set to the new spacing deadline together. Otherwise a clock
+-- advance between two separate deferrals can let a warning pass a critical Page.
+-- Leave a row being stopped by another transaction to that transaction. A row queued
+-- concurrently sees the same spacing in GetDirectAttempt.
+-- name: SpaceDirectMessages :exec
+UPDATE direct_messages m SET next_attempt_at = @until::timestamptz
+WHERE m.org_id = @org_id AND m.id IN (
+    SELECT d.id FROM direct_messages d
+    WHERE d.org_id = @org_id AND d.connection_id = @connection_id AND d.user_id = @user_id
+      AND d.state = 'waiting' AND d.lease_until IS NULL AND d.next_attempt_at < @until
+    FOR NO KEY UPDATE SKIP LOCKED
+);
 
 -- name: TelegramChatHold :one
 SELECT coalesce(max(held_until), '0001-01-01 00:00:00+00')::timestamptz AS held_until

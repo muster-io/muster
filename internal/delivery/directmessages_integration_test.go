@@ -242,9 +242,11 @@ func TestIntegrationDirectSpacing(t *testing.T) {
 			}
 			l.want(t, pages[j].Page, "sent", "")
 			if i < 9 {
-				// A fresh round puts the head back at the spacing deadline.
-				for range 10 {
-					l.round(t, l.a)
+				// Even when the next tick comes before a second round, every Page
+				// shares the deadline, so a warning cannot overtake a critical Page.
+				if n := l.count(t, `SELECT count(*) FROM direct_messages WHERE state='waiting'
+					AND next_attempt_at=$1 AND attempts=0`, l.business.Now().Add(time.Second)); n != int64(9-i) {
+					t.Fatalf("%d waiting at the spacing deadline after send %d", n, i+1)
 				}
 				d, err := l.b.Round(t.Context())
 				if err != nil || d != time.Second {
