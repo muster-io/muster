@@ -172,7 +172,8 @@ issue: 932
   times use the longer deadline. Keep the Connection deadline separate from the individual chat's
   deadline in the worker, the interactive path, the bucket, the local gate and the retry time. Preserve the existing
   token margin for Destination retries. A wait past the deadline cannot start another delay. Prune after
-  both expire. A new send
+  the business hold and a real-clock grace period of one `TelegramWindow` plus one delivery `Lease` expire,
+  leaving the full 60-second comparison available to an answer waiting on a lock. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
   of the same chat count as one chat. Once Telegram has answered, preserve the shared hold even if a test
   budget or the caller's context ends while waiting for the Connection bucket. Use the existing Connection
