@@ -33,6 +33,8 @@ files_touched:
   - internal/telegram/classify.go
   - internal/telegram/adapter.go
   - internal/telegram/adapter_test.go
+  - internal/telegram/testmsg.go
+  - internal/telegram/teststeps.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
   - internal/groups/query.sql
