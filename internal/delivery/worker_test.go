@@ -761,7 +761,7 @@ func (f *fakeDB) BrokenFronts(_ context.Context, arg dbgen.BrokenFrontsParams) (
 		broken := len(due) >= 32 && !slices.ContainsFunc(due[:32], func(d *fakeDelivery) bool {
 			return f.healthy(d.dest)
 		})
-		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1], DirectDue: f.directQueue != nil && f.directQueue.remaining > 0,
+		out = append(out, dbgen.BrokenFrontsRow{Urgent: r[0], ConfigurationOnly: r[1], DirectDue: f.directQueue != nil && f.remaining > 0,
 			Broken: pgtype.Bool{Bool: broken, Valid: true}})
 	}
 	return out, nil

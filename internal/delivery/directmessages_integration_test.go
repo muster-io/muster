@@ -9,14 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/muster-io/muster/internal/delivery/deliverytest"
-	"github.com/muster-io/muster/internal/outbound"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/outbound"
 
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"

@@ -3097,8 +3097,11 @@ an expired lease with a fresh `lease_owner` and guard completion by the owner an
 The other times use the business clock. `direct_messages_person_idx` supports the spacing check by `sent_at`.
 Direct message sends come between Urgent Root messages and their configuration edits, critical first and
 then by `next_attempt_at` and id. Claim one head per person and Connection, skipping locked rows. Before HTTP,
-check the lease, the run, the person, the Account link and the one-second interval, and take a Connection
-token. Commit before HTTP. To record the result, lock the Alert Group before the message and check the lease again.
+check the lease, the run, the person, the Account link and the one-second interval. Recheck whether a critical
+Page became due after a warning was claimed. Take a Connection token and commit before HTTP. To record the
+result, lock the Alert Group before the message and check the lease again. After success, move that person's
+other waiting messages on the Connection to at least one second after the send. Leave leased or locked rows
+alone. A row queued concurrently checks the interval on its own attempt.
 
 A waiting call whose previous call is still being sent has no `next_attempt_at` and is never claimed; the end of that
 call sets its `not_before` and `next_attempt_at` to the end plus `gateway.combine_window`. Lock order: the Alert Groups

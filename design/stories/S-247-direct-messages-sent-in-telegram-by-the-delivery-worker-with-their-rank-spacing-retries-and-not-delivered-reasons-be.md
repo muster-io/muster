@@ -38,7 +38,6 @@ files_touched:
   - internal/telegram/teststeps.go
   - internal/groups/pages.go
   - internal/groups/pages_test.go
-  - internal/groups/query.sql
   - internal/fakes/faketelegram/chats.go
   - internal/fakes/faketelegram/faketelegram.go
   - internal/fakes/faketelegram/faketelegram_test.go
@@ -54,7 +53,10 @@ files_touched:
   - internal/archlint/archlint_test.go
   - internal/archlint/callrules.go
   - internal/archlint/secretleak.go
-  - internal/archlint/testdata/rule3/**
+  - internal/archlint/testdata/rule3/internal/delivery/adapter.go
+  - internal/archlint/testdata/rule3/internal/delivery/directmessages.go
+  - internal/archlint/testdata/rule3/internal/delivery/interactive.go
+  - internal/archlint/testdata/rule3/internal/delivery/retry.go
   - AGENTS.md
   - design/db/schema.md
   - docs/install/versions.md
@@ -191,7 +193,7 @@ issue: 932
 make dev > dev.log 2>&1 &
 API=localhost:8080/api/v1; CLK=localhost:8082/_dev/clock; FTG=127.0.0.1:18081/_fake
 # As in S-246: ivan's Telegram link and the rule Direct message, wait 3 minutes, Direct message; a new Alert Group G.
-DM() { curl -s $FTG/messages | jq "[.[] | select(.chat == $IVAN_TG)]"; }     # ivan's private chat with the bot
+DM() { curl -s $FTG/messages | jq --argjson id "$IVAN_TG" '[.[] | select(.chat == $id and (.text | startswith("Page · "))) ]'; }     # ivan's private chat with the bot
 DM | jq -r '.[-1].text'
 # Page · critical
 # Step 1 of the chain devops · On-call of Infrastructure Main · important
@@ -208,7 +210,14 @@ curl -s -X PUT $FTG/people/$IVAN_TG -d '{"blocked":true}'
 # a new Alert Group H:
 curl -s "${A[@]}" $API/alert-groups/$H/timeline | jq -c '[.items[] | select(.event=="page_not_delivered") | .reason]'   # ["bot_blocked"]
 # spacing: ten Pages for ivan within a second (ten Alert Groups through the fake Alertmanager), unblocked
-DM | jq '[.[-10:][] | .date] | [range(1;10) as $i | .[$i] - .[$i-1]] | min'          # >= 1
+# Advance the development clock in 2-second steps between sends. The fake dates are real time.
+DM | jq '.[-10:][] | .text | split("\n")[0]'    # the critical ones first
+psql postgres://muster:muster@127.0.0.1:55432/muster -tAc "
+  WITH batch AS (SELECT sent_at, message_id::bigint AS id FROM direct_messages
+                 WHERE state = 'sent' AND chat_id = '$IVAN_TG' ORDER BY sent_at DESC LIMIT 10)
+  SELECT count(*), min(elapsed) FROM (
+    SELECT sent_at - lag(sent_at) OVER (ORDER BY id) AS elapsed FROM batch
+  ) s"   # 10 rows, at least one second apart
 # a fault on ivan's chat only: {"path":"/bot*/sendMessage","status":429,"retry_after_seconds":5,"body_contains":"\"chat_id\":'$IVAN_TG'"}
 # the Request log masks ivan's Telegram id
 R=$(curl -s "${A[@]}" "$API/request-log?connection=$TGCONN&operation=sendMessage&limit=1" | jq -r '.items[0].id')

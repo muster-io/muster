@@ -2037,3 +2037,154 @@ func TestDirectMessageRank(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectMessageChecksBeforeSend(t *testing.T) {
+	for _, tc := range []struct{ name, state, reason string }{
+		{"disabled", "not_delivered", groups.PageDirectMessagesDisabled},
+		{"connection", "not_delivered", groups.PageConnectionDeleted},
+		{"link", "not_delivered", groups.PageAccountLinkDeleted},
+		{"viewer", "not_delivered", groups.PageNoAccountLink},
+		{"stopped", "dropped", ""}, {"generation", "dropped", ""},
+		{"critical", "waiting", ""}, {"spacing", "waiting", ""}, {"chat", "waiting", ""}, {"token", "waiting", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			at := e.business.Now()
+			want := at
+			switch tc.name {
+			case "disabled":
+				q.row.Enabled = false
+			case "connection":
+				q.row.Deleted = true
+				q.row.Account = ""
+			case "link":
+				q.row.Account = ""
+			case "viewer":
+				q.row.Eligible = false
+			case "stopped":
+				q.row.Stopped = true
+				q.row.Enabled = false
+			case "generation":
+				q.row.Generation++
+			case "critical":
+				q.row.CriticalDue = true
+			case "spacing":
+				q.row.LastSentAt = at
+				want = at.Add(time.Second)
+			case "chat":
+				want = at.Add(4 * time.Second)
+				q.holdUntil = want
+			case "token":
+				d := at.Add(time.Second)
+				e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: d}
+				want = d.Add(delivery.TokenMargin)
+			}
+			e.round(t)
+			if q.sends != 0 || len(q.recorded) != 1 || q.recorded[0].State != tc.state || q.recorded[0].Reason.String != tc.reason ||
+				q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) || (tc.state == "waiting") != (len(q.ended) == 0) {
+				t.Fatalf("sends %d, outcomes %+v, Pages %+v", q.sends, q.recorded, q.ended)
+			}
+			if tc.name != "token" && e.db.calls["TakeTokens"] != 0 {
+				t.Fatal("took a token before eligibility")
+			}
+		})
+	}
+}
+
+func TestDirectMessageAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		kind          delivery.OutcomeKind
+		state, reason string
+		delay         time.Duration
+	}{
+		{delivery.OutcomeOK, "sent", "", 0},
+		{delivery.OutcomeTransient, "waiting", "", 2 * time.Second},
+		{delivery.OutcomeTransient, "not_delivered", groups.PageDirectBudgetUsed, 0},
+		{delivery.OutcomeTransient, "dropped", "", 0},
+		{delivery.OutcomeRetryAfter, "waiting", "", 7 * time.Second},
+		{delivery.OutcomeFatal, "not_delivered", groups.PageDirectRefused, 0},
+		{delivery.OutcomeFatal, "not_delivered", groups.PageBotBlocked, 0},
+		{delivery.OutcomeUnknown, "not_delivered", groups.PageDirectUnknown, 0},
+	} {
+		t.Run(string(tc.kind)+"_"+tc.state, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			if tc.kind != delivery.OutcomeOK {
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: tc.kind, Error: "85296374"}}
+			}
+			if tc.kind == delivery.OutcomeRetryAfter {
+				q.wide = true
+				q.answer.RetryAfter = tc.delay
+			}
+			if tc.reason == groups.PageDirectBudgetUsed {
+				q.row.Attempts = delivery.TransientBudgetAttempts - 1
+			}
+			if tc.reason == groups.PageBotBlocked {
+				q.answer.Reason = groups.PageBotBlocked
+			}
+			if tc.state == "dropped" {
+				q.onSend = func() { q.row.Stopped = true }
+			}
+			e.round(t)
+			if q.sends != 1 || len(q.recorded) != 1 || strings.Contains(e.log.String(), "85296374") {
+				t.Fatalf("sends %d, outcomes %+v or leaked account", q.sends, q.recorded)
+			}
+			r := q.recorded[0]
+			if r.State != tc.state || r.Reason.String != tc.reason || !r.Due.Equal(e.business.Now().Add(tc.delay)) ||
+				r.Counted == (tc.kind == delivery.OutcomeRetryAfter) || r.ChatID.Valid != (tc.kind == delivery.OutcomeOK) ||
+				(tc.state == "waiting") != (len(q.ended) == 0) {
+				t.Fatalf("outcome %+v, ended %+v", r, q.ended)
+			}
+			if tc.kind == delivery.OutcomeRetryAfter && (!q.holdUntil.Equal(r.Due) || !e.db.buckets[bucketKey{"connection", 33}].refilled.Equal(r.Due)) {
+				t.Fatal("failed to hold both the private chat and Connection")
+			}
+		})
+	}
+}
+
+func TestDirectMessageAttemptErrors(t *testing.T) {
+	for _, name := range []string{"group", "lease", "read", "held", "owner", "start", "expired", "late", "record", "space", "settle", "hold", "window", "bucket", "TakeTokens", "HoldBucket"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.fail = name
+			e.db.fail[name] = errBoom
+			if slices.Contains([]string{"hold", "window", "bucket", "HoldBucket"}, name) {
+				q.wide = true
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Second}}
+			}
+			e.round(t)
+			silent := slices.Contains([]string{"owner", "expired", "late"}, name)
+			if len(q.ended) != 0 || strings.Contains(e.log.String(), "85296374") || silent == strings.Contains(e.log.String(), "could not process a direct message") {
+				t.Fatalf("settled, leaked or failed to report a failed attempt at %s", name)
+			}
+		})
+	}
+}
+
+func TestTelegramChatHolds(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectQueue(e, 0)
+	ctx := t.Context()
+	for _, wide := range []bool{false, true} {
+		q.wide = wide
+		if got, err := e.svc.TelegramLimited(ctx, 33, "-101", time.Minute); err != nil || got != wide {
+			t.Fatalf("hold: %v, %v", got, err)
+		}
+		if d, err := e.svc.TelegramHold(ctx, 33, "-101"); err != nil || d != time.Minute {
+			t.Fatalf("wait: %v, %v", d, err)
+		}
+	}
+	if n, err := e.svc.PruneTelegramHolds(ctx, orgID, e.business.Now(), 10); err != nil || n != 1 {
+		t.Fatalf("prune: %v, %v", n, err)
+	}
+	q.fail = "held"
+	if _, err := e.svc.TelegramHold(ctx, 33, "-101"); err == nil {
+		t.Fatal("lost the read error")
+	}
+	q.fail = "prune"
+	if _, err := e.svc.PruneTelegramHolds(ctx, orgID, e.business.Now(), 10); err == nil {
+		t.Fatal("lost the prune error")
+	}
+}
