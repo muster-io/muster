@@ -190,10 +190,7 @@ func (w *Writer) RecordInbound(ctx context.Context, r InboundRecord) {
 func (w *Writer) paramsOf(direction string, r outbound.Record) dbgen.InsertRecordParams {
 	notify := notification(r.Operation, r.URL)
 	account := telegramAccount(r.Operation, r.RequestBody)
-	body, size, cut := recordTextOf(r.RequestBody, notify, account)
-	if r.RequestBodyBytes > 0 {
-		size, cut = r.RequestBodyBytes, cut || r.RequestBodyBytes > BodyMax
-	}
+	body, size, cut := recordTextOf(r.RequestBody, notify, account, r.RequestBodyBytes)
 	p := dbgen.InsertRecordParams{
 		OrgID: w.orgID, PublicID: publicid.New(publicid.RequestRecord), At: w.business.Now(), Direction: direction,
 		Operation: r.Operation, Method: cmp.Or(r.Method, http.MethodGet), Url: bounded(clean(r.URL), urlMax),
@@ -204,10 +201,7 @@ func (w *Writer) paramsOf(direction string, r outbound.Record) dbgen.InsertRecor
 		CheckKind: text(r.Links.Check), CheckRun: text(r.Links.Run),
 	}
 	if r.Status != 0 {
-		body, size, cut := recordTextOf(r.ResponseBody, notify, account)
-		if r.ResponseBodyBytes > 0 {
-			size, cut = r.ResponseBodyBytes, cut || r.ResponseBodyBytes > BodyMax
-		}
+		body, size, cut := recordTextOf(r.ResponseBody, notify, account, r.ResponseBodyBytes)
 		p.Status = pgtype.Int4{Int32: clamp32(int64(r.Status)), Valid: true}
 		p.ResponseHeaders = headersOf(r.ResponseHeader)
 		p.ResponseBody = pgtype.Text{String: body, Valid: true}
@@ -221,7 +215,7 @@ func (w *Writer) paramsOf(direction string, r outbound.Record) dbgen.InsertRecor
 		}
 	}
 	if r.Error != "" {
-		text, _, _ := recordTextOf([]byte(r.Error), notify, account)
+		text, _, _ := recordTextOf([]byte(r.Error), notify, account, 0)
 		p.Error = pgtype.Text{String: text, Valid: true}
 	}
 	return p

@@ -16,12 +16,19 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 func TestSendDirect(t *testing.T) {
@@ -240,8 +247,8 @@ func TestEditDirect(t *testing.T) {
 	}
 }
 
-// Outbound masks the bot token before the Request log reads the poll.
-// Both the Telegram decoder and the log must still see the private callback.
+// The original poll reaches the Telegram decoder. Only the structurally
+// masked press and the redacted bot token may reach the Recorder.
 func TestPrivateTelegramPollRecord(t *testing.T) {
 	const body = `{"ok":true,"result":[{"update_id":17,"CaLlBaCk_Query":{"ID":"press","FROM":{"I\u0044":500190823},` +
 		`"MESSAGE":{"message_id":42,"ChAt":{"Type":"pri\u0076ate","iD":500190824},"text":"` + testToken + `"}}}]}`
@@ -259,15 +266,29 @@ func TestPrivateTelegramPollRecord(t *testing.T) {
 		t.Fatal("the poll did not return the original private press")
 	}
 	got := rec.got()
-	if len(got) != 1 || got[0].Operation != "getUpdates" || !json.Valid(got[0].ResponseBody) ||
-		string(got[0].ResponseBody) != strings.ReplaceAll(body, testToken, "[redacted]") {
-		t.Fatal("the poll record was not masked JSON")
+	if len(got) != 1 || got[0].Operation != "getUpdates" || got[0].ResponseBodyBytes != int64(len(body)) ||
+		!json.Valid(got[0].ResponseBody) || strings.Contains(string(got[0].ResponseBody), testToken) {
+		t.Fatal("the poll record was not masked JSON of the original size")
 	}
-	var poll struct{ Result []Update }
-	if json.Unmarshal(got[0].ResponseBody, &poll) != nil || len(poll.Result) != 1 || poll.Result[0].CallbackQuery == nil ||
-		poll.Result[0].CallbackQuery.From.ID != 500190823 || poll.Result[0].CallbackQuery.Message == nil ||
-		poll.Result[0].CallbackQuery.Message.Chat.Type != "private" {
-		t.Fatal("outbound masking lost the callback needed for Request log masking")
+	var poll struct {
+		Result []struct {
+			Press struct {
+				ID      string
+				From    struct{ ID string }
+				Message struct {
+					Text string
+					Chat struct{ ID, Type string }
+				}
+			} `json:"callback_query"`
+		}
+	}
+	if json.Unmarshal(got[0].ResponseBody, &poll) != nil || len(poll.Result) != 1 {
+		t.Fatal("lost the poll response")
+	}
+	q := poll.Result[0].Press
+	if q.ID != "[redacted]" || q.From.ID != "[redacted]" || q.Message.Chat.ID != "[redacted]" ||
+		q.Message.Chat.Type != "private" || q.Message.Text != "[redacted]" {
+		t.Fatal("lost the private marker or failed to mask the private press")
 	}
 }
 
@@ -397,5 +418,138 @@ func TestPrivateTelegramLinkedChatAndChannel(t *testing.T) {
 			!strings.Contains(string(r.RequestBody), "Channel 42") {
 			t.Fatal("changed channel diagnostics")
 		}
+	}
+}
+
+// Record exactly what the Request log Writer passes to InsertRecord.
+type telegramLogDB struct {
+	pgx.Tx
+	request, response, headers string
+	requestSize, responseSize  int64
+	count                      int
+}
+
+func (d *telegramLogDB) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	d.request = args[8].(string)
+	d.response = args[13].(pgtype.Text).String
+	d.headers = string(args[7].([]byte)) + string(args[12].([]byte))
+	d.requestSize, d.responseSize = args[9].(int64), args[14].(int64)
+	d.count++
+	return pgconn.NewCommandTag("INSERT 0 1"), nil
+}
+
+const sensitivePress = `{"update_id":17,"callback_query":{"id":"press-mark","data":"action-mark","from":{"id":987651234,"username":"sender-mark"},` +
+	`"message":{"message_id":31,"chat":{"id":76543289,"type":"private"},"text":"Page"}}}`
+
+func (d *telegramLogDB) checkPrivate(t *testing.T) {
+	t.Helper()
+	line := d.request + d.response + d.headers
+	for _, value := range []string{"press-mark", "action-mark", "sender-mark", "98765", "76543", testToken, "hidden-value"} {
+		if strings.Contains(line, value) {
+			t.Error("private data or a general Secret survived in the stored record")
+		}
+	}
+	if !strings.Contains(line, "[redacted]") {
+		t.Error("no redaction in private record")
+	}
+}
+
+// Secrets can match a JSON key or value, or split an unquoted number.
+// The private press must be masked before that change, and a channel
+// update either side must remain readable.
+func TestPrivateTelegramRecordCollisions(t *testing.T) {
+	const channel = `{"update_id":11,"callback_query":{"id":"public-mark","message":{"message_id":1,"chat":{"id":-117,"type":"channel"},"text":"public post"}}}`
+	for _, collision := range []string{"private", "callback", "type", "id", "1", "chat", "data", "callback_query_id", "callback_data"} {
+		t.Run(collision, func(t *testing.T) {
+			poll := `{"ok":true,"result":[` + channel + "," + sensitivePress + "," + channel + `],"diagnostic":"guard-` + collision + ` hidden-value"}`
+			message := `{"ok":true,"result":{"chat":{"type":"private","id":76543289},"message_id":42,"text":"Page hidden-value"}}`
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("X-Check", "guard-"+collision)
+				w.Header().Set("X-Secret", "hidden-value")
+				w.Header().Set("Authorization", "sender-mark")
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/getUpdates"):
+					_, _ = io.WriteString(w, poll)
+				case strings.HasSuffix(r.URL.Path, "/answerCallbackQuery"):
+					_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
+				default:
+					_, _ = io.WriteString(w, message)
+				}
+			}))
+			defer srv.Close()
+			db := &telegramLogDB{}
+			n := network(t, nil)
+			n.Recorder = requestlog.NewWriter(requestlog.Config{DB: db, OrgID: 1, Business: clock.NewManual(press0)})
+			c, err := NewClient(n, Settings{BaseURL: srv.URL, Token: testToken, Owner: outbound.Owner{Connection: 5}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := outbound.WithSecrets(t.Context(), logging.Secret(collision), "hidden-value")
+			updates, res := c.GetUpdates(ctx, nil, 0)
+			if !res.OK() || string(res.Body) != poll || len(updates) != 3 || updates[1].CallbackQuery.ID != "press-mark" || updates[1].CallbackQuery.From.ID != 987651234 {
+				t.Fatal("a mask changed the original poll")
+			}
+			db.checkPrivate(t)
+			if db.count != 1 || db.responseSize != int64(len(poll)) || strings.Count(db.response, "public post") != 2 ||
+				!strings.Contains(db.response, "guard-[redacted]") || !strings.Contains(db.headers, "guard-[redacted]") {
+				t.Error("lost size, channel updates or general secret masking in the recorded poll")
+			}
+			if r := c.answerCallbackQuery(ctx, outbound.ClassInteractive, "press-mark", "Page hidden-value", true); !r.OK() {
+				t.Fatal("private answer failed")
+			}
+			db.checkPrivate(t)
+			if db.count != 2 || !strings.Contains(db.request, "Page [redacted]") ||
+				db.requestSize != int64(len(`{"callback_query_id":"press-mark","text":"Page hidden-value"}`)) {
+				t.Error("lost the size or general masking of the private answer")
+			}
+			for i, method := range []string{"sendMessage", "editMessageText"} {
+				m := outgoing{ChatID: int64(76543289), Text: "Page hidden-value"}
+				if i == 0 {
+					m.ReplyMarkup = &inlineKeyboard{InlineKeyboard: [][]inlineButton{{{Text: "Ack", CallbackData: "action-mark"}}}}
+				} else {
+					m.MessageID = 42
+				}
+				sent, result := c.sendText(ctx, outbound.ClassDelivery, method, m)
+				if !result.OK() || string(result.Body) != message || sent.Chat.ID != 76543289 || sent.MessageID != 42 {
+					t.Fatal("a private message mask changed the original result")
+				}
+				db.checkPrivate(t)
+				if db.count != 3+i || db.responseSize != int64(len(message)) || !strings.Contains(db.request, "Page [redacted]") || !strings.Contains(db.response, "Page [redacted]") {
+					t.Error("lost private message diagnostics or general secret masking")
+				}
+			}
+		})
+	}
+}
+
+func TestPrivateTelegramWebhookRecord(t *testing.T) {
+	for _, secret := range []string{"private", "type", "callback", "id", "1"} {
+		t.Run(secret, func(t *testing.T) {
+			db := &telegramLogDB{}
+			business := clock.NewManual(press0)
+			writer := requestlog.NewWriter(requestlog.Config{DB: db, OrgID: 1, Business: business})
+			conn := Conn{ID: 1, PublicID: "CNAAAAAAAAAAT1"}
+			router := &Router{Offsets: &memOffsets{}}
+			var received Update
+			router.Handle(KindCallbackQuery, func(_ context.Context, _ Conn, u Update) error { received = u; return nil })
+			h := requestlog.Inbound(writer, business, requestlog.OperationUpdate, NewWebhook(WebhookConfig{
+				Connections: hooks{conn: conn, secret: logging.Secret(secret)}, Router: router,
+			}))
+			if post(t, h, WebhookPath+conn.PublicID, secret, sensitivePress).Code != http.StatusOK ||
+				string(received.Raw) != sensitivePress || received.CallbackQuery.ID != "press-mark" {
+				t.Fatal("the webhook did not receive the original update")
+			}
+			db.checkPrivate(t)
+			if db.count != 1 || db.requestSize != int64(len(sensitivePress)) || !strings.Contains(db.request, "Page") ||
+				!strings.Contains(db.headers, "[redacted]") {
+				t.Error("lost webhook size, text or header masking")
+			}
+			incomplete := strings.TrimSuffix(sensitivePress, "}")
+			if post(t, h, WebhookPath+conn.PublicID, secret, incomplete).Code != http.StatusBadRequest ||
+				db.count != 2 || db.requestSize != int64(len(incomplete)) || !strings.Contains(db.request, "[redacted]") {
+				t.Fatal("lost the record of a malformed webhook")
+			}
+			db.checkPrivate(t)
+		})
 	}
 }

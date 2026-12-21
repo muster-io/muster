@@ -360,16 +360,18 @@ func textOf(body []byte) (text string, full int64, cut bool) {
 
 // maskedTextOf is textOf, with the members of a notification masked too when notification is set.
 func maskedTextOf(body []byte, notification bool) (text string, full int64, cut bool) {
-	return recordTextOf(body, notification, "")
+	return recordTextOf(body, notification, "", 0)
 }
 
-func recordTextOf(body []byte, notification bool, account string) (text string, full int64, cut bool) {
-	text = clean(string(body))
-	// A press can also arrive inside a batch of getUpdates or a webhook.
-	// Mask private callback ids before cutting the record, even for invalid data.
-	if account == "" {
+func recordTextOf(body []byte, notification bool, account string, original int64) (text string, full int64, cut bool) {
+	text = string(body)
+	// An operation mask supplies the original size. It already inspected
+	// the JSON before secret substitution, which can split even a number.
+	// On a webhook inspect the original here, before any shape masking.
+	if original == 0 && account == "" {
 		text = maskPrivatePresses(text)
 	}
+	text = clean(text)
 	if account != "" {
 		text = privateID.ReplaceAllString(text, `${1}"[redacted]"`)
 		if account != redacted {
@@ -379,15 +381,26 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 	if notification {
 		text = maskNotification(text)
 	}
-	full = int64(len(body))
+	full = original
+	if full == 0 {
+		full = int64(len(body))
+	}
 	if len(text) <= BodyMax {
-		return text, full, false
+		return text, full, original > BodyMax
 	}
 	i := BodyMax
 	for i > 0 && !utf8.RuneStart(text[i]) {
 		i--
 	}
 	return text[:i], full, true
+}
+
+// MaskTelegramPoll protects private callbacks, signed actions and /start
+// tokens before general Secrets can overwrite part of the original JSON.
+func MaskTelegramPoll(r *outbound.Record) {
+	if len(r.ResponseBody) != 0 {
+		r.ResponseBody = []byte(maskShape(maskPrivatePresses(string(r.ResponseBody))))
+	}
 }
 
 // Inspect decoded object keys and chat types in both webhook updates and

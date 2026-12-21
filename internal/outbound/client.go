@@ -296,7 +296,8 @@ type Request struct {
 	// out, as it does a long poll that ended without events; a failed attempt is always recorded.
 	SkipRecord func(status int, body []byte) bool
 	// MaskRecord, when set, removes private fields specific to this
-	// operation from the copy for the Recorder, after secret redaction.
+	// operation from a copy for the Recorder. It sees the original bodies
+	// before general secret redaction can change a field name or value.
 	MaskRecord func(*Record)
 	// OnRetryAfter receives the real time of a RetryAfter before the Request
 	// log records it. A slow recorder must not restart a provider's delay.

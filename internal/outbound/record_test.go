@@ -660,7 +660,7 @@ func TestAnswerHeaderBound(t *testing.T) {
 	}
 }
 
-// A request can further limit its record after secret masking. It
+// A request limits its record before general secret masking. It
 // changes neither the request nor the result nor the next record.
 func TestRecordRequestMask(t *testing.T) {
 	const response = "original reply"
@@ -673,15 +673,20 @@ func TestRecordRequestMask(t *testing.T) {
 	body := []byte("body client-secret")
 	req := Request{URL: srv.URL, Method: http.MethodPost, Header: http.Header{"X-Input": {"original"}}, Body: body}
 	req.MaskRecord = func(r *Record) {
-		if string(r.RequestBody) != "body [redacted]" || string(r.ResponseBody) != response {
-			t.Fatal("expected a copy with Secrets already masked")
+		if string(r.RequestBody) != "body client-secret" || string(r.ResponseBody) != response {
+			t.Fatal("expected copies of both original bodies")
 		}
 		r.RequestHeader.Del("X-Input")
 		r.ResponseHeader.Del("X-Echo")
 		r.RequestBody[0], r.ResponseBody[0] = 'x', 'x'
 		r.RequestBody, r.ResponseBody = r.RequestBody[:1], r.ResponseBody[:1]
+		r.RequestBody = append(r.RequestBody, "client-secret"...)
+		r.ResponseBody = append(r.ResponseBody, "request-secret"...)
+		r.RequestHeader.Set("Authorization", "new value")
+		r.ResponseHeader.Set("X-Check", "request-secret")
+		r.Error = "client-secret request-secret"
 	}
-	res, err := c.Do(t.Context(), req)
+	res, err := c.Do(WithSecrets(t.Context(), "request-secret"), req)
 	if err != nil || string(res.Body) != response || res.Header.Get("X-Echo") != response || req.Header.Get("X-Input") != "original" || string(req.Body) != "body client-secret" {
 		t.Fatal("the record mask affected the client")
 	}
@@ -690,7 +695,9 @@ func TestRecordRequestMask(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := rec.got()
-	if len(got) != 2 || string(got[0].RequestBody) != "x" || string(got[0].ResponseBody) != "x" ||
+	if len(got) != 2 || string(got[0].RequestBody) != "x[redacted]" || string(got[0].ResponseBody) != "x[redacted]" ||
+		got[0].RequestHeader.Get("Authorization") != redacted || got[0].ResponseHeader.Get("X-Check") != redacted ||
+		got[0].Error != "[redacted] [redacted]" ||
 		got[0].RequestBodyBytes != int64(len(body)) || got[0].ResponseBodyBytes != int64(len(response)) ||
 		got[1].ResponseHeader.Get("X-Echo") != response || string(got[1].ResponseBody) != response ||
 		got[1].RequestBodyBytes != 0 || got[1].ResponseBodyBytes != 0 {

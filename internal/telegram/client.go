@@ -26,6 +26,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The timeouts of a call and the largest answer read.
@@ -432,9 +433,9 @@ func maskPrivateAnswer(r *outbound.Record) {
 	maskPrivateResponse(r, nil)
 }
 
-// The request already has the outbound client's Secrets masked. Remove
-// the address and every callback by field so a short chat id cannot
-// corrupt a different number in the text, message id or response.
+// Remove the address and every callback by field before generic
+// redaction. A short chat id must not corrupt a different number
+// in the text, message id or response.
 func (m outgoing) maskPrivateMessage(r *outbound.Record) {
 	var logged outgoing
 	if json.Unmarshal(r.RequestBody, &logged) != nil {
@@ -571,10 +572,6 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 		}
 		header.Set("Content-Type", "application/json")
 	}
-	var skip func(int, []byte) bool
-	if method == "getUpdates" {
-		skip = noUpdates
-	}
 	var received, business time.Time
 	var onRetryAfter func(time.Time)
 	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText") {
@@ -584,7 +581,10 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 	}
 	req := outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
-		SkipRecord: skip, OnRetryAfter: onRetryAfter}
+		OnRetryAfter: onRetryAfter}
+	if method == "getUpdates" {
+		req.SkipRecord, req.MaskRecord = noUpdates, requestlog.MaskTelegramPoll
+	}
 	switch m := body.(type) {
 	case callbackAnswer:
 		if m.private {
