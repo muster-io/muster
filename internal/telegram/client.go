@@ -383,6 +383,11 @@ type sentMessage struct {
 
 // sendMessage sends m. Only the adapter calls it, from the delivery worker and the interactive path (lint 3).
 func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
+	if id, ok := m.ChatID.(int64); ok && id > 0 {
+		// A person's Telegram id is the private chat address. Mask it in the
+		// entire outbound record, including echoes in an error or response header.
+		ctx = outbound.WithSecrets(ctx, logging.Secret(strconv.FormatInt(id, 10)))
+	}
 	var out sentMessage
 	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "sendMessage", m, &out)
 }

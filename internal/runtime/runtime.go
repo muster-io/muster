@@ -866,7 +866,7 @@ func (p *process) messengerAdapters() {
 			IngestURL: p.cfg.IngestURL.String(), Version: buildinfo.Version, Keys: p.keyring}
 	}
 	if p.telegram == nil {
-		p.telegram = &telegram.Adapter{Targets: p.connections, Clock: p.clocks.Real}
+		p.telegram = &telegram.Adapter{Targets: p.connections, Clock: p.clocks.Real, Conns: p.connections, Holds: p.delivery}
 	}
 	if p.bridge == nil {
 		p.bridge = &bridge.Adapter{Targets: p.connections, Log: p.log}
@@ -1461,6 +1461,7 @@ func (p *process) newKeeper() *leader.Keeper {
 		},
 		PruneDelivery: []leader.PruneTable{
 			{Name: "telegram_post_copies", Delete: p.prunePostCopies},
+			{Name: "telegram_chat_holds", Delete: p.delivery.PruneTelegramHolds},
 		},
 		PruneAccountLinks: []leader.PruneTable{
 			{Name: "account_link_requests", Delete: accountlinks.NewPruner(p.db.AccountLinksDB()).Requests},
@@ -1752,6 +1753,7 @@ func (p *process) configureWorker() {
 	p.deliverer.Mentions = p.mentions
 	p.deliverer.TeamMentions = p.teams
 	p.deliverer.Pages = p.groups
+	p.deliverer.DirectKeys, p.deliverer.DirectPages = p.keyring, p.groups
 	p.deliverer.Events = p.requests
 	p.deliverer.Published = p.groups.MarkPublished
 	// The gateway sender runs on every replica, under leases of its own, as the delivery worker does; it is not a

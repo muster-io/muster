@@ -829,3 +829,22 @@ func TestFaultValidationOfTheNewFields(t *testing.T) {
 		t.Errorf("a valid fault: %v", err)
 	}
 }
+
+func TestFaultBodyContains(t *testing.T) {
+	s, _ := start(t)
+	setFault(t, s, `{"path":"/bot*/sendMessage","body_contains":"chat1","status":429,"times":1}`)
+	setFault(t, s, `{"path":"/bot*/sendMessage","body_contains":"chat2","status":500}`)
+	setFault(t, s, `{"path":"/botX/sendMessage","body_contains":"chat2","status":403}`)
+	for _, tc := range []struct {
+		path, body string
+		want       int
+	}{
+		{"/botX/sendMessage", "chat3", 200}, {"/botX/getMe", "chat1", 200},
+		{"/botX/sendMessage", "to chat2", 403}, {"/botY/sendMessage", "chat2", 500},
+		{"/botX/sendMessage", "to chat1", 429}, {"/botX/sendMessage", "chat1", 200},
+	} {
+		if r := do(t, http.MethodPost, s.URL()+tc.path, tc.body); r.status != tc.want {
+			t.Fatalf("%s %s: %d, want %d", tc.path, tc.body, r.status, tc.want)
+		}
+	}
+}

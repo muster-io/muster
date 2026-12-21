@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/fakes/faketelegram"
+	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/outbound"
+)
+
+func TestSendDirect(t *testing.T) {
+	e := newAdapter(t)
+	e.adapter.Conns = conns{conn: Conn{ID: 5, PublicID: "CN000000000005", Client: e.targets.byID[1].Client}}
+	const person = "981347451"
+	const number = 981347451
+	c := delivery.Call{Class: outbound.ClassDelivery}
+	m := delivery.DirectContent{Account: person, ConnectionPublicID: "CN000000000005", Message: messages.Message{Lines: []string{"Page · critical", "<b>plain</b>"}, Buttons: []messages.Button{
+		{Command: buttons.CommandAcknowledge, Label: "Acknowledge", ActionID: "a"}, {Command: buttons.CommandSnooze, Label: "Snooze 1h", ActionID: "s"},
+	}}}
+	send := func() delivery.DirectOutcome { return e.adapter.SendDirect(t.Context(), c, m) }
+	if out := send(); out.Reason != groups.PageAccountUnavailable {
+		t.Fatalf("no chat: %+v", out)
+	}
+	if _, _, err := e.fake.SendPrivate(t.Context(), faketelegram.Private{Token: testToken, From: faketelegram.Sender{ID: number, FirstName: "Bob"}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	out := send()
+	if out.Kind != delivery.OutcomeOK || out.ChatID != person || out.MessageID == "" {
+		t.Fatalf("send: %+v", out)
+	}
+	msgs := e.fake.Messages(number)
+	if len(msgs) != 2 || msgs[1].ParseMode != "" || msgs[1].Text != "Page · critical\n<b>plain</b>" || !strings.Contains(string(msgs[1].ReplyMarkup), "Snooze 1h") {
+		t.Fatalf("messages %+v", msgs)
+	}
+	requests := e.fake.Requests()
+	if strings.Contains(requests[len(requests)-1].Body, "disable_notification") {
+		t.Fatal("send explicitly set disable_notification")
+	}
+	for _, tc := range []struct {
+		code        int
+		description string
+		kind        delivery.OutcomeKind
+		reason      string
+	}{
+		{403, "bot was blocked by the user", delivery.OutcomeFatal, groups.PageBotBlocked},
+		{403, "user is deactivated", delivery.OutcomeFatal, groups.PageAccountUnavailable},
+		{403, "bot can't initiate conversation with a user", delivery.OutcomeFatal, groups.PageDirectMessagesNotAccepted},
+		{403, "bot was kicked", delivery.OutcomeFatal, groups.PageDirectRefused},
+		{401, "Unauthorized", delivery.OutcomeFatal, groups.PageDirectRefused},
+		{400, "chat not found", delivery.OutcomeFatal, groups.PageAccountUnavailable},
+		{400, "unrecognised", delivery.OutcomeUnknown, ""},
+		{429, "rate limited", delivery.OutcomeRetryAfter, ""},
+		{503, "unavailable", delivery.OutcomeTransient, ""},
+	} {
+		fault(t, e.fake, "sendMessage", 200, fmt.Sprintf(`{"ok":false,"error_code":%d,"description":"%s %s","parameters":{"retry_after":7}}`, tc.code, tc.description, person), 1)
+		o := send()
+		if o.Kind != tc.kind || o.Reason != tc.reason || o.Error != "" || o.ChatID != "" || tc.code == 429 && o.RetryAfter != 7*time.Second {
+			t.Errorf("answer %d: kind %s reason %s", tc.code, o.Kind, o.Reason)
+		}
+	}
+	fault(t, e.fake, "sendMessage", 200, `{"ok":true,"result":{"message_id":54,"chat":{"id":123,"type":"private"}}}`, 1)
+	if o := send(); o.Kind != delivery.OutcomeUnknown {
+		t.Fatal("accepted a different chat")
+	}
+	e.adapter.Conns = conns{err: errors.New(person)}
+	if o := send(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
+		t.Fatal("unsafe lookup failure")
+	}
+	m.Account = "-1"
+	if o := send(); o.Reason != groups.PageAccountUnavailable {
+		t.Fatal("allowed non-private chat")
+	}
+}
+
+type chatHolds struct {
+	seen string
+	wait time.Duration
+}
+
+func (h *chatHolds) TelegramHold(_ context.Context, _ int64, chat string) (time.Duration, error) {
+	h.seen = chat
+	return h.wait, nil
+}
+func (h *chatHolds) TelegramLimited(_ context.Context, _ int64, chat string, d time.Duration) (bool, error) {
+	h.seen, h.wait = chat, d
+	return true, nil
+}
+
+func TestTelegramChatHolds(t *testing.T) {
+	e := newAdapter(t)
+	h := &chatHolds{}
+	e.adapter.Holds = h
+	fault(t, e.fake, "sendMessage", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`, 1)
+	if out := e.adapter.Publish(t.Context(), call(1), root(messages.ColourFiring)); out.Scope != delivery.ScopeConnection || h.wait != 7*time.Second || h.seen != fmt.Sprint(faketelegram.ChannelID) {
+		t.Fatalf("scope: %+v %+v", out, h)
+	}
+	e.targets.byID[4] = e.targets.byID[1]
+	if out := e.adapter.Publish(t.Context(), call(4), root(messages.ColourFiring)); out.Kind != delivery.OutcomeRetryAfter || len(e.fake.Requests()) != 1 {
+		t.Fatal("the second Destination ignored the shared hold")
+	}
+	if out := e.adapter.Reply(t.Context(), call(1), delivery.Root{}, delivery.Message{}); out.Kind != delivery.OutcomeRetryAfter || h.seen != fmt.Sprint(faketelegram.GroupID) {
+		t.Fatal("discussion group checked against the wrong chat")
+	}
+}

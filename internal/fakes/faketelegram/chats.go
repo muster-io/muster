@@ -521,8 +521,15 @@ func (c *chats) take(chat, bot int64, now time.Time) time.Duration {
 // the person opened with another bot is not found. c.mu is held.
 func (c *chats) refusal(ch *Chat, bot int64, edit bool) (int, string) {
 	m := c.member(ch.ID, bot)
-	if ch.Type == TypePrivate && m.Status == StatusLeft {
-		return http.StatusBadRequest, DescriptionChatNotFound
+	if ch.Type == TypePrivate {
+		switch m.Status {
+		case StatusLeft:
+			return http.StatusBadRequest, DescriptionChatNotFound
+		case StatusKicked:
+			return http.StatusForbidden, "Forbidden: bot was blocked by the user"
+		case StatusRestricted:
+			return http.StatusForbidden, "Forbidden: bot can't initiate conversation with a user"
+		}
 	}
 	switch m.Status {
 	case StatusLeft:
@@ -907,4 +914,44 @@ func decodeControl(w http.ResponseWriter, r *http.Request, v any) error {
 		return err
 	}
 	return nil
+}
+
+// putPerson sets the state of a private chat with one bot. Sending a real
+// message through /_fake/private restores membership as usual.
+func (f *Fake) putPerson(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("user"), 10, 64)
+	if err != nil || id <= 0 {
+		fakeserver.WriteError(w, http.StatusBadRequest, "expected a positive user id")
+		return
+	}
+	var p struct {
+		Bot     int64 `json:"bot"`
+		Started *bool `json:"started"`
+		Blocked bool  `json:"blocked"`
+	}
+	if decodeControl(w, r, &p) != nil {
+		return
+	}
+	if p.Bot == 0 {
+		p.Bot = BotID
+	}
+	if _, ok := botUser(p.Bot); !ok {
+		fakeserver.WriteError(w, http.StatusBadRequest, "no such bot")
+		return
+	}
+	status := StatusMember
+	if p.Blocked {
+		status = StatusKicked
+	} else if p.Started != nil && !*p.Started {
+		status = StatusRestricted
+	}
+	c := f.chats
+	c.mu.Lock()
+	if c.byID[id] == nil {
+		c.byID[id] = &Chat{ID: id, Type: TypePrivate}
+		c.members[id] = map[int64]Member{}
+	}
+	c.members[id][p.Bot] = Member{Status: status}
+	c.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
 }

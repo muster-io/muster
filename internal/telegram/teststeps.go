@@ -6,6 +6,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -77,14 +78,23 @@ func (s *stepSender) pick() outgoing {
 
 // Publish sends the prepared channel post in the client class of c.
 func (s *stepSender) Publish(ctx context.Context, c delivery.Call, _ delivery.Message) delivery.Outcome {
-	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, s.pick())
-	return s.adapter.sent(s.target, c, s.result, s.answer)
+	out := s.pick()
+	chat := fmt.Sprint(out.ChatID)
+	if held := s.adapter.held(ctx, s.target, chat); held != nil {
+		return *held
+	}
+	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, out)
+	return s.adapter.sent(ctx, s.target, chat, s.result, s.answer)
 }
 
 // Update edits the post messageID to the prepared message in the client class of c.
 func (s *stepSender) Update(ctx context.Context, c delivery.Call, messageID string, _ delivery.Message) delivery.Outcome {
+	chat := s.target.channel()
+	if held := s.adapter.held(ctx, s.target, chat); held != nil {
+		return *held
+	}
 	s.answer, s.result = s.target.Client.editMessageText(ctx, c.Class, s.pick())
-	o := s.adapter.outcome(s.target, c, s.result)
+	o := s.adapter.outcome(ctx, s.target, chat, s.result)
 	if o.Kind == delivery.OutcomeOK {
 		o.MessageID = messageID
 	}
@@ -93,8 +103,13 @@ func (s *stepSender) Update(ctx context.Context, c delivery.Call, messageID stri
 
 // Reply sends the prepared comment in the client class of c.
 func (s *stepSender) Reply(ctx context.Context, c delivery.Call, _ delivery.Root, _ delivery.Message) delivery.Outcome {
-	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, s.pick())
-	return s.adapter.sent(s.target, c, s.result, s.answer)
+	out := s.pick()
+	chat := fmt.Sprint(out.ChatID)
+	if held := s.adapter.held(ctx, s.target, chat); held != nil {
+		return *held
+	}
+	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, out)
+	return s.adapter.sent(ctx, s.target, chat, s.result, s.answer)
 }
 
 // LengthLimit is the longest message.

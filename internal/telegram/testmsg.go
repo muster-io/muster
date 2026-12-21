@@ -73,9 +73,13 @@ func (p *testPublisher) send(ctx context.Context, c delivery.Call, plain bool) d
 	if plain {
 		p.sent = p.plain
 	}
+	chat := p.target.channel()
+	if held := p.adapter.held(ctx, p.target, chat); held != nil {
+		return *held
+	}
 	var m sentMessage
 	m, p.result = p.target.Client.sendMessage(ctx, c.Class, p.sent)
-	return p.adapter.sent(p.target, c, p.result, m)
+	return p.adapter.sent(ctx, p.target, chat, p.result, m)
 }
 
 // Update is never called: a test message is never edited.

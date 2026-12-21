@@ -161,6 +161,8 @@ func New() *Fake {
 	f.HandleControl("GET /_fake/pending", f.getPending)
 	f.HandleControl("POST /_fake/conflict", f.postConflict)
 	f.HandleControl("POST /_fake/private", f.postPrivate)
+	f.HandleControl("PUT /_fake/people/{user}", f.putPerson)
+	f.Server.RetryAfter = tooMany
 	f.HandleControl("GET /_fake/webhooks", func(w http.ResponseWriter, _ *http.Request) {
 		fakeserver.WriteJSON(w, http.StatusOK, f.Webhooks())
 	})

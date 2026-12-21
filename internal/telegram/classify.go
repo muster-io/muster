@@ -15,16 +15,16 @@ import (
 
 // The response mapping of sends and edits (C-14.FR-7, C-11.FR-8) on top of the mapping of every call (client.go),
 // with an error inside a 200 body classified the same way: 429 waits exactly parameters.retry_after for the
-// Destination, and for the whole Connection when a second Destination of it gets a 429 within ConnectionWindow; "message
+// Destination, and for the whole Connection when a second chat of it gets a 429 within ConnectionWindow; "message
 // is not modified" is success (F-017); "message to edit not found" and "message can't be edited" mean the Root message
 // is gone and is republished — the bot may edit its own messages at any age (F-065), so that answer means the message
 // cannot be edited at all; "message to be replied not found" is a lost Thread (F-008); "can't parse entities" is sent
 // again without markup; 401, a kicked bot and missing rights are Fatal; an answer that is not JSON, a 5xx and a timeout
 // are Transient; anything else is unknown.
 
-// ConnectionWindow is how close two 429s of different Destinations of a Connection are for the second to hold the
+// ConnectionWindow is how close two 429s of different chats of a Connection are for the second to hold the
 // whole Connection.
-const ConnectionWindow = 60 * time.Second
+const ConnectionWindow = delivery.TelegramWindow
 
 // The descriptions that decide an outcome, lower case.
 var (
@@ -72,22 +72,21 @@ func classify(r Result) delivery.Outcome {
 	return o
 }
 
-// limits remembers the last 429 of each Connection, on the real clock, since Telegram counts its limits in real time.
-// It is per replica: a 429 another replica got does not widen this one's.
+// limits is the real-clock fallback of an adapter outside a running installation.
 type limits struct {
 	mu   sync.Mutex
 	last map[int64]rateLimited
 }
 
-// rateLimited is a 429 of a Destination at a time.
+// rateLimited is a 429 of a chat at a time.
 type rateLimited struct {
-	destination int64
-	at          time.Time
+	chat string
+	at   time.Time
 }
 
-// scope is the scope of a 429 of the Destination of the Connection: the whole Connection when another Destination of
+// scope is the scope of a 429 of the Destination of the Connection: the whole Connection when another chat of
 // it got one within ConnectionWindow, the Destination otherwise; rc is the real clock, nil for the system's.
-func (l *limits) scope(rc clock.Clock, connection, destination int64) delivery.Scope {
+func (l *limits) scope(rc clock.Clock, connection int64, chat string) delivery.Scope {
 	if rc == nil {
 		rc = clock.Real{}
 	}
@@ -98,8 +97,8 @@ func (l *limits) scope(rc clock.Clock, connection, destination int64) delivery.S
 		l.last = map[int64]rateLimited{}
 	}
 	prev, ok := l.last[connection]
-	l.last[connection] = rateLimited{destination: destination, at: now}
-	if ok && prev.destination != destination && now.Sub(prev.at) <= ConnectionWindow {
+	l.last[connection] = rateLimited{chat: chat, at: now}
+	if ok && prev.chat != chat && now.Sub(prev.at) <= ConnectionWindow {
 		return delivery.ScopeConnection
 	}
 	return delivery.ScopeDestination

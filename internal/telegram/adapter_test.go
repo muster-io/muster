@@ -638,10 +638,11 @@ func TestMarkupRejectedIsSentPlain(t *testing.T) {
 	}
 }
 
-// TestRetryAfterScope is C-14.FR-7: a 429 waits exactly retry_after for its Destination, and for the whole
-// Connection when a second Destination of it gets one within 60 seconds.
+// TestRetryAfterScope checks distinct chats. Two Destinations of the same known
+// chat remain local even when their answers are only ten seconds apart.
 func TestRetryAfterScope(t *testing.T) {
 	e := newAdapter(t)
+	e.targets.byID[4] = e.targets.byID[1]
 	tooMany := `{"ok":false,"error_code":429,"description":"Too Many Requests: retry after 7","parameters":{"retry_after":7}}`
 	send := func(dest int64) delivery.Outcome {
 		fault(t, e.fake, "sendMessage", 429, tooMany, 1)
@@ -654,7 +655,8 @@ func TestRetryAfterScope(t *testing.T) {
 	}{
 		{1, 0, delivery.ScopeDestination},
 		{1, 10 * time.Second, delivery.ScopeDestination},
-		{2, 50 * time.Second, delivery.ScopeConnection},
+		{4, 10 * time.Second, delivery.ScopeDestination},
+		{3, 50 * time.Second, delivery.ScopeConnection},
 		{1, 61 * time.Second, delivery.ScopeDestination},
 	}
 	for i, st := range steps {
