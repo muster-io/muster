@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
@@ -95,9 +94,9 @@ func (s *Service) DirectBinding(ctx context.Context, connection int64, publicID,
 var ErrDirectDisabled = errors.New("the recipient is disabled")
 
 // CheckDirect verifies the current Account link, User, Connection and message
-// in the dispatcher's transaction. A change to the Route's durations invalidates
-// a Snooze chosen while the Command waited for the Alert Group lock.
-func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Roles) func(context.Context, groups.DBTX, *groups.Group, auth.Permission) error {
+// in the dispatcher's transaction. The signed index must still name the
+// duration that the original message offered, including after a Route change.
+func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Roles, index int) func(context.Context, groups.DBTX, *groups.Group, auth.Permission) error {
 	return func(ctx context.Context, tx groups.DBTX, g *groups.Group, p auth.Permission) error {
 		d := b.Direct
 		if d == nil || d.LinkID == 0 || d.UserID != userID || b.AlertGroup != g.ID || d.GroupPublicID != g.PublicID {
@@ -119,7 +118,9 @@ func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Rol
 		if !roles.Has(r.Role, p) {
 			return &groups.ForbiddenError{Permission: p}
 		}
-		if p == groups.PermissionSnooze && !slices.Equal(b.SnoozeSeconds, r.SnoozeDurationsSeconds) {
+		if p == groups.PermissionSnooze && (index < 0 || index >= len(b.SnoozeSeconds) ||
+			index >= len(r.ButtonSeconds) || index >= len(r.SnoozeDurationsSeconds) ||
+			b.SnoozeSeconds[index] != r.ButtonSeconds[index] || r.ButtonSeconds[index] != r.SnoozeDurationsSeconds[index]) {
 			return ErrNotBound
 		}
 		return nil

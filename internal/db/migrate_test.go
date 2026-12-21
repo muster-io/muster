@@ -2766,18 +2766,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (84)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (85)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":84`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":85`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":84`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":85`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2793,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (84)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (85)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":84`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":85`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7671,6 +7671,19 @@ func TestIntegrationDirectMessagePages(t *testing.T) {
 		refusedBy(t, `UPDATE direct_messages SET message_id = NULL WHERE state = 'sent'`, "direct_messages_sent_check")
 		if e.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state = 'due' AND edit_until IS NULL`) != 1 {
 			t.Fatal("lost the indefinite Snooze captured during the send")
+		}
+		// Advance the populated schema to 0085. An older replica may finish
+		// a retry after the first sender prepared a keyboard and lost its lease.
+		e.step(t, 2)
+		e.exec(t, `UPDATE direct_messages SET snooze_button_seconds = '{3600,14400}' WHERE state = 'waiting'`)
+		e.exec(t, `UPDATE direct_messages SET state = 'sent', sent_at = created_at, ended_at = created_at,
+            chat_id = 'chat', message_id = 'other' WHERE state = 'waiting'`)
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent' AND NOT snooze_buttons_confirmed`) != 2 {
+			t.Fatal("an earlier send confirmed a keyboard")
+		}
+		e.step(t, -2)
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent'`) != 2 {
+			t.Fatal("rollback lost delivered messages")
 		}
 		e.step(t, -1)
 		if got := e.constraints(t, []string{"pages", "page_users"}, ""); got != before ||

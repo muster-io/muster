@@ -277,7 +277,7 @@ func (p *Presses) run(ctx context.Context, q *CallbackQuery, a buttons.Action, b
 			return messages.T(b.Language, "press.notVerified", nil)
 		}
 		caller.NoTakeover = true
-		caller.CheckPress = b.CheckDirect(accountlinks.SpaceTelegram, strconv.FormatInt(q.From.ID, 10), u.ID, p.Roles)
+		caller.CheckPress = b.CheckDirect(accountlinks.SpaceTelegram, strconv.FormatInt(q.From.ID, 10), u.ID, p.Roles, a.Argument)
 	}
 	res, err := p.dispatch(ctx, caller, a, b)
 	var forbidden *groups.ForbiddenError

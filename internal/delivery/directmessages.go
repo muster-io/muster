@@ -266,7 +266,7 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 			return errDirectExpired
 		}
 		// Renew before the final read so a change during the write is visible.
-		until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner)
+		until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil)
 		if err != nil {
 			return err
 		}
@@ -475,20 +475,25 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		}
 		return nil, nil
 	}
-	m, err := messages.DirectMessage(w.directInput(g, row), w.DirectKeys)
+	input := w.directInput(g, row)
+	m, err := messages.DirectMessage(input, w.DirectKeys)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
+	// Record only the durations actually offered. An empty array also
+	// freezes a keyboard with no Snooze buttons across a retry.
+	durations := make([]int64, max(0, len(m.Buttons)-1))
+	copy(durations, input.SnoozeDurations)
+	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner, durations); err != nil {
 		return nil, err
 	}
 	return &DirectContent{ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
 }
 
-func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
+func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string, durations []int64) (time.Time, error) {
 	now := w.Lease.Clocks.Real.Now().UTC()
 	until := now.Add(w.Lease.Duration)
-	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until})
+	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until, ButtonSeconds: durations})
 	if err != nil {
 		return time.Time{}, fmt.Errorf("start the direct message: %w", err)
 	}

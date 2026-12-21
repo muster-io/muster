@@ -3452,7 +3452,7 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
        p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
        coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
-       rt.name AS route, rt.snooze_durations_seconds,
+       rt.name AS route, coalesce(m.snooze_button_seconds, rt.snooze_durations_seconds)::bigint[] AS snooze_durations_seconds,
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
@@ -3486,7 +3486,8 @@ LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
 WHERE m.org_id = @org_id AND m.id = @id;
 
 -- name: StartDirectSend :execrows
-UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz
+UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz,
+    snooze_button_seconds = coalesce(snooze_button_seconds, @button_seconds::bigint[])
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
 -- A refusal by the limiter or a 429 does not spend a retry.
@@ -3495,6 +3496,7 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     ended_at = CASE WHEN @state = 'waiting' THEN NULL ELSE @at::timestamptz END,
     next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
     sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
+    snooze_buttons_confirmed = (@state = 'sent'),
     edit_state = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN @at::timestamptz END,
     edit_status = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -3616,11 +3618,11 @@ WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
 -- A press on an unlinked message still gets a private answer.
 -- name: GetDirectBinding :one
 SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
-       coalesce(u.language, 'en')::text AS language, r.snooze_durations_seconds
+       coalesce(u.language, 'en')::text AS language,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS snooze_durations_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
-JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.state = 'sent' AND m.connection_id = @connection_id
   AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text;
@@ -3628,7 +3630,8 @@ WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.state = 'sent' AND m
 -- Recheck the exact sent message and the original Account link in the
 -- dispatcher's transaction. A new link to the same person cannot substitute.
 -- name: LockDirectPress :one
-SELECT u.role, u.status, r.snooze_durations_seconds
+SELECT u.role, u.status, r.snooze_durations_seconds,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.user_id = m.user_id
@@ -3639,4 +3642,4 @@ WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.alert_group_id = @al
   AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
   AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text
   AND a.identity_space = @identity_space AND a.external_id = @external_id
-FOR SHARE OF a, c, m, u;
+FOR SHARE OF a, c, m, u, r;

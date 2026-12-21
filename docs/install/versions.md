@@ -280,16 +280,27 @@ while the schema is still dirty.
     of the migration to validate them. If the old `pages_kind_check`, `pages_reason_v2_check` and
     `page_users_reason_v2_check` still exist, run the third transaction to remove them. Investigate any other
     combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
-    version 83 as above. Run `muster migrate` and confirm version 84 is clean before restarting.
+    version 83 as above. Run `muster migrate` and confirm version 85 is clean before restarting.
 
     Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
     schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds, so wait for every
     replica to upgrade before enabling direct messages. If version 84 is dirty, stop the replicas and check the
     table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
     failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
-    version 84. Run `muster migrate` and confirm a clean version 84 before restarting.
+    version 84. Run `muster migrate` and confirm a clean version 85 before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 84 with `schema_too_new`, so going back to 0.2.3
+    Migration 0085 adds `snooze_button_seconds` and `snooze_buttons_confirmed` to `direct_messages` in one
+    transaction with a 5 second lock timeout and a 5 minute statement timeout. A running replica on schema 84
+    can still send a Page. Once all replicas have upgraded, Acknowledge works on those earlier messages.
+    Snooze needs a message sent by an upgraded replica so Muster can check the duration shown on the button.
+
+    If version 85 is dirty, stop the replicas and the migration process. Check `\d direct_messages` against
+    `0085_direct_snooze_buttons.up.sql`. If both columns are absent, correct the failure and use the rollback
+    statement above for version 85. If both match the migration, clear the dirty flag for version 85.
+    Investigate any other combination before proceeding. Run `muster migrate` and confirm version 85 is
+    clean before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 85 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

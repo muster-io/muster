@@ -229,9 +229,11 @@
   [`0082_organization_direct_messages`](../../internal/db/migrations/0082_organization_direct_messages.up.sql)
   (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23),
   [`0083_direct_messages`](../../internal/db/migrations/0083_direct_messages.up.sql)
-  (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24), and
+  (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24),
   [`0084_telegram_chat_holds`](../../internal/db/migrations/0084_telegram_chat_holds.up.sql)
-  (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11), in
+  (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11), and
+  [`0085_direct_snooze_buttons`](../../internal/db/migrations/0085_direct_snooze_buttons.up.sql)
+  (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2561,6 +2563,11 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   the actor, status and time with `edit_state = none`. A Snooze without an end leaves `edit_until` null.
   Only a sent message can have an edit due, edited or failed. Only a due edit has `edit_next_attempt_at` and only
   a failed one has `edit_error`.
+  Migration 0085 stores the durations of the Snooze buttons in `snooze_button_seconds`, in the order
+  shown, from the first send attempt. A retry uses the same list. Only a replica that sent those buttons
+  sets `snooze_buttons_confirmed` on success. Earlier rows and a retry sent by an older replica keep it
+  false. A press can Snooze only for the confirmed duration at its signed index and only while the Route
+  still has the same duration at that index. Acknowledge needs no duration.
   Migration 0083 also adds `direct_message` to `pages_kind_v2_check` and requires `direct_connection_id`
   exactly for this kind. `pages_reason_v3_check` and `page_users_reason_v3_check` admit the reasons of C-43.FR-17.
   A stopped, unleased waiting message ends its Page without a reason, with its person's outcome still pending.

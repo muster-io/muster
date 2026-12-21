@@ -2098,7 +2098,7 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
        p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
        coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
-       rt.name AS route, rt.snooze_durations_seconds,
+       rt.name AS route, coalesce(m.snooze_button_seconds, rt.snooze_durations_seconds)::bigint[] AS snooze_durations_seconds,
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
@@ -2232,11 +2232,11 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 
 const getDirectBinding = `-- name: GetDirectBinding :one
 SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
-       coalesce(u.language, 'en')::text AS language, r.snooze_durations_seconds
+       coalesce(u.language, 'en')::text AS language,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS snooze_durations_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
-JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 WHERE m.org_id = $1 AND m.public_id = $2 AND m.state = 'sent' AND m.connection_id = $3
   AND m.chat_id = $4::text AND m.message_id = $5::text
@@ -5404,7 +5404,8 @@ func (q *Queries) LockDirectMessage(ctx context.Context, arg LockDirectMessagePa
 }
 
 const lockDirectPress = `-- name: LockDirectPress :one
-SELECT u.role, u.status, r.snooze_durations_seconds
+SELECT u.role, u.status, r.snooze_durations_seconds,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.user_id = m.user_id
@@ -5415,7 +5416,7 @@ WHERE m.org_id = $2 AND m.public_id = $3 AND m.alert_group_id = $4
   AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
   AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
   AND a.identity_space = $10 AND a.external_id = $11
-FOR SHARE OF a, c, m, u
+FOR SHARE OF a, c, m, u, r
 `
 
 type LockDirectPressParams struct {
@@ -5436,6 +5437,7 @@ type LockDirectPressRow struct {
 	Role                   string
 	Status                 string
 	SnoozeDurationsSeconds []int64
+	ButtonSeconds          []int64
 }
 
 // Recheck the exact sent message and the original Account link in the
@@ -5455,7 +5457,12 @@ func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams
 		arg.ExternalID,
 	)
 	var i LockDirectPressRow
-	err := row.Scan(&i.Role, &i.Status, &i.SnoozeDurationsSeconds)
+	err := row.Scan(
+		&i.Role,
+		&i.Status,
+		&i.SnoozeDurationsSeconds,
+		&i.ButtonSeconds,
+	)
 	return i, err
 }
 
@@ -6625,6 +6632,7 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
     next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
     sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
+    snooze_buttons_confirmed = ($1 = 'sent'),
     edit_state = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN $3::timestamptz END,
     edit_status = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -8652,21 +8660,24 @@ func (q *Queries) SpaceDirectMessages(ctx context.Context, arg SpaceDirectMessag
 }
 
 const startDirectSend = `-- name: StartDirectSend :execrows
-UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz
+UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz,
+    snooze_button_seconds = coalesce(snooze_button_seconds, $2::bigint[])
+WHERE org_id = $3 AND id = $4 AND lease_owner = $5::text AND lease_until > $6::timestamptz
 `
 
 type StartDirectSendParams struct {
-	Until   time.Time
-	OrgID   int64
-	ID      int64
-	Owner   string
-	RealNow time.Time
+	Until         time.Time
+	ButtonSeconds []int64
+	OrgID         int64
+	ID            int64
+	Owner         string
+	RealNow       time.Time
 }
 
 func (q *Queries) StartDirectSend(ctx context.Context, arg StartDirectSendParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startDirectSend,
 		arg.Until,
+		arg.ButtonSeconds,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,
