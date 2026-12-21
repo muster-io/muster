@@ -12,6 +12,8 @@ files_touched:
   - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/delivery/attempts.go
+  - internal/delivery/limiter.go
+  - internal/delivery/interactive.go
   - internal/delivery/telegram.go
   - internal/delivery/directmessages.go
   - internal/delivery/directmessages_probe.go
@@ -117,6 +119,9 @@ issue: 932
   messages in the worker's refusal memo, between rank 1 and rank 2. The claim passes its own fresh owner through
   `attempts.go`. A send and a future edit share the unique lease of 0083. An expired lease gets a new owner.
   Lock the Alert Group before the direct message and verify the owner and lease at preparation and settlement.
+  At preparation lock the Connection bucket next, then read eligibility and the chat hold again under
+  READ COMMITTED. A change to the User, Organization, link, Connection, run or hold that committed during the
+  wait takes effect before any token or send. On first use check eligibility before creating a bucket.
   Ignore a stale result. Call the messenger outside a transaction. Wake delivery on queueing even without a
   Destination and include the next send and lease expiry in the worker's next wake. A row is due no earlier than the last send to the same
   person through the same Connection plus `direct_message.person_spacing`; one claimed earlier is put back to that
@@ -153,7 +158,11 @@ issue: 932
   of Destinations; the scope tracker of a `429` keys on the chat, the person's private chat for a direct message, so
   two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7). Expand migration 0084 stores
   `telegram_chat_holds` by Organization, Connection and chat, for ordinary chats and private chats alike. Keep
-  the deadline on the business clock and the last 429 on the real clock, prune after both expire. A new send
+  the deadline on the business clock and the last 429 on the real clock. Capture both at receipt, before
+  waiting for any database lock. Use this same deadline in the worker, the interactive path, the shared
+  bucket and the next attempt, including when another Destination observes the hold. Preserve the existing
+  token margin for Destination retries. A wait past the deadline cannot start another delay. Prune after
+  both expire. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
   of the same chat count as one chat. Once Telegram has answered, preserve the shared hold even if a test
   budget or the caller's context ends while waiting for the Connection bucket. Use the existing Connection
@@ -203,6 +212,9 @@ issue: 932
   Destination test run, arrival during a backlog and a refused Connection token across rounds. Advance the
   clock during a batch of Urgent configuration edits, then queue a Page. Cancel after a 429 while the
   Connection bucket is locked. Check the shared chat's request, metric, log and retry time.
+  With a Connection bucket locked, disable direct messages, demote the User or set a hold before releasing
+  the lock and verify no token or call is spent. Of a seven-second hold only two seconds remain after a
+  five-second lock wait. Two chats limited 59 seconds apart share a Connection hold despite a late settlement.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
