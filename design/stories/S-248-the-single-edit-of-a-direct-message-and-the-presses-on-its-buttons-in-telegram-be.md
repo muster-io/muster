@@ -142,7 +142,11 @@ issue: 933
   Cover incomplete callbacks, truncation and a real `getUpdates` request through outbound masking.
   Protect a press in a private chat before verifying its action. A refusal of its answer must expose no
   account, callback id or action in the Request log or `telegram_press`, even when Telegram echoes them.
-  Test a rejected press and a 400 response from the fake in `internal/telegram/presses_test.go`.
+  Carry the privacy of the original callback through the answer and event even when the decoded
+  chat type was replaced or the message became null. Protect overwritten fields in provider echoes
+  too. This classification grants no authority to run a Command. Use real `ParseUpdate` inputs with
+  repeated and split callback fields in `internal/telegram/presses_test.go`. Check an invalid action,
+  an accepted answer, a 400 echo and the retained diagnostics for an ordinary channel press.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
