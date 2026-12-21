@@ -24,6 +24,7 @@ files_touched:
   - internal/archlint/archlint_test.go
   - internal/archlint/testdata/rule3/**
   - internal/delivery/worker.go
+  - internal/connections/query.sql
   - internal/delivery/threads.go
   - internal/delivery/rounds_test.go
   - internal/delivery/enqueue.go
@@ -94,7 +95,11 @@ issue: 933
   after the Alert Group stopped being firing promotes the first change to due only on success. While the send
   is in flight the dispatcher records the same facts with `edit_state = 'none'` and no due time, keeping them
   even across a Reopen. Failure, cancellation or recovery without delivery clears that provisional change.
-  A Snooze with no end has no `edit_until`. A change wakes delivery even with no Destination.
+  A Snooze with no end has no `edit_until`. Store the time of the transition, including a followed
+  status, separately from the time the worker can take the edit. A change wakes delivery even with no
+  Destination. During a rolling upgrade an earlier sender can settle a send after the new dispatcher
+  stored a provisional change. Migration 0085 handles only those earlier settlements in a trigger, keeping
+  the original checks. Test the earlier sender's SQL on success, refusal, retry, cancellation and unlink.
 - **The edit** (`directmessages.go`, `worker.go`, `query.sql`): the worker claims due edits through
   `direct_messages_edit_due_idx` in the rank of Thread replies (C-43.FR-9), leasing the row with `lease_until` as
   `direct_messages_lease_check` allows while `edit_state = 'due'`, takes a token of the Connection's limiter, never of
@@ -104,12 +109,17 @@ issue: 933
   budget. Sends and edits use the same per-person lease and check its owner and expiry before the call and
   at settlement. HTTP runs outside both transactions. Edits share a batch with Thread replies in due order
   (`threads.go`), observe the chat and Connection holds of S-247 and recheck the exact Account link after any
-  wait. The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
+  wait. A short batch can expose another due edit of the same person. Recheck those heads within a
+  bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
+  Test two overdue edits and a lower-ranked configuration edit competing for two tokens.
+  The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
   interface lacks —, allowed only in `internal/delivery/directmessages.go`. Exercise the existing traversal of
   `callrules.go` with allowed and forbidden calls. Lint 5 probes the edit and press. Mask account ids, signed
   button data and provider echoes before truncation in the Request log and keep them out of failures and events.
+  Recognize private callbacks by decoded JSON keys and values in webhooks and polling, keeping other
+  updates readable and retaining the masking of incomplete records.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
@@ -134,7 +144,10 @@ issue: 933
   Acknowledge and Snooze both refuse an Alert Group another User owns with `owned_by_other` and the Owner
   (C-43.FR-15). The dispatcher checks this on the locked Alert Group, rechecking the live User and Permissions,
   pressing account, original Account link, Connection, private chat and message in that transaction. Other
-  Commands and the Transport `gateway` keep their preconditions.
+  Commands and the Transport `gateway` keep their preconditions. A press and its private answer must
+  finish while an ordinary Connection save holds the row through `setWebhook`. The press takes a key
+  share lock on the Connection. Only its deletion takes a conflicting row lock in `MarkConnectionDeleted`
+  (`internal/connections/query.sql`). Check both orders against deletion and a real press under the save lock.
 - **Spec and read** (`api/openapi.yaml`, `internal/api/escalationchains.go`): `EscalationRunPage` gains `direct_edit`
   — `edited`, `failed` or null — the outcome of the message's one edit, which C-43.FR-8 records with the Page; the web
   fixture of run Pages gains it. Read the outcome by the Page id in `internal/escalation/query.sql` and
