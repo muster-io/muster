@@ -663,8 +663,8 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 		return nil, nil
 	}
 	msg := messages.EditedDirectMessage(w.directInput(g, row), messages.DirectEdit{Status: row.EditStatus.String, Actor: row.EditActor, TimeZone: row.TimeZone, At: row.EditAt.Time, Until: timeOf(row.EditUntil)})
-	real := w.Lease.Clocks.Real.Now().UTC()
-	n, err := q.RenewDirectEdit(ctx, dbgen.RenewDirectEditParams{OrgID: p.OrgID, ID: p.ID, Owner: p.Owner, RealNow: real, Until: real.Add(w.Lease.Duration)})
+	now := w.Lease.Clocks.Real.Now().UTC()
+	n, err := q.RenewDirectEdit(ctx, dbgen.RenewDirectEditParams{OrgID: p.OrgID, ID: p.ID, Owner: p.Owner, RealNow: now, Until: now.Add(w.Lease.Duration)})
 	if err != nil {
 		return nil, fmt.Errorf("renew the direct message edit: %w", err)
 	}

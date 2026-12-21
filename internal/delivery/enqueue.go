@@ -304,10 +304,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			created, createdLoud = true, e.Loudness == groups.Loud
 		}
 		moved = moved || e.Event == groups.EventMovedToDefaultRoute
-		switch e.Event {
-		case groups.EventAcknowledged, groups.EventSnoozed, groups.EventResolved, groups.EventAttached, groups.EventStatusFollowed:
-			statusChanged = true
-		}
+		statusChanged = statusChanged || e.Event == groups.EventAcknowledged || e.Event == groups.EventSnoozed ||
+			e.Event == groups.EventResolved || e.Event == groups.EventAttached || e.Event == groups.EventStatusFollowed
 		if row.Form.replies() && (e.Event != groups.EventMaintenanceEnded || releaseReplies(r)) {
 			replies = append(replies, reply{event: e})
 		}
