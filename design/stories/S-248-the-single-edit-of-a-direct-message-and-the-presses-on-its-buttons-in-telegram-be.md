@@ -8,6 +8,11 @@ depends_on: [S-247, S-067, S-051, S-173, S-203]
 covers: [C-43.FR-1, C-43.FR-8, C-43.FR-14, C-43.FR-15, C-43.FR-16, C-43.FR-24, C-43.AC-3, C-43.AC-4, C-43.AC-12, C-11.FR-2, C-11.FR-3, C-18.FR-6]
 files_touched:
   - api/openapi.yaml
+  - internal/db/migrations/0085_direct_snooze_buttons.up.sql
+  - internal/db/migrations/0085_direct_snooze_buttons.down.sql
+  - internal/db/db_test.go
+  - internal/db/migrate_test.go
+  - design/db/schema.md
   - internal/delivery/directmessages.go
   - internal/delivery/directmessages_probe.go
   - internal/delivery/directmessages_test.go
@@ -51,7 +56,7 @@ acceptance:
   - "[C-43.FR-8, C-11.FR-2, C-43.AC-3] When an Alert Group stops being firing for its sent direct messages — Acknowledge, Snooze or Resolve, by anyone, from any Transport, a system resolve and following a main Alert Group included — the change marks each of them due for its one edit in the dispatcher's transaction, and the delivery worker edits it with `editMessageText` without `reply_markup`, so the buttons go, to its lines with \"Acknowledged by {name} at {time}\", \"Snoozed by {name} until {time}\" or \"Resolved at {time}\" under the first line, times in the person's time zone, else the Organization's; the fake Telegram server shows one edit and no other request about the message (`directmessages_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-1, C-43.FR-8, C-43.AC-3] A message is edited at most once: a Reopen, Unacknowledge, Unsnooze, the end of a Snooze, Unresolve, a new Owner and a Takeover edit nothing, and a Reopen that Pages again sends a new message; a send in flight retains the first change even across Acknowledge, Resolve and Reopen, and only success makes that edit due, including a Snooze without an end; a second direct-message action never edits or deletes an earlier message (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-8, C-11.FR-3] Edits share the rank of Thread replies, take a token of the Connection's limiter and none of `direct_message.person_spacing`; an edit the messenger refuses — the message deleted by the person — ends `failed` with its error after the usual classification, is not retried beyond it, and the Page, still `delivered`, reads `direct_edit` `failed` in `listEscalationChainRuns` (`directmessages_integration_test.go`, `escalationruns_test.go`)."
-  - "[C-43.FR-14, C-43.AC-3] Pressing Acknowledge on a direct message in the fake Telegram server runs Acknowledge through the dispatcher as the User linked to the account that pressed, with the Transport `telegram`: the press's `callback_query` in a private chat carries the signed action id of the subject `d` with the direct message's `public_id`, bound to the row by the Connection, the chat and the message id, answered with `answerCallbackQuery` at once; the Alert Group is acknowledged by that User and the message is then edited once to \"Acknowledged by {name} at {time}\"; Snooze with a duration snoozes it for that duration (`presses_test.go` of `telegram` and `delivery`, `test/e2e/direct_messages_telegram_presses_test.go`)."
+  - "[C-43.FR-14, C-43.AC-3] Pressing Acknowledge on a direct message in the fake Telegram server runs Acknowledge through the dispatcher as the User linked to the account that pressed, with the Transport `telegram`: the press's `callback_query` in a private chat carries the signed action id of the subject `d` with the direct message's `public_id`, bound to the row by the Connection, the chat and the message id, answered with `answerCallbackQuery` at once; the Alert Group is acknowledged by that User and the message is then edited once to \"Acknowledged by {name} at {time}\"; Snooze uses the duration shown. Changing or removing that duration before a press or while it waits refuses the press. Earlier messages without a snapshot still accept Acknowledge (`presses_test.go` of `telegram` and `delivery`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-15, C-43.FR-16, C-43.AC-4] A press changes nothing and is answered privately: from an account linked to another User than the one the message was sent to — \"This message was not sent to you\", logged as `telegram_press` with the outcome `other_user` —; from an unlinked account, the answer of C-18.FR-8 with the link to the profile; from a Viewer or a disabled User, the texts of C-18.FR-8; on an Alert Group another User owns, both Acknowledge and Snooze answer \"Already taken by {name}\" with no Takeover, as for the Transport `gateway`; on a resolved one, the refusal of the Command (`presses_test.go`, `commands_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
   - "[C-43.FR-24, C-18.FR-6, C-43.AC-12] Once the Account link of a sent direct message is removed — by the person, an Admin or the User's deletion — the row keeps its ids, its `account_link_id` is null, it is never edited, and Muster deletes no message in the messenger, before or after (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_presses_test.go`)."
 verify: "make ci test-integration e2e-go"
@@ -115,6 +120,13 @@ issue: 933
   answers go through the interactive path with `answerCallbackQuery` (C-14.FR-5, F-010). `telegram_press` gains the
   outcome `other_user` and the attribute `direct_message`, the direct message's `public_id`, empty for a press on any
   other message.
+- **Snooze buttons** (migration 0085, C-43.FR-7 and FR-14). The signed argument is the index in the
+  Route's durations. A direct message keeps its keyboard until the first change out of firing. Store the
+  durations offered, up to the button limit, when preparing the first send and reuse them for any retry of
+  that message. Mark the snapshot confirmed only when this binary records success, so an older replica
+  recording delivery cannot vouch for a different keyboard. With the Alert Group locked, require the same
+  duration at the signed index on both the sent keyboard and the current Route. Without a confirmed
+  snapshot, refuse only Snooze. Keep the signed format and the behaviour of Root messages.
 - **Commands** (`internal/groups/commands.go`): `Caller` gains `NoTakeover`, which a press on a direct message sets:
   Acknowledge and Snooze both refuse an Alert Group another User owns with `owned_by_other` and the Owner
   (C-43.FR-15). The dispatcher checks this on the locked Alert Group, rechecking the live User and Permissions,
@@ -139,7 +151,10 @@ issue: 933
 3. Write the binding and the Telegram presses with their answers. Check: `presses_test.go` of `delivery` and
    `telegram`, `faketelegram_test.go`. Include delayed presses after an Owner change, unlink, relink and deletion.
 4. Write the read of `direct_edit` and the log events. Check: `escalationruns_test.go`; `make ci`.
-5. Write `test/e2e/direct_messages_telegram_presses_test.go`. Check: the Verification below.
+5. Expand the schema for the button snapshot and check the press against it. Check: the upgrade with
+   old writes and a rollback in `migrate_test.go`, a changed Route before and during the press, retries and
+   Acknowledge on an earlier message in `directmessages_integration_test.go`.
+6. Write `test/e2e/direct_messages_telegram_presses_test.go`. Check: the Verification below.
 
 ## Verification
 
@@ -173,8 +188,9 @@ None.
 ## Notes
 
 - Suggested commit: `feat(telegram): edit a direct message once and act on the presses of its buttons`.
-- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. No migration: S-246's
-  migration made the edit's columns, its index and its lease (plan review of #928).
+- Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases. S-246 made the
+  edit's columns, its index and its lease (plan review of #928). Migration 0085 adds the original durations
+  because a signed index alone can select a different duration after the Route changes.
 - S-246 already documents these columns in schema.md. The existing fake records private edits and routes
   presses. Exercise those paths in tests. Keep the change together so the new buttons, dispatcher checks,
   worker and Page read can be verified on the same binary.
