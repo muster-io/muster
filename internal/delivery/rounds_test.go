@@ -1972,7 +1972,10 @@ func (q *directQueue) SettleDirectMessage(_ context.Context, _ groups.DBTX, _ *g
 	return func(context.Context) { q.ended = append(q.ended, o) }, q.failure("settle")
 }
 
-func (q *directQueue) LockTelegramBucket(_ context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
+func (q *directQueue) LockTelegramBucket(ctx context.Context, p dbgen.LockTelegramBucketParams) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	return p.ConnectionID, q.failure("bucket")
 }
 func (q *directQueue) HoldTelegramChat(_ context.Context, p dbgen.HoldTelegramChatParams) (time.Time, error) {
@@ -2145,6 +2148,22 @@ func TestDirectMessageAnswers(t *testing.T) {
 				t.Fatal("failed to hold both the private chat and Connection")
 			}
 		})
+	}
+}
+
+func TestDirectMessageCancelledAfter429(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectQueue(e, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	q.onSend = cancel
+	q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+	if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil || !q.holdUntil.Equal(e.business.Now().Add(7*time.Second)) || len(q.recorded) != 1 ||
+		!q.recorded[0].Due.Equal(q.holdUntil) || q.recorded[0].State != "waiting" || q.recorded[0].Counted {
+		t.Fatalf("private chat hold %v, outcomes %+v", q.holdUntil, q.recorded)
 	}
 }
 

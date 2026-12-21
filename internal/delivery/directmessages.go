@@ -162,6 +162,10 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: c.AlertGroupID})
 
 		out := sendDirect(ctx, sender, *content)
+		if out.Kind == OutcomeRetryAfter {
+			// Preserve Telegram's hold across shutdown, under the same owner and lease.
+			ctx = context.WithoutCancel(ctx)
+		}
 		_, err := w.directAttempt(ctx, org, c, &directAnswer{out, content.Account})
 		w.directFailed(ctx, err)
 	}
