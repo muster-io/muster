@@ -481,3 +481,21 @@ func TestTelegramStepHeldPlainRetry(t *testing.T) {
 		})
 	}
 }
+
+type heldConnection struct{ chatHolds }
+
+func (*heldConnection) TelegramHold(context.Context, int64, string) (delivery.Outcome, error) {
+	return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeConnection,
+		RetryAfter: time.Minute, NotSent: true}, nil
+}
+
+func TestTelegramTestsHeldConnection(t *testing.T) {
+	e := newStepEnv(t)
+	e.adapter.Holds = &heldConnection{}
+	if steps := e.run(t); len(steps) != 1 || steps[0].ErrorClass != "retry_after" || steps[0].ResponseStatus != 0 {
+		t.Fatal("a held Destination test must have no HTTP response")
+	}
+	if out := e.step(t, messages.StepCreated, ""); out.Sent || classesOf(out) != "message:retry_after" || len(e.fake.Requests()) != 0 {
+		t.Fatal("a held test step sent a request or marked it as sent")
+	}
+}

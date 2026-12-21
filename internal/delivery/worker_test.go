@@ -4064,3 +4064,65 @@ func TestTelegramSharedDeadlineAfterRead(t *testing.T) {
 		t.Fatalf("shared hold changed in the worker: %+v, bucket %+v", e.only(t), b)
 	}
 }
+
+// A Connection hold observed after preparation can overlap the target chat's
+// own wait. Neither deadline should be copied into the other limiter.
+func TestTelegramPreparedHold(t *testing.T) {
+	for _, tc := range []struct {
+		kind             string
+		chat, connection int
+	}{
+		{"publication", 0, 7},
+		{"update", 3, 7},
+		{"thread_reply", 9, 7},
+		{"publication", 7, -1},
+	} {
+		t.Run(fmt.Sprintf("%s chat %d Connection %d", tc.kind, tc.chat, tc.connection), func(t *testing.T) {
+			e := newEnv(t)
+			q := &directQueue{}
+			e.db.directQueue = q
+			d := e.db.dests[destMM]
+			d.typ = delivery.TypeTelegram
+			e.enqueue(t, e.group(groups.StatusFiring, "first"), groups.System, created())
+			if tc.kind != "publication" {
+				e.w.Adapters[delivery.TypeTelegram] = e.rec
+				e.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				e.round(t)
+				e.business.Advance(time.Minute)
+				e.log.Reset()
+			}
+			switch tc.kind {
+			case "update":
+				e.enqueue(t, e.group(groups.StatusFiring, "changed"), groups.System, annotatedEvent())
+			case "thread_reply":
+				e.enqueue(t, e.group(groups.StatusFiring, "first"), groups.System, alertsAdded(2, groups.StatusFiring, "fp2"))
+			}
+			at := e.business.Now()
+			q.holdUntil = at.Add(time.Duration(tc.chat) * time.Second)
+			q.connectionUntil = at.Add(time.Duration(tc.connection) * time.Second)
+			a, f := telegram429(t, connID, e.svc)
+			e.w.Adapters[delivery.TypeTelegram] = a
+			counter := metrics.DeliveryAttempts.With(d.publicID, tc.kind, "retry_after")
+			before := counter.Get()
+			e.round(t)
+			if len(f.Requests()) != 0 || counter.Get() != before || len(attemptLines(t, e.log.String())) != 0 {
+				t.Fatal("made or counted a request during a shared hold")
+			}
+			due := at.Add(time.Duration(max(tc.chat, tc.connection))*time.Second + delivery.TokenMargin)
+			if tc.kind == "thread_reply" {
+				if rows := e.db.replies; len(rows) != 1 || rows[0].state != "pending" || rows[0].attempts != 0 || !rows[0].next.Equal(due) {
+					t.Fatalf("expected one reply due at %v", due)
+				}
+			} else if row := e.only(t); row.state != "pending" || row.attempts != 0 || !row.next.Equal(due) {
+				t.Fatalf("delivery due at %v, want %v", row.next, due)
+			}
+			if b := e.db.buckets[bucketKey{"connection", connID}]; b == nil || !b.refilled.Equal(at.Add(time.Duration(max(tc.connection, 0))*time.Second)) {
+				t.Fatalf("the chat changed the Connection deadline: %+v", b)
+			}
+			e.business.Set(due)
+			if hold, err := e.svc.TelegramHold(t.Context(), connID, "ignored"); err != nil || hold.NotSent || hold.Kind != "" {
+				t.Fatalf("expired hold: %+v, %v", hold, err)
+			}
+		})
+	}
+}
