@@ -2633,6 +2633,7 @@ func TestDirectMessageEditRound(t *testing.T) {
 		{"hold", "due", 0, 7 * time.Second}, {"busy", "due", 0, delivery.TelegramPressEditDelay}, {"limited", "due", 0, time.Second + delivery.TokenMargin},
 		{"429", "due", 1, 7 * time.Second}, {"retry", "due", 1, 2 * time.Second}, {"fatal", "failed", 1, 0},
 		{"budget", "failed", 1, 0}, {"removed", "none", 1, 0},
+		{"moved", "failed", 0, 0}, {"changed chat", "failed", 1, 0}, {"accepted after move", "edited", 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := roundEnv(t, 0)
@@ -2643,7 +2644,14 @@ func TestDirectMessageEditRound(t *testing.T) {
 			case "deleted":
 				q.row.Deleted = true
 			case "unlink":
+				q.row.Account, q.row.Unlinked = "", true
+			case "moved":
 				q.row.Account = ""
+			case "accepted after move":
+				q.onSend = func() { q.row.Account = "" }
+			case "changed chat":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				q.onSend = func() { q.row.Account = "85296375" }
 			case "hold":
 				q.holdUntil = want
 			case "busy":
@@ -2658,7 +2666,7 @@ func TestDirectMessageEditRound(t *testing.T) {
 					q.row.EditAttempts = delivery.TransientBudgetAttempts - 1
 				}
 				if tc.name == "removed" {
-					q.onSend = func() { q.row.Account = "" }
+					q.onSend = func() { q.row.Account, q.row.Unlinked = "", true }
 				}
 			case "fatal":
 				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "private 85296374"}}
@@ -2669,6 +2677,7 @@ func TestDirectMessageEditRound(t *testing.T) {
 			}
 			p := q.edited[0]
 			if p.State != tc.state || !p.Due.Equal(want) || p.Counted != (tc.edits > 0 && tc.name != "429") || p.Error.Valid != (tc.state == "failed") ||
+				((tc.name == "moved" || tc.name == "changed chat") && p.Error.String != groups.PageNoAccountLink) ||
 				(tc.name == "429" && !q.holdUntil.Equal(want)) || (tc.name == "budget" && p.Error.String != groups.PageDirectBudgetUsed) {
 				t.Fatalf("edit %+v, want state %s and due %s", p, tc.state, want)
 			}
@@ -2693,15 +2702,15 @@ func TestDirectMessageEditErrors(t *testing.T) {
 }
 
 func TestDirectMessageWakeAfterSend(t *testing.T) {
-	for _, name := range []string{"sent", "no change", "unlinked", "retry"} {
+	for _, name := range []string{"sent", "no change", "unlinked", "moved", "retry"} {
 		t.Run(name, func(t *testing.T) {
 			e := roundEnv(t, 0)
 			q := addDirectQueue(e, 1)
 			before := e.db.notified
 			q.onSend = func() {
 				q.row.EditStatus = pgtype.Text{String: "resolved", Valid: name != "no change"}
-				if name == "unlinked" {
-					q.row.Account = ""
+				if name == "unlinked" || name == "moved" {
+					q.row.Account, q.row.Unlinked = "", name == "unlinked"
 				}
 				if name == "retry" {
 					q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
@@ -2709,7 +2718,7 @@ func TestDirectMessageWakeAfterSend(t *testing.T) {
 			}
 			e.round(t)
 			expected := 0
-			if name == "sent" {
+			if name == "sent" || name == "moved" {
 				expected = 1
 			}
 			if q.sends != 1 || e.db.notified-before != expected {

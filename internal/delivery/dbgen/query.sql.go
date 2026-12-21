@@ -2127,6 +2127,7 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        coalesce(actor.name, sa.name, '')::text AS edit_actor,
        coalesce(u.time_zone, o.time_zone)::text AS time_zone,
        (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       (m.account_link_id IS NULL)::boolean AS unlinked,
        coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
        (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
@@ -2195,6 +2196,7 @@ type GetDirectAttemptRow struct {
 	TimeZone               string
 	Deleted                bool
 	Enabled                bool
+	Unlinked               bool
 	Account                string
 	Language               string
 	Eligible               bool
@@ -2244,6 +2246,7 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.TimeZone,
 		&i.Deleted,
 		&i.Enabled,
+		&i.Unlinked,
 		&i.Account,
 		&i.Language,
 		&i.Eligible,
@@ -6791,6 +6794,7 @@ SET lease_owner = NULL, lease_until = NULL, edit_state = $1,
     edit_actor_user_id = CASE WHEN $1 <> 'none' THEN edit_actor_user_id END,
     edit_actor_service_account_id = CASE WHEN $1 <> 'none' THEN edit_actor_service_account_id END
 WHERE org_id = $6 AND id = $7 AND edit_state = 'due'
+  AND ($1 <> 'none' OR account_link_id IS NULL)
   AND lease_owner = $8::text AND lease_until > $9::timestamptz
 `
 
@@ -6806,7 +6810,8 @@ type RecordDirectEditParams struct {
 	RealNow  time.Time
 }
 
-// A removed Account link retires a pending edit. No change touches the Page.
+// Only a removed Account link can discard the first change. A link
+// moved to another Connection still has its id. No change touches the Page.
 func (q *Queries) RecordDirectEdit(ctx context.Context, arg RecordDirectEditParams) (int64, error) {
 	result, err := q.db.Exec(ctx, recordDirectEdit,
 		arg.State,

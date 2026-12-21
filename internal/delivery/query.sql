@@ -3514,6 +3514,7 @@ SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.f
        coalesce(actor.name, sa.name, '')::text AS edit_actor,
        coalesce(u.time_zone, o.time_zone)::text AS time_zone,
        (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       (m.account_link_id IS NULL)::boolean AS unlinked,
        coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
        (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
@@ -3666,7 +3667,8 @@ UPDATE direct_messages SET lease_until = @until::timestamptz
 WHERE org_id = @org_id AND id = @id AND edit_state = 'due' AND account_link_id IS NOT NULL
   AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
--- A removed Account link retires a pending edit. No change touches the Page.
+-- Only a removed Account link can discard the first change. A link
+-- moved to another Connection still has its id. No change touches the Page.
 -- name: RecordDirectEdit :execrows
 UPDATE direct_messages
 SET lease_owner = NULL, lease_until = NULL, edit_state = @state,
@@ -3680,6 +3682,7 @@ SET lease_owner = NULL, lease_until = NULL, edit_state = @state,
     edit_actor_user_id = CASE WHEN @state <> 'none' THEN edit_actor_user_id END,
     edit_actor_service_account_id = CASE WHEN @state <> 'none' THEN edit_actor_service_account_id END
 WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
+  AND (@state <> 'none' OR account_link_id IS NULL)
   AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
 -- A press on an unlinked message still gets a private answer.

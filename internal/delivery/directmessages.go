@@ -355,7 +355,7 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		if record.State == "sent" {
 			// The dispatcher woke replicas while this send was still in
 			// flight. Only this commit makes its provisional edit claimable.
-			if row.EditStatus.Valid && row.Account != "" {
+			if row.EditStatus.Valid && !row.Unlinked {
 				if err := q.NotifyDelivery(ctx, Channel); err != nil {
 					return fmt.Errorf("wake delivery for the direct message edit: %w", err)
 				}
@@ -424,7 +424,7 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 		// On first use, avoid creating a limiter for an already refused Page.
 		// A concurrent insert may make EnsureBuckets wait, so read again below.
 		row, now, readErr := read()
-		if readErr != nil || (!c.edit && (directStopped(g, row) || directRefusal(row) != "")) || (c.edit && (row.Account == "" || row.Deleted)) {
+		if readErr != nil || (!c.edit && (directStopped(g, row) || directRefusal(row) != "")) || (c.edit && (!directChatMatches(row) || row.Deleted)) {
 			return row, now, readErr
 		}
 		if err := ensureBuckets(ctx, q, org, subject{connection: &c.ConnectionID}, now); err != nil {
@@ -645,9 +645,26 @@ func (w *Worker) directEdit(ctx context.Context, q queries, org int64, c directC
 	}, nil
 }
 
-func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams) (*DirectContent, error) {
-	if row.Account == "" || row.ChatID.String != row.Account {
+func directChatMatches(row dbgen.GetDirectAttemptRow) bool {
+	return row.Account != "" && row.ChatID.String == row.Account
+}
+
+// Only unlinking clears the first change. A link moved to another bot
+// still has its id and could move back before the next change.
+func stopDirectEdit(row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams) bool {
+	switch {
+	case row.Unlinked:
 		p.State = "none"
+	case !directChatMatches(row):
+		p.State, p.Error = "failed", nonEmpty(groups.PageNoAccountLink)
+	default:
+		return false
+	}
+	return true
+}
+
+func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams) (*DirectContent, error) {
+	if stopDirectEdit(row, p) {
 		return nil, nil
 	}
 	if row.Deleted {
@@ -691,14 +708,17 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 
 func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out Outcome, now time.Time, p *dbgen.RecordDirectEditParams) {
 	p.Counted = out.Kind != OutcomeRetryAfter
-	switch {
-	case out.Kind == OutcomeOK:
+	if out.Kind == OutcomeOK {
 		p.State = "edited"
-	case row.Account == "":
-		p.State = "none"
-	case out.Kind == OutcomeRetryAfter:
+		return
+	}
+	if stopDirectEdit(row, p) {
+		return
+	}
+	switch out.Kind {
+	case OutcomeRetryAfter:
 		p.Due = out.heldUntil
-	case out.Kind == OutcomeTransient:
+	case OutcomeTransient:
 		p.FailedAt = pgtype.Timestamptz{Time: now, Valid: true}
 		n := int64(row.EditAttempts) + 1
 		if exhausted(n, row.EditFirstFailedAt, now) {
