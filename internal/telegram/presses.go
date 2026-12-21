@@ -192,9 +192,9 @@ func (p *Presses) handle(ctx context.Context, c Conn, u Update) pressed {
 	q := u.CallbackQuery
 	// A repeated field can remove the message or change its chat type.
 	// Classify the press for logging independently of its verification.
-	a, err := buttons.Verify(p.Keys, q.Data, "")
-	r := pressed{private: a.Subject == buttons.SubjectDirect || q.Message != nil && q.Message.Chat.Type == "private" ||
+	r := pressed{private: buttons.LooksDirect(q.Data) || q.Message != nil && q.Message.Chat.Type == "private" ||
 		requestlog.PrivateTelegramPress(u.Raw)}
+	a, err := buttons.Verify(p.Keys, q.Data, "")
 	if len(q.Data) <= buttons.MaxLen && err == nil && a.Subject == buttons.SubjectTest {
 		r.command, r.outcome, r.err = a.Command, outcomeTest, p.recordTest(ctx, c, q, a)
 		p.answer(ctx, c, q, &r, messages.T(messages.LanguageEnglish, "press.test", nil))

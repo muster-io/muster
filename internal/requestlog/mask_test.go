@@ -556,7 +556,12 @@ func TestPrivateTelegramCallbackParts(t *testing.T) {
 	person := `"callback_query":{"from":{"id":500190823},"FROM":{"username":"private-user"},"DATA":"private-button","ID":"private-callback"}`
 	chat := `"CaLLBaCk_\u0051ueRY":{"message":{"chat":{"t\u0059pe":"private"},"CHAT":{"I\u0044":500190824}},"MESSAGE":{"message_id":42,"text":"Page"}}`
 	channel := `{"update_id":8,"callback_query":{"from":{"id":8765},"message":{"chat":{"id":-1234,"type":"channel"}}}}`
+	action := signed(t, buttons.SubjectDirect, buttons.CommandSnooze)
+	keyboard := `"message":{"message_id":42,"text":"Page","reply_markup":{"inline_keyboard":[[{"callb\u0061ck_data":"` + action + `"}]]}}`
 	for i, parts := range []string{
+		person + `,"CALLBACK_QUERY":{` + keyboard + `}`,
+		`"callback_query":{"data":"` + action + `","data":null,"message":{"message_id":42,"text":"Page"}},` + person,
+		person + `,"callback_query":{"data":"` + action + `","DATA":1,"message":{"message_id":42,"text":"Page"}}`,
 		person + "," + chat, chat + "," + person,
 		person + `,"callback_query":{"message":{"chat":{"type":"private"}},"message":{"chat":{"id":500190824},"message_id":42,"text":"Page"}}`,
 		`"CALLBACK_QUERY":{"message":{"chat":{"id":500190824}},"from":{"ID":500190823}},"callback_query":{"MESSAGE":{"chat":{"type":"private"},"message_id":42,"text":"Page"},"DATA":"private-button"}`,
@@ -575,11 +580,23 @@ func TestPrivateTelegramCallbackParts(t *testing.T) {
 			} else {
 				got = w.paramsOf(DirectionInbound, outbound.Record{Operation: OperationUpdate, RequestBody: []byte(update)}).RequestBody
 			}
-			if !json.Valid([]byte(got)) || strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
+			if !PrivateTelegramPress([]byte(update)) || !json.Valid([]byte(got)) || strings.Contains(got, action) ||
+				strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
 				!strings.Contains(got, redacted) || !strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
 				(poll && strings.Count(got, channel) != 2) {
 				t.Errorf("callback parts %d, polling %t: private data exposed or unrelated data changed", i, poll)
 			}
+		}
+	}
+	if PrivateTelegramPress([]byte(channel)) {
+		t.Error("channel press was mistaken for a private one")
+	}
+	cut := `{"update_id":9,` + person + `,"CaLlBaCk_\u0051uery":{"data":"` + action[:18]
+	r := outbound.Record{ResponseBody: []byte(`{"ok":true,"result":[` + cut)}
+	MaskTelegramPoll(&r)
+	for _, body := range []string{maskPrivatePresses(cut), string(r.ResponseBody)} {
+		if strings.Contains(body, "50019082") || strings.Contains(body, action[:18]) || strings.Contains(body, "private-") || !strings.Contains(body, redacted) {
+			t.Error("incomplete press exposed private data")
 		}
 	}
 }

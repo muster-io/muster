@@ -403,7 +403,7 @@ func MaskTelegramPoll(r *outbound.Record) {
 	}
 }
 
-// Inspect decoded object keys and chat types in both webhook updates and
+// Inspect decoded keys, chat types and actions in both webhook updates and
 // getUpdates. Replace only the private callback object. Neighbouring channel
 // updates, whitespace, numeric ids and message text keep their original bytes.
 func maskPrivatePresses(s string) string {
@@ -417,7 +417,7 @@ func maskPrivatePresses(s string) string {
 	d.UseNumber()
 	// A Telegram update may split a single press across repeated members.
 	// Group them by the opening brace of their enclosing object. A private
-	// chat in any part protects them all, including the parts seen earlier.
+	// chat or direct action protects all parts, including earlier ones.
 	type part struct {
 		update   int64
 		from, to int
@@ -451,7 +451,7 @@ func maskPrivatePresses(s string) string {
 			break
 		}
 		update := objects[len(objects)-1]
-		if !private[update] && privateChatMarker(s[start:d.InputOffset()]) {
+		if !private[update] && privateCallbackMarker(s[start:d.InputOffset()]) {
 			private[update] = true
 		}
 		parts = append(parts, part{update: update, from: start, to: int(d.InputOffset()), data: v})
@@ -488,7 +488,7 @@ type privateCallback bool
 
 // UnmarshalJSON sees each callback_query member in order, even null.
 func (p *privateCallback) UnmarshalJSON(raw []byte) error {
-	if !bool(*p) && privateChatMarker(string(raw)) {
+	if !bool(*p) && privateCallbackMarker(string(raw)) {
 		*p = true
 	}
 	return nil
@@ -497,7 +497,7 @@ func (p *privateCallback) UnmarshalJSON(raw []byte) error {
 // Scan the original callback tokens, including every repeated key.
 // A later member can overwrite a private marker or fail type checking
 // altogether. Either way the earlier account still needs masking.
-func privateChatMarker(s string) bool {
+func privateCallbackMarker(s string) bool {
 	d := json.NewDecoder(strings.NewReader(s))
 	d.UseNumber()
 	for {
@@ -506,10 +506,17 @@ func privateChatMarker(s string) bool {
 			return false
 		}
 		key, ok := tok.(string)
-		if !ok || !strings.EqualFold(key, "type") || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
+		if !ok {
 			continue
 		}
-		if value, err := d.Token(); err == nil && value == "private" {
+		chat := strings.EqualFold(key, "type")
+		action := strings.EqualFold(key, "data") || strings.EqualFold(key, "callback_data")
+		if (!chat && !action) || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
+			continue
+		}
+		value, _ := d.Token()
+		text, _ := value.(string)
+		if chat && text == "private" || action && buttons.LooksDirect(text) {
 			return true
 		}
 	}

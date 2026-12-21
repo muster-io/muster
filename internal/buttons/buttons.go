@@ -253,6 +253,20 @@ func LooksSigned(s string) bool {
 	return true
 }
 
+// LooksDirect recognises a direct message action by its version and
+// subject for log masking only. Even a cut or corrupt action can expose
+// its presser. Only Verify can authenticate the action.
+func LooksDirect(s string) bool {
+	// The base64 decoder used by Verify ignores CR and LF.
+	s = strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(s), "\r", ""), "\n", "")
+	n := base64.RawURLEncoding.EncodedLen(2)
+	if len(s) < n {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s[:n])
+	return err == nil && raw[0] == version && raw[1] == subjectCodes[SubjectDirect]
+}
+
 // Verify reads an action id and checks its signature with the key of the Keyring its prefix names; keyID, when
 // given, is the full key id Mattermost returns, which must agree with the prefix. A prefix that names no key of the
 // Keyring is ErrExpired, with the unverified Action; anything else is ErrInvalid.

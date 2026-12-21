@@ -553,3 +553,82 @@ func TestPrivateTelegramWebhookRecord(t *testing.T) {
 		})
 	}
 }
+
+// A direct message button can outlive the message. Even a damaged action
+// with no private chat marker protects the presser, but authorises nothing.
+func TestPrivateTelegramDirectAction(t *testing.T) {
+	e := newPressEnv(t)
+	action := func(keys buttons.Keys) string {
+		return e.keyboard(t, keys, buttons.SubjectDirect, "DMK7M3QX9P2RTA").InlineKeyboard[0][0].CallbackData
+	}
+	direct, root := action(e.keys), e.signed(t, pressGroup)
+	channel := `{"update_id":11,"callback_query":{"id":"public-mark","data":"` + root + `","from":{"id":654321,"username":"public-user"},"message":{"message_id":1,"chat":{"id":-117,"type":"channel"}}}}`
+	const (
+		sender  = `"id":"press-mark","from":{"id":987651234,"username":"sender-mark"}`
+		message = `"message":{"message_id":31,"chat":{"id":76543289,"type":"channel"}}`
+		refusal = `{"ok":false,"error_code":400,"description":"refused press-mark sender-mark 987651234"}`
+	)
+	for _, tc := range []struct {
+		name, fields string
+	}{
+		{"null", `"data":"` + direct + `","message":null`},
+		{"no chat type", `"data":"` + direct + `","message":{"message_id":31,"chat":{"id":76543289}}`},
+		{"channel", `"data":"` + direct + `",` + message},
+		{"expired", `"data":"` + action(openKeyring(t, 'a')) + `"`},
+		{"invalid", `"data":"` + direct[:len(direct)-1] + `!",` + message},
+		{"cut", `"data":"` + direct[:12] + `"`},
+		{"split and replaced", fmt.Sprintf(`"d\u0041TA":"\u%04x%s"},"CaLlBaCk_\u0051uery":{"data":"action-mark",`, direct[0], direct[1:]) + message},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			private := `{"update_id":17,"callback_query":{` + sender + "," + tc.fields + `}}`
+			poll := `{"ok":true,"result":[` + channel + "," + private + "," + channel + `]}`
+			_, base := serve(t, jsonAnswer(200, poll), jsonAnswer(400, refusal))
+			db := &telegramLogDB{}
+			writer := requestlog.NewWriter(requestlog.Config{DB: db, OrgID: 1, Business: e.business})
+			n := network(t, nil)
+			n.Recorder = writer
+			c, err := NewClient(n, Settings{BaseURL: base, Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn := Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: c}
+			checkChannel := func(text string, count int) {
+				t.Helper()
+				if !json.Valid([]byte(text)) || strings.Contains(text, root) || strings.Contains(text, direct[:12]) ||
+					strings.Count(text, "public-mark") != count || strings.Count(text, "public-user") != count || strings.Count(text, "654321") != count {
+					t.Error("lost channel diagnostics or exposed a button")
+				}
+			}
+			updates, res := c.GetUpdates(t.Context(), nil, 0)
+			if !res.OK() || string(res.Body) != poll || len(updates) != 3 || string(updates[1].Raw) != private || updates[1].CallbackQuery.ID != "press-mark" {
+				t.Fatal("lost the original poll")
+			}
+			db.checkPrivate(t)
+			checkChannel(db.response, 2)
+			if tc.name == "invalid" {
+				updates[1].Raw = nil // Even a typed update alone protects the presser.
+			}
+			if err := e.presses.Handle(t.Context(), conn, updates[1]); err != nil {
+				t.Fatal(err)
+			}
+			event := e.last(t, "telegram_press")
+			if event["outcome"] != outcomeNotVerified || event["error"] != "could not handle a direct message press" ||
+				len(e.commands.calls) != 0 || !strings.Contains(db.response, `"error_code":400`) || strings.Contains(e.log.String(), "press-mark") {
+				t.Error("a refused press must leave only safe diagnostics")
+			}
+			db.checkPrivate(t)
+
+			router := &Router{Offsets: &memOffsets{}}
+			var received Update
+			router.Handle(KindCallbackQuery, func(_ context.Context, _ Conn, u Update) error { received = u; return nil })
+			h := requestlog.Inbound(writer, e.business, requestlog.OperationUpdate, NewWebhook(WebhookConfig{Connections: hooks{conn: conn, secret: "hook"}, Router: router}))
+			for i, raw := range []string{channel, private} {
+				if post(t, h, WebhookPath+conn.PublicID, "hook", raw).Code != http.StatusOK || string(received.Raw) != raw || db.count != i+3 {
+					t.Fatal("lost the original webhook or record")
+				}
+				checkChannel(db.request, 1-i)
+			}
+			db.checkPrivate(t)
+		})
+	}
+}
