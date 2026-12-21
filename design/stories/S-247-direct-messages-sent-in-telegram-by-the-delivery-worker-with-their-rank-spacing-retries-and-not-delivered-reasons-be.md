@@ -33,6 +33,8 @@ files_touched:
   - internal/telegram/directmessages.go
   - internal/telegram/directmessages_test.go
   - internal/telegram/client.go
+  - internal/outbound/client.go
+  - internal/connections/telegram.go
   - internal/telegram/classify.go
   - internal/telegram/adapter.go
   - internal/telegram/adapter_test.go
@@ -122,6 +124,9 @@ issue: 932
   At preparation lock the Connection bucket next, then read eligibility and the chat hold again under
   READ COMMITTED. A change to the User, Organization, link, Connection, run or hold that committed during the
   wait takes effect before any token or send. On first use check eligibility before creating a bucket.
+  Take a savepoint before the limiter. On a terminal refusal release the bucket by rolling back to that
+  savepoint before dispatching the outcome. Keep the Alert Group and message locks. A concurrent Root
+  edit takes the delivery row before the bucket. Never re-render while holding the bucket.
   Ignore a stale result. Call the messenger outside a transaction. Wake delivery on queueing even without a
   Destination and include the next send and lease expiry in the worker's next wake. A row is due no earlier than the last send to the same
   person through the same Connection plus `direct_message.person_spacing`; one claimed earlier is put back to that
@@ -157,10 +162,15 @@ issue: 932
   `403` "can't initiate conversation" `direct_messages_not_accepted` — while "bot was kicked" stays Fatal for the chats
   of Destinations; the scope tracker of a `429` keys on the chat, the person's private chat for a direct message, so
   two chats within `ConnectionWindow` (60 s) hold the Connection (C-14.FR-7). Expand migration 0084 stores
-  `telegram_chat_holds` by Organization, Connection and chat, for ordinary chats and private chats alike. Keep
-  the deadline on the business clock and the last 429 on the real clock. Capture both at receipt, before
-  waiting for any database lock. Use this same deadline in the worker, the interactive path, the shared
-  bucket and the next attempt, including when another Destination observes the hold. Preserve the existing
+  `telegram_chat_holds` by Organization, Connection, chat and real-clock receipt time. Pair each 429
+  with its business deadline, for ordinary chats and private chats alike. Capture both clocks before
+  recording the HTTP response or waiting for any database lock. A callback in `internal/outbound`
+  observes a RetryAfter with no access to request or response data. Supply the business clock from
+  `internal/connections` alongside the Telegram client's real clock. The Request log and masking stay
+  unchanged. The chat keeps its longest hold. For each pair of distinct chats within the window, the
+  later answer holds the Connection until its own deadline, whichever commits first. Equal receipt
+  times use the longer deadline. Keep the Connection deadline separate from the individual chat's
+  deadline in the worker, the interactive path, the bucket, the local gate and the retry time. Preserve the existing
   token margin for Destination retries. A wait past the deadline cannot start another delay. Prune after
   both expire. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
@@ -215,6 +225,8 @@ issue: 932
   With a Connection bucket locked, disable direct messages, demote the User or set a hold before releasing
   the lock and verify no token or call is spent. Of a seven-second hold only two seconds remain after a
   five-second lock wait. Two chats limited 59 seconds apart share a Connection hold despite a late settlement.
+  Test swapped delays and commit orders, a third chat, repeated and simultaneous answers, and an enabled
+  Request log that advances both clocks. Race a refused Page against a pending edit on the same Connection.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
