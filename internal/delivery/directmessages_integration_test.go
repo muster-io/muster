@@ -2337,6 +2337,28 @@ func TestIntegrationDirectEditPeople(t *testing.T) {
 			t.Fatal("the third edit must wait for the next token while the independent reply is sent")
 		}
 	})
+	for _, tc := range []struct {
+		name                    string
+		batch                   int32
+		workers, edits, replies int
+		send                    bool
+	}{
+		{"Alice Bob Bob", 3, 4, 3, 0, false},
+		{"two heads", 2, 2, 2, 0, false},
+		{"short batch", 8, 2, 3, 0, false},
+		{"one place", 1, 2, 2, 0, false},
+		{"reply first", 3, 2, 2, 1, false},
+		{"two replies first", 2, 2, 2, 2, false},
+		{"send first", 3, 2, 1, 0, true},
+		{"send before full batch", 1, 2, 1, 0, true},
+		{"serial", 1, 1, 3, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				checkDirectEditLines(t, s, tc.batch, tc.workers, tc.edits, tc.replies, tc.send)
+			})
+		})
+	}
 }
 
 // A Page of higher rank leases the same person as an older message due
@@ -2446,4 +2468,115 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 			})
 		}
 	})
+}
+
+// The first edit is for Alice and any others are for Bob. Either an
+// earlier send to Bob, a Thread reply or Alice's edit holds the line.
+// The only release is the reply on another Connection. A serial worker
+// has just the Telegram Connection and must finish the same work.
+func checkDirectEditLines(t *testing.T, s dbtest.Server, batch int32, workers, edits, replies int, send bool) {
+	t.Helper()
+	l := newDirectLive(t, s)
+	dest, other := l.destination(t), l.dests[0]
+	if workers > 1 {
+		l.attach(t, other)
+		l.fire(t, "Other", "Other")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("40", ""))
+		l.round(t, l.a)
+	}
+	l.attach(t, dest)
+	for i := range replies {
+		name := fmt.Sprintf("Reply%d", i)
+		l.fire(t, name, name)
+		l.rec.Script(deliverytest.MethodPublish, publishedAs(fmt.Sprint(41+i), ""))
+		l.round(t, l.a)
+	}
+	l.attach(t)
+	pages := []delivery.DirectMessage{l.queue(t, "Alice", false)}
+	l.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+	l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+        VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+	for i := 1; i < edits; i++ {
+		pages = append(pages, l.queue(t, fmt.Sprintf("Bob%d", i), false))
+	}
+	for range pages {
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+	}
+	earlier := l.business.Now().Add(-time.Second)
+	for _, page := range pages {
+		l.want(t, page.Page, "sent", "")
+		l.ack(t, page.GroupPublicID)
+		l.business.Advance(time.Second)
+	}
+	if send {
+		l.queue(t, "Page", true)
+	}
+	l.exec(t, `INSERT INTO thread_replies (org_id,delivery_id,alert_group_id,destination_id,event,
+        event_seqs,loudness,state,next_attempt_at,created_at)
+        SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',
+               CASE WHEN destination_id=$1 THEN $2::timestamptz ELSE $3::timestamptz END,$2
+        FROM deliveries WHERE destination_id IN ($1,$4)`, dest, earlier, l.business.Now(), other)
+	l.business.Advance(time.Minute)
+	l.a.Batch, l.a.Concurrency = batch, workers
+	started, release := make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() {
+		if workers > 1 {
+			close(started)
+			<-release
+		}
+	})
+	independent := deliverytest.OK()
+	independent.Then = func() { <-started; close(release) }
+	l.rec.Script(deliverytest.MethodReply, independent)
+	var mu sync.Mutex
+	var order []string
+	record := func(what string) {
+		mu.Lock()
+		order = append(order, what)
+		mu.Unlock()
+		hold()
+	}
+	l.sender.Recorder = &deliverytest.Recorder{Clock: l.business}
+	for range replies {
+		answer := deliverytest.OK()
+		answer.Then = func() { record("reply") }
+		l.sender.Script(deliverytest.MethodReply, answer)
+	}
+	l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+		record("send")
+		return acceptedDirect(m)
+	}
+	l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+		record(m.ChatID)
+		return acceptedDirect(m)
+	}
+	l.a.Adapters[delivery.TypeTelegram] = twoPeople{&l.sender}
+	l.round(t, l.a)
+	var want []string
+	if send {
+		want = append(want, "send")
+	}
+	for range replies {
+		want = append(want, "reply")
+	}
+	want = append(want, "85296374")
+	for i := 1; i < edits; i++ {
+		want = append(want, "85296375")
+	}
+	if !slices.Equal(order, want) || (workers > 1 && l.rec.Count(deliverytest.MethodReply) != 1) ||
+		l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1 AND lease_owner IS NULL`) != int64(edits) {
+		t.Fatalf("calls %v, want %v and progress on the independent Connection", order, want)
+	}
+}
+
+type twoPeople struct{ *directRecorder }
+
+func (r twoPeople) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || len(m.Message.Buttons) != 0 || m.ConnectionPublicID != "CN0000000000TG" ||
+		m.ChatID != m.Account || m.MessageID != "81" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return r.edit(m)
 }
