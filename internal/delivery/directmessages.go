@@ -117,7 +117,7 @@ func (w *Worker) claimDirect(until, at time.Time, left int64) claimFunc {
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
 			return w.Store.queries(tx).ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{OrgID: org, Owner: owner, Due: dueBy(p.Due, until),
-				SkipConnections: skip, RealNow: p.Now, Until: p.LeaseUntil, BatchSize: int32(min(left, int64(p.Limit)))})
+				SkipConnections: skip, RealNow: p.Now, Until: p.LeaseUntil, BatchSize: min(left, int64(p.Limit))})
 		})
 		if err != nil {
 			// A higher-ranked head inserted between two snapshots can race a claim of the older head.

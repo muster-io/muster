@@ -1927,7 +1927,7 @@ func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDue
 	}
 	q.claimed = p
 	var rows []dbgen.ClaimDueDirectMessagesRow
-	for range min(q.remaining, int64(p.BatchSize)) {
+	for range min(q.remaining, p.BatchSize) {
 		q.remaining--
 		q.next++
 		rows = append(rows, dbgen.ClaimDueDirectMessagesRow{ID: q.next, UserID: q.next, ConnectionID: q.row.ConnectionID, AlertGroupID: q.next})
@@ -2072,7 +2072,8 @@ func TestDirectMessageChecksBeforeSend(t *testing.T) {
 		{"link", "not_delivered", groups.PageAccountLinkDeleted},
 		{"viewer", "not_delivered", groups.PageNoAccountLink},
 		{"stopped", "dropped", ""}, {"generation", "dropped", ""},
-		{"critical", "waiting", ""}, {"spacing", "waiting", ""}, {"chat", "waiting", ""}, {"token", "waiting", ""},
+		{"critical", "waiting", ""}, {"margin", "waiting", ""},
+		{"spacing", "waiting", ""}, {"chat", "waiting", ""}, {"token", "waiting", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := roundEnv(t, 0)
@@ -2096,6 +2097,9 @@ func TestDirectMessageChecksBeforeSend(t *testing.T) {
 				q.row.Generation++
 			case "critical":
 				q.row.CriticalAt = at
+			case "margin":
+				want = at.Add(delivery.TokenMargin / 2)
+				q.row.CriticalAt = want
 			case "spacing":
 				q.row.LastSentAt = at
 				want = at.Add(time.Second)
@@ -2302,7 +2306,7 @@ func TestDirectMessageTokenMargin(t *testing.T) {
 }
 
 func TestDirectMessageArrivals(t *testing.T) {
-	for _, phase := range []string{"empty Urgent claim", "Urgent configuration edits", "Urgent Publication", "Pages"} {
+	for _, phase := range []string{"empty Urgent claim", "Urgent configuration edits", "Urgent Publication", "Pages", "Pages at the cutoff", "Pages after the cutoff"} {
 		t.Run("Page during "+phase, func(t *testing.T) {
 			e := roundEnv(t, 2)
 			for i := range 7 {
@@ -2324,25 +2328,36 @@ func TestDirectMessageArrivals(t *testing.T) {
 			wantBefore, wantTotal := []int{2}, 7
 			switch phase {
 			case "empty Urgent claim":
+				q.row.ConnectionID = connID
+				e.db.connLimits[connID] = [2]int64{1, 1}
+				e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 0, refilled: e.business.Now()}
 				e.db.before["ClaimDueDeliveries"] = queue
-				wantBefore = []int{0}
+				wantBefore, wantTotal = []int{0}, 0
 			case "Urgent configuration edits":
 				e.db.before["TakeTokens"] = queue
 			case "Urgent Publication":
 				e.enqueue(t, newGroupOf(e.env, 8, "urgent", true), groups.System, created())
 				e.db.before["TakeTokens"] = queue
 				wantBefore, wantTotal = []int{1}, 8
-			case "Pages":
-				// A Page that arrives after a full batch was claimed must not extend
-				// the drain forever. Rank 2 gets a batch before this Page's turn.
+			case "Pages", "Pages at the cutoff", "Pages after the cutoff":
+				// A Page arriving at the same instant cannot extend the count.
+				// A head rescheduled after the cutoff cannot extend the time.
 				q.remaining = 2
+				if phase == "Pages after the cutoff" {
+					q.remaining++
+				}
 				wantBefore = []int{0, 0, 2}
 			}
 			var before []int
 			q.onSend = func() {
 				before = append(before, len(e.rec.Calls()))
-				if phase == "Pages" && q.sends == 1 {
-					queue()
+				if q.sends == 1 {
+					switch phase {
+					case "Pages", "Pages after the cutoff":
+						queue()
+					case "Pages at the cutoff":
+						q.due, q.remaining = e.business.Now(), 1
+					}
 				}
 			}
 			e.round(t)

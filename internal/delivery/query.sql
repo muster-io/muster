@@ -3370,7 +3370,7 @@ WITH heads AS MATERIALIZED (
     WHERE d.org_id = @org_id AND d.state IN ('waiting', 'sending')
       AND d.next_attempt_at <= @due::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= @real_now)
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
-    LIMIT @batch_size::integer
+    LIMIT @batch_size::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 ), claimed AS (
     UPDATE direct_messages x

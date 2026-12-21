@@ -724,7 +724,7 @@ WITH heads AS MATERIALIZED (
     WHERE d.org_id = $1 AND d.state IN ('waiting', 'sending')
       AND d.next_attempt_at <= $2::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= $4)
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
-    LIMIT $5::integer
+    LIMIT $5::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 ), claimed AS (
     UPDATE direct_messages x
@@ -741,7 +741,7 @@ type ClaimDueDirectMessagesParams struct {
 	Due             time.Time
 	SkipConnections []int64
 	RealNow         time.Time
-	BatchSize       int32
+	BatchSize       int64
 	Owner           string
 	Until           time.Time
 }
