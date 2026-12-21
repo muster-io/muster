@@ -163,6 +163,13 @@ issue: 933
   the recorder in `directmessages_test.go`, including malformed replies and headers. Test that
   the client receives its original result, including retries, and that channel diagnostics and
   Account linking still work.
+  A general Secret can match a JSON key, the word `private` or a digit. Run the operation's
+  mask on a copy of the original bodies before replacing any Secrets, including on `getUpdates`.
+  Apply the same callback masking before other text filters on a webhook. Keep all general
+  redaction, including headers and errors, and the original sizes. Preserve the caller's
+  results and diagnostics of neighbouring channel updates even when a replacement changes the
+  JSON structure. Exercise the real client, outbound and Request log Writer together, including
+  the private answer, sends and edits. Check the same collisions through the webhook.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
