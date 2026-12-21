@@ -53,6 +53,7 @@ files_touched:
   - internal/archlint/testdata/rule3/**
   - AGENTS.md
   - design/db/schema.md
+  - docs/install/versions.md
   - design/prd/l1/reference.md
   - test/e2e/direct_message_pages_test.go
   - test/e2e/direct_messages_telegram_test.go
