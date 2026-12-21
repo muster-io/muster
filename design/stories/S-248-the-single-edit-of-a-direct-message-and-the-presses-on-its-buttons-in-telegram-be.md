@@ -124,6 +124,10 @@ issue: 933
   and recheck the hidden edit when this round's send finishes. Never wait in the round for another
   replica or an abandoned lease. Exercise both reply orders while a reply on another Connection
   releases the send, and protect the token during a concurrent round on a second replica.
+  A pending direct edit must not occupy the round waiting for an earlier call on the same Connection.
+  Compare the next due item on that Connection again as the line clears. Check two people with one
+  or several edits, an earlier Thread reply or send, and independent work behind full and short
+  batches. Keep the serial worker and a Connection alone making progress.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
@@ -133,6 +137,8 @@ issue: 933
   Match the Telegram decoder's case-insensitive JSON keys and decode escaped keys and values for
   private callbacks in webhooks and polling. Telegram merges repeated members of a callback in one
   update. Mask every part, including nested repetitions, while keeping other channel updates readable.
+  A private chat marker anywhere in those parts is enough, including if repeated JSON members later
+  replace it or have the wrong type. Cover both a webhook and polling.
   Cover incomplete callbacks, truncation and a real `getUpdates` request through outbound masking.
   Protect a press in a private chat before verifying its action. A refusal of its answer must expose no
   account, callback id or action in the Request log or `telegram_press`, even when Telegram echoes them.
