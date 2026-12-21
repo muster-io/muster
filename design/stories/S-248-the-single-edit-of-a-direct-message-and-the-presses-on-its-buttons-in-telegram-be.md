@@ -156,16 +156,23 @@ issue: 933
   the record. Keep a normal success body intact, the HTTP status, outcome, Telegram error code,
   retry information and original body sizes for truncation (C-23.FR-2, FR-3). Do not copy provider
   text from headers, errors or other response members. Use an optional record mask on the individual
-  outbound request, applied only to a copy before recording. Telegram selects it only for a private
-  answer. Test that the client receives the original result, including retries, and that unmasked
-  operations keep their existing diagnostics.
+  outbound request, applied only to a copy before recording. Telegram selects it for a private
+  answer and for private sends and edits. Mask the chat address and button data by field. Keep a
+  successful message's id and matching sent text without copying arbitrary provider fields, even
+  when an echo uses escapes or conflicting JSON members. Cover private sends and edits through
+  the recorder in `directmessages_test.go`, including malformed replies and headers. Test that
+  the client receives its original result, including retries, and that channel diagnostics and
+  Account linking still work.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
   answer "This message was not sent to you" in both languages; "Already taken by {name}" is the existing text of
   the gateway's Acknowledge.
 - **Telegram** (`internal/telegram/directmessages.go`, `presses.go`): `EditDirect` with `editMessageText` and no
-  `reply_markup` (F-133); a `callback_query` whose `message.chat.type` is `private` and whose action id has the subject
+  `reply_markup` (F-133). For a refused edit, use the HTTP status when the Bot API omitted
+  `error_code`. A 400 saying the message is not modified is success (C-14.FR-7), and a missing
+  message fails permanently. Test both and nonmatching responses in `TestEditDirect`.
+  A `callback_query` whose `message.chat.type` is `private` and whose action id has the subject
   `d` goes to `delivery.DirectBinding` (`internal/delivery/presses.go`): the row of that `public_id`, Connection, chat
   and message id, and its person. The pressing account's User comes from the link in the Identity space `telegram`;
   answers go through the interactive path with `answerCallbackQuery` (C-14.FR-5, F-010). `telegram_press` gains the
