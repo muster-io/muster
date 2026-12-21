@@ -183,7 +183,7 @@ func (w *Worker) directFailed(ctx context.Context, err error) {
 
 type directAnswer struct {
 	DirectOutcome
-	account string
+	account   string
 	limitedAt time.Time
 }
 
