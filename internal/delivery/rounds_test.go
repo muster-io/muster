@@ -2594,7 +2594,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return nil, nil
 	}
-	row := dbgen.LockDueDirectEditsRow{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount, More: q.editCount > 1}
+	row := dbgen.LockDueDirectEditsRow{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
 	if q.editBlocker != nil {
 		row.Blocker = q.editBlocker()
 	}

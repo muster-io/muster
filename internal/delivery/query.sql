@@ -1086,7 +1086,7 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- batch. Lock up to a batch of each, then lease only the first @lim of both.
 -- name: ClaimDueReplies :many
 WITH replies AS MATERIALIZED (
-    SELECT x.id, x.next_attempt_at
+    SELECT x.id, x.next_attempt_at, ds.connection_id
     FROM thread_replies x
     JOIN deliveries d ON d.org_id = x.org_id AND d.id = x.delivery_id
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
@@ -1109,8 +1109,8 @@ WITH replies AS MATERIALIZED (
                                    OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
                                            ELSE h.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[])
                                       END)) END
-      -- The next edit of a person cannot be claimed yet. Compare
-      -- later replies on this Connection again once it can be claimed.
+      -- Recheck replies after this Connection's earliest edit once its
+      -- turn has ended. A reply at the same time wins the tie.
       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
                ELSE NOT EXISTS (
                  SELECT 1 FROM (
@@ -1126,19 +1126,30 @@ WITH replies AS MATERIALIZED (
     LIMIT @lim
     FOR UPDATE OF x SKIP LOCKED
 ), due AS MATERIALIZED (
-    SELECT id, next_attempt_at, false AS edit FROM replies
+    SELECT id, next_attempt_at, connection_id, false AS edit FROM replies
     UNION ALL
-    SELECT 0::bigint, unnest(@edit_times::timestamptz[]), true AS edit
+    SELECT 0::bigint, unnest(@edit_times::timestamptz[]), NULL::bigint, true AS edit
     ORDER BY next_attempt_at, edit, id
     LIMIT @lim
+), chosen AS MATERIALIZED (
+    -- Keep one turn on a line with an edit due. Count before shortening
+    -- the batch so a later edit cannot take a place ahead of these replies.
+    SELECT id, connection_id, row_number() OVER (PARTITION BY connection_id ORDER BY next_attempt_at, id) AS position
+    FROM due WHERE NOT edit
 )
 UPDATE thread_replies r
 SET lease_owner = @owner::text, lease_until = @lease_until::timestamptz, state = 'pending'
-WHERE r.org_id = @org_id AND r.id = ANY (ARRAY(SELECT due.id FROM due WHERE NOT due.edit))
-RETURNING r.id, r.next_attempt_at, r.delivery_id;
+WHERE r.org_id = @org_id AND r.id = ANY (ARRAY(
+    SELECT c.id FROM chosen c WHERE c.position = 1 OR c.connection_id IS NULL
+        OR sqlc.narg('stop_connections')::bigint[] IS NULL
+        OR c.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[])
+))
+RETURNING r.id, r.next_attempt_at, r.delivery_id,
+          coalesce((SELECT c.connection_id FROM chosen c WHERE c.id = r.id), 0)::bigint AS connection_id,
+          (SELECT count(*) FROM chosen) AS chosen_count;
 
--- Keep only the head of each person's queue. A row already leased by a send
--- or an edit on any replica excludes every other candidate until reclaimed.
+-- Only the first edit on a Connection can take its turn immediately.
+-- The person's lease still excludes a concurrent send on any replica.
 -- name: LockDueDirectEdits :many
 WITH hidden AS MATERIALIZED (
     -- A send may hold the shared lease when an older message needs an
@@ -1156,7 +1167,7 @@ WITH hidden AS MATERIALIZED (
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
     ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
 ), heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    SELECT DISTINCT ON (m.connection_id) m.id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = @org_id AND m.edit_state = 'due' AND m.edit_next_attempt_at <= @due::timestamptz
@@ -1168,16 +1179,12 @@ WITH hidden AS MATERIALIZED (
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
       AND NOT EXISTS (SELECT 1 FROM hidden h
                       WHERE h.connection_id = m.connection_id AND h.due_at < m.edit_next_attempt_at)
-    ORDER BY m.connection_id, m.user_id, m.edit_next_attempt_at, m.id
+    ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
 ), claimed AS (
     SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
            -- Bound a drain even if new edits arrive at the very same clock instant.
            (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
               AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
-           EXISTS (SELECT 1 FROM direct_messages other
-                   WHERE other.org_id = d.org_id AND other.connection_id = d.connection_id
-                     AND other.user_id = d.user_id AND other.id <> d.id
-                     AND other.edit_state = 'due' AND other.edit_next_attempt_at <= @due) AS more,
            ''::text AS blocker
     FROM direct_messages d
     JOIN heads h ON h.id = d.id
@@ -1187,9 +1194,9 @@ WITH hidden AS MATERIALIZED (
     LIMIT @lim::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, more, blocker FROM claimed
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker FROM claimed
 UNION ALL
-SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, false, blocker FROM hidden
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker FROM hidden
 ORDER BY due_at, id;
 
 -- name: LeaseDirectEdits :execrows

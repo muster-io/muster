@@ -831,35 +831,35 @@ func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirect
 
 const claimDueReplies = `-- name: ClaimDueReplies :many
 WITH replies AS MATERIALIZED (
-    SELECT x.id, x.next_attempt_at
+    SELECT x.id, x.next_attempt_at, ds.connection_id
     FROM thread_replies x
     JOIN deliveries d ON d.org_id = x.org_id AND d.id = x.delivery_id
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = $3 AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= $4::timestamptz
-      AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND d.published_at IS NOT NULL
+    WHERE x.org_id = $3 AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= $5::timestamptz
+      AND (x.lease_until IS NULL OR x.lease_until <= $6::timestamptz) AND d.published_at IS NOT NULL
       AND ds.health = 'healthy'
-      AND CASE WHEN $6::bigint[] IS NULL THEN true
-               ELSE x.destination_id <> ALL ($6::bigint[]) END
+      AND CASE WHEN $7::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL ($7::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $7::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($7::bigint[]) END)
-      AND CASE WHEN $6::bigint[] IS NULL
-                    AND $7::bigint[] IS NULL THEN true
+           OR CASE WHEN $8::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($8::bigint[]) END)
+      AND CASE WHEN $7::bigint[] IS NULL
+                    AND $8::bigint[] IS NULL THEN true
                ELSE EXISTS (SELECT 1
                             FROM destinations h
                             WHERE h.org_id = $3 AND h.health = 'healthy'
-                              AND CASE WHEN $6::bigint[] IS NULL THEN true
-                                       ELSE h.id <> ALL ($6::bigint[]) END
+                              AND CASE WHEN $7::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($7::bigint[]) END
                               AND (h.connection_id IS NULL
-                                   OR CASE WHEN $7::bigint[] IS NULL THEN true
-                                           ELSE h.connection_id <> ALL ($7::bigint[])
+                                   OR CASE WHEN $8::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($8::bigint[])
                                       END)) END
-      -- The next edit of a person cannot be claimed yet. Compare
-      -- later replies on this Connection again once it can be claimed.
-      AND CASE WHEN $8::bigint[] IS NULL THEN true
+      -- Recheck replies after this Connection's earliest edit once its
+      -- turn has ended. A reply at the same time wins the tie.
+      AND CASE WHEN $4::bigint[] IS NULL THEN true
                ELSE NOT EXISTS (
                  SELECT 1 FROM (
-                   SELECT unnest($8::bigint[]) AS connection_id,
+                   SELECT unnest($4::bigint[]) AS connection_id,
                           unnest($9::timestamptz[]) AS through
                  ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
                ) END
@@ -871,27 +871,38 @@ WITH replies AS MATERIALIZED (
     LIMIT $10
     FOR UPDATE OF x SKIP LOCKED
 ), due AS MATERIALIZED (
-    SELECT id, next_attempt_at, false AS edit FROM replies
+    SELECT id, next_attempt_at, connection_id, false AS edit FROM replies
     UNION ALL
-    SELECT 0::bigint, unnest($11::timestamptz[]), true AS edit
+    SELECT 0::bigint, unnest($11::timestamptz[]), NULL::bigint, true AS edit
     ORDER BY next_attempt_at, edit, id
     LIMIT $10
+), chosen AS MATERIALIZED (
+    -- Keep one turn on a line with an edit due. Count before shortening
+    -- the batch so a later edit cannot take a place ahead of these replies.
+    SELECT id, connection_id, row_number() OVER (PARTITION BY connection_id ORDER BY next_attempt_at, id) AS position
+    FROM due WHERE NOT edit
 )
 UPDATE thread_replies r
 SET lease_owner = $1::text, lease_until = $2::timestamptz, state = 'pending'
-WHERE r.org_id = $3 AND r.id = ANY (ARRAY(SELECT due.id FROM due WHERE NOT due.edit))
-RETURNING r.id, r.next_attempt_at, r.delivery_id
+WHERE r.org_id = $3 AND r.id = ANY (ARRAY(
+    SELECT c.id FROM chosen c WHERE c.position = 1 OR c.connection_id IS NULL
+        OR $4::bigint[] IS NULL
+        OR c.connection_id <> ALL ($4::bigint[])
+))
+RETURNING r.id, r.next_attempt_at, r.delivery_id,
+          coalesce((SELECT c.connection_id FROM chosen c WHERE c.id = r.id), 0)::bigint AS connection_id,
+          (SELECT count(*) FROM chosen) AS chosen_count
 `
 
 type ClaimDueRepliesParams struct {
 	Owner            string
 	LeaseUntil       time.Time
 	OrgID            int64
+	StopConnections  []int64
 	Due              time.Time
 	Now              time.Time
 	SkipDestinations []int64
 	SkipConnections  []int64
-	StopConnections  []int64
 	StopAt           []time.Time
 	Lim              int32
 	EditTimes        []time.Time
@@ -901,6 +912,8 @@ type ClaimDueRepliesRow struct {
 	ID            int64
 	NextAttemptAt time.Time
 	DeliveryID    int64
+	ConnectionID  int64
+	ChosenCount   int64
 }
 
 // ClaimDueReplies leases the due Thread replies whose delivery has a Root message, of healthy Destinations, one
@@ -924,11 +937,11 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 		arg.Owner,
 		arg.LeaseUntil,
 		arg.OrgID,
+		arg.StopConnections,
 		arg.Due,
 		arg.Now,
 		arg.SkipDestinations,
 		arg.SkipConnections,
-		arg.StopConnections,
 		arg.StopAt,
 		arg.Lim,
 		arg.EditTimes,
@@ -940,7 +953,13 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 	items := []ClaimDueRepliesRow{}
 	for rows.Next() {
 		var i ClaimDueRepliesRow
-		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.DeliveryID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.NextAttemptAt,
+			&i.DeliveryID,
+			&i.ConnectionID,
+			&i.ChosenCount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -5499,7 +5518,7 @@ WITH hidden AS MATERIALIZED (
            OR m.connection_id <> ALL ($4::bigint[]))
     ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
 ), heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    SELECT DISTINCT ON (m.connection_id) m.id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
     WHERE m.org_id = $2 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $3::timestamptz
@@ -5511,16 +5530,12 @@ WITH hidden AS MATERIALIZED (
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
       AND NOT EXISTS (SELECT 1 FROM hidden h
                       WHERE h.connection_id = m.connection_id AND h.due_at < m.edit_next_attempt_at)
-    ORDER BY m.connection_id, m.user_id, m.edit_next_attempt_at, m.id
+    ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
 ), claimed AS (
     SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
            -- Bound a drain even if new edits arrive at the very same clock instant.
            (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = $2
               AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= $3) AS due_count,
-           EXISTS (SELECT 1 FROM direct_messages other
-                   WHERE other.org_id = d.org_id AND other.connection_id = d.connection_id
-                     AND other.user_id = d.user_id AND other.id <> d.id
-                     AND other.edit_state = 'due' AND other.edit_next_attempt_at <= $3) AS more,
            ''::text AS blocker
     FROM direct_messages d
     JOIN heads h ON h.id = d.id
@@ -5530,9 +5545,9 @@ WITH hidden AS MATERIALIZED (
     LIMIT $5::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, more, blocker FROM claimed
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker FROM claimed
 UNION ALL
-SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, false, blocker FROM hidden
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker FROM hidden
 ORDER BY due_at, id
 `
 
@@ -5551,12 +5566,11 @@ type LockDueDirectEditsRow struct {
 	UserID       int64
 	AlertGroupID int64
 	DueCount     int64
-	More         bool
 	Blocker      string
 }
 
-// Keep only the head of each person's queue. A row already leased by a send
-// or an edit on any replica excludes every other candidate until reclaimed.
+// Only the first edit on a Connection can take its turn immediately.
+// The person's lease still excludes a concurrent send on any replica.
 func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEditsParams) ([]LockDueDirectEditsRow, error) {
 	rows, err := q.db.Query(ctx, lockDueDirectEdits,
 		arg.Now,
@@ -5579,7 +5593,6 @@ func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEdits
 			&i.UserID,
 			&i.AlertGroupID,
 			&i.DueCount,
-			&i.More,
 			&i.Blocker,
 		); err != nil {
 			return nil, err

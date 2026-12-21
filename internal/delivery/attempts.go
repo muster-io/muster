@@ -149,14 +149,14 @@ func (f *flight) await(ctx context.Context, key attemptKey, waiting func()) bool
 	}
 }
 
-// active keeps only keys still in flight. Once the claim has examined
+// busyLines keeps only Connections still in flight. Once the claim has examined
 // every other Connection, wait for any of the pending heads to finish.
 // Only the round starts attempts. Observe the running set and subscribe
 // under the same lock so that a completion cannot be missed.
-func (f *flight) active(ctx context.Context, keys []attemptKey, wait bool) []attemptKey {
+func (f *flight) busyLines(ctx context.Context, keys []int64, wait bool) []int64 {
 	for len(keys) > 0 {
 		f.mu.Lock()
-		active := slices.DeleteFunc(keys, func(k attemptKey) bool { return f.running[k].done == nil })
+		active := slices.DeleteFunc(keys, func(id int64) bool { return !f.gate.busy(id) })
 		if !wait || len(active) < len(keys) {
 			f.mu.Unlock()
 			return active
@@ -320,6 +320,19 @@ type ticket struct {
 
 func newGate() *gate {
 	return &gate{holds: map[limiterKey]heldLimiter{}, lines: map[limiterKey]*line{}}
+}
+
+// busy reports whether an earlier call still holds or awaits a turn.
+// Only the round issues tickets, so a free line stays free until the
+// round reserves it for the chosen reply or direct edit.
+func (g *gate) busy(connection int64) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	l := g.lines[limiterKey{connection: true, id: connection}]
+	return l != nil && l.next <= l.issued
 }
 
 // reserve takes the next place on the line of the calls to d. The round's goroutine reserves one for each attempt it

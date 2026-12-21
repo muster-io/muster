@@ -57,15 +57,14 @@ func (w *Worker) claimReplies(until time.Time) claimFunc {
 	return w.claimReplyBatch(until, nil)
 }
 
-// The first edit hiding another due edit closes its Connection for the
-// rest of this batch. Claim other Connections until a short batch, then
-// wait only until one of the hidden heads can be checked again. The fixed
-// count and time bound also apply if new work arrives while we wait.
+// Take one turn at a time on each Connection with a direct edit due.
+// Claim other Connections before waiting for any of these lines to clear.
+// Each fresh comparison uses the same time and count bounds.
 type editVisit struct {
 	flight  *flight
 	hidden  editStops
 	left    int64
-	pending []attemptKey
+	pending []int64
 	trimmed bool
 }
 
@@ -80,7 +79,7 @@ func (v *editVisit) again(ctx context.Context, full bool) bool {
 	if len(v.pending) == 0 {
 		return full
 	}
-	v.pending = v.flight.active(ctx, v.pending, !full && !v.trimmed)
+	v.pending = v.flight.busyLines(ctx, v.pending, !full && !v.trimmed)
 	v.trimmed = false
 	return ctx.Err() == nil
 }
@@ -90,14 +89,12 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 		dests, conns := refusedOf(ctx)
 		var owners map[attemptKey]string
 		var hidden editStops
-		var pending []attemptKey
+		var pending []int64
 		if visit != nil {
 			if w.DirectPages != nil {
 				owners = visit.flight.directOwners()
 			}
-			for _, key := range visit.pending {
-				conns = append(conns, key.id)
-			}
+			conns = append(conns, visit.pending...)
 		}
 		var trimmed bool
 		var edits []dbgen.LockDueDirectEditsRow
@@ -107,7 +104,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			due := dueBy(p.Due, until)
 			var times, stopAt []time.Time
 			var stopConnections []int64
-			stops := map[int64]int{}
+			busy := map[int64]bool{}
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
 				limit := int64(p.Limit)
 				if visit != nil && visit.left > 0 {
@@ -130,44 +127,57 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					hidden.through = append(hidden.through, edit.DueAt)
 					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
 					if owners[key] == edit.Blocker {
-						pending = append(pending, key)
+						pending = append(pending, edit.ConnectionID)
+						busy[edit.ConnectionID] = true
 					}
 				}
 				edits = eligible
 				stopConnections = append(stopConnections, hidden.connections...)
 				stopAt = append(stopAt, hidden.through...)
-				// Compare replies with the entire batch before shortening
-				// it. A head outside the batch on another Connection could
-				// be older than a reply taking one of the freed places.
-				for i, edit := range edits {
+				for _, edit := range edits {
+					// Keep the place of a busy edit in the due order.
+					// Relinquish it only after comparing the whole batch.
 					times = append(times, edit.DueAt)
-					if _, ok := stops[edit.ConnectionID]; !ok && edit.More {
-						stops[edit.ConnectionID] = i
-						stopConnections = append(stopConnections, edit.ConnectionID)
-						stopAt = append(stopAt, edit.DueAt)
+					stopConnections = append(stopConnections, edit.ConnectionID)
+					stopAt = append(stopAt, edit.DueAt)
+					if gateOf(ctx).busy(edit.ConnectionID) {
+						busy[edit.ConnectionID] = true
 					}
 				}
+			}
+			for id := range busy {
+				conns = append(conns, id)
 			}
 			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{
 				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
 				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit, EditTimes: times,
 				StopConnections: stopConnections, StopAt: stopAt,
 			})
-			if err != nil || len(edits) == 0 {
-				return replies, err
+			if err != nil {
+				return nil, err
 			}
-			// The query yielded places to the earliest edits, with replies first on ties.
-			edits = edits[:min(len(edits), int(p.Limit)-len(replies))]
-			// A second edit of one person could precede another
-			// person's edit on that Connection. Leave later heads for
-			// a fresh comparison once the lease is released.
-			visible := edits[:0]
-			for i, edit := range edits {
-				if last, ok := stops[edit.ConnectionID]; !ok || i <= last {
-					visible = append(visible, edit)
+			// Replies win ties. If one of them took the turn, compare
+			// the edit again once the answer has been recorded.
+			chosen := int64(len(replies))
+			for _, r := range replies {
+				chosen = max(chosen, r.ChosenCount)
+				if slices.Contains(stopConnections, r.ConnectionID) {
+					busy[r.ConnectionID] = true
+					pending = append(pending, r.ConnectionID)
 				}
 			}
-			trimmed = len(visible) < len(edits) && len(edits)+len(replies) == int(p.Limit)
+			edits = edits[:min(int64(len(edits)), int64(p.Limit)-chosen)]
+			visible := edits[:0]
+			for _, edit := range edits {
+				if busy[edit.ConnectionID] {
+					if !slices.Contains(pending, edit.ConnectionID) {
+						pending = append(pending, edit.ConnectionID)
+					}
+					continue
+				}
+				visible = append(visible, edit)
+			}
+			trimmed = chosen+int64(len(edits)) == int64(p.Limit) && len(visible)+len(replies) < int(p.Limit)
 			edits = visible
 			if len(edits) > 0 {
 				ids := make([]int64, len(edits))
@@ -188,6 +198,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 		}
 		if visit != nil {
 			visit.hidden = hidden
+			visit.trimmed = trimmed
 			visit.pending = append(visit.pending, pending...)
 		}
 		slices.SortFunc(rows, func(a, b dbgen.ClaimDueRepliesRow) int {
@@ -203,10 +214,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 						visit.left = e.DueCount
 					}
 					visit.left--
-					if e.More {
-						visit.trimmed = trimmed
-						visit.pending = append(visit.pending, row.key)
-					}
+					visit.pending = append(visit.pending, e.ConnectionID)
 				}
 				out = append(out, row)
 				edits = edits[1:]
