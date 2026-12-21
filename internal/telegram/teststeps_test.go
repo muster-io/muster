@@ -430,11 +430,13 @@ func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (deliver
 
 type cancelOnLimit struct {
 	chatHolds
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	bounded bool
 }
 
 func (h *cancelOnLimit) TelegramLimited(ctx context.Context, id int64, chat string, out delivery.Outcome) (delivery.Outcome, error) {
 	h.cancel() // The test budget ends after receipt of the answer.
+	_, h.bounded = ctx.Deadline()
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
@@ -454,7 +456,7 @@ func TestTelegramStepCancelledAfter429(t *testing.T) {
 	}
 	out, err := e.tester.Step(ctx, delivery.StepInput{Destination: e.dest, Step: messages.StepCreated, Source: src, People: e.people})
 	if err != nil || !out.Sent || classesOf(out) != "message:retry_after" || out.Requests[0].ResponseStatus != 429 ||
-		ctx.Err() == nil || h.wait != 7*time.Second || h.seen != strconv.FormatInt(faketelegram.ChannelID, 10) {
+		ctx.Err() == nil || !h.bounded || h.wait != 7*time.Second || h.seen != strconv.FormatInt(faketelegram.ChannelID, 10) {
 		t.Fatalf("step %s, shared chat hold %s for %v: %v", classesOf(out), h.seen, h.wait, err)
 	}
 }

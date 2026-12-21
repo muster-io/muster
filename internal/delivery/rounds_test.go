@@ -1890,6 +1890,8 @@ type directQueue struct {
 	recorded             []dbgen.RecordDirectAttemptParams
 	ended                []groups.DirectOutcome
 	sends                int
+	sendErr              error
+	recordBounded        bool
 	answer               delivery.DirectOutcome
 	onSend               func()
 	hasBucket            func() bool
@@ -1960,7 +1962,11 @@ func (q *directQueue) StartDirectSend(_ context.Context, p dbgen.StartDirectSend
 	return 1, q.failure("start")
 }
 
-func (q *directQueue) RecordDirectAttempt(_ context.Context, p dbgen.RecordDirectAttemptParams) (int64, error) {
+func (q *directQueue) RecordDirectAttempt(ctx context.Context, p dbgen.RecordDirectAttemptParams) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	_, q.recordBounded = ctx.Deadline()
 	if q.fail == "late" || p.Owner != q.claimed.Owner {
 		return 0, nil
 	}
@@ -2025,6 +2031,7 @@ func (q *directQueue) SendDirect(ctx context.Context, c delivery.Call, m deliver
 	if q.onSend != nil {
 		q.onSend()
 	}
+	q.sendErr = ctx.Err()
 	return q.answer
 }
 
@@ -2206,9 +2213,57 @@ func TestDirectMessageCancelledAfter429(t *testing.T) {
 	if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if ctx.Err() == nil || !q.holdUntil.Equal(e.business.Now().Add(7*time.Second)) || len(q.recorded) != 1 ||
+	if ctx.Err() == nil || q.sendErr == nil || !q.recordBounded ||
+		!q.holdUntil.Equal(e.business.Now().Add(7*time.Second)) || len(q.recorded) != 1 ||
 		!q.recorded[0].Due.Equal(q.holdUntil) || q.recorded[0].State != "waiting" || q.recorded[0].Counted {
 		t.Fatalf("private chat hold %v, outcomes %+v", q.holdUntil, q.recorded)
+	}
+}
+
+// Only the transaction recording a received answer outlives the worker. An
+// interrupted request with no answer remains recoverable at lease expiry.
+func TestDirectMessageShutdown(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		kind          delivery.OutcomeKind
+		status        int
+		state, reason string
+	}{
+		{"accepted", delivery.OutcomeOK, 0, "sent", ""},
+		{"blocked", delivery.OutcomeFatal, 403, "not_delivered", groups.PageBotBlocked},
+		{"retry", delivery.OutcomeTransient, 503, "waiting", ""},
+		{"unknown", delivery.OutcomeUnknown, 400, "not_delivered", groups.PageDirectUnknown},
+		{"interrupted", delivery.OutcomeTransient, 0, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			q.onSend = cancel
+			if tc.kind != delivery.OutcomeOK {
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: tc.kind, Status: tc.status}}
+			}
+			if tc.kind == delivery.OutcomeFatal {
+				q.answer.Reason = tc.reason
+			}
+			if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if q.sends != 1 || !errors.Is(q.sendErr, context.Canceled) {
+				t.Fatalf("worker cancellation during send: %d calls, %v", q.sends, q.sendErr)
+			}
+			if tc.state == "" {
+				if len(q.recorded) != 0 || len(q.ended) != 0 {
+					t.Fatalf("interrupted request charged or settled: %+v, %+v", q.recorded, q.ended)
+				}
+				return
+			}
+			if !q.recordBounded || len(q.recorded) != 1 || !q.recorded[0].Counted || q.recorded[0].State != tc.state ||
+				q.recorded[0].Reason.String != tc.reason || (tc.state == "waiting") != (len(q.ended) == 0) {
+				t.Fatalf("bounded %t, record %+v, outcome %+v", q.recordBounded, q.recorded, q.ended)
+			}
+		})
 	}
 }
 
