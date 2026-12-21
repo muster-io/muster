@@ -2338,3 +2338,104 @@ func TestIntegrationDirectEditPeople(t *testing.T) {
 		}
 	})
 }
+
+// A Page of higher rank leases the same person as an older message due
+// for its edit. The other Connection's reply releases that Page. After
+// the send only one token is left for the edit and the competing reply.
+func TestIntegrationDirectEditBehindSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"earlier reply", "later reply", "second replica"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch, l.a.Concurrency = 8, 4
+				dest, other := l.destination(t), l.dests[0]
+				l.attach(t, dest, other)
+				l.fire(t, "Reply", "Reply")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""), publishedAs("42", ""))
+				l.round(t, l.a)
+				l.fire(t, "Reply", "Reply", "Reply/b")
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1`, t0.Add(time.Hour))
+				l.exec(t, `UPDATE deliveries SET urgent=false,configuration_only=true,next_attempt_at=$1
+                    WHERE state='pending' AND published_at IS NOT NULL`, t0.Add(time.Hour))
+				l.attach(t)
+				original := l.queue(t, "Original", false)
+				l.round(t, l.a)
+				l.want(t, original.Page, "sent", "")
+				l.business.Advance(2 * time.Second)
+				l.ack(t, original.GroupPublicID)
+				next := l.queue(t, "Next", true)
+				l.attach(t, dest, other)
+				earlier := name == "earlier reply"
+				due := l.business.Now().Add(time.Second)
+				if earlier {
+					due = l.business.Now().Add(-time.Second)
+				}
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, due, dest)
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, l.business.Now().Add(2*time.Second), other)
+				l.business.Advance(time.Minute)
+				now := l.business.Now()
+				config := l.count(t, `UPDATE deliveries SET next_attempt_at=$1 WHERE destination_id=$2 AND state='pending' RETURNING id`, now, dest)
+				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+				l.rec.Reset()
+				release, replied := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+					<-release
+					return acceptedDirect(m)
+				}
+				answer := deliverytest.OK()
+				answer.Then = func() {
+					close(replied)
+					if name != "second replica" {
+						unblock()
+					}
+				}
+				l.rec.Script(deliverytest.MethodReply, answer)
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(t.Context()); done <- err }()
+				select {
+				case <-replied:
+				case err := <-done:
+					t.Fatalf("no reply on the other Connection: %v", err)
+				}
+				if name == "second replica" {
+					// The other replica has no local attempt to wait for. Neither
+					// the later reply nor the configuration edit should wake it.
+					l.b.Lease.Owner = l.a.Lease.Owner
+					wait, err := l.b.Round(t.Context())
+					if err != nil || wait <= 0 || wait > delivery.Lease ||
+						l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1 AND tokens=1`, l.tg) != 1 {
+						t.Errorf("second replica took a token or would spin while the send held the lease: wait %s, err %v", wait, err)
+					}
+					unblock()
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, next.Page, "sent", "")
+				calls := l.rec.Calls()
+				if len(calls) == 0 || calls[0].Method != deliverytest.MethodReply || calls[0].Destination.ID != other ||
+					l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config) != 1 {
+					t.Fatalf("other reply or configuration edit out of order: %s", methods(calls))
+				}
+				refill := now.Add(time.Second + delivery.TokenMargin)
+				if earlier {
+					if l.rec.Count(deliverytest.MethodReply) != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND edit_next_attempt_at=$2`, original.Page, refill) != 1 {
+						t.Fatal("an older Thread reply should take the second token")
+					}
+				} else if l.rec.Count(deliverytest.MethodReply) != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page) != 1 ||
+					l.count(t, `SELECT count(*) FROM thread_replies WHERE destination_id=$1 AND state='pending' AND next_attempt_at=$2`, dest, refill) != 1 {
+					t.Fatal("the older edit should take the second token")
+				}
+				l.business.Advance(time.Second + delivery.TokenMargin)
+				l.round(t, l.a)
+				if l.rec.Count(deliverytest.MethodReply) != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page) != 1 ||
+					l.rec.Count(deliverytest.MethodUpdate) != 0 {
+					t.Fatal("the remaining edit or reply should take the third token")
+				}
+			})
+		}
+	})
+}
