@@ -39,6 +39,10 @@ files_touched:
   - internal/telegram/directmessages.go
   - internal/telegram/directmessages_test.go
   - internal/telegram/client.go
+  - internal/outbound/client.go
+  - internal/outbound/record.go
+  - internal/outbound/record_test.go
+  - internal/requestlog/requestlog.go
   - internal/requestlog/mask.go
   - internal/requestlog/mask_test.go
   - internal/telegram/presses.go
@@ -147,6 +151,14 @@ issue: 933
   too. This classification grants no authority to run a Command. Use real `ParseUpdate` inputs with
   repeated and split callback fields in `internal/telegram/presses_test.go`. Check an invalid action,
   an accepted answer, a 400 echo and the retained diagnostics for an ordinary channel press.
+  A private `answerCallbackQuery` may receive an echo with arbitrary escaping, repeated fields or
+  malformed JSON. Mask the callback id by its field and retain only trusted response diagnostics in
+  the record. Keep a normal success body intact, the HTTP status, outcome, Telegram error code,
+  retry information and original body sizes for truncation (C-23.FR-2, FR-3). Do not copy provider
+  text from headers, errors or other response members. Use an optional record mask on the individual
+  outbound request, applied only to a copy before recording. Telegram selects it only for a private
+  answer. Test that the client receives the original result, including retries, and that unmasked
+  operations keep their existing diagnostics.
 - **Text** (`internal/messages/directmessage.go`, `texts/en.json`, `ru.json`): the edited lines are those of the send
   with, under the first line, "Acknowledged by {name} at {time}", "Snoozed by {name} until {time}" or "Resolved at
   {time}", or "Snoozed by {name} indefinitely" for no end, in the person's language and time zone (the person's, else `organization.time_zone`), and no buttons; the
