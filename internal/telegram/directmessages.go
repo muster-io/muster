@@ -26,7 +26,10 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	if err != nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
-	out := outgoing{ChatID: id, Text: strings.Join(m.Message.Lines, "\n"), LinkPreview: linkPreview{IsDisabled: true}}
+	// The Route with all Teams is the last field, after the heading and
+	// the Alert Group link. Clip its tail as plain text on a UTF-16 boundary.
+	text := cutEnd(strings.Join(m.Message.Lines, "\n"), LengthLimit, true)
+	out := outgoing{ChatID: id, Text: text, LinkPreview: linkPreview{IsDisabled: true}}
 	if len(m.Message.Buttons) > 0 {
 		out.ReplyMarkup = keyboard(m.Message.Buttons)
 	}

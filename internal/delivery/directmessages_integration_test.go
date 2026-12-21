@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/outbound"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
@@ -445,5 +446,27 @@ func TestIntegrationDirectCriticalDueAtPreparation(t *testing.T) {
 		l.business.Advance(time.Second)
 		l.round(t, l.b)
 		l.want(t, warning.Page, "sent", "")
+	})
+}
+
+func TestIntegrationDirectLongSnoozeList(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		first := l.queue(t, "First", true)
+		next := l.queue(t, "Next", true)
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds=ARRAY(SELECT i*60 FROM generate_series(1,257) i)
+			WHERE org_id=$1`, l.orgID)
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			if len(m.Message.Buttons) != buttons.MaxSnoozeDurations+1 {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+			}
+			return acceptedDirect(m)
+		}
+		l.round(t, l.a)
+		l.want(t, first.Page, "sent", "")
+		l.want(t, next.Page, "waiting", "")
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		l.want(t, next.Page, "sent", "")
 	})
 }

@@ -34,3 +34,22 @@ func TestDirectMessage(t *testing.T) {
 		t.Fatal("invalid subject signed")
 	}
 }
+
+func TestDirectMessageDurationArguments(t *testing.T) {
+	durations := make([]int64, 257)
+	for i := range durations {
+		durations[i] = int64(i+1) * 60
+	}
+	for n := 254; n <= 257; n++ {
+		m, err := DirectMessage(DirectInput{PublicID: "DMK7M3QX9P2RTA", Importance: "important", SnoozeDurations: durations[:n]}, fakeKeys{})
+		if err != nil || len(m.Buttons) != buttons.MaxSnoozeDurations+1 {
+			t.Fatalf("Route with %d durations: %d buttons, %v", n, len(m.Buttons), err)
+		}
+		for i, b := range m.Buttons[1:] {
+			a, err := buttons.Verify(fakeKeys{}, b.ActionID, b.KeyID)
+			if err != nil || a.Subject != buttons.SubjectDirect || a.Command != buttons.CommandSnooze || a.Argument != i || a.Argument >= buttons.ArgumentTomorrow {
+				t.Fatalf("Route with %d durations, button %d: %+v, %v", n, i, a, err)
+			}
+		}
+	}
+}

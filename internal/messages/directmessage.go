@@ -53,7 +53,10 @@ func DirectMessage(in DirectInput, keys buttons.Keys) (Message, error) {
 		return m, nil
 	}
 	m.Buttons = []Button{{Command: buttons.CommandAcknowledge, Label: T(lang, "direct.acknowledge", nil)}}
-	for i, d := range in.SnoozeDurations {
+	// As on a Root message, the last two arguments are reserved for presets.
+	// A longer Route list must never prevent a Page from being sent.
+	for i := range min(len(in.SnoozeDurations), buttons.MaxSnoozeDurations) {
+		d := in.SnoozeDurations[i]
 		m.Buttons = append(m.Buttons, Button{Command: buttons.CommandSnooze, Argument: i, Label: T(lang, "button.snooze", Args{"duration": strings.ReplaceAll(Duration(lang, d), " ", "")})})
 	}
 	for i := range m.Buttons {

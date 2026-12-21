@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
@@ -111,5 +112,43 @@ func TestTelegramChatHolds(t *testing.T) {
 	}
 	if out := e.adapter.Reply(t.Context(), call(1), delivery.Root{}, delivery.Message{}); out.Kind != delivery.OutcomeRetryAfter || h.seen != fmt.Sprint(faketelegram.GroupID) {
 		t.Fatal("discussion group checked against the wrong chat")
+	}
+}
+
+func TestSendDirectLongTeams(t *testing.T) {
+	for _, letter := range []string{"a", "🚀"} {
+		t.Run(letter, func(t *testing.T) {
+			e := newAdapter(t)
+			e.adapter.Conns = conns{conn: Conn{ID: 5, PublicID: "CN000000000005", Client: e.targets.byID[1].Client}}
+			const id = 981347451
+			if _, _, err := e.fake.SendPrivate(t.Context(), faketelegram.Private{Token: testToken, From: faketelegram.Sender{ID: id, FirstName: "Bob"}, Text: "/start"}); err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 21)
+			for i := range names {
+				names[i] = fmt.Sprintf("%02d", i) + strings.Repeat("x", 197) + letter
+			}
+			m, err := messages.DirectMessage(messages.DirectInput{
+				PublicID: "DMK7M3QX9P2RTA", Severity: "critical", Number: 17, Title: "APIDown", Link: "https://example.org/alert-groups/AG",
+				Route: "Alerts", Team: strings.Join(names, ", "), Importance: "important", Step: 1, Chain: "Infra", SnoozeDurations: []int64{3600},
+			}, openKeyring(t, 'b'))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if length(strings.Join(m.Lines, "\n")) <= LengthLimit {
+				t.Fatal("short fixture")
+			}
+			out := e.adapter.SendDirect(t.Context(), delivery.Call{Class: outbound.ClassDelivery}, delivery.DirectContent{
+				Account: "981347451", ConnectionPublicID: "CN000000000005", Message: m})
+			if out.Kind != delivery.OutcomeOK {
+				t.Fatalf("long message: %s", out.Kind)
+			}
+			sent := e.fake.Messages(id)[1]
+			if !utf8.ValidString(sent.Text) || strings.ContainsRune(sent.Text, utf8.RuneError) || length(sent.Text) > LengthLimit ||
+				length(sent.Text) < LengthLimit-1 || !strings.HasPrefix(sent.Text, strings.Join(m.Lines[:4], "\n")+"\nRoute Alerts · Team ") ||
+				!strings.HasSuffix(sent.Text, "…") || !strings.Contains(string(sent.ReplyMarkup), m.Buttons[1].ActionID) {
+				t.Fatal("Telegram clipping damaged the heading, link, keyboard or a Unicode character")
+			}
+		})
 	}
 }
