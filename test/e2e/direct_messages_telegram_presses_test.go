@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 )
@@ -227,4 +229,37 @@ func TestDirectMessagesTelegramRefusals(t *testing.T) {
 		}
 	}
 	t.Fatal("the original message was removed or edited after unlinking")
+}
+
+// A Connection save holds its row through setWebhook. Only the offset write
+// can wait for it. The command, including its private answer, must finish.
+func TestDirectMessagesTelegramSave(t *testing.T) {
+	x := newDirectFixture(t)
+	x.save(x.ivan.id, x.telegram)
+	g, m := x.privatePage("save")
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, x.h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var id int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM connections WHERE public_id=$1 FOR NO KEY UPDATE`, x.conn).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	x.pressPage(m, 7001, "Acknowledge", "Done: Acknowledge")
+	if x.alertGroup(g)["status"] != "acknowledged" {
+		t.Fatal("the answer preceded the command")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	x.updatesReceived()
+	x.adv(2)
+	x.checkPageEdit(g, "edited")
 }

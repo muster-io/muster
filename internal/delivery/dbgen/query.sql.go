@@ -5416,7 +5416,8 @@ WHERE m.org_id = $2 AND m.public_id = $3 AND m.alert_group_id = $4
   AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
   AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
   AND a.identity_space = $10 AND a.external_id = $11
-FOR SHARE OF a, c, m, u, r
+FOR SHARE OF a, m, u, r
+FOR KEY SHARE OF c
 `
 
 type LockDirectPressParams struct {

@@ -3642,4 +3642,5 @@ WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.alert_group_id = @al
   AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
   AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text
   AND a.identity_space = @identity_space AND a.external_id = @external_id
-FOR SHARE OF a, c, m, u, r;
+FOR SHARE OF a, m, u, r
+FOR KEY SHARE OF c;

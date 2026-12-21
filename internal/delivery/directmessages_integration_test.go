@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
+	connectiondb "github.com/muster-io/muster/internal/connections/dbgen"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -2025,6 +2026,81 @@ func TestIntegrationDirectEditRank(t *testing.T) {
 				l.round(t, l.a)
 				if l.rec.Count(deliverytest.MethodReply) != 1 || before < 0 || (before == 0) != (offset > 0) {
 					t.Fatalf("replies before edit: %d, all calls %s", before, methods(l.rec.Calls()))
+				}
+			})
+		}
+	})
+}
+
+// Only deletion upgrades a Connection save's lock to conflict with the
+// dispatcher's key share. Check both orders against the actual deletion SQL.
+func TestIntegrationDirectPressDeletion(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, first := range []string{"delete", "press"} {
+			t.Run(first, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Delete", false)
+				l.round(t, l.a)
+				who := l.presser(l.binding(t, m.Page))
+				ctx := t.Context()
+				remove := func(tx groups.DBTX) error {
+					q := connectiondb.New(tx)
+					if _, err := q.LockConnection(ctx, connectiondb.LockConnectionParams{OrgID: l.orgID, PublicID: "CN0000000000TG"}); err != nil {
+						return err
+					}
+					return q.MarkConnectionDeleted(ctx, connectiondb.MarkConnectionDeletedParams{OrgID: l.orgID, ID: l.tg, Now: t0})
+				}
+				ack := func() error {
+					_, err := l.groups.Acknowledge(ctx, who, m.GroupPublicID)
+					return err
+				}
+				var later error
+				done := make(chan struct{})
+				wait := func(tx groups.DBTX, run func() error) error {
+					var pid int32
+					if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+						return err
+					}
+					go func() { defer close(done); later = run() }()
+					if !l.blockedOrDone(t, done, pid) {
+						return errors.New("the second writer passed the first writer's lock")
+					}
+					return nil
+				}
+				want := "firing"
+				if first == "delete" {
+					if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+						if err := remove(tx); err != nil {
+							return err
+						}
+						return wait(tx, ack)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					<-done
+					if !errors.Is(later, delivery.ErrNotBound) {
+						t.Fatalf("press after deletion: %v", later)
+					}
+				} else {
+					want = "acknowledged"
+					check := who.CheckPress
+					who.CheckPress = func(ctx context.Context, tx groups.DBTX, g *groups.Group, p auth.Permission) error {
+						if err := check(ctx, tx, g, p); err != nil {
+							return err
+						}
+						return wait(tx, func() error { return pgxTx(t, l.live, remove) })
+					}
+					if err := ack(); err != nil {
+						t.Fatal(err)
+					}
+					<-done
+					if later != nil {
+						t.Fatal(later)
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status=$2`, m.Group, want) != 1 ||
+					l.count(t, `SELECT count(*) FROM connections WHERE id=$1 AND deleted_at IS NOT NULL`, l.tg) != 1 {
+					t.Fatalf("wrong final state after %s first", first)
 				}
 			})
 		}
