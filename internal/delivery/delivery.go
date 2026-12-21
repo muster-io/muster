@@ -171,8 +171,9 @@ const (
 // everyone that line left out, by their names, a template's tokens included (LeftOutMentions), and of the people it
 // named by the plain name for want of a marker, which mentions nobody (Plain, C-22.FR-16). A notification of a
 // Notification gateway that Muster refused without reaching the gateway — its Connection is gone, or its info no
-// longer declares the role gateway — is NotSent (C-30.FR-8); one that the outbound policy blocks reached the policy and
-// is not.
+// longer declares the role gateway — is NotSent (C-30.FR-8). An adapter that observes a shared Telegram chat hold
+// before HTTP also sets NotSent on its RetryAfter, so the worker reschedules the row without counting a new call.
+// A call blocked by the outbound policy reached the policy and is counted.
 type Outcome struct {
 	Kind            OutcomeKind
 	MessageID       string

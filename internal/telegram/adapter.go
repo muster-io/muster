@@ -230,7 +230,8 @@ func (a *Adapter) held(ctx context.Context, t Target, chat string) *delivery.Out
 		return &delivery.Outcome{Kind: delivery.OutcomeTransient, Error: "could not read the Telegram chat hold"}
 	}
 	if wait > 0 {
-		return &delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeDestination, RetryAfter: wait, Error: "Telegram chat is rate limited"}
+		return &delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeDestination, RetryAfter: wait,
+			Error: "Telegram chat is rate limited", NotSent: true}
 	}
 	return nil
 }

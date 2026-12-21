@@ -3903,3 +3903,87 @@ func telegram429(t *testing.T, connection int64, holds telegram.ChatHolds) (*tel
 	return &telegram.Adapter{Holds: holds, Targets: sharedTarget{telegram.Target{
 		Client: c, ConnectionID: connection, ChannelID: faketelegram.ChannelID, GroupID: faketelegram.GroupID}}}, f
 }
+
+func TestTelegramSharedHoldAttempts(t *testing.T) {
+	for _, kind := range []string{"publication", "update", "thread_reply"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newEnv(t)
+			e.db.directQueue = &directQueue{}
+			d1, d2 := e.db.dests[destMM], e.db.dests[destWH]
+			d1.typ, d2.typ, d2.connection = delivery.TypeTelegram, delivery.TypeTelegram, d1.connection
+			e.db.routeDests[routeID] = []int64{d1.id, d2.id}
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			if kind != "publication" {
+				e.w.Adapters[delivery.TypeTelegram] = e.rec
+				e.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""), publishedAs("42", ""))
+				e.round(t)
+				e.business.Advance(time.Minute)
+				e.log.Reset()
+			}
+			a, f := telegram429(t, connID, e.svc)
+			e.w.Adapters[delivery.TypeTelegram] = a
+			switch kind {
+			case "update":
+				if err := f.SetFault(fakeserver.Fault{Path: "/bot*/editMessageText", Status: 429, RetryAfterSeconds: 7}); err != nil {
+					t.Fatal(err)
+				}
+				e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, annotatedEvent())
+			case "thread_reply":
+				e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, alertsAdded(2, groups.StatusFiring, "fp2"))
+			}
+			count := func() uint64 {
+				return metrics.DeliveryAttempts.With(d1.publicID, kind, "retry_after").Get() +
+					metrics.DeliveryAttempts.With(d2.publicID, kind, "retry_after").Get()
+			}
+			before := count()
+			e.round(t)
+			lines := attemptLines(t, e.log.String())
+			if n := count() - before; n != 1 || len(f.Requests()) != 1 || len(lines) != 1 || lines[0].Kind != kind ||
+				lines[0].Code != 429 || lines[0].Outcome != "retry_after" {
+				t.Fatalf("%d HTTP requests, %d attempts counted, lines %+v", len(f.Requests()), n, lines)
+			}
+			due := e.business.Now().Add(7*time.Second + delivery.TokenMargin)
+			pending := 0
+			for _, d := range e.db.deliveries {
+				if kind != "thread_reply" && d.state == "pending" && d.owner == "" && d.attempts == 0 && d.next.Equal(due) {
+					pending++
+				}
+			}
+			for _, r := range e.db.replies {
+				if kind == "thread_reply" && r.state == "pending" && r.owner == "" && r.attempts == 0 && r.next.Equal(due) {
+					pending++
+				}
+			}
+			if pending != 2 {
+				t.Fatalf("%d of 2 Destinations waiting for the hold", pending)
+			}
+		})
+	}
+}
+
+func TestHeldPointerAndFallback(t *testing.T) {
+	held := deliverytest.RetryAfter(7*time.Second, delivery.ScopeDestination)
+	held.Outcome.NotSent = true
+	t.Run("pointer after a republication", func(t *testing.T) {
+		e, d, _ := publishedWindowed(t)
+		e.log.Reset()
+		e.business.Advance(11 * time.Minute)
+		e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+		e.rec.Script(deliverytest.MethodReply, held)
+		e.acknowledged(t, 2)
+		e.round(t)
+		if lines := attemptLines(t, e.log.String()); d.state != "delivered" || len(lines) != 1 || lines[0].Kind != "publication" ||
+			lines[0].Outcome != "delivered" || e.rec.Count(deliverytest.MethodReply) != 1 {
+			t.Fatalf("held pointer: %+v", lines)
+		}
+	})
+	t.Run("plain text after rejected markup", func(t *testing.T) {
+		e, d := pending(t)
+		e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeMarkupRejected, "markup"), held)
+		e.round(t)
+		if lines := attemptLines(t, e.log.String()); d.state != "pending" || len(lines) != 1 || lines[0].Outcome != "markup_rejected" ||
+			e.rec.Count(deliverytest.MethodPublish) != 2 || !d.next.Equal(business0.Add(7*time.Second+delivery.TokenMargin)) {
+			t.Fatalf("held plaintext fallback: %+v", lines)
+		}
+	})
+}

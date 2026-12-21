@@ -1499,6 +1499,9 @@ func rootOfRow(row dbgen.GetLeasedDeliveryRow) Root {
 // that was not delivered; a Storm summary, number 0, names no Alert Group.
 func (w *Worker) attempted(ctx context.Context, d Destination, number int64, kind string, out Outcome, n int64,
 	took time.Duration) {
+	if out.NotSent {
+		return
+	}
 	if o := metricOutcome(out.Kind); o != "" {
 		metrics.DeliveryAttempts.With(d.PublicID, kind, o).Inc()
 	}
