@@ -3476,10 +3476,11 @@ ON CONFLICT (org_id, connection_id, chat_id) DO UPDATE
 WHERE telegram_chat_holds.org_id = @org_id
 RETURNING held_until;
 
+-- Replicas can settle in reverse order. Compare the receipt times in both directions.
 -- name: AnotherTelegramChat :one
 SELECT EXISTS (SELECT 1 FROM telegram_chat_holds
                WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id <> @chat_id
-                 AND limited_at >= @since::timestamptz);
+                 AND limited_at BETWEEN @since::timestamptz AND @through::timestamptz);
 
 -- name: PruneTelegramChatHolds :execrows
 DELETE FROM telegram_chat_holds h

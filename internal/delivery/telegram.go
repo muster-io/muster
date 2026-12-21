@@ -55,7 +55,8 @@ func holdTelegram(ctx context.Context, q queries, org, connection int64, chat st
 	if _, err := q.HoldTelegramChat(ctx, dbgen.HoldTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat, At: at, Until: until}); err != nil {
 		return false, fmt.Errorf("record the Telegram hold: %w", err)
 	}
-	wide, err := q.AnotherTelegramChat(ctx, dbgen.AnotherTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat, Since: at.Add(-TelegramWindow)})
+	wide, err := q.AnotherTelegramChat(ctx, dbgen.AnotherTelegramChatParams{OrgID: org, ConnectionID: connection, ChatID: chat,
+		Since: at.Add(-TelegramWindow), Through: at.Add(TelegramWindow)})
 	if err != nil {
 		return false, fmt.Errorf("check the Telegram window: %w", err)
 	}

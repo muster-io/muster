@@ -133,7 +133,7 @@ func (q *Queries) AbandonWebhookEvents(ctx context.Context, arg AbandonWebhookEv
 const anotherTelegramChat = `-- name: AnotherTelegramChat :one
 SELECT EXISTS (SELECT 1 FROM telegram_chat_holds
                WHERE org_id = $1 AND connection_id = $2 AND chat_id <> $3
-                 AND limited_at >= $4::timestamptz)
+                 AND limited_at BETWEEN $4::timestamptz AND $5::timestamptz)
 `
 
 type AnotherTelegramChatParams struct {
@@ -141,14 +141,17 @@ type AnotherTelegramChatParams struct {
 	ConnectionID int64
 	ChatID       string
 	Since        time.Time
+	Through      time.Time
 }
 
+// Replicas can settle in reverse order. Compare the receipt times in both directions.
 func (q *Queries) AnotherTelegramChat(ctx context.Context, arg AnotherTelegramChatParams) (bool, error) {
 	row := q.db.QueryRow(ctx, anotherTelegramChat,
 		arg.OrgID,
 		arg.ConnectionID,
 		arg.ChatID,
 		arg.Since,
+		arg.Through,
 	)
 	var exists bool
 	err := row.Scan(&exists)

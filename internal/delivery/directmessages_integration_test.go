@@ -667,3 +667,28 @@ func TestIntegrationDirectDelayed429(t *testing.T) {
 		l.want(t, m.Page, "sent", "")
 	})
 }
+
+// A later answer can commit while an earlier one is waiting on the bucket.
+// Two receipts over a minute apart must not widen the hold in either order.
+func TestIntegrationTelegramHoldWindow(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.seedBucket(t)
+		ctx := t.Context()
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		var out delivery.Outcome
+		var callErr error
+		l.withBucketLocked(t, func() {
+			out, callErr = svc.TelegramLimited(ctx, l.tg, "12345678", deliverytest.RetryAfter(7*time.Second, delivery.ScopeDestination).Outcome)
+		}, func(tx groups.DBTX) error {
+			l.real.Advance(61 * time.Second)
+			_, err := tx.Exec(ctx, `INSERT INTO telegram_chat_holds (org_id,connection_id,chat_id,held_until,limited_at)
+				VALUES ($1,$2,'85296374',$3,$4)`, l.orgID, l.tg, l.business.Now().Add(7*time.Second), l.real.Now())
+			return err
+		})
+		if callErr != nil || out.Scope != delivery.ScopeDestination || l.count(t, `SELECT count(*) FROM rate_limit_buckets
+			WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=15`, l.orgID, l.tg) != 1 {
+			t.Fatalf("first chat settled last: %v, %v", out.Scope, callErr)
+		}
+	})
+}

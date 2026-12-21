@@ -4020,3 +4020,31 @@ func TestTelegramDeadlineAfterWait(t *testing.T) {
 		}
 	}
 }
+
+// Return an already observed hold to the worker after part of it has elapsed.
+type delayedTelegramHold struct {
+	*delivery.Service
+	advance func()
+}
+
+func (h delayedTelegramHold) TelegramHold(ctx context.Context, id int64, chat string) (delivery.Outcome, error) {
+	out, err := h.Service.TelegramHold(ctx, id, chat)
+	h.advance()
+	return out, err
+}
+
+func TestTelegramSharedDeadlineAfterRead(t *testing.T) {
+	e := newEnv(t)
+	until := e.business.Now().Add(7 * time.Second)
+	e.db.directQueue = &directQueue{holdUntil: until}
+	e.db.dests[destMM].typ = delivery.TypeTelegram
+	a, f := telegram429(t, connID, delayedTelegramHold{e.svc, func() { e.business.Advance(5 * time.Second) }})
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.enqueue(t, e.group(groups.StatusFiring, "held"), groups.System, created())
+	e.round(t)
+	b := e.db.buckets[bucketKey{"destination", destMM}]
+	if len(f.Requests()) != 0 || b == nil || !b.refilled.Equal(until) ||
+		!e.only(t).next.Equal(until.Add(delivery.TokenMargin)) || len(attemptLines(t, e.log.String())) != 0 {
+		t.Fatalf("shared hold changed in the worker: %+v, bucket %+v", e.only(t), b)
+	}
+}
