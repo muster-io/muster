@@ -2363,8 +2363,10 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 				l.want(t, original.Page, "sent", "")
 				l.business.Advance(2 * time.Second)
 				l.ack(t, original.GroupPublicID)
+				// Keep both Destinations off the Route while the Page is
+				// settled. The existing replies remain due, and settling
+				// the Page cannot introduce higher-ranked Publications.
 				next := l.queue(t, "Next", true)
-				l.attach(t, dest, other)
 				earlier := name == "earlier reply"
 				due := l.business.Now().Add(time.Second)
 				if earlier {
@@ -2431,9 +2433,15 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 				}
 				l.business.Advance(time.Second + delivery.TokenMargin)
 				l.round(t, l.a)
-				if l.rec.Count(deliverytest.MethodReply) != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page) != 1 ||
-					l.rec.Count(deliverytest.MethodUpdate) != 0 {
-					t.Fatal("the remaining edit or reply should take the third token")
+				edits := l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page)
+				pending := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config)
+				replies, updates := l.rec.Count(deliverytest.MethodReply), l.rec.Count(deliverytest.MethodUpdate)
+				if replies != 2 || edits != 1 || updates != 0 || pending != 1 || l.rec.Count(deliverytest.MethodPublish) != 0 {
+					var got []string
+					for _, c := range l.rec.Calls() {
+						got = append(got, fmt.Sprintf("%s(%d)", c.Method, c.Destination.ID))
+					}
+					t.Fatalf("third token on Destination %d: %d/2 replies, %d/1 private edits, %d/0 updates, %d/1 pending configuration edits, calls %v", dest, replies, edits, updates, pending, got)
 				}
 			})
 		}
