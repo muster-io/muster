@@ -28,6 +28,7 @@ files_touched:
   - internal/delivery/threads.go
   - internal/delivery/attempts.go
   - internal/delivery/rounds_test.go
+  - internal/delivery/worker_test.go
   - internal/delivery/enqueue.go
   - internal/delivery/presses.go
   - internal/delivery/presses_test.go
@@ -159,6 +160,11 @@ issue: 933
   claim. Recheck the order as each Connection becomes free and keep other Connections eligible.
   In `rounds_test.go`, use one row per batch, two workers and two tokens. Make a direct message
   edit due while the first configuration edit is in flight and verify it gets the second token.
+  In that live pass, exclude busy Connections before comparing edit times with Thread replies.
+  Keep one batch of eligible work, including when several Connections are busy. Preserve the
+  boundaries of edits hidden by sends. Check a free Connection with one token and a Thread reply
+  competing with a configuration edit. Model the SQL ordering and batch limit in the fake
+  `ClaimDueReplies` in `worker_test.go`. Cover an earlier eligible direct message edit and ties.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
