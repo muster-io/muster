@@ -1884,7 +1884,7 @@ type directQueue struct {
 	remaining, next      int64
 	editDue              bool
 	editCount            int64
-	editBlocker          func() string
+	editBlocker          func() (string, bool)
 	otherHeads           []dbgen.LockDueDirectEditsRow
 	edits                int
 	edited               []dbgen.RecordDirectEditParams
@@ -2612,7 +2612,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 		if head.DueAt.After(p.Due) || slices.Contains(p.SkipConnections, head.ConnectionID) {
 			continue
 		}
-		if head.Blocker == "" {
+		if !head.Hidden {
 			if locked >= p.Lim {
 				continue
 			}
@@ -2625,9 +2625,9 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	}
 	row := dbgen.LockDueDirectEditsRow{ID: q.row.ID, UserID: q.row.UserID, AlertGroupID: q.row.ID, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
 	if q.editBlocker != nil {
-		row.Blocker = q.editBlocker()
+		row.Blocker, row.Hidden = q.editBlocker()
 	}
-	if locked >= p.Lim && row.Blocker == "" {
+	if locked >= p.Lim && !row.Hidden {
 		return rows, nil
 	}
 	return append(rows, row), nil
@@ -3010,7 +3010,7 @@ func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
 					configs = append(configs, g)
 					heads = append(heads, dbgen.LockDueDirectEditsRow{ID: id, ConnectionID: id, UserID: id, DueAt: now})
 				}
-				heads[tc.busy].Blocker = "other replica"
+				heads[tc.busy].Blocker, heads[tc.busy].Hidden = "other replica", true
 				free := groupOn(e.env, routeOther, 1, "initial")
 				e.enqueue(t, free, groups.System, created())
 				configs = append(configs, free)
@@ -3093,7 +3093,7 @@ func TestDirectMessageEditBoundedVisit(t *testing.T) {
 // The live attempt and the lease must match exactly. An abandoned
 // lease with the same worker name cannot cause another claim in a loop.
 func TestDirectMessageEditBehindSend(t *testing.T) {
-	for _, name := range []string{"released", "abandoned", "foreign"} {
+	for _, name := range []string{"released", "abandoned", "foreign", "waiting Page"} {
 		t.Run(name, func(t *testing.T) {
 			e := roundEnv(t, 8)
 			e.w.Concurrency = 4
@@ -3104,21 +3104,21 @@ func TestDirectMessageEditBehindSend(t *testing.T) {
 			release := make(chan struct{})
 			q.onSend = func() { <-release }
 			reads := 0
-			q.editBlocker = func() string {
+			q.editBlocker = func() (string, bool) {
 				reads++
 				if reads == 1 {
 					close(release)
 				}
 				if reads > 2 {
-					return ""
+					return "", false
 				}
 				if name == "foreign" {
-					return e.w.Lease.Owner + "/another"
+					return e.w.Lease.Owner + "/another", true
 				}
 				if reads == 1 || name == "abandoned" {
-					return q.claimed.Owner
+					return q.claimed.Owner, true
 				}
-				return ""
+				return "", name == "waiting Page"
 			}
 			e.round(t)
 			wantReads, wantEdits := 2, 0

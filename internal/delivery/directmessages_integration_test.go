@@ -2017,8 +2017,9 @@ func checkDirectEditLease(t *testing.T, s dbtest.Server, oneToken bool) {
 		// the Page. A lock held by a late settlement must skip both rows.
 		q := dbgen.New(l.d.Pool)
 		edits, err := q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: l.orgID, Due: now, Now: l.real.Now(), Lim: 1})
-		if err != nil || len(edits) != 0 {
-			t.Fatalf("edit overtook the Page at expiry: %v, %v", edits, err)
+		if err != nil || len(edits) != 1 || !edits[0].Hidden || edits[0].Blocker != "" ||
+			edits[0].ConnectionID != l.tg || !edits[0].DueAt.Equal(now.Add(-2*time.Second)) {
+			t.Fatalf("expected the edit boundary without a live owner at expiry: %v, %v", edits, err)
 		}
 		if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
 			if _, err := tx.Exec(ctx, `SELECT id FROM direct_messages WHERE page_id=$1 FOR NO KEY UPDATE`, m.Page); err != nil {
@@ -2616,7 +2617,7 @@ func TestIntegrationDirectEditPeople(t *testing.T) {
 // the send only one token is left for the edit and the competing reply.
 func TestIntegrationDirectEditBehindSend(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, name := range []string{"earlier reply", "later reply", "second replica"} {
+		for _, name := range []string{"earlier reply", "later reply", "second replica", "transient before reply", "transient before configuration"} {
 			t.Run(name, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				l.a.Batch, l.a.Concurrency = 8, 4
@@ -2644,14 +2645,25 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 				if earlier {
 					due = l.business.Now().Add(-time.Second)
 				}
-				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, due, dest)
-				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, l.business.Now().Add(2*time.Second), other)
+				if name != "transient before configuration" {
+					l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, due, dest)
+				}
+				var second delivery.DirectMessage
+				if strings.HasPrefix(name, "transient") {
+					second = l.queue(t, "Second", true)
+				} else {
+					l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, l.business.Now().Add(2*time.Second), other)
+				}
 				l.business.Advance(time.Minute)
 				now := l.business.Now()
 				config := l.count(t, `UPDATE deliveries SET next_attempt_at=$1 WHERE destination_id=$2 AND state='pending' RETURNING id`, now, dest)
 				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
 				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
 				l.rec.Reset()
+				if second.Page != 0 {
+					l.checkPageAfterTransient(t, original.Page, next.Page, second.Page, config)
+					return
+				}
 				release, replied := make(chan struct{}), make(chan struct{})
 				unblock := sync.OnceFunc(func() { close(release) })
 				defer unblock()
@@ -2718,6 +2730,45 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 			})
 		}
 	})
+}
+
+// No independent reply here. Claiming one would revisit the Page rank
+// and could hide a missing boundary depending on when the send settles.
+func (l *directLive) checkPageAfterTransient(t *testing.T, original, first, second, config int64) {
+	t.Helper()
+	edit := l.count(t, `SELECT id FROM direct_messages WHERE page_id=$1`, original)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+		if event == delivery.RoundWaits && id == edit {
+			unblock()
+		}
+	})
+	var sends atomic.Int32
+	l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+		if sends.Add(1) == 1 {
+			<-release
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+		}
+		return acceptedDirect(m)
+	}
+	wait, err := l.a.Round(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sends.Load() == 1 {
+		if wait > delivery.MinWait {
+			t.Fatalf("second Page still due, next round in %s", wait)
+		}
+		l.round(t, l.a)
+	}
+	l.want(t, first, "waiting", "")
+	l.want(t, second, "sent", "")
+	if sends.Load() != 2 || len(l.rec.Calls()) != 0 ||
+		l.count(t, `SELECT count(*) FROM direct_messages WHERE id=$1 AND edit_state='due' AND edit_attempts=0 AND lease_owner IS NULL`, edit) != 1 ||
+		l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config) != 1 {
+		t.Fatalf("second token must go to the next Page: %d sends, calls %s", sends.Load(), methods(l.rec.Calls()))
+	}
 }
 
 // The first edit is for Alice and any others are for Bob. Either an

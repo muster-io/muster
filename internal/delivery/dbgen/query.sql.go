@@ -5514,65 +5514,62 @@ func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams
 }
 
 const lockDueDirectEdits = `-- name: LockDueDirectEdits :many
-WITH hidden AS MATERIALIZED (
-    -- A send may hold the shared lease when an older message needs an
-    -- edit. One boundary per Connection suffices. Return it separately
-    -- from the batch so it takes no place from other Connections.
-    SELECT DISTINCT ON (m.connection_id) m.id, m.edit_next_attempt_at AS due_at, m.connection_id,
-           m.user_id, m.alert_group_id, busy.lease_owner AS blocker
+WITH edits AS MATERIALIZED (
+    -- A due Page precedes the edit even between leases. Only a live
+    -- owner can finish an attempt that this round might wait for.
+    SELECT m.id, m.edit_next_attempt_at AS due_at, m.connection_id, m.user_id, m.alert_group_id,
+           busy.id IS NOT NULL AS leased,
+           CASE WHEN busy.lease_until > $1::timestamptz THEN busy.lease_owner ELSE '' END AS blocker,
+           EXISTS (SELECT 1 FROM direct_messages page
+                   WHERE page.org_id = m.org_id AND page.connection_id = m.connection_id
+                     AND page.user_id = m.user_id AND page.state IN ('waiting', 'sending')
+                     AND page.next_attempt_at <= $2::timestamptz) AS page_due
     FROM direct_messages m
-    JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
-         AND busy.user_id = m.user_id AND busy.lease_until > $1::timestamptz
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
-    WHERE m.org_id = $2 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $3::timestamptz
-      AND m.lease_until IS NULL
+    WHERE m.org_id = $3 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $2
+      AND (m.lease_until IS NULL OR m.lease_until <= $1)
       AND ($4::bigint[] IS NULL
            OR m.connection_id <> ALL ($4::bigint[]))
-    ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
+), hidden AS MATERIALIZED (
+    -- The earliest hidden edit on each Connection keeps its place
+    -- ahead of later work without taking a place in the batch.
+    SELECT DISTINCT ON (connection_id) id, due_at, connection_id, user_id, alert_group_id, blocker
+    FROM edits
+    WHERE blocker <> '' OR page_due
+    ORDER BY connection_id, due_at, id
 ), heads AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id) m.id
-    FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
-    WHERE m.org_id = $2 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $3::timestamptz
-      AND ($4::bigint[] IS NULL
-           OR m.connection_id <> ALL ($4::bigint[]))
-      AND (m.lease_until <= $1::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
-          SELECT 1 FROM direct_messages busy
-          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
-            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
-      -- Another replica can be at the edit rank when the lease expires.
-      -- Leave the shared lease for the higher-ranked Page.
-      AND NOT EXISTS (SELECT 1 FROM direct_messages page
-                      WHERE page.org_id = m.org_id AND page.connection_id = m.connection_id
-                        AND page.user_id = m.user_id AND page.state IN ('waiting', 'sending')
-                        AND page.next_attempt_at <= $3)
+    FROM edits m
+    WHERE NOT m.leased AND NOT m.page_due
       AND NOT EXISTS (SELECT 1 FROM hidden h
-                      WHERE h.connection_id = m.connection_id AND h.due_at < m.edit_next_attempt_at)
-    ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
+                      WHERE h.connection_id = m.connection_id AND h.due_at < m.due_at)
+    ORDER BY m.connection_id, m.due_at, m.id
 ), claimed AS (
     SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
            -- Bound a drain even if new edits arrive at the very same clock instant.
-           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = $2
-              AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= $3) AS due_count,
+           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = $3
+              AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= $2) AS due_count,
            ''::text AS blocker
     FROM direct_messages d
     JOIN heads h ON h.id = d.id
-    WHERE d.org_id = $2 AND d.edit_state = 'due'
-      AND d.edit_next_attempt_at <= $3 AND (d.lease_until IS NULL OR d.lease_until <= $1)
+    WHERE d.org_id = $3 AND d.edit_state = 'due'
+      AND d.edit_next_attempt_at <= $2 AND (d.lease_until IS NULL OR d.lease_until <= $1)
     ORDER BY d.edit_next_attempt_at, d.id
     LIMIT $5::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker FROM claimed
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden FROM claimed
 UNION ALL
-SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker FROM hidden
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true FROM hidden
 ORDER BY due_at, id
 `
 
 type LockDueDirectEditsParams struct {
 	Now             time.Time
-	OrgID           int64
 	Due             time.Time
+	OrgID           int64
 	SkipConnections []int64
 	Lim             int64
 }
@@ -5585,6 +5582,7 @@ type LockDueDirectEditsRow struct {
 	AlertGroupID int64
 	DueCount     int64
 	Blocker      string
+	Hidden       bool
 }
 
 // Only the first edit on a Connection can take its turn immediately.
@@ -5592,8 +5590,8 @@ type LockDueDirectEditsRow struct {
 func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEditsParams) ([]LockDueDirectEditsRow, error) {
 	rows, err := q.db.Query(ctx, lockDueDirectEdits,
 		arg.Now,
-		arg.OrgID,
 		arg.Due,
+		arg.OrgID,
 		arg.SkipConnections,
 		arg.Lim,
 	)
@@ -5612,6 +5610,7 @@ func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEdits
 			&i.AlertGroupID,
 			&i.DueCount,
 			&i.Blocker,
+			&i.Hidden,
 		); err != nil {
 			return nil, err
 		}

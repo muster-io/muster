@@ -126,18 +126,19 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				if err != nil {
 					return nil, err
 				}
-				// Hidden rows mark a boundary only. Never lease one or
-				// wait on the owner of another round's lease.
+				// A due Page can hide an edit without holding a lease.
+				// Wait only for a live lease owned by this round.
 				eligible := edits[:0]
 				for _, edit := range edits {
-					if edit.Blocker == "" {
+					if !edit.Hidden {
 						eligible = append(eligible, edit)
 						continue
 					}
 					hidden.connections = append(hidden.connections, edit.ConnectionID)
 					hidden.through = append(hidden.through, edit.DueAt)
 					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
-					if owners[key] == edit.Blocker {
+					if edit.Blocker != "" && owners[key] == edit.Blocker {
+						hookOf(ctx)(roundWaits, edit.ID)
 						pending = append(pending, edit.ConnectionID)
 						busy[edit.ConnectionID] = true
 					}
