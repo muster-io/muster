@@ -3448,6 +3448,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct_message_dropped" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_dropped</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct_message_queued" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_queued</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#downtime_recorded" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5301,6 +5323,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct_message_dropped" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_dropped</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct_message_queued" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_queued</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#downtime_recorded" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6645,6 +6689,12 @@ the event.</p>
 <h3 id="dev_clock_loaded"><code>dev_clock_loaded</code><a class="headerlink" href="#dev_clock_loaded" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>offset_seconds</code> · C-01</p>
 <p>Development mode only: this process runs on the development clock, offset_seconds ahead of the system time, as stored in the database for every replica; logged at start and after each advance.</p>
+<h3 id="direct_message_dropped"><code>direct_message_dropped</code><a class="headerlink" href="#direct_message_dropped" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>public_id</code>, <code>connection</code>, <code>group</code> · C-43</p>
+<p>The rule or chain stopped before the Page's direct message was sent.</p>
+<h3 id="direct_message_queued"><code>direct_message_queued</code><a class="headerlink" href="#direct_message_queued" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>public_id</code>, <code>connection</code>, <code>group</code> · C-43</p>
+<p>A Page queued a direct message. The public ids identify the direct message, Connection and Alert Group.</p>
 <h3 id="downtime_recorded"><code>downtime_recorded</code><a class="headerlink" href="#downtime_recorded" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>started_at</code>, <code>ended_at</code>, <code>duration_seconds</code> · C-02</p>
 <p>Muster was unavailable: no Leader wrote the alive mark and no replica refreshed its record for the period between started_at and ended_at. The new Leader recorded it and opened the recovery window (recovery.banner_duration).</p>

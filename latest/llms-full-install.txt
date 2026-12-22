@@ -826,9 +826,23 @@ while the schema is still dirty.
     UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
     ```
 
-    Confirm one row changed. Run `muster migrate` and check that the version is 82 and clean before restarting.
+    Confirm one row changed before running `muster migrate`.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 82 with `schema_too_new`, so going back to 0.2.3
+    Migration 0083 adds Pages by direct message. Finish upgrading all replicas before adding the action.
+    Earlier replicas can still write Pages but cannot stop or queue direct messages. The migration has three
+    transactions, each with a 5 second lock timeout and a 5 minute statement timeout.
+
+    For dirty version 83 stop the replicas and the migration process. Check `\d direct_messages`,
+    `\d pages`, `\d page_users` and `\d timeline_entries` against `0083_direct_messages.up.sql`.
+    If none of the new objects exist, correct the failure and use the rollback statement above for version 83.
+    If the first transaction committed, the new table and indexes, `direct_connection_id`, `direct_page_id`
+    and new constraints exist. If any new constraints are marked `NOT VALID`, run the second transaction
+    of the migration to validate them. If the old `pages_kind_check`, `pages_reason_v2_check` and
+    `page_users_reason_v2_check` still exist, run the third transaction to remove them. Investigate any other
+    combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
+    version 83 as above. Run `muster migrate` and confirm version 83 is clean before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 83 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.3

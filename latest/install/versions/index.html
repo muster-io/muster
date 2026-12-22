@@ -3551,8 +3551,20 @@ when recovering those versions.</p>
 <p>If all objects match, run</p>
 <div class="highlight"><pre><span></span><code><span class="k">UPDATE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">dirty</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">71</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">dirty</span><span class="p">;</span>
 </code></pre></div>
-<p>Confirm one row changed. Run <code>muster migrate</code> and check that the version is 82 and clean before restarting.</p>
-<p>A 0.2.3 replica that starts after these migrations refuses schema 82 with <code>schema_too_new</code>, so going back to 0.2.3
+<p>Confirm one row changed before running <code>muster migrate</code>.</p>
+<p>Migration 0083 adds Pages by direct message. Finish upgrading all replicas before adding the action.
+Earlier replicas can still write Pages but cannot stop or queue direct messages. The migration has three
+transactions, each with a 5 second lock timeout and a 5 minute statement timeout.</p>
+<p>For dirty version 83 stop the replicas and the migration process. Check <code>\d direct_messages</code>,
+<code>\d pages</code>, <code>\d page_users</code> and <code>\d timeline_entries</code> against <code>0083_direct_messages.up.sql</code>.
+If none of the new objects exist, correct the failure and use the rollback statement above for version 83.
+If the first transaction committed, the new table and indexes, <code>direct_connection_id</code>, <code>direct_page_id</code>
+and new constraints exist. If any new constraints are marked <code>NOT VALID</code>, run the second transaction
+of the migration to validate them. If the old <code>pages_kind_check</code>, <code>pages_reason_v2_check</code> and
+<code>page_users_reason_v2_check</code> still exist, run the third transaction to remove them. Investigate any other
+combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
+version 83 as above. Run <code>muster migrate</code> and confirm version 83 is clean before restarting.</p>
+<p>A 0.2.3 replica that starts after these migrations refuses schema 83 with <code>schema_too_new</code>, so going back to 0.2.3
 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.3</dt>
