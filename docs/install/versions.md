@@ -268,7 +268,7 @@ while the schema is still dirty.
 
     Confirm one row changed before running `muster migrate`.
 
-    Migration 0083 adds Pages by direct message. Finish upgrading all replicas before adding the action.
+    Migration 0083 adds Pages by direct message. The rollout limits under migration 0085 apply.
     Earlier replicas can still write Pages but cannot stop or queue direct messages. The migration has three
     transactions, each with a 5 second lock timeout and a 5 minute statement timeout.
 
@@ -283,8 +283,8 @@ while the schema is still dirty.
     version 83 as above. Run `muster migrate` and confirm version 85 is clean before restarting.
 
     Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
-    schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds, so wait for every
-    replica to upgrade before enabling direct messages. If version 84 is dirty, stop the replicas and check the
+    schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds.
+    If version 84 is dirty, stop the replicas and check the
     table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
     failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
     version 84. Run `muster migrate` and confirm a clean version 85 before restarting.
@@ -295,6 +295,15 @@ while the schema is still dirty.
     while that replica sends, scheduling the edit only on delivery with the original link still present.
     Once all replicas have upgraded, Acknowledge works on those earlier messages.
     Snooze needs a message sent by an upgraded replica so Muster can check the duration shown on the button.
+
+    **Do not add the Direct message action to Notification rules on intermediate builds.** Wait for
+    the release with the complete direct message capability (C-43). Upgrade the database to schema
+    87 or later and run that release or a later one on every replica before adding the action.
+
+    Schema 85 cannot detect a replacement bot on the same Connection. The later migration 0087
+    lets upgraded senders record the bot revision for each new direct message. It cannot recover
+    that revision for messages sent by earlier replicas. **Do not replace the bot on a Connection
+    with direct messages that lack a recorded bot revision**, even after upgrading.
 
     If version 85 is dirty, stop the replicas and the migration process. Check the two columns and trigger
     with `\d direct_messages` and the function with `\sf settle_earlier_direct_send` against
