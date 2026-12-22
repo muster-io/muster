@@ -64,10 +64,13 @@ that starts with a registry host, such as `nexus.example.org/muster-io/muster`, 
 
 ## Additional volumes
 
-Use `extraVolumes` for Pod volumes and `extraVolumesMounts` for mounts shared by the `migrate` init container
+Use `extraVolumes` for Pod volumes and `extraVolumeMounts` for mounts shared by the `migrate` init container
 and the `muster` server. Both default to `[]`. The
 [Helm guide](https://muster-io.github.io/muster/latest/install/helm/#additional-volumes) shows how to mount a CA
 certificate from a ConfigMap.
+
+The chart still accepts the deprecated spelling `extraVolumesMounts` from 0.2.4. Only one of the two mount
+lists may be nonempty.
 
 ## Documentation
 
