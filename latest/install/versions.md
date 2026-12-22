@@ -280,9 +280,16 @@ while the schema is still dirty.
     of the migration to validate them. If the old `pages_kind_check`, `pages_reason_v2_check` and
     `page_users_reason_v2_check` still exist, run the third transaction to remove them. Investigate any other
     combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
-    version 83 as above. Run `muster migrate` and confirm version 83 is clean before restarting.
+    version 83 as above. Run `muster migrate` and confirm version 84 is clean before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 83 with `schema_too_new`, so going back to 0.2.3
+    Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
+    schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds, so wait for every
+    replica to upgrade before enabling direct messages. If version 84 is dirty, stop the replicas and check the
+    table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
+    failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
+    version 84. Run `muster migrate` and confirm a clean version 84 before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 84 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
 
 0.2.3

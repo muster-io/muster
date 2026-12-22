@@ -4643,10 +4643,10 @@ metric is exported only by the replica that is the Leader. The capability is the
 </ul>
 <h3 id="muster_pages_total"><code>muster_pages_total</code><a class="headerlink" href="#muster_pages_total" title="Permanent link">&para;</a></h3>
 <p>counter · labels: <code>chain</code>, <code>kind</code>, <code>outcome</code> · C-32 · exported by every replica</p>
-<p>Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call) and the outcome (delivered, not_delivered); a Page whose chain was deleted is not counted.</p>
+<p>Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call, direct_message) and the outcome (delivered, not_delivered). A Page whose chain was deleted is not counted.</p>
 <ul>
 <li><code>chain</code> (entity): the public_id of the chain</li>
-<li><code>kind</code>: <code>mention</code>, <code>call</code> — mention, a Thread reply that mentions; call, a call through a Notification gateway</li>
+<li><code>kind</code>: <code>mention</code>, <code>call</code>, <code>direct_message</code> — mention, a Thread reply that mentions; call, a call through a Notification gateway; direct_message, a Page in a private chat</li>
 <li><code>outcome</code>: <code>delivered</code>, <code>not_delivered</code> — delivered, or not_delivered</li>
 </ul>
 <h3 id="muster_request_log_pruned_total"><code>muster_request_log_pruned_total</code><a class="headerlink" href="#muster_request_log_pruned_total" title="Permanent link">&para;</a></h3>
@@ -4688,7 +4688,7 @@ metric is exported only by the replica that is the Leader. The capability is the
 <p>counter · labels: <code>table</code> · C-02 · exported by every replica</p>
 <p>Short-lived rows that could no longer be used and that the Leader deleted, by table.</p>
 <ul>
-<li><code>table</code>: <code>sessions</code>, <code>sign_in_throttles</code>, <code>password_setups</code>, <code>oidc_auth_requests</code>, <code>telegram_post_copies</code>, <code>account_link_requests</code>, <code>gateway_contact_codes</code>, <code>bridge_events_seen</code> — the short-lived table the rows were deleted from</li>
+<li><code>table</code>: <code>sessions</code>, <code>sign_in_throttles</code>, <code>password_setups</code>, <code>oidc_auth_requests</code>, <code>telegram_post_copies</code>, <code>telegram_chat_holds</code>, <code>account_link_requests</code>, <code>gateway_contact_codes</code>, <code>bridge_events_seen</code> — the short-lived table the rows were deleted from</li>
 </ul>
 <h3 id="muster_storm_active"><code>muster_storm_active</code><a class="headerlink" href="#muster_storm_active" title="Permanent link">&para;</a></h3>
 <p>gauge · labels: <code>route</code> · C-11 · exported by the Leader only</p>

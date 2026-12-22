@@ -370,10 +370,10 @@ Background re-checks of OIDC users at the identity provider, by outcome.
 
 counter · labels: `chain`, `kind`, `outcome` · C-32 · exported by every replica
 
-Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call) and the outcome (delivered, not_delivered); a Page whose chain was deleted is not counted.
+Pages of Escalation chains and Notification rules, one per Page once it ended, by the chain, the kind (mention, call, direct_message) and the outcome (delivered, not_delivered). A Page whose chain was deleted is not counted.
 
 - `chain` (entity): the public_id of the chain
-- `kind`: `mention`, `call` — mention, a Thread reply that mentions; call, a call through a Notification gateway
+- `kind`: `mention`, `call`, `direct_message` — mention, a Thread reply that mentions; call, a call through a Notification gateway; direct_message, a Page in a private chat
 - `outcome`: `delivered`, `not_delivered` — delivered, or not_delivered
 
 ### `muster_request_log_pruned_total`
@@ -430,7 +430,7 @@ counter · labels: `table` · C-02 · exported by every replica
 
 Short-lived rows that could no longer be used and that the Leader deleted, by table.
 
-- `table`: `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `telegram_post_copies`, `account_link_requests`, `gateway_contact_codes`, `bridge_events_seen` — the short-lived table the rows were deleted from
+- `table`: `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `telegram_post_copies`, `telegram_chat_holds`, `account_link_requests`, `gateway_contact_codes`, `bridge_events_seen` — the short-lived table the rows were deleted from
 
 ### `muster_storm_active`
 

@@ -3563,8 +3563,14 @@ and new constraints exist. If any new constraints are marked <code>NOT VALID</co
 of the migration to validate them. If the old <code>pages_kind_check</code>, <code>pages_reason_v2_check</code> and
 <code>page_users_reason_v2_check</code> still exist, run the third transaction to remove them. Investigate any other
 combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
-version 83 as above. Run <code>muster migrate</code> and confirm version 83 is clean before restarting.</p>
-<p>A 0.2.3 replica that starts after these migrations refuses schema 83 with <code>schema_too_new</code>, so going back to 0.2.3
+version 83 as above. Run <code>muster migrate</code> and confirm version 84 is clean before restarting.</p>
+<p>Migration 0084 adds <code>telegram_chat_holds</code> for Telegram rate limits in one transaction. A running replica on
+schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds, so wait for every
+replica to upgrade before enabling direct messages. If version 84 is dirty, stop the replicas and check the
+table and its indexes against <code>0084_telegram_chat_holds.up.sql</code>. If the transaction rolled back, correct the
+failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
+version 84. Run <code>muster migrate</code> and confirm a clean version 84 before restarting.</p>
+<p>A 0.2.3 replica that starts after these migrations refuses schema 84 with <code>schema_too_new</code>, so going back to 0.2.3
 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.3</dt>
