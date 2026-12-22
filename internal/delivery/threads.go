@@ -122,7 +122,8 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					limit = min(limit, visit.left)
 				}
 				var err error
-				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: due, Now: p.Now, SkipConnections: conns, Lim: limit})
+				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: due, Now: p.Now,
+					SkipConnections: conns, Lim: limit, Live: visit != nil && until.IsZero()})
 				if err != nil {
 					return nil, err
 				}
@@ -130,6 +131,12 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				// Wait only for a live lease owned by this round.
 				eligible := edits[:0]
 				for _, edit := range edits {
+					if edit.Deferred {
+						// Outside the locked batch. Only the following
+						// configuration claim needs this Connection.
+						pending = append(pending, edit.ConnectionID)
+						continue
+					}
 					if !edit.Hidden {
 						eligible = append(eligible, edit)
 						continue

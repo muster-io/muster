@@ -5540,7 +5540,7 @@ WITH edits AS MATERIALIZED (
     WHERE blocker <> '' OR page_due
     ORDER BY connection_id, due_at, id
 ), heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id) m.id
+    SELECT DISTINCT ON (m.connection_id) m.id, m.due_at, m.connection_id, m.user_id, m.alert_group_id
     FROM edits m
     WHERE NOT m.leased AND NOT m.page_due
       -- A send can finish between the Page claim and this comparison.
@@ -5562,9 +5562,13 @@ WITH edits AS MATERIALIZED (
     LIMIT $5::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden FROM claimed
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden, false AS deferred FROM claimed
 UNION ALL
-SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true FROM hidden
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true, false FROM hidden
+UNION ALL
+SELECT h.id, h.due_at, h.connection_id, h.user_id, h.alert_group_id, 0::bigint, ''::text, false, true
+FROM heads h
+WHERE $6::boolean AND NOT EXISTS (SELECT 1 FROM claimed c WHERE c.id = h.id)
 ORDER BY due_at, id
 `
 
@@ -5574,6 +5578,7 @@ type LockDueDirectEditsParams struct {
 	OrgID           int64
 	SkipConnections []int64
 	Lim             int64
+	Live            bool
 }
 
 type LockDueDirectEditsRow struct {
@@ -5585,10 +5590,13 @@ type LockDueDirectEditsRow struct {
 	DueCount     int64
 	Blocker      string
 	Hidden       bool
+	Deferred     bool
 }
 
 // Only the first edit on a Connection can take its turn immediately.
 // The person's lease still excludes a concurrent send on any replica.
+// The live pass has no second batch. Keep the Connections of the
+// remaining heads out of configuration work without locking them.
 func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEditsParams) ([]LockDueDirectEditsRow, error) {
 	rows, err := q.db.Query(ctx, lockDueDirectEdits,
 		arg.Now,
@@ -5596,6 +5604,7 @@ func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEdits
 		arg.OrgID,
 		arg.SkipConnections,
 		arg.Lim,
+		arg.Live,
 	)
 	if err != nil {
 		return nil, err
@@ -5613,6 +5622,7 @@ func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEdits
 			&i.DueCount,
 			&i.Blocker,
 			&i.Hidden,
+			&i.Deferred,
 		); err != nil {
 			return nil, err
 		}

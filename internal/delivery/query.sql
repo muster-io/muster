@@ -1177,7 +1177,7 @@ WITH edits AS MATERIALIZED (
     WHERE blocker <> '' OR page_due
     ORDER BY connection_id, due_at, id
 ), heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id) m.id
+    SELECT DISTINCT ON (m.connection_id) m.id, m.due_at, m.connection_id, m.user_id, m.alert_group_id
     FROM edits m
     WHERE NOT m.leased AND NOT m.page_due
       -- A send can finish between the Page claim and this comparison.
@@ -1199,9 +1199,15 @@ WITH edits AS MATERIALIZED (
     LIMIT @lim::bigint
     FOR NO KEY UPDATE OF d SKIP LOCKED
 )
-SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden FROM claimed
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden, false AS deferred FROM claimed
 UNION ALL
-SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true FROM hidden
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true, false FROM hidden
+UNION ALL
+-- The live pass has no second batch. Keep the Connections of the
+-- remaining heads out of configuration work without locking them.
+SELECT h.id, h.due_at, h.connection_id, h.user_id, h.alert_group_id, 0::bigint, ''::text, false, true
+FROM heads h
+WHERE @live::boolean AND NOT EXISTS (SELECT 1 FROM claimed c WHERE c.id = h.id)
 ORDER BY due_at, id;
 
 -- name: LeaseDirectEdits :execrows

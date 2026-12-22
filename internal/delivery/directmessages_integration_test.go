@@ -155,12 +155,13 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 
 type directRecorder struct {
 	*deliverytest.Recorder
-	send func(delivery.DirectContent) delivery.DirectOutcome
-	edit func(delivery.DirectContent) delivery.DirectOutcome
+	sendConnection string
+	send           func(delivery.DirectContent) delivery.DirectOutcome
+	edit           func(delivery.DirectContent) delivery.DirectOutcome
 }
 
 func (r directRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
-	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || len(m.Message.Buttons) == 0 || m.ConnectionPublicID != "CN0000000000TG" {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || len(m.Message.Buttons) == 0 || m.ConnectionPublicID != r.sendConnection {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
 	return r.send(m)
@@ -182,7 +183,7 @@ func newDirectLive(t *testing.T, s dbtest.Server) *directLive {
 	l.user = l.count(t, `SELECT id FROM users WHERE login='alice'`)
 	l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
  VALUES ($1,'AKAAAAAAAAAAA1',$2,'telegram',$3,'85296374',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
-	l.sender = directRecorder{Recorder: l.rec, send: acceptedDirect}
+	l.sender = directRecorder{Recorder: l.rec, sendConnection: "CN0000000000TG", send: acceptedDirect}
 	for _, w := range []*delivery.Worker{l.a, l.b} {
 		w.DirectKeys, w.DirectPages = l.keys, l.groups
 		w.MaxWait = time.Hour
@@ -1846,6 +1847,13 @@ func TestIntegrationDirectEdit(t *testing.T) {
 	})
 }
 
+func (l *directLive) secondBot(t *testing.T) int64 {
+	t.Helper()
+	return l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
+ bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+ VALUES ($1,'CN0000000000B8','telegram','second pager','http://tg2','long_polling','\x02','k1',$2,15,1,$2,$2) RETURNING id`, l.orgID, t0)
+}
+
 // Re-linking the same Telegram account through another bot retains the
 // Account link id. Moving it back must never make Resolve replace Ack.
 func TestIntegrationDirectEditRelink(t *testing.T) {
@@ -1853,9 +1861,7 @@ func TestIntegrationDirectEditRelink(t *testing.T) {
 		for _, name := range []string{"before", "sending", "transient", "429", "blocked 429", "accepted", "unlink", "chat"} {
 			t.Run(name, func(t *testing.T) {
 				l := newDirectLive(t, s)
-				other := l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
- bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
- VALUES ($1,'CN0000000000B8','telegram','second pager','http://tg2','long_polling','\x02','k1',$2,15,1,$2,$2) RETURNING id`, l.orgID, t0)
+				other := l.secondBot(t)
 				m := l.queue(t, "Relink", false)
 				unblock, started := make(chan struct{}), make(chan struct{})
 				release := sync.OnceFunc(func() { close(unblock) })
@@ -2547,6 +2553,56 @@ func (l *directLive) bob(t *testing.T) *directLive {
 	bob.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
         VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, bob.user, l.tg, t0)
 	return bob
+}
+
+// With room for one edit the live pass reports both Connections. A
+// second replica can lock the second edit while the first stays locked.
+func TestIntegrationDirectEditLiveLimit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		first := l.queue(t, "First", false)
+		l.round(t, l.a)
+		l.want(t, first.Page, "sent", "")
+		bob := l.bob(t)
+		bob.tg = l.secondBot(t)
+		l.exec(t, `UPDATE account_links SET connection_id=$1 WHERE id=$2`, bob.tg, bob.link)
+		l.sender.sendConnection = "CN0000000000B8"
+		second := bob.queue(t, "Second", false)
+		l.round(t, l.a)
+		l.want(t, second.Page, "sent", "")
+		l.ack(t, first.GroupPublicID)
+		l.business.Advance(time.Second)
+		l.ack(t, second.GroupPublicID)
+
+		ctx := t.Context()
+		p := dbgen.LockDueDirectEditsParams{OrgID: l.orgID, Due: l.business.Now(), Now: l.real.Now(), Lim: 1}
+		other := dbgen.New(l.d.Pool)
+		if rows, err := other.LockDueDirectEdits(ctx, p); err != nil || len(rows) != 1 || rows[0].ConnectionID != l.tg || rows[0].Deferred {
+			t.Fatalf("bounded edit claim: %v, %v", rows, err)
+		}
+		if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			live := p
+			live.Live = true
+			rows, err := dbgen.New(tx).LockDueDirectEdits(ctx, live)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 2 || rows[0].ConnectionID != l.tg || rows[0].Deferred || rows[0].Hidden ||
+				rows[1].ConnectionID != bob.tg || !rows[1].Deferred || rows[1].Hidden || rows[1].Blocker != "" {
+				return fmt.Errorf("live edit claim: %v", rows)
+			}
+			free, err := other.LockDueDirectEdits(ctx, p)
+			if err != nil {
+				return err
+			}
+			if len(free) != 1 || free[0].ID != rows[1].ID || free[0].Deferred || free[0].Hidden {
+				return fmt.Errorf("expected only the deferred edit to be free: %v", free)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // Two of Alice's edits precede Bob's edit. The two visible heads fill

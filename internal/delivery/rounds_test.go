@@ -2609,17 +2609,23 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	// the edit this queue can settle. Hidden edits take no batch slot.
 	var rows []dbgen.LockDueDirectEditsRow
 	var locked int64
-	for _, head := range q.otherHeads {
-		if head.DueAt.After(p.Due) || slices.Contains(p.SkipConnections, head.ConnectionID) {
-			continue
-		}
+	add := func(head dbgen.LockDueDirectEditsRow) {
 		if !head.Hidden {
 			if locked >= p.Lim {
-				continue
+				if !p.Live {
+					return
+				}
+				head.Deferred, head.DueCount = true, 0
+			} else {
+				locked++
 			}
-			locked++
 		}
 		rows = append(rows, head)
+	}
+	for _, head := range q.otherHeads {
+		if !head.DueAt.After(p.Due) && !slices.Contains(p.SkipConnections, head.ConnectionID) {
+			add(head)
+		}
 	}
 	if !q.editDue || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return rows, nil
@@ -2628,10 +2634,8 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if q.editBlocker != nil {
 		row.Blocker, row.Hidden = q.editBlocker()
 	}
-	if locked >= p.Lim && !row.Hidden {
-		return rows, nil
-	}
-	return append(rows, row), nil
+	add(row)
+	return rows, nil
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
@@ -2938,22 +2942,36 @@ func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
 // The edit it displaced on another Connection still precedes that
 // Connection's configuration edit, even with no attempts in flight.
 func TestLiveReplyDisplacesDirectEdit(t *testing.T) {
+	t.Run("within limit", func(t *testing.T) { checkLiveReplyDisplacesDirectEdit(t, false) })
+	t.Run("past limit", func(t *testing.T) { checkLiveReplyDisplacesDirectEdit(t, true) })
+}
+
+func checkLiveReplyDisplacesDirectEdit(t *testing.T, pastLimit bool) {
+	t.Helper()
 	e := roundEnv(t, 1)
 	e.w.Concurrency = 1
-	first, last := newGroup(e.env, 0, "first"), groupOn(e.env, routeOther, 1, "last")
-	thread := newGroup(e.env, 2, "reply")
-	for _, g := range []*groups.Group{first, last, thread} {
+	configs := []*groups.Group{newGroup(e.env, 0, "first"), groupOn(e.env, routeOther, 1, "last")}
+	threads := []*groups.Group{newGroup(e.env, 2, "reply")}
+	if pastLimit {
+		// A free Connection can still take its configuration turn,
+		// followed by another live pass with the same waiting edits.
+		configs = append(configs, newGroup(e.env, 3, "independent"))
+		threads = append(threads, newGroup(e.env, 4, "another reply"))
+	}
+	for _, g := range slices.Concat(configs, threads) {
 		e.enqueue(t, g, groups.System, created())
 	}
 	e.round(t)
 	now := e.business.Now()
-	e.enqueue(t, thread, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+	for _, thread := range threads {
+		e.enqueue(t, thread, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+	}
 	for _, r := range e.repliesTo(destMM) {
 		r.next = now.Add(time.Second)
 	}
 	e.round(t)
 	e.rec.Reset()
-	for _, g := range []*groups.Group{first, last} {
+	for _, g := range configs {
 		g.Title = "configuration"
 		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
 			t.Fatal(err)
@@ -2963,6 +2981,9 @@ func TestLiveReplyDisplacesDirectEdit(t *testing.T) {
 	e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 1, refilled: now}
 	q := addDirectEdit(e)
 	q.row.ConnectionID, q.due = connOther, now.Add(2*time.Second)
+	if pastLimit {
+		q.otherHeads = []dbgen.LockDueDirectEditsRow{{ID: 14, UserID: 14, ConnectionID: 14, DueAt: now.Add(1500 * time.Millisecond)}}
+	}
 	answer := deliverytest.OK()
 	answer.Then = func() { e.business.Advance(2 * time.Second) }
 	e.rec.Script(deliverytest.MethodUpdate, answer)
@@ -2970,18 +2991,24 @@ func TestLiveReplyDisplacesDirectEdit(t *testing.T) {
 	next := e.round(t)
 	calls := e.rec.Calls()
 	claims := e.db.calls["ClaimDueReplies"] - before
-	if next > 0 || !q.editDue || q.edits != 0 || claims != 2 ||
-		len(calls) != 2 || calls[0].Method != deliverytest.MethodUpdate || calls[0].Destination.ID != destMM ||
-		calls[1].Method != deliverytest.MethodReply {
+	if next > 0 || !q.editDue || q.edits != 0 || claims != 1+len(threads) || len(calls) != 2*len(threads) {
 		t.Fatalf("next %s, edit due %t, edits %d, reply claims %d, calls %d", next, q.editDue, q.edits, claims, len(calls))
 	}
+	for i := range threads {
+		if calls[2*i].Method != deliverytest.MethodUpdate || calls[2*i].Destination.ID != destMM ||
+			calls[2*i+1].Method != deliverytest.MethodReply {
+			t.Fatalf("expected an independent configuration edit and one reply in batch %d", i)
+		}
+	}
+	// Another replica settles the earlier head before this round.
+	q.otherHeads = nil
 	e.round(t)
-	if len(q.edited) != 1 || q.edited[0].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != 1 {
+	if len(q.edited) != 1 || q.edited[0].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != len(threads) {
 		t.Fatal("the displaced edit did not get the last token on the next round")
 	}
 	e.business.Advance(time.Second + delivery.TokenMargin)
 	e.round(t)
-	if calls := e.rec.Calls(); len(calls) != 3 || calls[2].Destination.ID != destOther {
+	if calls := e.rec.Calls(); len(calls) != 2*len(threads)+1 || calls[len(calls)-1].Destination.ID != destOther {
 		t.Fatal("configuration edit did not get the token after refill")
 	}
 }
