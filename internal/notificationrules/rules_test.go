@@ -51,16 +51,18 @@ type fakeRow struct {
 // fakeStore is the Users, the rules, the Organization's rules and the gateways of one Organization in memory, with
 // the semantics of query.sql; a transaction that fails is rolled back. fail makes the named query fail.
 type fakeStore struct {
-	users    map[int64]fakeUser
-	rows     map[int64]fakeRow
-	org      []byte
-	orgVer   int64 // the version of the organization resource
-	gateways []dbgen.ListRuleGatewaysRow
-	contacts map[int64][]int64 // the gateways at which each User has a confirmed contact
-	audits   []adb.InsertAuditEntryParams
-	seq      int64
-	locks    []int64
-	fail     map[string]error
+	users          map[int64]fakeUser
+	rows           map[int64]fakeRow
+	org            []byte
+	orgVer         int64 // the version of the organization resource
+	gateways       []dbgen.ListRuleGatewaysRow
+	links          map[int64][]dbgen.ListDirectLinksRow
+	directMessages bool
+	contacts       map[int64][]int64 // the gateways at which each User has a confirmed contact
+	audits         []adb.InsertAuditEntryParams
+	seq            int64
+	locks          []int64
+	fail           map[string]error
 }
 
 func newFakeStore() *fakeStore {
@@ -68,6 +70,7 @@ func newFakeStore() *fakeStore {
 		users: map[int64]fakeUser{petr: {"SR0000000000P1", "Petr", "active"}, ivan: {"SR0000000000P2", "Ivan", "active"},
 			gone: {"SR0000000000P3", "deleted-user-SR0000000000P3", statusDeleted}},
 		rows: map[int64]fakeRow{}, org: Defaults().JSON(), orgVer: 1,
+		directMessages: true, links: map[int64][]dbgen.ListDirectLinksRow{},
 		gateways: []dbgen.ListRuleGatewaysRow{{ID: 10, PublicID: gwA, Name: "Gateway A", Live: true}},
 		contacts: map[int64][]int64{petr: {10}}, fail: map[string]error{},
 	}
@@ -155,6 +158,20 @@ func (f *fakeStore) GetRules(_ context.Context, arg dbgen.GetRulesParams) (dbgen
 	out := dbgen.GetRulesRow{State: r.state, Normal: r.normal, Important: r.important, Version: r.version}
 	out.GatewayConnectionID.Int64, out.GatewayConnectionID.Valid = r.gateway, r.gateway != 0
 	return out, nil
+}
+
+func (f *fakeStore) ListDirectLinks(_ context.Context, arg dbgen.ListDirectLinksParams) ([]dbgen.ListDirectLinksRow, error) {
+	if arg.OrgID != orgID {
+		return nil, pgx.ErrNoRows
+	}
+	rows := f.links[arg.UserID]
+	if len(rows) == 0 {
+		rows = []dbgen.ListDirectLinksRow{{}}
+	}
+	for i := range rows {
+		rows[i].DirectMessages = f.directMessages
+	}
+	return rows, f.fail["ListDirectLinks"]
 }
 
 func (f *fakeStore) ListRuleGateways(_ context.Context, arg dbgen.ListRuleGatewaysParams) (
@@ -346,7 +363,7 @@ func TestDescribe(t *testing.T) {
 		{Kind: KindCall, GatewayID: gwB}, {Kind: KindCall, GatewayID: "CN0000000000ZZ"}, {Kind: KindWait,
 			WaitSeconds: 60}}}
 	gws := Gateways{{ID: 10, PublicID: gwA, Name: "A", Live: true}, {ID: 11, PublicID: gwB, Name: "B"}}
-	v := Describe(s, gws, true)
+	v := Describe(s, Check{Gateways: gws, Contacts: true})
 	if got := kinds(v.Important); got != "call GA no_confirmed_contact,call GB gateway_deleted,"+
 		"call ZZ gateway_deleted,60" {
 		t.Errorf("a User's = %s", got)
@@ -355,11 +372,11 @@ func TestDescribe(t *testing.T) {
 		v.Important[3].Gateway != nil || !v.Normal[0].Available {
 		t.Errorf("views %+v", v)
 	}
-	if got := kinds(Describe(s, gws, false).Important); got != "call GA,call GB gateway_deleted,call ZZ gateway_deleted,60" {
+	if got := kinds(Describe(s, Check{Gateways: gws}).Important); got != "call GA,call GB gateway_deleted,call ZZ gateway_deleted,60" {
 		t.Errorf("the Organization's = %s", got)
 	}
 	gws[0].Contact = true
-	if got := kinds(Describe(s, gws, true).Important[:1]); got != "call GA" {
+	if got := kinds(Describe(s, Check{Gateways: gws, Contacts: true}).Important[:1]); got != "call GA" {
 		t.Errorf("with a contact = %s", got)
 	}
 	if _, err := ParseSet([]byte(`[`)); err == nil {
@@ -529,7 +546,7 @@ func (fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 
 // TestRulesFailures: a failing query fails the read or the change and writes nothing.
 func TestRulesFailures(t *testing.T) {
-	for _, name := range []string{"InTx", "LockRulesUser", "GetRules", "GetOrganizationRules", "ListRuleGateways",
+	for _, name := range []string{"InTx", "LockRulesUser", "GetRules", "GetOrganizationRules", "ListRuleGateways", "ListDirectLinks",
 		"UpsertRules", "InsertAuditEntry"} {
 		svc, f := newService(t)
 		f.fail[name] = errors.New("db down")
@@ -538,7 +555,7 @@ func TestRulesFailures(t *testing.T) {
 			t.Errorf("%s: %v, %d rows", name, err, len(f.rows))
 		}
 	}
-	for _, name := range []string{"GetRulesUserByID", "GetRules", "GetOrganizationRules", "ListRuleGateways"} {
+	for _, name := range []string{"GetRulesUserByID", "GetRules", "GetOrganizationRules", "ListRuleGateways", "ListDirectLinks"} {
 		svc, f := newService(t)
 		f.fail[name] = errors.New("db down")
 		if _, err := svc.Get(t.Context(), petr); err == nil || errors.Is(err, ErrUserNotFound) {
@@ -668,5 +685,93 @@ func TestKeptCalls(t *testing.T) {
 		Check{Gateways: deleted, Kept: kept}); fe == nil || fe.Pointer != "/important/0/gateway_id" ||
 		fe.Code != CodeUnknownID {
 		t.Errorf("two calls, one kept: %v", fe)
+	}
+}
+
+func TestDirectMessageRules(t *testing.T) {
+	svc, f := newService(t)
+	ctx := t.Context()
+	const first, second, bridge = "AK0000000000A1", "AK0000000000A2", "AK0000000000B1"
+	telegram := dbgen.ListDirectLinksRow{PublicID: first, Messenger: "telegram", ConnectionPublicID: "CN0000000000AA", ConnectionName: "Alerts"}
+	slack := dbgen.ListDirectLinksRow{PublicID: second, Messenger: "slack"}
+	f.links[petr] = []dbgen.ListDirectLinksRow{telegram}
+	f.links[ivan] = []dbgen.ListDirectLinksRow{{PublicID: bridge, Messenger: "bridge"}}
+	automatic := ActionInput{Kind: KindDirectMessage}
+	direct := func(id string) ActionInput { return ActionInput{Kind: KindDirectMessage, AccountLinkID: &id} }
+	save := func(normal, important *[]ActionInput) (Rules, error) {
+		return svc.Update(ctx, by, ivan, nil, Update{State: StateCustom, Rules: SetInput{Normal: normal, Important: important}})
+	}
+	reject := func(want string, actions ...ActionInput) {
+		t.Helper()
+		_, err := save(rule(actions...), rule(mention()))
+		if got := fieldError(t, err); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	for _, a := range []ActionInput{automatic, direct(first), direct(bridge), direct("invalid")} {
+		reject("/normal/0 account_link_required", a)
+	}
+	f.links[ivan] = append(f.links[ivan], telegram)
+	got, err := save(rule(automatic, wait(60)), rule(mention()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Rules.Normal[0]; a.AccountLinkID != first || !a.Available || a.Reason != "" ||
+		a.AccountLink == nil || a.AccountLink.ConnectionName != "Alerts" {
+		t.Errorf("automatic link = %+v", a)
+	}
+	f.links[ivan] = append(f.links[ivan], slack)
+	reject("/normal/0/account_link_id required", automatic)
+	got, err = svc.Get(ctx, ivan)
+	if err != nil || got.Rules.Normal[0].AccountLinkID != first {
+		t.Fatalf("new link changed the rule: %+v, %v", got, err)
+	}
+	got, err = save(rule(direct(second), direct(strings.ToLower(first))), rule(direct(first)))
+	if err != nil || got.Rules.Normal[0].AccountLinkID != second || got.Rules.Normal[1].AccountLinkID != first {
+		t.Fatalf("two links = %+v, %v", got, err)
+	}
+
+	// Keep two occurrences across the owner's two rules, even if the user moves one of them.
+	f.links[ivan] = []dbgen.ListDirectLinksRow{slack}
+	kept := rule(direct(first), direct(first))
+	got, err = save(kept, rule(direct(second)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Rules.Normal[1]; a.Available || a.AccountLink != nil || a.AccountLinkID != first || a.Reason != "account_link_deleted" {
+		t.Errorf("deleted link = %+v", a)
+	}
+	reject("/normal/2 account_link_required", direct(first), direct(first), direct(first))
+	f.directMessages = false
+	got, err = save(kept, rule(direct(second)))
+	if err != nil || got.Rules.Important[0].Reason != "direct_messages_disabled" || got.Rules.Important[0].Available {
+		t.Fatalf("disabled = %+v, %v", got, err)
+	}
+	reject("/normal/1 direct_messages_disabled", direct(second), direct(second))
+	reject("/normal/0 direct_messages_disabled", automatic)
+	f.directMessages = true
+	f.links[ivan][0].Messenger = "bridge"
+	got, err = save(kept, rule(direct(second)))
+	if err != nil || got.Rules.Important[0].Reason != "bridge_no_direct_messages" {
+		t.Fatalf("bridge no longer qualifies = %+v, %v", got, err)
+	}
+	reject("/normal/1 account_link_required", direct(second), direct(second))
+}
+
+func TestRunWithDirectMessages(t *testing.T) {
+	q := newFakeRunQueries()
+	dm := Action{Kind: KindDirectMessage, AccountLinkID: "AK0000000000A1"}
+	q.rules[ivan] = dbgen.GetRulesRow{State: StateCustom, Normal: ruleJSON([]Action{dm}),
+		Important: ruleJSON([]Action{dm, {Kind: KindCall, GatewayID: gwA}, dm, {Kind: KindMention}})}
+	r := runsOver(q, clock.NewManual(t0))
+	step := Start{Group: 9, Run: 501, Step: 1, Importance: "normal", Users: []int64{ivan}}
+	got, err := r.Start(t.Context(), nil, step)
+	if err != nil || len(got.Calls) != 0 || len(got.Mentioned) != 0 || len(q.timers) != 0 || q.runs[0].State != RunDone {
+		t.Fatalf("direct message alone = %+v, %v", got, err)
+	}
+	step.Importance = ImportanceImportant
+	got, err = r.Start(t.Context(), nil, step)
+	if err != nil || len(got.Calls) != 1 || got.Calls[0].Gateway != gwA || len(got.Mentioned) != 1 || got.Mentioned[0] != ivan {
+		t.Fatalf("mixed actions = %+v, %v", got, err)
 	}
 }

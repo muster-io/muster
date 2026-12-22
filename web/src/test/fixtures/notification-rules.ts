@@ -160,6 +160,7 @@ export function organizationOf(api: RulesApi): Organization {
     severity_mapping: [],
     severity_styles: [],
     critical_is_urgent: true,
+    direct_messages: true,
     instance_labels: ["pod"],
     retention: {
       stored_snapshots_days: 14,

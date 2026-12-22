@@ -138,6 +138,24 @@ afterEach(async () => {
 });
 
 describe("saving", () => {
+  test("a person can reorder two direct messages and save rules with no Mention or call", async () => {
+    const first = { kind: "direct_message" as const, account_link_id: "AK0000000000A1" };
+    const second = { kind: "direct_message" as const, account_link_id: "AK0000000000A2" };
+    storeRules(api, "custom", { normal: [first], important: [first, second] });
+    await renderProfile();
+    await hasText(page.getByTestId("rule-normal"), "Normal: direct_message.");
+    await open();
+    await userEvent.click(rule("important").getByRole("button", { name: "Move down: action 1" }));
+    await userEvent.click(button("Save"));
+    await expect.poll(() => puts().length).toBe(1);
+    expect(puts()[0]?.body).toEqual({
+      state: "custom",
+      normal: [first],
+      important: [second, first],
+    });
+    await expect.element(editor()).not.toBeInTheDocument();
+  });
+
   test("from the Organization's rules: the note, the preview, and Save stores both rules as custom with If-Match", async () => {
     await renderProfile();
     await open();

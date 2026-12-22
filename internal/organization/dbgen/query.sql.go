@@ -306,7 +306,7 @@ SELECT id, public_id, name, time_zone, workday_start, week_start, severity_label
        outgoing_heartbeat_url_updated_at, outgoing_heartbeat_proxy,
        (outgoing_heartbeat_proxy_password_ciphertext IS NOT NULL)::boolean AS outgoing_heartbeat_proxy_password_set,
        outgoing_heartbeat_proxy_password_updated_at, version, working_days, workday_end, buttons, team_label,
-       notification_rules, managed_by
+       notification_rules, direct_messages, managed_by
 FROM organizations
 WHERE id = $1
 `
@@ -339,6 +339,7 @@ type GetSettingsRow struct {
 	Buttons                                 []byte
 	TeamLabel                               string
 	NotificationRules                       []byte
+	DirectMessages                          bool
 	ManagedBy                               pgtype.Text
 }
 
@@ -375,6 +376,7 @@ func (q *Queries) GetSettings(ctx context.Context, orgID int64) (GetSettingsRow,
 		&i.Buttons,
 		&i.TeamLabel,
 		&i.NotificationRules,
+		&i.DirectMessages,
 		&i.ManagedBy,
 	)
 	return i, err
@@ -637,18 +639,19 @@ SET name                                         = $1,
     outgoing_heartbeat_proxy_password_updated_at = $23,
     buttons                                      = coalesce($24::jsonb, buttons),
     team_label                                   = coalesce($25::text, team_label),
-    notification_rules = coalesce($26::jsonb, notification_rules),
-    managed_by = $27::text,
+    direct_messages = $26,
+    notification_rules = coalesce($27::jsonb, notification_rules),
+    managed_by = $28::text,
     teams_version = teams_version + CASE WHEN team_label <> coalesce($25::text, team_label)
                                          THEN 1 ELSE 0 END,
-    outgoing_heartbeat_last_attempt_at = CASE WHEN $28::boolean THEN NULL
+    outgoing_heartbeat_last_attempt_at = CASE WHEN $29::boolean THEN NULL
                                               ELSE outgoing_heartbeat_last_attempt_at END,
-    outgoing_heartbeat_last_ok         = CASE WHEN $28::boolean THEN NULL ELSE outgoing_heartbeat_last_ok END,
-    outgoing_heartbeat_last_error      = CASE WHEN $28::boolean THEN NULL
+    outgoing_heartbeat_last_ok         = CASE WHEN $29::boolean THEN NULL ELSE outgoing_heartbeat_last_ok END,
+    outgoing_heartbeat_last_error      = CASE WHEN $29::boolean THEN NULL
                                               ELSE outgoing_heartbeat_last_error END,
-    updated_at = $29,
+    updated_at = $30,
     version = version + 1
-WHERE id = $30
+WHERE id = $31
 `
 
 type UpdateSettingsParams struct {
@@ -677,6 +680,7 @@ type UpdateSettingsParams struct {
 	ProxyPasswordUpdatedAt           pgtype.Timestamptz
 	Buttons                          []byte
 	TeamLabel                        pgtype.Text
+	DirectMessages                   bool
 	NotificationRules                []byte
 	ManagedBy                        pgtype.Text
 	UrlChanged                       bool
@@ -715,6 +719,7 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.ProxyPasswordUpdatedAt,
 		arg.Buttons,
 		arg.TeamLabel,
+		arg.DirectMessages,
 		arg.NotificationRules,
 		arg.ManagedBy,
 		arg.UrlChanged,

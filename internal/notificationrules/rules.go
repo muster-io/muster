@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 // Package notificationrules holds the Notification rules of C-31: every User's normal and important rule, each an
-// ordered list of actions — a Mention in the Thread, a call through a Notification gateway, a wait — within
+// ordered list of actions — a Mention in the Thread, a call, a direct message, a wait — within
 // notification_rule.limits, and the four states of a User's rules. A User without rules of their own follows the
 // Organization's current rules (organization.notification_rules), the state organization; "Call" and "Don't call"
 // keep the Organization's rules as they were when the User chose them, with or without a call (journal D569); custom
@@ -32,9 +32,10 @@ import (
 
 // The kinds of an action.
 const (
-	KindMention = "mention"
-	KindCall    = "call"
-	KindWait    = "wait"
+	KindMention       = "mention"
+	KindCall          = "call"
+	KindWait          = "wait"
+	KindDirectMessage = "direct_message"
 )
 
 // The limits of a rule, notification_rule.limits (P-85): at most MaxActions actions, each wait a whole number of
@@ -94,12 +95,12 @@ type FieldError struct {
 
 func (e *FieldError) Error() string { return e.Pointer + ": " + e.Detail }
 
-// Action is one action of a rule as stored: a Mention, a call through the gateway GatewayID (a public_id), or a wait of
-// WaitSeconds.
+// Action is one stored action. Calls and direct messages name their gateway and Account link by public_id.
 type Action struct {
-	Kind        string `json:"kind"`
-	GatewayID   string `json:"gateway_id,omitempty"`
-	WaitSeconds int    `json:"wait_seconds,omitempty"`
+	Kind          string `json:"kind"`
+	GatewayID     string `json:"gateway_id,omitempty"`
+	AccountLinkID string `json:"account_link_id,omitempty"`
+	WaitSeconds   int    `json:"wait_seconds,omitempty"`
 }
 
 // Set is a normal and an important rule.
@@ -157,9 +158,10 @@ func ruleJSON(r []Action) []byte {
 
 // ActionInput is an action of a request body; fields its kind does not take are ignored.
 type ActionInput struct {
-	Kind        string
-	GatewayID   *string
-	WaitSeconds *int
+	Kind          string
+	GatewayID     *string
+	AccountLinkID *string
+	WaitSeconds   *int
 }
 
 // SetInput is the two rules of a request body; nil is a missing rule.
@@ -210,27 +212,28 @@ func (g Gateways) live() []Gateway {
 	return out
 }
 
-// Check is what a validation checks a call action against: the gateways; with Contacts, that the User has a confirmed
-// contact at the gateway, which the Organization's rules do not need (C-31.FR-4, C-20.FR-1). Kept are the stored rules
-// of the same owner — the User's own row, never the Organization's rules they follow, or the Organization's own rules:
-// as many calls through a gateway as Kept has, across both rules, pass even when their gateway was deleted or their
-// contact removed, so that such an action stays in a rule saved again; a further call through it is checked.
+// Check describes the owner of the rules. Contacts is true for a person, whose calls
+// need a confirmed contact and whose direct messages name one of their own Account links.
+// The Organization has neither. Kept counts previously stored actions of this owner,
+// across both rules, so an unavailable action can stay when the rules are saved again.
 type Check struct {
-	Gateways Gateways
-	Contacts bool
-	Kept     Set
+	Gateways       Gateways
+	Contacts       bool
+	DirectLinks    DirectLinks
+	DirectMessages bool
+	Kept           Set
 }
 
 // Validate validates both rules of in, at the pointers prefix+"/normal" and prefix+"/important", and returns them as
 // stored: a call without gateway_id names the only Notification gateway, and fields an action's kind does not take are
 // dropped. A missing rule is required; more than MaxActions actions are out_of_range at the rule; a wait outside
 // notification_rule.limits, or not a whole number of minutes, is out_of_range at its wait_seconds; a rule without a
-// Mention or a call is required at the rule. A call while no Notification gateway exists is gateway_required at the
+// Mention, call or direct message is required at the rule. A call while no Notification gateway exists is gateway_required at the
 // action, without gateway_id while several exist required at its gateway_id, through a Connection that is no
 // Notification gateway unknown_id there, and with Contacts through a gateway at which the User has no confirmed contact
 // contact_required at the action.
 func Validate(in SetInput, prefix string, c Check) (Set, *FieldError) {
-	kept := keptCalls(c.Kept)
+	kept := keptActions(c.Kept)
 	normal, fe := validateRule(in.Normal, prefix+"/normal", c, kept)
 	if fe != nil {
 		return Set{}, fe
@@ -269,6 +272,13 @@ func validateRule(in *[]ActionInput, pointer string, c Check, kept map[string]in
 					Detail: "A wait is a whole number of minutes from 1 to 60: a multiple of 60 from 60 to 3600 seconds."}
 			}
 			out = append(out, Action{Kind: KindWait, WaitSeconds: w})
+		case KindDirectMessage:
+			id, fe := directLink(a.AccountLinkID, at, c, kept)
+			if fe != nil {
+				return nil, fe
+			}
+			out = append(out, Action{Kind: KindDirectMessage, AccountLinkID: id})
+			pages = true
 		case KindCall:
 			gw, fe := callGateway(a.GatewayID, at, c)
 			if fe != nil {
@@ -283,12 +293,12 @@ func validateRule(in *[]ActionInput, pointer string, c Check, kept map[string]in
 			pages = true
 		default:
 			return nil, &FieldError{Pointer: at + "/kind", Code: CodeInvalidFormat,
-				Detail: "An action is mention, call or wait."}
+				Detail: "An action is mention, call, direct_message or wait."}
 		}
 	}
 	if !pages {
 		return nil, &FieldError{Pointer: pointer, Code: CodeRequired,
-			Detail: "A rule has at least one Mention or call."}
+			Detail: "A rule has at least one Mention, call or direct message."}
 	}
 	return out, nil
 }
@@ -332,13 +342,17 @@ func contactOf(gw Gateway, pointer string, c Check) *FieldError {
 		Detail: "Confirm a contact at this Notification gateway before a call through it."}
 }
 
-// keptCalls counts the calls of the Set s per gateway, across both rules.
-func keptCalls(s Set) map[string]int {
+// keptActions counts calls and direct messages across both rules. The public_id prefixes
+// of gateways (CN) and Account links (AK) are distinct.
+func keptActions(s Set) map[string]int {
 	out := map[string]int{}
 	for _, r := range [][]Action{s.Normal, s.Important} {
 		for _, a := range r {
-			if a.Kind == KindCall {
+			switch a.Kind {
+			case KindCall:
 				out[a.GatewayID]++
+			case KindDirectMessage:
+				out[a.AccountLinkID]++
 			}
 		}
 	}
@@ -358,15 +372,15 @@ type GatewayRef struct {
 	Name     string
 }
 
-// ActionView is an action as a read shows it: a call with its gateway, and whether it can run now and why not.
+// ActionView names the gateway or Account link of an action and why it cannot run, if unavailable.
 type ActionView struct {
 	Action
 	// Gateway is the gateway of a call; nil for a Connection that no longer exists, and for the other kinds.
 	Gateway *GatewayRef
-	// Available is false for a call whose gateway was deleted or is no Notification gateway any more
-	// (ReasonGatewayDeleted), or at which the User has no confirmed contact (ReasonNoConfirmedContact).
-	Available bool
-	Reason    string
+	// AccountLink is nil after removal and for the other kinds.
+	AccountLink *DirectLink
+	Available   bool
+	Reason      string
 }
 
 // SetView is a Set as a read shows it.
@@ -375,25 +389,29 @@ type SetView struct {
 	Important []ActionView
 }
 
-// Describe is the Set s as a read shows it, against the gateways gws; with contacts, a call through a gateway at which
-// the User has no confirmed contact reads unavailable, which the Organization's rules never do.
-func Describe(s Set, gws Gateways, contacts bool) SetView {
-	return SetView{Normal: describeRule(s.Normal, gws, contacts), Important: describeRule(s.Important, gws, contacts)}
+// Describe is the Set s as a read shows it, with current availability.
+func Describe(s Set, c Check) SetView {
+	return SetView{Normal: describeRule(s.Normal, c), Important: describeRule(s.Important, c)}
 }
 
-func describeRule(r []Action, gws Gateways, contacts bool) []ActionView {
+func describeRule(r []Action, c Check) []ActionView {
 	out := make([]ActionView, len(r))
 	for i, a := range r {
 		v := ActionView{Action: a, Available: true}
-		if a.Kind == KindCall {
-			gw, ok := gws.byPublicID(a.GatewayID)
+		switch a.Kind {
+		case KindDirectMessage:
+			v.AccountLink = c.DirectLinks.byPublicID(a.AccountLinkID)
+			v.Reason = Qualify(v.AccountLink, c.DirectMessages)
+			v.Available = v.Reason == ""
+		case KindCall:
+			gw, ok := c.Gateways.byPublicID(a.GatewayID)
 			if ok {
 				v.Gateway = &GatewayRef{PublicID: gw.PublicID, Name: gw.Name}
 			}
 			switch {
 			case !ok || !gw.Live:
 				v.Available, v.Reason = false, ReasonGatewayDeleted
-			case contacts && !gw.Contact:
+			case c.Contacts && !gw.Contact:
 				v.Available, v.Reason = false, ReasonNoConfirmedContact
 			}
 		}
@@ -444,6 +462,7 @@ type Queries interface {
 	GetRulesUserByID(ctx context.Context, arg dbgen.GetRulesUserByIDParams) (dbgen.GetRulesUserByIDRow, error)
 	GetOrganizationRules(ctx context.Context, orgID int64) (dbgen.GetOrganizationRulesRow, error)
 	GetRules(ctx context.Context, arg dbgen.GetRulesParams) (dbgen.GetRulesRow, error)
+	ListDirectLinks(ctx context.Context, arg dbgen.ListDirectLinksParams) ([]dbgen.ListDirectLinksRow, error)
 	ListRuleGateways(ctx context.Context, arg dbgen.ListRuleGatewaysParams) ([]dbgen.ListRuleGatewaysRow, error)
 	UpsertRules(ctx context.Context, arg dbgen.UpsertRulesParams) (int64, error)
 	DeleteRules(ctx context.Context, arg dbgen.DeleteRulesParams) (int64, error)
@@ -594,15 +613,15 @@ func (s *Service) update(ctx context.Context, r Requester, who func(Queries) (us
 		if version != nil && *version != before.version {
 			return ErrVersionMismatch
 		}
-		gws, err := s.gateways(ctx, q, u.ID)
+		check, err := s.check(ctx, q, u)
 		if err != nil {
 			return err
 		}
-		after, err := s.apply(ctx, q, before, gws, in)
+		after, err := s.apply(ctx, q, before, check, in)
 		if err != nil {
 			return err
 		}
-		diff := audit.Diff(viewOf(before, gws), viewOf(after, gws))
+		diff := audit.Diff(viewOf(before, check.Gateways), viewOf(after, check.Gateways))
 		if len(diff) == 0 {
 			out, err = s.get(ctx, q, u)
 			return err
@@ -636,13 +655,13 @@ func (s *Service) update(ctx context.Context, r Requester, who func(Queries) (us
 }
 
 // apply is the rules after in, from before and the Organization's current rules.
-func (s *Service) apply(ctx context.Context, q Queries, before stored, gws Gateways, in Update) (stored, error) {
+func (s *Service) apply(ctx context.Context, q Queries, before stored, check Check, in Update) (stored, error) {
 	switch in.State {
 	case StateOrganization:
 		org, _, err := s.organization(ctx, q)
 		return stored{state: StateOrganization, set: org}, err
 	case StateCall:
-		gw, fe := switchGateway(in.GatewayID, gws)
+		gw, fe := switchGateway(in.GatewayID, check.Gateways)
 		if fe != nil {
 			return stored{}, fe
 		}
@@ -660,11 +679,10 @@ func (s *Service) apply(ctx context.Context, q Queries, before stored, gws Gatew
 		return stored{state: StateNoCall, set: WithoutCalls(org)}, err
 	case StateCustom:
 		// Only the User's own stored calls are kept: those of the Organization's rules they follow are not theirs.
-		var own Set
 		if before.state != StateOrganization {
-			own = before.set
+			check.Kept = before.set
 		}
-		set, fe := Validate(in.Rules, "", Check{Gateways: gws, Contacts: true, Kept: own})
+		set, fe := Validate(in.Rules, "", check)
 		if fe != nil {
 			return stored{}, fe
 		}
@@ -680,12 +698,12 @@ func (s *Service) get(ctx context.Context, q Queries, u user) (Rules, error) {
 	if err != nil {
 		return Rules{}, err
 	}
-	gws, err := s.gateways(ctx, q, u.ID)
+	check, err := s.check(ctx, q, u)
 	if err != nil {
 		return Rules{}, err
 	}
-	out := Rules{UserPublicID: u.PublicID, State: st.state, Rules: Describe(st.set, gws, true), Version: st.version}
-	if gw, ok := gws.byID(st.gateway); ok && st.gateway != 0 {
+	out := Rules{UserPublicID: u.PublicID, State: st.state, Rules: Describe(st.set, check), Version: st.version}
+	if gw, ok := check.Gateways.byID(st.gateway); ok && st.gateway != 0 {
 		out.Gateway = &GatewayRef{PublicID: gw.PublicID, Name: gw.Name}
 	}
 	return out, nil

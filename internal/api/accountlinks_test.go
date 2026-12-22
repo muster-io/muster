@@ -709,3 +709,14 @@ func TestProblemCodesOfSlackLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkDirectMessages(t *testing.T) {
+	got := accountLinkOf(accountlinks.Link{}).DirectMessages
+	if got.State != "available" || !got.Reason.IsNull() || !got.Since.IsNull() {
+		t.Errorf("available = %+v", got)
+	}
+	got = accountLinkOf(accountlinks.Link{DirectMessageReason: "bridge_no_direct_messages"}).DirectMessages
+	if got.State != "unsupported" || got.Reason.MustGet() != "bridge_no_direct_messages" || !got.Since.IsNull() {
+		t.Errorf("unsupported = %+v", got)
+	}
+}

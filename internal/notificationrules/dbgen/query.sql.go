@@ -227,6 +227,59 @@ func (q *Queries) InsertRuleRun(ctx context.Context, arg InsertRuleRunParams) (i
 	return id, err
 }
 
+const listDirectLinks = `-- name: ListDirectLinks :many
+SELECT o.direct_messages, coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
+       coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM organizations o
+LEFT JOIN account_links al ON al.org_id = $1 AND al.user_id = $2
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = $1
+`
+
+type ListDirectLinksParams struct {
+	OrgID  int64
+	UserID int64
+}
+
+type ListDirectLinksRow struct {
+	DirectMessages     bool
+	PublicID           string
+	Messenger          string
+	ConnectionPublicID string
+	ConnectionName     string
+	ConnectionDeleted  bool
+}
+
+// ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
+// Without links the one row holds the setting and an empty public_id.
+func (q *Queries) ListDirectLinks(ctx context.Context, arg ListDirectLinksParams) ([]ListDirectLinksRow, error) {
+	rows, err := q.db.Query(ctx, listDirectLinks, arg.OrgID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListDirectLinksRow{}
+	for rows.Next() {
+		var i ListDirectLinksRow
+		if err := rows.Scan(
+			&i.DirectMessages,
+			&i.PublicID,
+			&i.Messenger,
+			&i.ConnectionPublicID,
+			&i.ConnectionName,
+			&i.ConnectionDeleted,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRuleGateways = `-- name: ListRuleGateways :many
 SELECT c.id, c.public_id, c.name,
        (c.deleted_at IS NULL AND coalesce(c.bridge_info -> 'roles' @> '["gateway"]'::jsonb, false))::boolean AS live,

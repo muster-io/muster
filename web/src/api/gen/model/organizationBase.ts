@@ -57,6 +57,8 @@ export interface OrganizationBase {
      * @maximum 3153600000
      */
   oidc_token_grace_seconds: number;
+  /** Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules. */
+  direct_messages?: boolean;
   /** The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks. */
   notification_rules?: NotificationRuleSet;
   /**

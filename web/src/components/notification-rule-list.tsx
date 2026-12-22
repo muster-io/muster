@@ -47,8 +47,10 @@ export function kindText(t: TFunction, kind: ActionKind): string {
       return t("notificationRules.editor.kinds.call");
     case "wait":
       return t("notificationRules.editor.kinds.wait");
-    default:
+    case "mention":
       return t("notificationRules.editor.kinds.mention");
+    default:
+      return kind;
   }
 }
 
@@ -233,7 +235,7 @@ export function NotificationRuleList({
                     id={kindId}
                     className="w-full max-w-full min-w-0"
                     value={action.kind}
-                    disabled={disabled}
+                    disabled={disabled || action.original !== undefined}
                     aria-invalid={problems.length > 0 ? true : undefined}
                     aria-describedby={problems.length > 0 ? problemId : undefined}
                     onChange={(e) => {
@@ -241,6 +243,11 @@ export function NotificationRuleList({
                       onChange(changeKind(actions, index, kind, callableIds[0]?.id ?? ""));
                     }}
                   >
+                    {action.original !== undefined && (
+                      <NativeSelectOption value={action.kind}>
+                        {kindText(t, action.kind)}
+                      </NativeSelectOption>
+                    )}
                     <NativeSelectOption value="mention">
                       {kindText(t, "mention")}
                     </NativeSelectOption>

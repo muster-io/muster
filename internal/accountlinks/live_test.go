@@ -877,8 +877,8 @@ func TestLiveBridgeLinks(t *testing.T) {
 		if err != nil || st.LinkURL == nil || *st.LinkURL != "https://chat.example.org/bot?start="+st.Token {
 			t.Fatalf("StartBridge = %+v, %v", st, err)
 		}
-		b1 := accountlinks.BridgeConnection{ID: conns["CNAAAAAAAAAAB1"], PublicID: "CNAAAAAAAAAAB1"}
-		b2 := accountlinks.BridgeConnection{ID: conns["CNAAAAAAAAAAB2"], PublicID: "CNAAAAAAAAAAB2"}
+		b1 := accountlinks.BridgeConnection{Version: 1, ID: conns["CNAAAAAAAAAAB1"], PublicID: "CNAAAAAAAAAAB1"}
+		b2 := accountlinks.BridgeConnection{Version: 1, ID: conns["CNAAAAAAAAAAB2"], PublicID: "CNAAAAAAAAAAB2"}
 		answers := make([]string, 2)
 		var wg sync.WaitGroup
 		for i, ext := range []string{"u-alice", "u-mallory"} {
@@ -1369,7 +1369,7 @@ func TestLiveBridgeTokenLinkAgainstUserDeletionLockOrder(t *testing.T) {
 		}
 		var answer string
 		l.againstUserDeletion(t, func(ctx context.Context) error {
-			out, err := l.svc.LinkBridge(ctx, accountlinks.BridgeConnection{ID: l.conns["CNAAAAAAAAAAB1"],
+			out, err := l.svc.LinkBridge(ctx, accountlinks.BridgeConnection{Version: 1, ID: l.conns["CNAAAAAAAAAAB1"],
 				PublicID: "CNAAAAAAAAAAB1"}, st.Token, accountlinks.BridgeAccount{ExternalID: "u-bob",
 				DisplayName: "Bob Brown"})
 			if err != nil {
@@ -1536,4 +1536,202 @@ func (l *userDeletionLive) rejectedAsUsed(t *testing.T, messenger string) {
 	if strings.Contains(l.log.String(), "deadlock") {
 		t.Errorf("the log has a deadlock:\n%s", l.log)
 	}
+}
+
+// A successful token event proves that this bot received a message. An old event,
+// a token for another bot and a relink by code cannot provide the same evidence.
+func TestLiveBridgeInboundBot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupUserDeletion(t, s)
+		ctx := t.Context()
+		bot := &liveBridgeBot{}
+		business := clock.NewManual(t0)
+		logger := logging.New(l.log, logging.LevelInfo)
+		svc := accountlinks.New(accountlinks.Config{OrgID: l.org, Store: accountlinks.NewStore(l.d.Pool),
+			Audit: audit.NewWriter(logger, business), Business: business, Log: logger, Bridge: bot})
+		const pid = "CNAAAAAAAAAAB1"
+		conn := accountlinks.BridgeConnection{ID: l.conns[pid], PublicID: pid, Version: 1}
+		from := accountlinks.BridgeAccount{ExternalID: "u-bob", DisplayName: "Bob Brown", Handle: "bob@example.org"}
+		start := func() string {
+			t.Helper()
+			st, err := svc.StartBridge(ctx, l.bob, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st.Token
+		}
+		check := func(want bool) {
+			t.Helper()
+			var got bool
+			err := l.d.Pool.QueryRow(ctx, `SELECT COALESCE(al.bridge_inbound_bot_version=c.bridge_bot_version,false)
+				FROM account_links al JOIN connections c ON c.org_id=al.org_id AND c.id=al.connection_id
+				WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID).Scan(&got)
+			if err != nil || got != want {
+				t.Fatalf("inbound evidence = %t, %v, want %t", got, err, want)
+			}
+		}
+		receive := func(token string, want bool) {
+			t.Helper()
+			if _, err := svc.LinkBridge(ctx, conn, token, from); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+		}
+		legacy := start()
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE account_link_requests SET bridge_bot_version=NULL
+			WHERE org_id=$1 AND connection_id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+		receive(legacy, false) // a token issued before bot tracking can link without proving the bot
+		token := start()
+		receive(token, true)
+		st, err := svc.StartBridgeCode(ctx, l.bob, pid, from.Handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link, err := svc.ConfirmBridge(ctx, l.bob, st.RequestPublicID, codeRe.FindString(bot.sent[0]))
+		if err != nil || link.DirectMessageReason != "bridge_no_direct_messages" {
+			t.Fatalf("code relink: %+v, %v", link, err)
+		}
+		check(false)
+		receive(token, false)
+		receive(start(), true)
+
+		old := start()
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET bot_token_ciphertext='\x01', version=version+1
+			WHERE org_id=$1 AND id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		fresh := start()
+		receive(fresh, false) // stale event from the old bot
+		conn.Version++
+		receive(old, false)
+		receive(fresh, true)
+
+		// A rename has already committed when a lagging poller delivers a known
+		// token. Resolve the owner for the refusal, leaving the original proof intact.
+		pending := start()
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE users SET language='ru' WHERE org_id=$1 AND id=$2`,
+			l.org, l.bobID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET name='Renamed', version=version+1
+			WHERE org_id=$1 AND id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
+		from.DisplayName = "Robert"
+		out, err := svc.LinkBridge(ctx, conn, pending, from)
+		if err != nil || out.Answer != "Эта ссылка недействительна или устарела. Начните заново в своём профиле Muster." {
+			t.Fatalf("stale poller: %q, %v", out.Answer, err)
+		}
+		check(true)
+		var intact bool
+		if err := l.d.Pool.QueryRow(ctx, `SELECT al.display_name='Bob Brown' AND EXISTS (
+			SELECT FROM account_link_requests r WHERE r.org_id=al.org_id AND r.user_id=al.user_id
+			  AND r.consumed_at IS NULL AND r.voided_at IS NULL) AND EXISTS (
+			SELECT FROM audit_log WHERE org_id=al.org_id AND action='account_link.link_rejected'
+			  AND details->>'reason'='wrong_connection' AND details->>'user'=$3 AND details->>'display_name'='Robert')
+			FROM account_links al WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID, l.bob.UserPublicID).Scan(&intact); err != nil || !intact {
+			t.Fatalf("incorrect rejection or changed link: %v", err)
+		}
+		conn.Version++
+		out, err = svc.LinkBridge(ctx, conn, pending, from)
+		if err != nil || out.Answer != "Учётная запись связана с пользователем Muster Bob (bob)" {
+			t.Fatalf("retry after rename: %q, %v", out.Answer, err)
+		}
+		check(true)
+	})
+}
+
+// An inbound relink started on an old replica must not consume the token, rewrite
+// the link or clear its proof when another replica changes the Connection.
+func TestLiveBridgeInboundConnectionChange(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupUserDeletion(t, s)
+		ctx := t.Context()
+		const pid = "CNAAAAAAAAAAB1"
+		conn := accountlinks.BridgeConnection{ID: l.conns[pid], PublicID: pid, Version: 1}
+		from := accountlinks.BridgeAccount{ExternalID: "u-bob", DisplayName: "Bob"}
+		start := func() string {
+			t.Helper()
+			st, err := l.svc.StartBridge(ctx, l.bob, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return st.Token
+		}
+		receive := func(token string) {
+			t.Helper()
+			out, err := l.svc.LinkBridge(ctx, conn, token, from)
+			if err != nil || out.Answer != "Linked to Muster user Bob (bob)" {
+				t.Fatalf("inbound link: %q, %v", out.Answer, err)
+			}
+		}
+		receive(start())
+		for _, change := range []string{"rename", "replace"} {
+			token := start()
+			tx, err := l.d.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			var held int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM users WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE`, l.org, l.bobID).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			stale := from
+			stale.DisplayName = "Stale"
+			go func() {
+				out, err := l.svc.LinkBridge(ctx, conn, token, stale)
+				if err == nil && !strings.Contains(out.Answer, "invalid or expired") {
+					err = errors.New("stale event succeeded")
+				}
+				done <- err
+			}()
+			for i := 0; ; i++ {
+				var waiting bool
+				if err := l.d.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity
+					WHERE datname=current_database() AND $1::int4=ANY(pg_blocking_pids(pid)))`, held).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				if i == 1000 {
+					t.Fatal("token did not wait for the User lock")
+				}
+			}
+			if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET version=version+1,name='Renamed',
+				bot_token_ciphertext=CASE WHEN $3='replace' THEN '\x01'::bytea ELSE bot_token_ciphertext END
+				WHERE org_id=$1 AND id=$2`, l.org, conn.ID, change); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("%s: %v", change, err)
+			}
+			conn.Version++
+			var unchanged bool
+			if err := l.d.Pool.QueryRow(ctx, `SELECT al.display_name='Bob' AND al.bridge_inbound_bot_version=1 AND
+				(SELECT count(*) FROM account_link_requests r WHERE r.org_id=al.org_id AND r.user_id=al.user_id
+				AND r.consumed_at IS NULL AND r.voided_at IS NULL)=1
+				FROM account_links al WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("%s changed the old link, proof or token: %v", change, err)
+			}
+			if change == "rename" {
+				receive(token)
+			} else {
+				receive(start())
+			}
+		}
+		var current bool
+		if err := l.d.Pool.QueryRow(ctx, `SELECT bridge_inbound_bot_version=2 FROM account_links WHERE org_id=$1 AND user_id=$2`,
+			l.org, l.bobID).Scan(&current); err != nil || !current {
+			t.Fatalf("new bot proof: %t, %v", current, err)
+		}
+	})
 }

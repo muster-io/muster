@@ -26,6 +26,7 @@ const CONNECTIONS: LinkableConnection[] = [
 const TELEGRAM: AccountLink = {
   id: "AK0000000000T1",
   messenger: "telegram",
+  direct_messages: { state: "available", reason: null, since: null },
   external_id: "7001",
   username: "alice_t",
   created_at: "2026-10-15T10:00:00Z",
@@ -33,6 +34,7 @@ const TELEGRAM: AccountLink = {
 const MATTERMOST: AccountLink = {
   id: "AK0000000000M1",
   messenger: "mattermost",
+  direct_messages: { state: "available", reason: null, since: null },
   external_id: "u-alice",
   username: "alice",
   created_at: "2026-10-15T10:00:00Z",

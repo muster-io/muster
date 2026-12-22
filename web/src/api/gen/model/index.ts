@@ -4,6 +4,9 @@
  */
 
 export * from './accountLink';
+export * from './accountLinkDirectMessages';
+export * from './accountLinkDirectMessagesReason';
+export * from './accountLinkDirectMessagesState';
 export * from './accountLinkList';
 export * from './ackTimeoutPolicy';
 export * from './activeStorm';
@@ -423,6 +426,7 @@ export * from './note';
 export * from './noteInput';
 export * from './noteList';
 export * from './notFoundResponse';
+export * from './notificationRuleAccountLink';
 export * from './notificationRuleAction';
 export * from './notificationRuleActionKind';
 export * from './notificationRules';

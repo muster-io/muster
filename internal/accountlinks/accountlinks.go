@@ -32,6 +32,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/publicid"
 	usersdb "github.com/muster-io/muster/internal/users/dbgen"
 )
@@ -212,11 +213,12 @@ type Queries interface {
 		dbgen.GetTelegramRequestByHashRow, error)
 	GetLinkRequest(ctx context.Context, arg dbgen.GetLinkRequestParams) (dbgen.GetLinkRequestRow, error)
 	LockLinkRequest(ctx context.Context, arg dbgen.LockLinkRequestParams) (dbgen.LockLinkRequestRow, error)
-	ConsumeLinkRequest(ctx context.Context, arg dbgen.ConsumeLinkRequestParams) (int64, error)
+	ConsumeLinkRequest(ctx context.Context, arg dbgen.ConsumeLinkRequestParams) (dbgen.ConsumeLinkRequestRow, error)
 	RecordWrongCode(ctx context.Context, arg dbgen.RecordWrongCodeParams) (int64, error)
 	VoidPendingMattermostRequests(ctx context.Context, arg dbgen.VoidPendingMattermostRequestsParams) (int64, error)
 	GetBridgeTokenRequestByHash(ctx context.Context, arg dbgen.GetBridgeTokenRequestByHashParams) (
 		dbgen.GetBridgeTokenRequestByHashRow, error)
+	RememberBridgeBot(ctx context.Context, arg dbgen.RememberBridgeBotParams) (int64, error)
 	VoidPendingBridgeCodeRequests(ctx context.Context, arg dbgen.VoidPendingBridgeCodeRequestsParams) (int64, error)
 	CountUserBridgeCodeRequests(ctx context.Context, arg dbgen.CountUserBridgeCodeRequestsParams) (
 		dbgen.CountUserBridgeCodeRequestsRow, error)
@@ -342,6 +344,8 @@ type Link struct {
 	DisplayName        *string
 	LastUsedAt         *time.Time
 	CreatedAt          time.Time
+	// DirectMessageReason is empty when the Account link can receive Pages by direct message.
+	DirectMessageReason string
 }
 
 // LinkableConnection is a Connection a link can be made through, as the profile sees it: no other field is shown.
@@ -385,7 +389,9 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Link, error) {
 	for i, r := range rows {
 		out[i] = Link{PublicID: r.PublicID, Messenger: r.Messenger, ConnectionPublicID: r.ConnectionPublicID,
 			ConnectionName: r.ConnectionName, ExternalID: r.ExternalID, Username: textPtr(r.Username),
-			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt}
+			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt,
+			DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: r.Messenger,
+				ConnectionDeleted: r.ConnectionDeleted}, r.DirectMessages)}
 	}
 	return out, nil
 }
@@ -584,6 +590,18 @@ func (s *Service) link(ctx context.Context, q Queries, u dbgen.LockLinkUserRow, 
 		return Link{}, nil, err
 	}
 	return l, old, nil
+}
+
+// consume finishes a new or repeated link. Availability uses the setting and Connection
+// as of this statement, after waiting for the User and writing the link.
+func (s *Service) consume(ctx context.Context, q Queries, id int64, now time.Time, link *Link) error {
+	row, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: now, OrgID: s.cfg.OrgID, ID: id})
+	if err != nil {
+		return fmt.Errorf("consume the link request: %w", err)
+	}
+	link.DirectMessageReason = notificationrules.Qualify(&notificationrules.DirectLink{Messenger: link.Messenger,
+		ConnectionDeleted: row.ConnectionDeleted}, row.DirectMessages)
+	return nil
 }
 
 // insertLink deletes the link prev of the User u, if any, recorded as account_link.unlink with the reason replaced,

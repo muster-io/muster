@@ -26,7 +26,7 @@ type Linker interface {
 // with the answer's error stripped of the token, since a bridge may repeat what it was sent. A failure of the Linker
 // fails the event, so that it comes again.
 func (e *Events) link(ctx context.Context, c Conn, ev Event) (handled, error) {
-	out, err := e.Linker.LinkBridge(ctx, accountlinks.BridgeConnection{ID: c.ID, PublicID: c.PublicID}, ev.Token,
+	out, err := e.Linker.LinkBridge(ctx, accountlinks.BridgeConnection{ID: c.ID, PublicID: c.PublicID, Version: c.Version}, ev.Token,
 		accountlinks.BridgeAccount{ExternalID: ev.User.ExternalId, DisplayName: ev.User.DisplayName,
 			Handle: ev.User.Handle.GetOrEmpty()})
 	if err != nil {

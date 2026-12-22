@@ -51,6 +51,17 @@ FROM connections c
 WHERE c.org_id = @org_id AND c.type = 'bridge'
 ORDER BY lower(c.name), c.id;
 
+-- ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
+-- Without links the one row holds the setting and an empty public_id.
+-- name: ListDirectLinks :many
+SELECT o.direct_messages, coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
+       coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
+       (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+FROM organizations o
+LEFT JOIN account_links al ON al.org_id = @org_id AND al.user_id = @user_id
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = @org_id;
+
 -- UpsertRules writes the rules of a User with a new version from the sequence.
 -- name: UpsertRules :one
 INSERT INTO notification_rules (org_id, user_id, state, gateway_connection_id, normal, important, updated_at)

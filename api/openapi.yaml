@@ -88,7 +88,7 @@ tags:
     Admins.
 - name: Notification rules
   description: The normal and the important Notification rule of every User, each a short sequence of Mentions in the
-    Thread, calls through a Notification gateway and waits, in one of four states; a person changes their own from the
+    Thread, direct messages, calls through a Notification gateway and waits, in one of four states; a person changes their own from the
     web session, an Admin any User's. The Organization's default rules are the field `notification_rules` of
     `organization`.
 - name: Request log
@@ -11086,6 +11086,14 @@ components:
             the account, and the token sent to the bot still links it (`startBridgeCodeLink`); or Slack refused the
             direct message to the account with `cannot_dm_bot`, `user_not_found`, or `channel_not_found` for its user
             id (`startSlackLink`). The pointer is `/handle`.
+        - code: account_link_required
+          description: A direct message needs an Account link of the person whose rules are being changed, through
+            a Connection that supports it. The pointer is the action's.
+        - code: direct_messages_disabled
+          description: The Organization has turned off direct messages. The pointer is the new action's.
+        - code: direct_message_not_allowed
+          description: The Organization's default Notification rules cannot include a direct message. The pointer
+            is the action's.
         - code: gateway_required
           description: A call of a Notification rule, the state `call` of a User's rules, or a `call` Escalation step,
             while no Notification gateway exists; the pointer is the action's, the step's or `/gateway_id`.
@@ -12777,10 +12785,11 @@ components:
       type: object
       description: 'One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call
         through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and
-        otherwise the only one; `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from
+        otherwise the only one; `direct_message`, a direct message through the person''s own Account link
+        (C-43.FR-1 to FR-4); `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from
         1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its
         `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields
-        the kind does not take are ignored. `gateway`, `available` and `unavailable_reason` are set in reads and
+        the kind does not take are ignored. `gateway`, `account_link`, `available` and `unavailable_reason` are set in reads and
         ignored in requests, so that a read can be sent back.'
       required:
       - kind
@@ -12790,7 +12799,17 @@ components:
           enum:
           - mention
           - call
+          - direct_message
           - wait
+        account_link_id:
+          description: With `direct_message`, omit to select the only qualifying Account link. Reads always return
+            the stored id for this action, even after the link was removed.
+          $ref: '#/components/schemas/PublicId'
+        account_link:
+          description: In reads of a direct message, the named Account link or null after its removal.
+          oneOf:
+          - $ref: '#/components/schemas/NotificationRuleAccountLink'
+          - type: 'null'
         gateway_id:
           $ref: '#/components/schemas/PublicId'
         wait_seconds:
@@ -12805,27 +12824,47 @@ components:
           - type: 'null'
         available:
           type: boolean
-          description: Set in reads; false for a call that cannot run now, which stays in the rule.
+          description: Set in reads; false for a call or direct message that cannot run now, which stays in the rule.
         unavailable_reason:
           description: Set in reads; why `available` is false, null when it is true.
           oneOf:
           - $ref: '#/components/schemas/NotificationRuleUnavailableReason'
           - type: 'null'
+    NotificationRuleAccountLink:
+      type: object
+      required: [id, messenger, connection]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        messenger:
+          $ref: '#/components/schemas/Messenger'
+        connection:
+          $ref: '#/components/schemas/ConnectionRef'
     NotificationRuleUnavailableReason:
       type: string
       description: '`gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more;
-        `no_confirmed_contact`: the person has no confirmed contact at it (never in the Organization''s rules).'
+        `no_confirmed_contact`: the person has no confirmed contact at it. A direct message may have lost its
+        Account link or Connection, been disabled by the Organization, or lack Page support on its Bridge.'
       enum:
       - gateway_deleted
       - no_confirmed_contact
+      - account_link_deleted
+      - connection_deleted
+      - direct_messages_disabled
+      - bridge_no_direct_messages
     NotificationRuleSet:
       type: object
       description: 'The normal and the important rule, each at most 10 actions (`notification_rule.limits`, else `422`
-        `out_of_range` at the rule) with at least one `mention` or `call` (else `422` `required` at the rule). A call
+        `out_of_range` at the rule) with at least one `mention`, `call` or `direct_message` (else `422` `required` at the rule). A call
         while no Notification gateway exists is `422` `gateway_required` at the action; one whose `gateway_id` names a
         Connection that is no Notification gateway `unknown_id` at its `gateway_id`. As many calls through a gateway
         as the stored rules of the same owner have, across both rules, pass without these checks, which keeps an
-        action whose gateway was deleted; a further call through it is checked.'
+        action whose gateway was deleted; a further call through it is checked. A direct message is allowed only
+        in a User''s rules (else `422` `direct_message_not_allowed` at the action). It needs a qualifying Account link
+        of that User (else `422` `account_link_required` at the action). With several, omitting `account_link_id`
+        is `422` `required` at that field. With `organization.direct_messages` off, a new action gets `422`
+        `direct_messages_disabled` at the action. As many direct messages through a named link as the User''s
+        stored rules have across both rules are kept even if the link is gone or the setting is off.'
       required:
       - normal
       - important
@@ -12995,6 +13034,10 @@ components:
             older than this, and otherwise get `401` with `oidc_recheck_required` until the owner signs in through OIDC
             again. Accounts with an offline token are re-checked in the background instead and have no such limit. Service
             account tokens are not affected. Edited on Organization → Security.'
+        direct_messages:
+          type: boolean
+          description: Whether people can be Paged by direct message (`organization.direct_messages`, default true).
+            Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
         notification_rules:
           description: 'The Organization''s default Notification rules (`organization.notification_rules`, C-31.FR-2;
             default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in
@@ -13035,6 +13078,7 @@ components:
         - working_hours
         - outgoing_heartbeat
         - notification_rules
+        - direct_messages
         - etag
         properties:
           id:
@@ -22623,6 +22667,27 @@ components:
       - mattermost
       - bridge
       - slack
+    AccountLinkDirectMessagesReason:
+      type: string
+      enum: [bridge_no_direct_messages, connection_deleted, direct_messages_disabled]
+    AccountLinkDirectMessages:
+      type: object
+      description: Whether a direct message can Page the User through this Account link.
+      required: [state, reason, since]
+      properties:
+        state:
+          type: string
+          enum: [available, unsupported, unreachable]
+        reason:
+          description: Null when available. For unsupported, the Organization disabled direct messages, the
+            Connection was deleted, or the Bridge does not support Pages by direct message.
+          oneOf:
+          - $ref: '#/components/schemas/AccountLinkDirectMessagesReason'
+          - type: 'null'
+        since:
+          description: When the link became unreachable, otherwise null.
+          type: [string, 'null']
+          format: date-time
     AccountLink:
       type: object
       required:
@@ -22630,7 +22695,10 @@ components:
       - messenger
       - external_id
       - created_at
+      - direct_messages
       properties:
+        direct_messages:
+          $ref: '#/components/schemas/AccountLinkDirectMessages'
         id:
           $ref: '#/components/schemas/PublicId'
         messenger:

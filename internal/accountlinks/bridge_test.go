@@ -423,7 +423,7 @@ func TestLinkBridgeConflict(t *testing.T) {
 func TestLinkBridgeFailures(t *testing.T) {
 	for _, name := range []string{"GetLinkConnection", "GetBridgeTokenRequestByHash", "LockLinkUser", "LockLinkRequest",
 		"InsertAuditEntry", "GetAccountLinkBySpace", "GetUserLinkInSpace", "DeleteAccountLink", "InsertAccountLink",
-		"ConsumeLinkRequest", "Notify"} {
+		"RememberBridgeBot", "ConsumeLinkRequest", "Notify"} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			e.addLink(aliceID, MessengerBridge, brID, "u-old", nil)
@@ -772,5 +772,58 @@ func TestBridgeOffer(t *testing.T) {
 		if !slices.Equal(c.o.Methods(), c.methods) || c.o.HandleKind() != c.kind || c.o.Code() != (c.kind != "") {
 			t.Errorf("%+v: %v %q", c.o, c.o.Methods(), c.o.HandleKind())
 		}
+	}
+}
+
+// A versioned request whose proof could not be recorded must be retried with
+// the previous link and the unconsumed request intact.
+func TestBridgeBotChangedDuringLink(t *testing.T) {
+	e := newEnv(t)
+	e.addLink(aliceID, MessengerBridge, brID, "u-old", nil)
+	token := e.startBR(t, alice, brPID)
+	e.store.botChanged = true
+	conn := BridgeConnection{ID: brID, PublicID: brPID}
+	if _, err := e.s.LinkBridge(t.Context(), conn, token, aliceBR); err == nil || len(e.store.links) != 1 ||
+		e.store.links[0].external != "u-old" || e.store.reqs[0].consumed != nil || len(e.store.audit) != 0 {
+		t.Fatalf("missing proof did not roll back: %v", err)
+	}
+	e.store.botChanged = false
+	if _, err := e.s.LinkBridge(t.Context(), conn, token, aliceBR); err != nil || e.store.reqs[0].consumed == nil ||
+		e.store.links[0].external != aliceBR.ExternalID {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
+// A stale poller must still look up the token. Only a known token supplies the
+// User for the rejection and the language of the answer.
+func TestLinkBridgeStaleConnection(t *testing.T) {
+	e := newEnv(t)
+	token := e.startBR(t, bob, brPID)
+	from := BridgeAccount{ExternalID: "u-bob", DisplayName: "Bob Brown"}
+	for _, stale := range []BridgeConnection{
+		{ID: brID, PublicID: brPID, Version: 1},
+		{ID: brID, PublicID: br2PID},
+	} {
+		out, err := e.s.LinkBridge(t.Context(), stale, token, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := e.lastEntry()
+		if out.Answer != "Эта ссылка недействительна или устарела. Начните заново в своём профиле Muster." ||
+			got.Action != ActionLinkRejected || got.Details["user"] != bobPID || got.Details["reason"] != ReasonWrongConnection ||
+			e.store.reqs[0].consumed != nil || len(e.store.links) != 0 {
+			t.Fatalf("known token: %q, %+v", out.Answer, got)
+		}
+		out, err = e.s.LinkBridge(t.Context(), stale, strings.Repeat("A", 43), from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.lastEntry(); out.Answer != invalidText || got.Details["user"] != nil ||
+			got.Details["reason"] != ReasonTokenUnknown {
+			t.Fatalf("unknown token: %q, %+v", out.Answer, got)
+		}
+	}
+	if got := e.sendBR(t, brID, brPID, token, from, nil); got != "Учётная запись связана с пользователем Muster Bob (bob)" {
+		t.Fatalf("retry: %q", got)
 	}
 }

@@ -3,21 +3,26 @@
  * Do not edit manually.
  */
 import type { EntityRef } from './entityRef';
+import type { NotificationRuleAccountLink } from './notificationRuleAccountLink';
 import type { NotificationRuleActionKind } from './notificationRuleActionKind';
 import type { NotificationRuleUnavailableReason } from './notificationRuleUnavailableReason';
 import type { PublicId } from './publicId';
 
 /**
- * One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and otherwise the only one; `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from 1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields the kind does not take are ignored. `gateway`, `available` and `unavailable_reason` are set in reads and ignored in requests, so that a read can be sent back.
+ * One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and otherwise the only one; `direct_message`, a direct message through the person's own Account link (C-43.FR-1 to FR-4); `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from 1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields the kind does not take are ignored. `gateway`, `account_link`, `available` and `unavailable_reason` are set in reads and ignored in requests, so that a read can be sent back.
  */
 export interface NotificationRuleAction {
   kind: NotificationRuleActionKind;
+  /** With `direct_message`, omit to select the only qualifying Account link. Reads always return the stored id for this action, even after the link was removed. */
+  account_link_id?: PublicId;
+  /** In reads of a direct message, the named Account link or null after its removal. */
+  account_link?: NotificationRuleAccountLink | null;
   gateway_id?: PublicId;
   /** The wait in seconds, with `wait`; a multiple of 60 from 60 to 3600. */
   wait_seconds?: number;
   /** Set in reads; the gateway of a call, null for the other kinds and for a Connection that no longer exists. */
   gateway?: EntityRef | null;
-  /** Set in reads; false for a call that cannot run now, which stays in the rule. */
+  /** Set in reads; false for a call or direct message that cannot run now, which stays in the rule. */
   available?: boolean;
   /** Set in reads; why `available` is false, null when it is true. */
   unavailable_reason?: NotificationRuleUnavailableReason | null;

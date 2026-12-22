@@ -44,6 +44,8 @@ export interface ActionDraft {
   kind: ActionKind;
   gatewayId: string;
   minutes: string;
+  /** Keep actions that this editor cannot yet edit exactly as they were read. */
+  original?: NotificationRuleAction;
 }
 
 export type Draft = Record<RuleName, ActionDraft[]>;
@@ -70,6 +72,7 @@ export function actionDraft(action: NotificationRuleAction): ActionDraft {
   return {
     key: newKey(),
     kind: action.kind,
+    original: ACTION_KINDS.includes(action.kind) ? undefined : action,
     gatewayId: action.kind === "call" ? (callGatewayId(action) ?? "") : "",
     minutes:
       action.kind === "wait" && action.wait_seconds !== undefined
@@ -89,7 +92,7 @@ export function waitMinutes(action: ActionDraft): number {
   return text === "" ? Number.NaN : Number(text);
 }
 
-/** An action as a request sends it: only kind, gateway_id and wait_seconds, never the fields a read sets. */
+/** Send only the editable fields for known kinds. The API accepts a read back for the others. */
 export function actionOf(action: ActionDraft): NotificationRuleAction {
   switch (action.kind) {
     case "call":
@@ -99,7 +102,7 @@ export function actionOf(action: ActionDraft): NotificationRuleAction {
     case "wait":
       return { kind: "wait", wait_seconds: Math.round(waitMinutes(action) * 60) };
     default:
-      return { kind: action.kind };
+      return action.original ?? { kind: action.kind };
   }
 }
 
@@ -114,6 +117,8 @@ function signature(action: NotificationRuleAction): string {
       return `call:${callGatewayId(action) ?? ""}`;
     case "wait":
       return `wait:${action.wait_seconds ?? ""}`;
+    case "direct_message":
+      return `direct_message:${action.account_link_id ?? ""}`;
     default:
       return action.kind;
   }
@@ -331,7 +336,7 @@ function checkRule(
   if (rule.length > MAX_ACTIONS) {
     problems.push("too_many");
   }
-  if (!rule.some((a) => a.kind === "mention" || a.kind === "call")) {
+  if (!rule.some((a) => a.kind !== "wait")) {
     problems.push("needs_page");
   }
   const actions = rule.map((action, index): ActionCheck => {
@@ -467,7 +472,7 @@ export function momentsOf(rule: readonly ActionDraft[]): Moment[] {
 
 function momentSignature(m: Moment): string {
   return m.actions
-    .map((a) => (a.kind === "call" ? `call:${a.gatewayId}` : a.kind))
+    .map((a) => signature(actionOf(a)))
     .toSorted()
     .join(",");
 }

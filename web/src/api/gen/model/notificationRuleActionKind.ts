@@ -9,5 +9,6 @@ export type NotificationRuleActionKind = typeof NotificationRuleActionKind[keyof
 export const NotificationRuleActionKind = {
   mention: 'mention',
   call: 'call',
+  direct_message: 'direct_message',
   wait: 'wait',
 } as const;

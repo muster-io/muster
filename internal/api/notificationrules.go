@@ -146,7 +146,7 @@ func actionInputsOf(r *[]gen.NotificationRuleAction) *[]notificationrules.Action
 	}
 	out := make([]notificationrules.ActionInput, len(*r))
 	for i, a := range *r {
-		out[i] = notificationrules.ActionInput{Kind: string(a.Kind), GatewayID: a.GatewayId,
+		out[i] = notificationrules.ActionInput{Kind: string(a.Kind), GatewayID: a.GatewayId, AccountLinkID: a.AccountLinkId,
 			WaitSeconds: a.WaitSeconds}
 	}
 	return &out
@@ -187,6 +187,14 @@ func ruleActionsOf(r []notificationrules.ActionView) []gen.NotificationRuleActio
 		case notificationrules.KindCall:
 			id := a.GatewayID
 			g.GatewayId = &id
+		case notificationrules.KindDirectMessage:
+			g.AccountLinkId = &a.AccountLinkID
+			if l := a.AccountLink; l != nil {
+				g.AccountLink.Set(gen.NotificationRuleAccountLink{Id: l.PublicID, Messenger: gen.Messenger(l.Messenger),
+					Connection: gen.ConnectionRef{Id: l.ConnectionPublicID, Name: l.ConnectionName, Type: gen.ConnectionType(l.Messenger)}})
+			} else {
+				g.AccountLink.SetNull()
+			}
 		case notificationrules.KindWait:
 			wait := a.WaitSeconds
 			g.WaitSeconds = &wait

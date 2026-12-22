@@ -364,6 +364,14 @@ func accountLinkOf(l accountlinks.Link) gen.AccountLink {
 	out := gen.AccountLink{Id: l.PublicID, Messenger: gen.Messenger(l.Messenger), ExternalId: l.ExternalID,
 		CreatedAt: l.CreatedAt.UTC(), LastUsedAt: nullableTime(l.LastUsedAt),
 		Connection: &gen.EntityRef{Id: l.ConnectionPublicID, Name: l.ConnectionName}, DisplayName: l.DisplayName}
+	out.DirectMessages.Since.SetNull()
+	if l.DirectMessageReason == "" {
+		out.DirectMessages.State = gen.AccountLinkDirectMessagesStateAvailable
+		out.DirectMessages.Reason.SetNull()
+	} else {
+		out.DirectMessages.State = gen.AccountLinkDirectMessagesStateUnsupported
+		out.DirectMessages.Reason.Set(gen.AccountLinkDirectMessagesReason(l.DirectMessageReason))
+	}
 	if l.Username != nil {
 		out.Username.Set(*l.Username)
 	} else {

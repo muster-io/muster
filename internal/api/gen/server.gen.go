@@ -20,6 +20,48 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 )
 
+// Defines values for AccountLinkDirectMessagesState.
+const (
+	AccountLinkDirectMessagesStateAvailable   AccountLinkDirectMessagesState = "available"
+	AccountLinkDirectMessagesStateUnreachable AccountLinkDirectMessagesState = "unreachable"
+	AccountLinkDirectMessagesStateUnsupported AccountLinkDirectMessagesState = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the AccountLinkDirectMessagesState enum.
+func (e AccountLinkDirectMessagesState) Valid() bool {
+	switch e {
+	case AccountLinkDirectMessagesStateAvailable:
+		return true
+	case AccountLinkDirectMessagesStateUnreachable:
+		return true
+	case AccountLinkDirectMessagesStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AccountLinkDirectMessagesReason.
+const (
+	AccountLinkDirectMessagesReasonBridgeNoDirectMessages AccountLinkDirectMessagesReason = "bridge_no_direct_messages"
+	AccountLinkDirectMessagesReasonConnectionDeleted      AccountLinkDirectMessagesReason = "connection_deleted"
+	AccountLinkDirectMessagesReasonDirectMessagesDisabled AccountLinkDirectMessagesReason = "direct_messages_disabled"
+)
+
+// Valid indicates whether the value is a known member of the AccountLinkDirectMessagesReason enum.
+func (e AccountLinkDirectMessagesReason) Valid() bool {
+	switch e {
+	case AccountLinkDirectMessagesReasonBridgeNoDirectMessages:
+		return true
+	case AccountLinkDirectMessagesReasonConnectionDeleted:
+		return true
+	case AccountLinkDirectMessagesReasonDirectMessagesDisabled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ActorKind.
 const (
 	ActorKindServiceAccount ActorKind = "service_account"
@@ -2626,15 +2668,18 @@ func (e NotPageableReason) Valid() bool {
 
 // Defines values for NotificationRuleActionKind.
 const (
-	NotificationRuleActionKindCall    NotificationRuleActionKind = "call"
-	NotificationRuleActionKindMention NotificationRuleActionKind = "mention"
-	NotificationRuleActionKindWait    NotificationRuleActionKind = "wait"
+	NotificationRuleActionKindCall          NotificationRuleActionKind = "call"
+	NotificationRuleActionKindDirectMessage NotificationRuleActionKind = "direct_message"
+	NotificationRuleActionKindMention       NotificationRuleActionKind = "mention"
+	NotificationRuleActionKindWait          NotificationRuleActionKind = "wait"
 )
 
 // Valid indicates whether the value is a known member of the NotificationRuleActionKind enum.
 func (e NotificationRuleActionKind) Valid() bool {
 	switch e {
 	case NotificationRuleActionKindCall:
+		return true
+	case NotificationRuleActionKindDirectMessage:
 		return true
 	case NotificationRuleActionKindMention:
 		return true
@@ -2647,13 +2692,25 @@ func (e NotificationRuleActionKind) Valid() bool {
 
 // Defines values for NotificationRuleUnavailableReason.
 const (
-	NotificationRuleUnavailableReasonGatewayDeleted     NotificationRuleUnavailableReason = "gateway_deleted"
-	NotificationRuleUnavailableReasonNoConfirmedContact NotificationRuleUnavailableReason = "no_confirmed_contact"
+	NotificationRuleUnavailableReasonAccountLinkDeleted     NotificationRuleUnavailableReason = "account_link_deleted"
+	NotificationRuleUnavailableReasonBridgeNoDirectMessages NotificationRuleUnavailableReason = "bridge_no_direct_messages"
+	NotificationRuleUnavailableReasonConnectionDeleted      NotificationRuleUnavailableReason = "connection_deleted"
+	NotificationRuleUnavailableReasonDirectMessagesDisabled NotificationRuleUnavailableReason = "direct_messages_disabled"
+	NotificationRuleUnavailableReasonGatewayDeleted         NotificationRuleUnavailableReason = "gateway_deleted"
+	NotificationRuleUnavailableReasonNoConfirmedContact     NotificationRuleUnavailableReason = "no_confirmed_contact"
 )
 
 // Valid indicates whether the value is a known member of the NotificationRuleUnavailableReason enum.
 func (e NotificationRuleUnavailableReason) Valid() bool {
 	switch e {
+	case NotificationRuleUnavailableReasonAccountLinkDeleted:
+		return true
+	case NotificationRuleUnavailableReasonBridgeNoDirectMessages:
+		return true
+	case NotificationRuleUnavailableReasonConnectionDeleted:
+		return true
+	case NotificationRuleUnavailableReasonDirectMessagesDisabled:
+		return true
 	case NotificationRuleUnavailableReasonGatewayDeleted:
 		return true
 	case NotificationRuleUnavailableReasonNoConfirmedContact:
@@ -5591,6 +5648,9 @@ type AccountLink struct {
 	Connection *EntityRef `json:"connection,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 
+	// DirectMessages Whether a direct message can Page the User through this Account link.
+	DirectMessages AccountLinkDirectMessages `json:"direct_messages"`
+
 	// DisplayName Set on Bridge and Slack links; the account's name as the bridge reported it, which a Bridge's Mentions and footers show, or a Slack account's `profile.display_name`, else `profile.real_name`, which names the account where Muster shows the link (Slack Mentions and footers write `<@external_id>`).
 	DisplayName *string `json:"display_name,omitempty"`
 	ExternalId  string  `json:"external_id"`
@@ -5603,6 +5663,22 @@ type AccountLink struct {
 	// Username The account's username; for a Bridge link, the handle the bridge reported; for a Slack link, the account's `name`.
 	Username nullable.Nullable[string] `json:"username,omitempty"`
 }
+
+// AccountLinkDirectMessages Whether a direct message can Page the User through this Account link.
+type AccountLinkDirectMessages struct {
+	// Reason Null when available. For unsupported, the Organization disabled direct messages, the Connection was deleted, or the Bridge does not support Pages by direct message.
+	Reason nullable.Nullable[AccountLinkDirectMessagesReason] `json:"reason"`
+
+	// Since When the link became unreachable, otherwise null.
+	Since nullable.Nullable[time.Time]   `json:"since"`
+	State AccountLinkDirectMessagesState `json:"state"`
+}
+
+// AccountLinkDirectMessagesState defines model for AccountLinkDirectMessages.State.
+type AccountLinkDirectMessagesState string
+
+// AccountLinkDirectMessagesReason defines model for AccountLinkDirectMessagesReason.
+type AccountLinkDirectMessagesReason string
 
 // AccountLinkList defines model for AccountLinkList.
 type AccountLinkList struct {
@@ -9028,9 +9104,25 @@ type NoteList struct {
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
-// NotificationRuleAction One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and otherwise the only one; `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from 1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields the kind does not take are ignored. `gateway`, `available` and `unavailable_reason` are set in reads and ignored in requests, so that a read can be sent back.
+// NotificationRuleAccountLink defines model for NotificationRuleAccountLink.
+type NotificationRuleAccountLink struct {
+	// Connection A Connection by name, with its type.
+	Connection ConnectionRef `json:"connection"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id        PublicId  `json:"id"`
+	Messenger Messenger `json:"messenger"`
+}
+
+// NotificationRuleAction One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and otherwise the only one; `direct_message`, a direct message through the person's own Account link (C-43.FR-1 to FR-4); `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from 1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields the kind does not take are ignored. `gateway`, `account_link`, `available` and `unavailable_reason` are set in reads and ignored in requests, so that a read can be sent back.
 type NotificationRuleAction struct {
-	// Available Set in reads; false for a call that cannot run now, which stays in the rule.
+	// AccountLink In reads of a direct message, the named Account link or null after its removal.
+	AccountLink nullable.Nullable[NotificationRuleAccountLink] `json:"account_link,omitempty"`
+
+	// AccountLinkId With `direct_message`, omit to select the only qualifying Account link. Reads always return the stored id for this action, even after the link was removed.
+	AccountLinkId *PublicId `json:"account_link_id,omitempty"`
+
+	// Available Set in reads; false for a call or direct message that cannot run now, which stays in the rule.
 	Available *bool `json:"available,omitempty"`
 
 	// Gateway Set in reads; the gateway of a call, null for the other kinds and for a Connection that no longer exists.
@@ -9050,13 +9142,13 @@ type NotificationRuleAction struct {
 // NotificationRuleActionKind defines model for NotificationRuleAction.Kind.
 type NotificationRuleActionKind string
 
-// NotificationRuleSet The normal and the important rule, each at most 10 actions (`notification_rule.limits`, else `422` `out_of_range` at the rule) with at least one `mention` or `call` (else `422` `required` at the rule). A call while no Notification gateway exists is `422` `gateway_required` at the action; one whose `gateway_id` names a Connection that is no Notification gateway `unknown_id` at its `gateway_id`. As many calls through a gateway as the stored rules of the same owner have, across both rules, pass without these checks, which keeps an action whose gateway was deleted; a further call through it is checked.
+// NotificationRuleSet The normal and the important rule, each at most 10 actions (`notification_rule.limits`, else `422` `out_of_range` at the rule) with at least one `mention`, `call` or `direct_message` (else `422` `required` at the rule). A call while no Notification gateway exists is `422` `gateway_required` at the action; one whose `gateway_id` names a Connection that is no Notification gateway `unknown_id` at its `gateway_id`. As many calls through a gateway as the stored rules of the same owner have, across both rules, pass without these checks, which keeps an action whose gateway was deleted; a further call through it is checked. A direct message is allowed only in a User's rules (else `422` `direct_message_not_allowed` at the action). It needs a qualifying Account link of that User (else `422` `account_link_required` at the action). With several, omitting `account_link_id` is `422` `required` at that field. With `organization.direct_messages` off, a new action gets `422` `direct_messages_disabled` at the action. As many direct messages through a named link as the User's stored rules have across both rules are kept even if the link is gone or the setting is off.
 type NotificationRuleSet struct {
 	Important []NotificationRuleAction `json:"important"`
 	Normal    []NotificationRuleAction `json:"normal"`
 }
 
-// NotificationRuleUnavailableReason `gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more; `no_confirmed_contact`: the person has no confirmed contact at it (never in the Organization's rules).
+// NotificationRuleUnavailableReason `gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more; `no_confirmed_contact`: the person has no confirmed contact at it. A direct message may have lost its Account link or Connection, been disabled by the Organization, or lack Page support on its Bridge.
 type NotificationRuleUnavailableReason string
 
 // NotificationRules A User's Notification rules as in effect.
@@ -9385,6 +9477,9 @@ type Organization struct {
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CriticalIsUrgent bool `json:"critical_is_urgent"`
 
+	// DirectMessages Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
+	DirectMessages bool `json:"direct_messages"`
+
 	// Etag The same value as the `ETag` header; send it as `If-Match` on the next update. Lets a client update an item of a list without reading it again.
 	Etag *string `json:"etag,omitempty"`
 
@@ -9451,8 +9546,11 @@ type OrganizationBase struct {
 
 	// CriticalIsUrgent Always true from 0.2.0: critical is Urgent. Ignored in requests; removed in 0.3.0.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
-	CriticalIsUrgent *bool    `json:"critical_is_urgent,omitempty"`
-	InstanceLabels   []string `json:"instance_labels"`
+	CriticalIsUrgent *bool `json:"critical_is_urgent,omitempty"`
+
+	// DirectMessages Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
+	DirectMessages *bool    `json:"direct_messages,omitempty"`
+	InstanceLabels []string `json:"instance_labels"`
 
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
@@ -9511,8 +9609,11 @@ type OrganizationInput struct {
 
 	// CriticalIsUrgent Always true from 0.2.0: critical is Urgent. Ignored in requests; removed in 0.3.0.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
-	CriticalIsUrgent *bool    `json:"critical_is_urgent,omitempty"`
-	InstanceLabels   []string `json:"instance_labels"`
+	CriticalIsUrgent *bool `json:"critical_is_urgent,omitempty"`
+
+	// DirectMessages Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
+	DirectMessages *bool    `json:"direct_messages,omitempty"`
+	InstanceLabels []string `json:"instance_labels"`
 
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`

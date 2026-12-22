@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/accountlinks/dbgen"
 	"github.com/muster-io/muster/internal/audit"
@@ -162,7 +163,8 @@ func (s *Service) StartBridge(ctx context.Context, r Requester, connectionPublic
 	if _, err := s.cfg.Store.InsertLinkRequest(ctx, dbgen.InsertLinkRequestParams{OrgID: s.cfg.OrgID,
 		PublicID: publicid.New(publicid.AccountLinkRequest), UserID: r.UserID, Messenger: MessengerBridge,
 		ConnectionID: conn.ID, Method: optText(&method), SecretHash: hash(token), CreatedAt: now,
-		ExpiresAt: expires}); err != nil {
+		BridgeBotVersion: pgtype.Int8{Int64: conn.BridgeBotVersion, Valid: true},
+		ExpiresAt:        expires}); err != nil {
 		return BridgeStart{}, fmt.Errorf("store the link request: %w", err)
 	}
 	return BridgeStart{Token: token, LinkURL: bridgeLinkURL(conn.LinkUrlTemplate, token), ExpiresAt: expires}, nil
@@ -182,6 +184,7 @@ func bridgeLinkURL(template, token string) *string {
 
 // BridgeConnection is the Bridge Connection whose bot received a token.
 type BridgeConnection struct {
+	Version  int64
 	ID       int64
 	PublicID string
 }
@@ -235,7 +238,9 @@ func (s *Service) LinkBridge(ctx context.Context, conn BridgeConnection, token s
 			return fmt.Errorf("read the connection %s: %w", conn.PublicID, err)
 		}
 		a.conn.name = c.Name
-		return s.linkBridge(ctx, q, a, conn, token, &out)
+		// Even a stale event needs the token's User for the Audit log and answer language.
+		stale := c.ID != conn.ID || c.Version != conn.Version
+		return s.linkBridge(ctx, q, a, conn, token, stale, &out)
 	})
 	if err != nil {
 		return BridgeLinked{}, err
@@ -256,7 +261,7 @@ func (s *Service) LinkBridge(ctx context.Context, conn BridgeConnection, token s
 // User's pending requests, so that a link and the deletion of its User do not deadlock; the request's state comes from
 // its locked row, and a request pruned in between is an unknown token.
 func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn BridgeConnection, token string,
-	out *bridgeOutcome) error {
+	stale bool, out *bridgeOutcome) error {
 	system := audit.System
 	invalid := func(lang string) string { return messages.T(lang, "accountLink.invalid", nil) }
 	unknown := func() error {
@@ -285,6 +290,8 @@ func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn Bri
 	lang := language(u.Language)
 	linked := messages.T(lang, "accountLink.linkedBridge", messages.Args{"name": u.Name, "login": u.Login})
 	switch {
+	case stale || row.ConnectionDeleted || row.ConnectionVersion != conn.Version || row.WrongBot:
+		out.reason = ReasonWrongConnection
 	case row.ConsumedAt.Valid && r.ConnectionID == conn.ID && u.Status != statusDeleted:
 		mine, err := q.GetUserLinkInSpace(ctx, dbgen.GetUserLinkInSpaceParams{OrgID: s.cfg.OrgID, UserID: u.ID,
 			IdentitySpace: a.space})
@@ -315,9 +322,21 @@ func (s *Service) linkBridge(ctx context.Context, q Queries, a account, conn Bri
 	if err != nil {
 		return err
 	}
-	if _, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: s.now(), OrgID: s.cfg.OrgID,
-		ID: r.ID}); err != nil {
-		return fmt.Errorf("consume the link request: %w", err)
+	// Requests from before bot tracking can still link, but cannot prove which bot
+	// received the token. For newer requests roll back if the Connection changed
+	// between locking the request and writing the evidence.
+	if row.BridgeBotVersion.Valid {
+		n, err := q.RememberBridgeBot(ctx, dbgen.RememberBridgeBotParams{OrgID: s.cfg.OrgID, PublicID: l.PublicID,
+			RequestID: r.ID, Version: conn.Version})
+		if err != nil {
+			return fmt.Errorf("record the bot of the inbound Bridge link: %w", err)
+		}
+		if n != 1 {
+			return errors.New("the Bridge Connection changed while linking the account")
+		}
+	}
+	if err := s.consume(ctx, q, r.ID, s.now(), &l); err != nil {
+		return err
 	}
 	out.link, out.old, out.user, out.answer = l, old, u.PublicID, linked
 	return nil
@@ -601,9 +620,8 @@ func (s *Service) checkCode(ctx context.Context, r Requester, requestID int64, a
 		if err != nil {
 			return err
 		}
-		if _, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: now, OrgID: s.cfg.OrgID,
-			ID: row.ID}); err != nil {
-			return fmt.Errorf("consume the link request: %w", err)
+		if err := s.consume(ctx, q, row.ID, now, &out.link); err != nil {
+			return err
 		}
 		out.user, out.name, out.lang = u.PublicID, u.Name, language(u.Language)
 		return nil

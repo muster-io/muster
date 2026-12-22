@@ -81,6 +81,8 @@ function momentWords(
   for (const action of actions) {
     if (action.kind === "call") {
       parts.push(callWords(t, action, contacts));
+    } else if (action.kind !== "mention") {
+      parts.push(action.kind);
     }
   }
   return parts.join(` ${t("notificationRules.words.and")} `);
