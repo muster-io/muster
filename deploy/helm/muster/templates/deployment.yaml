@@ -27,8 +27,9 @@ existingSecret. */ -}}
 {{- end }}
 {{- range .Values.extraVolumesMounts }}
 {{- if not (hasKey $volumes .name) }}{{ fail (printf "extraVolumesMounts: unknown volume %q" .name) }}{{ end }}
-{{- if hasKey $paths .mountPath }}{{ fail (printf "extraVolumesMounts: duplicate mountPath %q" .mountPath) }}{{ end }}
-{{- $_ := set $paths .mountPath true }}
+{{- $path := clean .mountPath }}
+{{- if hasKey $paths $path }}{{ fail (printf "extraVolumesMounts: duplicate mountPath %q" .mountPath) }}{{ end }}
+{{- $_ := set $paths $path true }}
 {{- end }}
 {{- /* The environment of the muster container and of the migrate init container. */ -}}
 {{- define "muster.env" -}}

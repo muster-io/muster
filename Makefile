@@ -423,7 +423,8 @@ helm-check: $(HELM) $(KUBECONFORM) ## Lint, render and validate the chart; check
 	fi; \
 	for invalid in 'extraVolumes[0].name=secrets' \
 		'extraVolumesMounts[0].name=missing,extraVolumesMounts[0].mountPath=/other' \
-		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets'; do \
+		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets' \
+		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets/'; do \
 		if $(HELM) template muster $(CHART) --set existingSecret=muster --set "$$invalid" >"$$tmp/invalid.yaml" 2>&1; then \
 			echo "the chart accepted $$invalid"; failed=1; \
 		fi; \
