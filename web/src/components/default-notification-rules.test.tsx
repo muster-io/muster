@@ -167,6 +167,30 @@ describe("Edit sequences, for organization:write", () => {
     await hasText(page.getByTestId("default-rule-normal"), "Normal: a Mention in the Thread");
   });
 
+  test("omits direct messages and shows direct_message_not_allowed at the named action", async () => {
+    api.organizationErrors = [
+      { pointer: "/notification_rules/normal/0", code: "direct_message_not_allowed" },
+    ];
+    await renderDefaults();
+    await userEvent.click(button("Edit sequences"));
+    const normal = page.getByTestId("editor-normal");
+    await expect.element(normal).toBeVisible();
+    expect(
+      editor()
+        .getByRole("option", { name: /^Direct message/ })
+        .elements(),
+    ).toHaveLength(0);
+    await userEvent.selectOptions(normal.getByRole("combobox", { name: "Action 1" }), "wait");
+    await hasText(normal, "A rule needs a Mention or a call.");
+    await userEvent.click(normal.getByRole("button", { name: "Add action", exact: true }));
+    await userEvent.click(button("Save"));
+    await hasText(
+      normal.getByTestId("rule-action").nth(0),
+      "Default rules cannot include direct messages.",
+    );
+    await expect.element(button("Save")).toBeDisabled();
+  });
+
   test("saves the rules through updateOrganization with If-Match, keeping the mark", async () => {
     api.managedBy = "terraform";
     await renderDefaults();

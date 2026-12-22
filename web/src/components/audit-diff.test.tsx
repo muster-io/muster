@@ -58,7 +58,7 @@ const AUDITED: Record<string, readonly string[]> = {
     "/proxy/username",
     "/proxy/password",
   ],
-  organization: ["/totp_required", "/buttons"],
+  organization: ["/totp_required", "/buttons", "/direct_messages"],
   route: [
     "/name",
     "/description",

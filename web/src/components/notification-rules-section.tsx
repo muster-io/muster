@@ -9,10 +9,11 @@
 // one the call uses. Custom rules, set by the person, through the API or by an Admin, show in words without the switch
 // and with "Reset to the Organization's rules". NotificationRulesBody is the same view on a User's page.
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useListMyAccountLinks } from "../api/gen/endpoints/account-links/account-links";
 import { useListConnections } from "../api/gen/endpoints/connections/connections";
 import { useListMyGatewayContacts } from "../api/gen/endpoints/notification-gateways/notification-gateways";
 import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
@@ -23,6 +24,7 @@ import {
   useGetMyNotificationRules,
 } from "../api/gen/endpoints/notification-rules/notification-rules";
 import type {
+  AccountLinkList,
   EntityRef,
   GatewayContact,
   NotificationRules,
@@ -30,11 +32,12 @@ import type {
   NotificationRulesUpdate,
 } from "../api/gen/model";
 import { isApiError, problemText } from "../lib/api";
+import { directOffers } from "../lib/notification-rule-editor";
 import { confirmedContact, ruleWords } from "../lib/notification-rules";
 import { useCan } from "./app-shell";
 import { DocsLink } from "./docs-link";
 import { GatewayUnavailable } from "./gateway-unavailable";
-import { NotificationRulesEditor } from "./notification-rules-editor";
+import { NotificationRulesEditor, cacheSavedRules } from "./notification-rules-editor";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
@@ -255,6 +258,37 @@ export function NotificationRulesBody({
   );
 }
 
+/** Inherited rules take a new ETag on every Organization update. The switch also affects
+ * direct actions and the warnings on the linked accounts card, which shares this link query. */
+export function useRuleOrganization(
+  rules: { data: NotificationRules | undefined; queryKey: QueryKey },
+  links: { data: AccountLinkList | undefined; queryKey: QueryKey },
+  editing: boolean,
+) {
+  const queryClient = useQueryClient();
+  const hasDirect =
+    !!rules.data &&
+    [...rules.data.normal, ...rules.data.important].some(
+      (action) => action.kind === "direct_message",
+    );
+  const inherited = rules.data?.state === "organization";
+  const watching = inherited || editing || hasDirect || !!links.data?.items.length;
+  const organization = useGetOrganization({ query: { enabled: watching } });
+  const current = watching ? organization.data : undefined;
+  const previous = useRef(current);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = current;
+    if (!before || !current) return;
+    const switched = before.direct_messages !== current.direct_messages;
+    if ((inherited && before.etag !== current.etag) || (switched && (hasDirect || editing))) {
+      void queryClient.invalidateQueries({ queryKey: rules.queryKey, exact: true });
+    }
+    if (switched) void queryClient.invalidateQueries({ queryKey: links.queryKey, exact: true });
+  }, [current, inherited, hasDirect, editing, rules.queryKey, links.queryKey, queryClient]);
+  return organization;
+}
+
 export function NotificationRulesSection() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -263,7 +297,8 @@ export function NotificationRulesSection() {
   const items = contacts.data?.items ?? [];
   const known = useKnownGateways(items);
   const [editing, setEditing] = useState(false);
-  const organization = useGetOrganization({ query: { enabled: editing } });
+  const links = useListMyAccountLinks({ query: { enabled: editing } });
+  const organization = useRuleOrganization(rules, links, editing);
   // The focus goes back to "Edit sequences" when the editor closes, not to the top of the page.
   const editButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
@@ -281,7 +316,7 @@ export function NotificationRulesSection() {
         : updateMyNotificationRules(change, {
             headers: { "If-Match": rules.data?.etag ?? "" },
           }),
-    onSuccess: (fresh) => queryClient.setQueryData(key, fresh),
+    onSuccess: (fresh) => cacheSavedRules(queryClient, key, fresh),
     onError: () => queryClient.invalidateQueries({ queryKey: key }),
   });
   const failed =
@@ -290,7 +325,11 @@ export function NotificationRulesSection() {
       : contacts.data === undefined && contacts.error !== null
         ? contacts.error
         : known.failed;
-  const ready = rules.data !== undefined && contacts.data !== undefined && known.settled;
+  const ready =
+    rules.data !== undefined &&
+    contacts.data !== undefined &&
+    known.settled &&
+    (!editing || (links.isFetched && organization.isFetched));
   return (
     <Card className="lg:col-span-2" data-testid="notification-rules-section">
       <CardHeader>
@@ -320,6 +359,12 @@ export function NotificationRulesSection() {
             contacts={items}
             gateways={known.gateways}
             organization={organization.data?.notification_rules}
+            direct={directOffers(
+              links.isSuccess && !links.isFetching ? links.data.items : undefined,
+              organization.data?.direct_messages ?? true,
+              rules.data,
+            )}
+            linkError={links.error ?? organization.error}
             onClose={() => {
               refocus.current = true;
               setEditing(false);

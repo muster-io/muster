@@ -24,12 +24,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { getListMyAccountLinksQueryKey } from "../api/gen/endpoints/account-links/account-links";
+import { getGetMyNotificationRulesQueryKey } from "../api/gen/endpoints/notification-rules/notification-rules";
+import { getGetOrganizationQueryKey } from "../api/gen/endpoints/organization/organization";
 import i18n from "../i18n";
-import type { RulesOwner } from "../lib/notification-rule-editor";
+import { directOffers, type RulesOwner } from "../lib/notification-rule-editor";
 import {
   GATEWAY,
   type RulesApi,
   SECOND_GATEWAY,
+  accountLink,
   callThrough,
   contactAt,
   installRulesApi,
@@ -48,10 +52,11 @@ const PHONE = "+10000000005";
 const GONE = { id: "CN00000000GW09", name: "Old Gateway" };
 let api: RulesApi;
 
-async function renderProfile() {
-  const queryClient = new QueryClient({
+async function renderProfile(
+  queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  }),
+) {
   seedSession(queryClient, PETR, "responder", ["connections:read"]);
   const root = createRootRoute({ component: () => <Outlet /> });
   const profile = createRoute({
@@ -138,12 +143,425 @@ afterEach(async () => {
 });
 
 describe("saving", () => {
+  test("sends no id for the sole link, then keeps it through a second link and a stale If-Match", async () => {
+    const first = accountLink();
+    api.links = [first];
+    await renderProfile();
+    await open();
+    await kindAt("normal", 0, "direct_message");
+    await userEvent.click(button("Save"));
+    await hasText(page.getByTestId("rule-normal"), "Normal: a direct message in Telegram.");
+    expect(puts()[0]?.body).toMatchObject({ normal: [{ kind: "direct_message" }] });
+    expect(puts()[0]?.body).not.toHaveProperty("normal.0.account_link_id");
+    api.links = [accountLink("slack", null, "AK0000000000A2"), first];
+    await open();
+    await expect
+      .element(rule("normal").getByRole("combobox", { name: "Account link: action 1" }))
+      .toHaveValue(first.id);
+    await addTo("normal");
+    api.version += 1;
+    await userEvent.click(button("Save"));
+    await expect.element(page.getByTestId("rules-stale")).toBeVisible();
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts().map((put) => put.ifMatch)).toEqual(['"1"', '"2"', '"3"']);
+    expect(puts()[2]?.body).toMatchObject({
+      normal: [{ kind: "direct_message", account_link_id: first.id }, mention],
+    });
+  });
+
+  test("after a 422 the person can confirm the same link when the other one is unreachable", async () => {
+    const original = accountLink();
+    api.links = [original];
+    await renderProfile();
+    await open();
+    await kindAt("important", 0, "direct_message");
+    api.links = [accountLink("slack", "direct_messages_not_accepted", "AK0000000000A2"), original];
+    api.updateErrors = [{ pointer: "/important/0/account_link_id", code: "required" }];
+    await userEvent.click(button("Save"));
+    await hasText(
+      rows("important").nth(0).getByTestId("rule-action-problems"),
+      "Choose an Account link.",
+    );
+    expect(puts()[0]?.body).not.toHaveProperty("important.0.account_link_id");
+    const choice = rule("important").getByRole("combobox", { name: "Account link: action 1" });
+    await expect.element(choice.getByRole("option", { name: /^in Slack/ })).toBeDisabled();
+    await expect.element(choice).toHaveValue("");
+    await expect.element(button("Save")).toBeDisabled();
+    await userEvent.selectOptions(choice, original.id);
+    await expect.element(button("Save")).toBeEnabled();
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts()[1]?.body).toEqual({
+      state: "custom",
+      normal: [mention],
+      important: [{ kind: "direct_message", account_link_id: original.id }, wait(5), mention],
+    });
+  });
+
+  test.each([
+    ["en", "Edit sequences", "a direct message in Telegram — unavailable: turned off by an Admin"],
+    [
+      "ru",
+      "Редактировать цепочки",
+      "личное сообщение в Telegram — недоступно: выключено администратором",
+    ],
+  ])(
+    "shows an unavailable stored link in the profile and at each preview moment in %s",
+    async (language, edit, unavailable) => {
+      const link = accountLink();
+      api.links = [link];
+      api.directMessages = false;
+      const direct = { kind: "direct_message" as const, account_link_id: link.id };
+      storeRules(api, "custom", { normal: [mention], important: [direct, wait(3), direct] });
+      await i18n.changeLanguage(language);
+      await renderProfile();
+      await hasText(page.getByTestId("rule-important"), unavailable);
+      await userEvent.click(button(edit));
+      const moments = rule("important").getByTestId("preview-moment");
+      await hasText(moments.nth(0), unavailable);
+      await hasText(moments.nth(1), unavailable);
+    },
+  );
+
+  test("a failed first link read keeps a saved Telegram action until a successful empty list confirms deletion", async () => {
+    const link = accountLink("telegram", "bot_blocked");
+    api.links = [link];
+    api.linksStatus = 403;
+    const direct = { kind: "direct_message" as const, account_link_id: link.id };
+    storeRules(api, "custom", { normal: [direct], important: [mention] });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderProfile(client);
+    await open();
+    await hasText(editor(), "You do not have permission to do this.");
+    const reason = rule("normal").getByTestId("rule-action-unavailable");
+    const preview = rule("normal").getByTestId("preview-moment");
+    await hasText(rows("normal"), "in Telegram");
+    await hasText(reason, "The bot is blocked in Telegram");
+    await expect
+      .poll(() => preview.element().textContent)
+      .toBe("At once: a direct message in Telegram");
+    await expect
+      .element(rule("important").getByRole("option", { name: "Direct message", exact: true }))
+      .toBeDisabled();
+    await addTo("important");
+    api.linksStatus = undefined;
+    api.links = [];
+    let release: (() => void) | undefined;
+    api.waitForLinks = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const retry = client.invalidateQueries({ queryKey: getListMyAccountLinksQueryKey() });
+    try {
+      await expect.element(editor().getByTestId("rule-links-loading")).toBeVisible();
+      await hasText(reason, "The bot is blocked in Telegram");
+      expect(kinds("important")).toEqual(["mention", "mention"]);
+    } finally {
+      release?.();
+    }
+    await retry;
+    await hasText(reason, "the account link was deleted");
+    await hasText(preview, "the account link was deleted");
+    expect(kinds("important")).toEqual(["mention", "mention"]);
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts()[0]?.body).toMatchObject({ normal: [direct], important: [mention, mention] });
+  });
+
+  test("Cancel after a disabled refusal shows the new reason on a saved action without a reload", async () => {
+    const link = accountLink();
+    api.links = [link];
+    storeRules(api, "custom", {
+      normal: [{ kind: "direct_message", account_link_id: link.id }],
+      important: [mention],
+    });
+    await renderProfile();
+    await open();
+    await kindAt("important", 0, "direct_message");
+    api.directMessages = false;
+    api.updateErrors = [{ pointer: "/important/0", code: "direct_messages_disabled" }];
+    await userEvent.click(button("Save"));
+    await hasText(rule("important").getByTestId("rule-action-problems"), "Turned off by an Admin");
+    await userEvent.click(button("Cancel"));
+    await hasText(
+      page.getByTestId("rule-normal"),
+      "a direct message in Telegram — unavailable: turned off by an Admin",
+    );
+  });
+
+  test.each([false, true])(
+    "the first save uses the refreshed inherited ETag even without links (direct messages %s)",
+    async (enabled) => {
+      const client = new QueryClient();
+      await renderProfile(client);
+      const org = getGetOrganizationQueryKey();
+      const rules = getGetMyNotificationRulesQueryKey();
+      await expect.poll(() => client.getQueryData(org)).toMatchObject({ direct_messages: true });
+      expect(client.getQueryData(rules)).toMatchObject({ state: "organization", etag: '"1"' });
+      api.directMessages = enabled;
+      api.organizationVersion += 1;
+      api.version += 1; // Inherited rules change version along with the Organization.
+      await client.invalidateQueries({ queryKey: org });
+      await expect.poll(() => client.getQueryData(rules)).toMatchObject({ etag: '"2"' });
+      expect(api.calls.some((c) => c.url.endsWith("/account-links"))).toBe(false);
+      await open();
+      await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "7");
+      await userEvent.click(button("Save"));
+      await expect.element(editor()).not.toBeInTheDocument();
+      expect(puts().map((put) => put.ifMatch)).toEqual(['"2"']);
+    },
+  );
+
+  test("a delayed 412 read from a cancelled editor cannot overwrite a reopened editor's save", async () => {
+    const client = new QueryClient();
+    const rules = getGetMyNotificationRulesQueryKey();
+    await renderProfile(client);
+    await open();
+    const minutes = rows("important").nth(1).getByRole("spinbutton");
+    await userEvent.fill(minutes, "6");
+    api.directMessages = false;
+    api.organizationVersion += 1;
+    api.version += 1;
+    await client.invalidateQueries({ queryKey: getGetOrganizationQueryKey() });
+    await expect.poll(() => client.getQueryData(rules)).toMatchObject({ etag: '"2"' });
+
+    // This editor still submits version 1. Hold only its recovery read of version 2.
+    const reads = () => api.calls.filter((c) => c.url === api.path && c.method === "GET").length;
+    const before = reads();
+    let release: (() => void) | undefined;
+    api.waitForRules = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await userEvent.click(button("Save"));
+      await expect.poll(reads).toBe(before + 1);
+      api.waitForRules = undefined;
+      await userEvent.click(button("Cancel"));
+      await open();
+      await userEvent.fill(minutes, "7");
+      await userEvent.click(button("Save"));
+      await expect.element(editor()).not.toBeInTheDocument();
+    } finally {
+      release?.();
+    }
+    await hasText(page.getByTestId("rule-important"), "again after 7 minutes");
+    await open();
+    await expect.element(minutes).toHaveValue(7);
+    expect(client.getQueryData(rules)).toMatchObject({ etag: '"3"' });
+    await userEvent.fill(minutes, "8");
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts().map((put) => put.ifMatch)).toEqual(['"1"', '"2"', '"3"']);
+  });
+
+  test("a delayed owner read cannot overwrite the saved wait or the next If-Match", async () => {
+    const link = accountLink();
+    api.links = [link];
+    storeRules(api, "custom", {
+      normal: [mention, wait(3), mention],
+      important: [{ kind: "direct_message", account_link_id: link.id }],
+    });
+    const client = new QueryClient();
+    const rules = getGetMyNotificationRulesQueryKey();
+    await renderProfile(client);
+    await open();
+    await userEvent.fill(rows("normal").nth(1).getByRole("spinbutton"), "7");
+    let release: (() => void) | undefined;
+    api.waitForRules = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api.directMessages = false;
+    api.organizationVersion += 1;
+    const pending = () => client.isFetching({ queryKey: rules, exact: true });
+    try {
+      await client.invalidateQueries({ queryKey: getGetOrganizationQueryKey() });
+      await expect.poll(pending).toBe(1);
+      await userEvent.click(button("Save"));
+      await expect.element(editor()).not.toBeInTheDocument();
+    } finally {
+      release?.();
+    }
+    await expect.poll(pending).toBe(0);
+    await hasText(page.getByTestId("rule-normal"), "again after 7 minutes");
+    expect(client.getQueryData(rules)).toMatchObject({ etag: '"3"' });
+    await open();
+    const minutes = rows("normal").nth(1).getByRole("spinbutton");
+    await expect.element(minutes).toHaveValue(7);
+    await userEvent.fill(minutes, "8");
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts().map((put) => put.ifMatch)).toEqual(['"2"', '"3"']);
+  });
+
+  test("only a changed switch refreshes the owner's links and rules while keeping the draft", async () => {
+    const link = accountLink();
+    api.links = [link, accountLink("slack", null, "AK0000000000A2")];
+    api.directMessages = false;
+    storeRules(api, "custom", {
+      normal: [{ kind: "direct_message", account_link_id: link.id }],
+      important: [mention],
+    });
+    const client = new QueryClient();
+    await renderProfile(client);
+    await open();
+    await addTo("important");
+    const preview = rule("normal").getByTestId("preview-moment");
+    await hasText(preview, "unavailable: turned off by an Admin");
+    const choice = rule("normal").getByRole("combobox", { name: "Account link: action 1" });
+    await expect.element(choice).toBeDisabled();
+    const hint = () => client.invalidateQueries({ queryKey: getGetOrganizationQueryKey() });
+    const reads = () =>
+      api.calls.filter((c) => c.url === api.path || c.url.endsWith("/account-links"));
+    const before = reads().length;
+    api.organizationVersion += 1;
+    await hint();
+    expect(reads()).toHaveLength(before);
+    api.directMessages = true;
+    api.organizationVersion += 1;
+    await hint();
+    await expect.element(choice).toBeEnabled();
+    await expect.element(choice).toHaveValue(link.id);
+    await expect
+      .poll(() => preview.element().textContent)
+      .toBe("At once: a direct message in Telegram");
+    expect(kinds("important")).toEqual(["mention", "mention"]);
+    await userEvent.click(button("Cancel"));
+    await expect
+      .poll(() => page.getByTestId("rule-normal").element().textContent)
+      .toBe("Normal: a direct message in Telegram.");
+  });
+
+  test("a pending then failed link refresh uses current rules by id and keeps the draft and its ETag", async () => {
+    const link = accountLink("telegram", "bot_blocked");
+    const other = accountLink("slack", null, "AK0000000000A2");
+    const direct = { kind: "direct_message" as const, account_link_id: link.id };
+    api.links = [link, other];
+    api.directMessages = false;
+    storeRules(api, "custom", { normal: [direct, wait(3), mention], important: [mention] });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderProfile(client);
+    await open();
+    const reason = rule("normal").getByTestId("rule-action-unavailable");
+    const preview = rule("normal").getByTestId("preview-moment").nth(0);
+    await hasText(preview, "unavailable: turned off by an Admin");
+    const minutes = rows("normal").nth(1).getByRole("spinbutton");
+    await userEvent.fill(minutes, "7");
+
+    // The other edit moved this link to Important. Its new status still belongs to this draft's Telegram action.
+    storeRules(api, "custom", {
+      normal: [{ kind: "direct_message", account_link_id: other.id }],
+      important: [direct],
+    });
+    api.directMessages = true;
+    api.organizationVersion += 1;
+    api.linksStatus = 403;
+    let release: (() => void) | undefined;
+    api.waitForLinks = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await client.invalidateQueries({ queryKey: getGetOrganizationQueryKey() });
+      await expect.element(editor().getByTestId("rule-links-loading")).toBeVisible();
+      await hasText(reason, "The bot is blocked in Telegram");
+      await expect
+        .poll(() => preview.element().textContent)
+        .toBe("At once: a direct message in Telegram");
+    } finally {
+      release?.();
+    }
+    await hasText(editor(), "You do not have permission to do this.");
+    await hasText(reason, "The bot is blocked in Telegram");
+    await expect
+      .poll(() => preview.element().textContent)
+      .toBe("At once: a direct message in Telegram");
+    await expect.element(minutes).toHaveValue(7);
+    await userEvent.click(button("Save"));
+    await expect.element(page.getByTestId("rules-stale")).toBeVisible();
+    expect(puts()[0]?.ifMatch).toBe('"2"');
+    expect(puts()[0]?.body).toEqual({
+      state: "custom",
+      normal: [direct, wait(7), mention],
+      important: [mention],
+    });
+  });
+
+  test("a refresh after re-enabling removes the stale reason without losing edits or selecting another link", async () => {
+    const link = accountLink();
+    api.links = [link];
+    api.directMessages = false;
+    const direct = { kind: "direct_message" as const, account_link_id: link.id };
+    storeRules(api, "custom", { normal: [direct], important: [mention] });
+    await renderProfile();
+    await open();
+    const preview = rule("normal").getByTestId("preview-moment");
+    await hasText(preview, "unavailable: turned off by an Admin");
+    await addTo("important");
+    api.directMessages = true;
+    api.links = [accountLink("slack", null, "AK0000000000A2"), link];
+    api.version += 1;
+    await userEvent.click(button("Save"));
+    await expect.element(page.getByTestId("rules-stale")).toBeVisible();
+    await expect
+      .element(rule("normal").getByRole("combobox", { name: "Account link: action 1" }))
+      .toHaveValue(link.id);
+    await expect
+      .element(rule("normal").getByTestId("rule-action-unavailable"))
+      .not.toBeInTheDocument();
+    await expect
+      .poll(() => preview.element().textContent)
+      .toBe("At once: a direct message in Telegram");
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts()[1]?.body).toEqual({
+      state: "custom",
+      normal: [direct],
+      important: [mention, mention],
+    });
+  });
+
+  test("keeps a deleted link while direct messages are off and saves only its id", async () => {
+    api.directMessages = false;
+    const missing = { kind: "direct_message" as const, account_link_id: "AK0000000000A1" };
+    storeRules(api, "custom", { normal: [missing], important: [mention] });
+    await renderProfile();
+    await open();
+    await hasText(
+      rule("normal").getByTestId("rule-action-unavailable"),
+      "unavailable: turned off by an Admin",
+    );
+    await hasText(rule("important"), "Turned off by an Admin");
+    await addTo("important");
+    await userEvent.click(button("Save"));
+    await expect.element(editor()).not.toBeInTheDocument();
+    expect(puts()[0]?.body).toEqual({
+      state: "custom",
+      normal: [missing],
+      important: [mention, mention],
+    });
+  });
+
+  test.each([
+    ["/important/2/account_link_id", "required", "Choose an Account link."],
+    ["/important/2", "account_link_required", "Link a Telegram, Mattermost or Slack account first"],
+    ["/important/2", "direct_messages_disabled", "Turned off by an Admin"],
+  ])("shows %s %s at the direct message", async (pointer, code, problem) => {
+    api.links = [accountLink()];
+    api.updateErrors = [{ pointer, code }];
+    await renderProfile();
+    await open();
+    await kindAt("important", 2, "direct_message");
+    await userEvent.click(button("Save"));
+    await hasText(rows("important").nth(2).getByTestId("rule-action-problems"), problem);
+    await expect.element(button("Save")).toBeDisabled();
+  });
+
   test("a person can reorder two direct messages and save rules with no Mention or call", async () => {
     const first = { kind: "direct_message" as const, account_link_id: "AK0000000000A1" };
     const second = { kind: "direct_message" as const, account_link_id: "AK0000000000A2" };
+    api.links = [accountLink(), accountLink("mattermost", null, second.account_link_id)];
     storeRules(api, "custom", { normal: [first], important: [first, second] });
     await renderProfile();
-    await hasText(page.getByTestId("rule-normal"), "Normal: direct_message.");
+    await hasText(page.getByTestId("rule-normal"), "Normal: a direct message in Telegram.");
     await open();
     await userEvent.click(rule("important").getByRole("button", { name: "Move down: action 1" }));
     await userEvent.click(button("Save"));
@@ -384,12 +802,15 @@ describe("refusals", () => {
       rows("important").nth(1).getByTestId("rule-action-problems"),
       "A wait is 1 to 60 minutes.",
     );
-    await hasText(rule("normal").getByTestId("rule-problem"), "A rule needs a Mention or a call.");
+    await hasText(
+      rule("normal").getByTestId("rule-problem"),
+      "A rule needs a Mention, a direct message or a call.",
+    );
     await expect.element(button("Save")).toBeDisabled();
     // Editing the important rule clears its refusal only; the normal rule's stays until it is edited.
     await userEvent.fill(rows("important").nth(1).getByRole("spinbutton"), "6");
     expect(rule("important").getByTestId("rule-action-problems").elements()).toHaveLength(0);
-    expect(texts("rule-problem")).toEqual(["A rule needs a Mention or a call."]);
+    expect(texts("rule-problem")).toEqual(["A rule needs a Mention, a direct message or a call."]);
     await expect.element(button("Save")).toBeDisabled();
     await addTo("normal");
     await expect.element(button("Save")).toBeEnabled();
@@ -459,7 +880,13 @@ async function renderEditor(owner: RulesOwner, onClose = vi.fn()) {
       : { rules: reading(api), contacts: api.contacts, organization: api.organization };
   const root = createRootRoute({
     component: () => (
-      <NotificationRulesEditor owner={owner} gateways={api.gateways} onClose={onClose} {...props} />
+      <NotificationRulesEditor
+        direct={owner.kind === "organization" ? null : directOffers(api.links, api.directMessages)}
+        owner={owner}
+        gateways={api.gateways}
+        onClose={onClose}
+        {...props}
+      />
     ),
   });
   const router = createRouter({
@@ -540,6 +967,7 @@ describe("a User's rules, edited by an Admin", () => {
         "Call through a Notification gateway — Petr Example has no confirmed contact for calls and SMS.",
         true,
       ],
+      ["Direct message — Link a Telegram, Mattermost or Slack account first", true],
       ["Wait", false],
     ]);
   });

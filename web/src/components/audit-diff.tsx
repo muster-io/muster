@@ -249,6 +249,8 @@ function organizationField(t: TFunction, pointer: string): string | undefined {
       return t("audit.fields.totpRequired");
     case "/buttons":
       return t("audit.fields.buttons");
+    case "/direct_messages":
+      return t("organization.alertHandling.direct");
     case "/team_label":
       return t("organization.general.teamLabel");
     case "/notification_rules/normal":

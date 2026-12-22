@@ -19,6 +19,7 @@ import {
   getListUserAccountLinksQueryKey,
   useListUserAccountLinks,
 } from "../api/gen/endpoints/account-links/account-links";
+import { getGetUserNotificationRulesQueryKey } from "../api/gen/endpoints/notification-rules/notification-rules";
 import {
   deleteUser,
   getGetUserQueryKey,
@@ -572,10 +573,16 @@ function AccountLinksCard({ user, canWrite }: { user: User; canWrite: boolean })
                       user: user.name,
                     }),
                   run: (link) => deleteUserAccountLink(user.id, link.id),
-                  onDone: () =>
+                  onDone: () => {
                     void queryClient.invalidateQueries({
                       queryKey: getListUserAccountLinksQueryKey(user.id),
-                    }),
+                      exact: true,
+                    });
+                    void queryClient.invalidateQueries({
+                      queryKey: getGetUserNotificationRulesQueryKey(user.id),
+                      exact: true,
+                    });
+                  },
                 }
               : undefined
           }

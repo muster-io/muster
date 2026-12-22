@@ -11,6 +11,8 @@
 import { vi } from "vitest";
 
 import type {
+  AccountLink,
+  AccountLinkDirectMessagesReason,
   GatewayContact,
   NotificationRuleAction,
   NotificationRules,
@@ -32,6 +34,64 @@ export const SECOND_GATEWAY = bridgeConnection({
   name: "Backup Gateway",
   roles: ["gateway"],
 });
+
+export function accountLink(
+  messenger: AccountLink["messenger"] = "telegram",
+  reason: AccountLinkDirectMessagesReason | null = null,
+  id = "AK0000000000A1",
+): AccountLink {
+  const active = reason === null;
+  const unreachable =
+    reason === "bot_blocked" ||
+    reason === "account_unavailable" ||
+    reason === "direct_messages_not_accepted";
+  const now = "2026-11-17T10:00:00Z";
+  return {
+    messenger,
+    id,
+    connection: { id: "CN" + id.slice(2), name: "Example " + messenger },
+    external_id: "u-ivan",
+    created_at: now,
+    direct_messages: {
+      state: active ? "available" : unreachable ? "unreachable" : "unsupported",
+      reason,
+      since: unreachable ? now : null,
+    },
+  };
+}
+
+function readLink(api: RulesApi, link: AccountLink): AccountLink {
+  return api.directMessages
+    ? link
+    : {
+        ...link,
+        direct_messages: { state: "unsupported", reason: "direct_messages_disabled", since: null },
+      };
+}
+
+export function directAt(link: AccountLink): NotificationRuleAction {
+  const reason = link.direct_messages.reason;
+  const unavailable =
+    reason === "bridge_no_direct_messages" ||
+    reason === "connection_deleted" ||
+    reason === "direct_messages_disabled"
+      ? reason
+      : null;
+  return {
+    kind: "direct_message",
+    account_link_id: link.id,
+    account_link: link.connection
+      ? {
+          id: link.id,
+          messenger: link.messenger,
+          connection: { ...link.connection, type: link.messenger },
+          direct_messages: link.direct_messages,
+        }
+      : null,
+    available: unavailable === null,
+    unavailable_reason: unavailable,
+  };
+}
 
 export const mention: NotificationRuleAction = { kind: "mention" };
 export const wait = (minutes: number): NotificationRuleAction => ({
@@ -75,6 +135,8 @@ export interface RulesApi {
   /** The Connections that were Notification gateways and were deleted, which a read still names. */
   deletedGateways: { id: string; name: string }[];
   contacts: GatewayContact[];
+  links: AccountLink[];
+  directMessages: boolean;
   /** The Organization's rules, which the state `organization` shows and getOrganization reads. */
   organization: { normal: NotificationRuleAction[]; important: NotificationRuleAction[] };
   stored: NotificationRules;
@@ -83,6 +145,9 @@ export interface RulesApi {
   updateStatus?: number;
   /** The status a read of the rules answers instead of them, such as 403 for someone without users:read. */
   readStatus?: number;
+  linksStatus?: number;
+  waitForLinks?: Promise<void>;
+  waitForRules?: Promise<void>;
   /** The status the list of Connections answers instead of the gateways. */
   connectionsStatus?: number;
   /** The field errors the next update answers with a 422 instead of the change. */
@@ -105,6 +170,8 @@ export function newRulesApi(path = "/api/v1/me/notification-rules"): RulesApi {
     gateways: [GATEWAY],
     deletedGateways: [],
     contacts: [],
+    links: [],
+    directMessages: true,
     organization: { normal: [mention], important: [mention, wait(5), mention] },
     stored: {
       state: "organization",
@@ -160,7 +227,7 @@ export function organizationOf(api: RulesApi): Organization {
     severity_mapping: [],
     severity_styles: [],
     critical_is_urgent: true,
-    direct_messages: true,
+    direct_messages: api.directMessages,
     instance_labels: ["pod"],
     retention: {
       stored_snapshots_days: 14,
@@ -210,6 +277,18 @@ export function reading(api: RulesApi): NotificationRules {
   const org = rules.state === "organization";
   const mark = (actions: NotificationRuleAction[]) =>
     actions.map((a) => {
+      if (a.kind === "direct_message") {
+        const link = api.links.find((l) => l.id === a.account_link_id);
+        if (link) return directAt(readLink(api, link));
+        return {
+          ...a,
+          account_link: null,
+          available: false,
+          unavailable_reason: api.directMessages
+            ? ("account_link_deleted" as const)
+            : ("direct_messages_disabled" as const),
+        };
+      }
       if (a.kind !== "call") {
         return a;
       }
@@ -240,6 +319,11 @@ export function reading(api: RulesApi): NotificationRules {
 }
 
 function apply(api: RulesApi, change: NotificationRulesUpdate): NotificationRules | Response {
+  const stored = (action: NotificationRuleAction) => {
+    if (action.kind !== "direct_message" || action.account_link_id) return action;
+    const eligible = api.links.filter((link) => link.direct_messages.state !== "unsupported");
+    return { ...action, account_link_id: eligible[0]?.id };
+  };
   switch (change.state) {
     case "organization":
       api.stored = {
@@ -279,8 +363,8 @@ function apply(api: RulesApi, change: NotificationRulesUpdate): NotificationRule
         ...api.stored,
         state: "custom",
         gateway: null,
-        normal: change.normal ?? [],
-        important: change.important ?? [],
+        normal: change.normal?.map(stored) ?? [],
+        important: change.important?.map(stored) ?? [],
       };
   }
   api.version += 1;
@@ -318,20 +402,29 @@ export function installRulesApi(api: RulesApi): void {
       }
       const update: Partial<OrganizationInput> =
         typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      api.directMessages = update.direct_messages ?? api.directMessages;
       if (update.notification_rules !== undefined) {
         api.organization = update.notification_rules;
       }
       api.organizationVersion += 1;
       return Promise.resolve(reply(200, organizationOf(api)));
     }
+    if (url === api.path.replace("/notification-rules", "/account-links") && method === "GET") {
+      const status = api.linksStatus;
+      return Promise.resolve(api.waitForLinks).then(() =>
+        status === undefined
+          ? reply(200, { items: api.links.map((link) => readLink(api, link)) })
+          : reply(status, problem(status)),
+      );
+    }
     if (url === api.contactsPath && method === "GET") {
       return Promise.resolve(reply(200, { items: api.contacts }));
     }
     if (url === api.path && method === "GET") {
       const status = api.readStatus;
-      return Promise.resolve(
-        status === undefined ? reply(200, reading(api)) : reply(status, problem(status)),
-      );
+      const snapshot =
+        status === undefined ? reply(200, reading(api)) : reply(status, problem(status));
+      return api.waitForRules ? api.waitForRules.then(() => snapshot) : Promise.resolve(snapshot);
     }
     if (url === `${api.path}/reset` && method === "POST") {
       return Promise.resolve(reply(200, apply(api, { state: "organization" })));

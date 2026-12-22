@@ -421,6 +421,14 @@ test("links accounts through Bridges by token and by code, and acknowledges thro
   test.setTimeout(180_000);
   const { page: bob, csp } = await profileOf(browser, "link-bob");
 
+  // Leave only the Bridge link for the check of direct messages, even when the preceding spec ran.
+  const mattermost = rows(bob).filter({ hasText: "Mattermost · mm · @bob" });
+  await expect(mattermost.or(bob.getByText("No messenger accounts linked yet."))).toBeVisible();
+  if (await mattermost.count()) {
+    await mattermost.getByRole("button", { name: "Unlink @bob" }).click();
+    await bob.getByRole("dialog").getByRole("button", { name: "Unlink", exact: true }).click();
+    await expect(mattermost).toHaveCount(0);
+  }
   // 1. "Link through br" → the token with "Copy", the instruction to send it to the bot and when it expires; "br" has
   // no link template, so no link. Bob uses a phone up to the code entry of step 3: every step fits 360 pixels.
   await bob.setViewportSize({ width: 360, height: 740 });
@@ -451,6 +459,15 @@ test("links accounts through Bridges by token and by code, and acknowledges thro
   await expect(
     rows(bob).getByTestId("account-link-summary").filter({ hasText: "via br" }),
   ).toHaveText("Example chat · Bob Brown · via br");
+
+  // This bridge sends codes but does not declare support for Pages by direct message.
+  const rules = bob.getByTestId("notification-rules-section");
+  await rules.getByRole("button", { name: "Edit sequences" }).click();
+  const direct = rules.getByTestId("editor-normal").locator("option[value=direct_message]").first();
+  await expect(direct).toHaveText("Direct message — The bridge does not declare direct messages");
+  await expect(direct).toBeDisabled();
+  await expectNoHorizontalScroll(bob);
+  await rules.getByRole("button", { name: "Cancel", exact: true }).click();
 
   // 3. The bridge finds people by email; once a check of "Example Bridge" read that, Bob links through it with the code
   // the bot sent him, after a wrong one: the handle step and the code entry with its attempts fit 360 pixels.

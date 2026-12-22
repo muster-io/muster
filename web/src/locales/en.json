@@ -57,9 +57,11 @@
     "errors": {
       "busy": "The messenger is busy. Try again in a few seconds."
     },
-    "hint": "A Page is a Mention in the Thread; it reaches only a linked account. Button presses from linked accounts act as you.",
+    "hint": "Link an account to receive Mentions in the Thread or direct messages. Button presses from linked accounts act as you.",
     "list": {
+      "accountUnavailable": "The account is unavailable in {{messenger}}: direct messages do not reach you",
       "allTelegramBots": "for all Telegram bots",
+      "blocked": "The bot is blocked: direct messages do not reach you",
       "label": "Linked messenger accounts",
       "lastUsedAgo": "{{duration}} ago",
       "linked": "Linked {{date}}",
@@ -2629,19 +2631,23 @@
       "after": "After {{minutes}} min",
       "again": {
         "call": "the call again",
+        "direct": "the direct message again",
         "mention": "the Mention again",
         "same": "the same again"
       },
       "atOnce": "At once",
       "blocked": "Fix the problems shown above to save.",
+      "bridge": "Bridge",
       "callTo": "a call to {{contact}} through {{gateway}}",
       "current": "The rules as they are now:",
       "equalOrganization": "These are the Organization's rules. Saved here, they will no longer follow its changes.",
       "firstSave": "Your rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
       "firstSaveUser": "{{name}}'s rules will no longer follow the Organization's rules. 'Reset to the Organization's rules' brings that back.",
       "gatewayAt": "Call through: action {{number}}",
+      "inMessenger": "in {{messenger}}",
       "kinds": {
         "call": "Call through a Notification gateway",
+        "direct": "Direct message",
         "mention": "Mention in the Thread",
         "wait": "Wait"
       },
@@ -2651,6 +2657,7 @@
         "text": "Your changes to the Notification rules are not saved.",
         "title": "Leave without saving?"
       },
+      "linkAt": "Account link: action {{number}}",
       "merge": "Merge the waits",
       "minutes_one": "minute",
       "minutes_other": "minutes",
@@ -2671,12 +2678,25 @@
         "unreachable": "a call that reaches nobody: {{reason}}"
       },
       "problems": {
-        "needsPage": "A rule needs a Mention or a call.",
+        "accountUnavailable": "The account is unavailable in {{messenger}}",
+        "blocked": "The bot is blocked in {{messenger}}",
+        "bridge": "The bridge does not declare direct messages",
+        "chooseLink": "Choose an Account link.",
+        "defaultNeedsPage": "A rule needs a Mention or a call.",
+        "directNotAllowed": "Default rules cannot include direct messages.",
+        "disabled": "Turned off by an Admin",
+        "linkFirst": "Link a Telegram, Mattermost or Slack account first",
+        "needsPage": "A rule needs a Mention, a direct message or a call.",
+        "refused": "{{messenger}} does not accept direct messages from the bot.",
         "tooMany": "A rule has at most 10 actions, waits included.",
         "waitRange": "A wait is 1 to 60 minutes."
       },
       "reasons": {
+        "bridge": "the bridge no longer declares direct messages",
+        "connectionDeleted": "the Connection was deleted",
+        "disabled": "turned off by an Admin",
         "gatewayDeleted": "the Notification gateway was deleted",
+        "linkDeleted": "the account link was deleted",
         "noContact": "no confirmed contact for calls and SMS"
       },
       "remove": "Remove",
@@ -2689,7 +2709,7 @@
       }
     },
     "gatewayChoice": "Call through",
-    "hint": "What happens when an Escalation step calls you 'normally' or 'importantly'. Muster sends no direct messages.",
+    "hint": "What happens when an Escalation step calls you 'normally' or 'importantly'.",
     "important": "Important",
     "noContact": "Confirm your contact for calls and SMS below first.",
     "noContactUser": "{{name}} has no confirmed contact for calls and SMS.",
@@ -2711,6 +2731,8 @@
       "callThrough": "a call through {{gateway}}",
       "callThroughAny": "a call through the Notification gateway",
       "callTo": "a call to {{contact}}",
+      "direct": "a direct message in {{messenger}}",
+      "directGone": "a direct message",
       "mention_one": "a Mention in the Thread",
       "mention_other": "{{count}} Mentions in the Thread",
       "mentionRoot": "a Mention in the Thread of the Root message",
@@ -2807,6 +2829,8 @@
   "organization": {
     "alertHandling": {
       "addInstanceLabel": "Add label",
+      "direct": "Direct messages",
+      "directHint": "Muster may Page people by direct message from its bot. Alert titles then appear in personal chats.",
       "instanceLabels": "Instance labels",
       "instanceLabelsHint": "A new Alert that differs from a firing one only in these labels is a Replacement: it stays in the same Alert Group and the Timeline names the label that changed."
     },

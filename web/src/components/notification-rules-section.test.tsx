@@ -28,6 +28,7 @@ import {
   GATEWAY,
   type RulesApi,
   SECOND_GATEWAY,
+  accountLink,
   callAt,
   contactAt,
   installRulesApi,
@@ -83,6 +84,19 @@ afterEach(async () => {
 });
 
 describe("the rules in words", () => {
+  test("names the messenger of a rule made of a direct message alone", async () => {
+    const link = accountLink();
+    api.links = [link];
+    storeRules(api, "custom", {
+      normal: [mention],
+      important: [{ kind: "direct_message", account_link_id: link.id }],
+    });
+    await renderSection();
+    await hasText(important(), "Important: a direct message in Telegram.");
+    await expect.poll(() => api.calls.some((c) => c.url === "/api/v1/organization")).toBe(true);
+    expect(api.calls.some((c) => c.url.endsWith("/account-links"))).toBe(false);
+  });
+
   test("shows the title, the hint, both rules and the switch with its three states", async () => {
     api.contacts = [contactAt(GATEWAY, "+10000000002")];
     await renderSection();
@@ -91,7 +105,7 @@ describe("the rules in words", () => {
       .toBeVisible();
     await hasText(
       section(),
-      "What happens when an Escalation step calls you 'normally' or 'importantly'. Muster sends no direct messages.",
+      "What happens when an Escalation step calls you 'normally' or 'importantly'.",
     );
     await hasText(normal(), NORMAL);
     await hasText(important(), IMPORTANT);
@@ -114,10 +128,7 @@ describe("the rules in words", () => {
     await expect
       .element(section().getByRole("heading", { name: "Личные правила уведомлений" }))
       .toBeVisible();
-    await hasText(
-      section(),
-      "Что происходит, когда шаг цепочки зовёт вас «обычно» или «важно». Личных сообщений Muster не шлёт.",
-    );
+    await hasText(section(), "Что происходит, когда шаг цепочки зовёт вас «обычно» или «важно».");
     await hasText(normal(), "Обычное: упоминание в треде корневого сообщения.");
     await hasText(
       important(),
@@ -158,6 +169,7 @@ describe("availability of the switch", () => {
     await renderSection([]);
     await expect.element(radio("Call")).toBeEnabled();
     expect(api.calls.some((c) => c.url.startsWith("/api/v1/connections"))).toBe(false);
+    expect(api.calls.some((c) => c.url.endsWith("/account-links"))).toBe(false);
   });
 
   test("without a Notification gateway, in Russian", async () => {

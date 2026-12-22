@@ -11,18 +11,23 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useListUserAccountLinks } from "../api/gen/endpoints/account-links/account-links";
 import { useListUserGatewayContacts } from "../api/gen/endpoints/notification-gateways/notification-gateways";
 import {
   getGetUserNotificationRulesQueryKey,
   updateUserNotificationRules,
   useGetUserNotificationRules,
 } from "../api/gen/endpoints/notification-rules/notification-rules";
-import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
 import type { NotificationRulesUpdate, User } from "../api/gen/model";
 import { problemText } from "../lib/api";
+import { directOffers } from "../lib/notification-rule-editor";
 import { DocsLink } from "./docs-link";
-import { NotificationRulesEditor } from "./notification-rules-editor";
-import { NotificationRulesBody, useKnownGateways } from "./notification-rules-section";
+import { NotificationRulesEditor, cacheSavedRules } from "./notification-rules-editor";
+import {
+  NotificationRulesBody,
+  useKnownGateways,
+  useRuleOrganization,
+} from "./notification-rules-section";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
 
 export function UserNotificationRules({ user, canWrite }: { user: User; canWrite: boolean }) {
@@ -33,7 +38,8 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
   const items = contacts.data?.items ?? [];
   const known = useKnownGateways(items);
   const [editing, setEditing] = useState(false);
-  const organization = useGetOrganization({ query: { enabled: editing } });
+  const links = useListUserAccountLinks(user.id, { query: { enabled: editing } });
+  const organization = useRuleOrganization(rules, links, editing);
   // The focus goes back to "Edit sequences" when the editor closes.
   const editButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
@@ -49,7 +55,7 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
       updateUserNotificationRules(user.id, change, {
         headers: { "If-Match": rules.data?.etag ?? "" },
       }),
-    onSuccess: (fresh) => queryClient.setQueryData(key, fresh),
+    onSuccess: (fresh) => cacheSavedRules(queryClient, key, fresh),
     onError: () => queryClient.invalidateQueries({ queryKey: key }),
   });
   const failed =
@@ -58,7 +64,11 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
       : contacts.data === undefined && contacts.error !== null
         ? contacts.error
         : known.failed;
-  const ready = rules.data !== undefined && contacts.data !== undefined && known.settled;
+  const ready =
+    rules.data !== undefined &&
+    contacts.data !== undefined &&
+    known.settled &&
+    (!editing || (links.isFetched && organization.isFetched));
   return (
     <Card className="lg:col-span-2" data-testid="user-notification-rules">
       <CardHeader>
@@ -88,6 +98,12 @@ export function UserNotificationRules({ user, canWrite }: { user: User; canWrite
             contacts={items}
             gateways={known.gateways}
             organization={organization.data?.notification_rules}
+            direct={directOffers(
+              links.isSuccess && !links.isFetching ? links.data.items : undefined,
+              organization.data?.direct_messages ?? true,
+              rules.data,
+            )}
+            linkError={links.error ?? organization.error}
             onClose={() => {
               refocus.current = true;
               setEditing(false);

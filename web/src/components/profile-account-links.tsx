@@ -18,6 +18,7 @@ import {
   useListLinkableConnections,
   useListMyAccountLinks,
 } from "../api/gen/endpoints/account-links/account-links";
+import { getGetMyNotificationRulesQueryKey } from "../api/gen/endpoints/notification-rules/notification-rules";
 import { problemText } from "../lib/api";
 import { AccountLinksTable, accountName } from "./account-links-table";
 import { LinkBridgeDialog } from "./link-bridge-dialog";
@@ -57,8 +58,10 @@ export function ProfileAccountLinks() {
             ariaLabel: (link) => t("accountLinks.unlink.label", { account: accountName(link) }),
             confirm: (link) => t("accountLinks.unlink.confirm", { account: accountName(link) }),
             run: (link) => deleteMyAccountLink(link.id),
-            onDone: () =>
-              void queryClient.invalidateQueries({ queryKey: getListMyAccountLinksQueryKey() }),
+            onDone: () => {
+              void queryClient.invalidateQueries({ queryKey: getListMyAccountLinksQueryKey() });
+              void queryClient.invalidateQueries({ queryKey: getGetMyNotificationRulesQueryKey() });
+            },
           }}
         />
         {connections.isError && (

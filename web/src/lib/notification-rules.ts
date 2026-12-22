@@ -9,7 +9,12 @@
 
 import type { TFunction } from "i18next";
 
-import type { GatewayContact, NotificationRuleAction } from "../api/gen/model";
+import type {
+  AccountLink,
+  GatewayContact,
+  NotificationRuleAction,
+  NotificationRuleUnavailableReason,
+} from "../api/gen/model";
 
 /** The actions that happen together, and the minutes waited before them. */
 interface Moment {
@@ -68,6 +73,56 @@ function callWords(
   return t("notificationRules.words.callGone");
 }
 
+type DirectLink = Pick<AccountLink, "messenger" | "connection">;
+
+export function directMessenger(t: TFunction, link: DirectLink): string {
+  switch (link.messenger) {
+    case "telegram":
+      return "Telegram";
+    case "mattermost":
+      return "Mattermost";
+    case "slack":
+      return "Slack";
+    default:
+      return link.connection?.name ?? t("notificationRules.editor.bridge");
+  }
+}
+
+export function directReason(
+  t: TFunction,
+  reason: NotificationRuleUnavailableReason | null | undefined,
+): string {
+  switch (reason) {
+    case "account_link_deleted":
+      return t("notificationRules.editor.reasons.linkDeleted");
+    case "connection_deleted":
+      return t("notificationRules.editor.reasons.connectionDeleted");
+    case "direct_messages_disabled":
+      return t("notificationRules.editor.reasons.disabled");
+    case "bridge_no_direct_messages":
+      return t("notificationRules.editor.reasons.bridge");
+    default:
+      return "";
+  }
+}
+
+export function directWords(
+  t: TFunction,
+  link: DirectLink | null | undefined,
+  unavailableReason?: NotificationRuleUnavailableReason | null,
+): string {
+  const words = link
+    ? t("notificationRules.words.direct", { messenger: directMessenger(t, link) })
+    : t("notificationRules.words.directGone");
+  const reason = directReason(t, unavailableReason ?? (link ? null : "account_link_deleted"));
+  return reason
+    ? t("notificationRules.editor.optionUnavailable", {
+        name: words,
+        reason: t("notificationRules.editor.unavailable", { reason }),
+      })
+    : words;
+}
+
 function momentWords(
   t: TFunction,
   actions: readonly NotificationRuleAction[],
@@ -81,8 +136,8 @@ function momentWords(
   for (const action of actions) {
     if (action.kind === "call") {
       parts.push(callWords(t, action, contacts));
-    } else if (action.kind !== "mention") {
-      parts.push(action.kind);
+    } else if (action.kind === "direct_message") {
+      parts.push(directWords(t, action.account_link, action.unavailable_reason));
     }
   }
   return parts.join(` ${t("notificationRules.words.and")} `);

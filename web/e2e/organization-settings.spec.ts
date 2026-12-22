@@ -507,6 +507,68 @@ test("Retention shows the order refusal at the summaries field, then saves", asy
   expect(csp).toEqual([]);
 });
 
+test("Alert handling saves Direct messages with If-Match and shows its Audit log diff; default rules reject the action", async ({
+  page,
+}) => {
+  await signInAdmin(page);
+  const org = await withAdmin((admin) =>
+    admin.call<Organization & { etag: string }>("GET", "/api/v1/organization"),
+  );
+  try {
+    await page.goto("/admin/organization/alert-handling");
+    const toggle = page.getByRole("switch", { name: "Direct messages", exact: true });
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toHaveAccessibleDescription(
+      "Muster may Page people by direct message from its bot. Alert titles then appear in personal chats.",
+    );
+    await toggle.uncheck();
+    const sending = page.waitForRequest(
+      (req) => req.method() === "PUT" && req.url().endsWith("/api/v1/organization"),
+    );
+    await save(page);
+    const update = await sending;
+    expect(await update.headerValue("If-Match")).toBe(org.etag);
+    expect(update.postDataJSON()).toMatchObject({
+      direct_messages: false,
+      instance_labels: org.instance_labels,
+    });
+    await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
+    await page.goto("/admin/audit-log?action=organization.updated");
+    const change = page
+      .getByRole("table", { name: "Audit log" })
+      .getByRole("row")
+      .nth(1)
+      .getByTestId("audit-diff");
+    await expect(change).toContainText(/Direct messages:.*yes.*→.*no/);
+    await page.goto("/admin/organization/alert-handling");
+    await expect(toggle).not.toBeChecked();
+    const card = page.getByTestId("default-notification-rules");
+    await card.getByRole("button", { name: "Edit sequences" }).click();
+    const normal = card.getByTestId("editor-normal");
+    await expect(normal).toBeVisible();
+    await expect(card.locator("option[value=direct_message]")).toHaveCount(0);
+    await normal.getByRole("button", { name: "Add action", exact: true }).click();
+    await page.route("**/api/v1/organization", async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      const body: { notification_rules: { normal: unknown[] } } = route.request().postDataJSON();
+      body.notification_rules.normal[1] = { kind: "direct_message" };
+      await route.continue({ postData: JSON.stringify(body) });
+    });
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(
+      normal.getByTestId("rule-action").nth(1).getByTestId("rule-action-problems"),
+    ).toHaveText("Default rules cannot include direct messages.");
+    await card.getByRole("button", { name: "Cancel", exact: true }).click();
+  } finally {
+    await withAdmin(async (admin) => {
+      const current = await admin.call<{ etag: string }>("GET", "/api/v1/organization");
+      await admin.call("PUT", "/api/v1/organization", organizationInput(org), {
+        "If-Match": current.etag,
+      });
+    });
+  }
+});
+
 test("Alert handling has no Critical is Urgent, and saves the Instance labels without it", async ({
   page,
 }) => {
@@ -515,7 +577,8 @@ test("Alert handling has no Critical is Urgent, and saves the Instance labels wi
   await page.goto("/admin/organization/alert-handling");
   await expect(page.getByRole("heading", { name: "Alert handling", level: 1 })).toBeVisible();
   await expect(page.getByText("Critical is Urgent")).toHaveCount(0);
-  await expect(page.getByRole("switch")).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Critical is Urgent" })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Direct messages" })).toBeChecked();
 
   await page.getByRole("button", { name: "Add label" }).click();
   await page
