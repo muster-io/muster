@@ -207,8 +207,12 @@ issue: 932
   Reschedule for the later active deadline, keeping each hold's own expiry. A local gate that already
   prevents a call still checks the shared deadlines for its target, the channel for a post or edit
   and the discussion group for a reply. A short Connection hold cannot make a prepared row spend a
-  second token during a longer chat hold. Other chats keep their own deadlines. Direct sends already take
-  the token after waiting for their turn. A shared hold before HTTP reschedules the work without counting
+  second token during a longer chat hold. Other chats keep their own deadlines. A Page takes its
+  token after waiting for its turn. Recheck the private chat and Connection after looking up the bot,
+  just before `sendMessage`. If a hold appeared during the lookup, return `NotSent` and retry at
+  the later active deadline. Keep only the Connection deadline at the local gate. Record no new
+  `429` receipt, attempt, error class or `direct_message_attempt_failed` for this wait.
+  A shared hold before HTTP reschedules the work without counting
   a `muster_delivery_attempts_total` attempt or logging `delivery_attempt`, including an edit, a reply, a
   pointer or a fallback. A prior request still counts. In a Destination test run a hold makes no
   `destination.tested` entry unless an earlier request of the step left Muster (C-42.FR-10). When a
@@ -278,7 +282,8 @@ issue: 932
   prepared posts for one chat before their turns. Test a 30-second chat hold and a seven-second Connection
   hold in both orders. Both rows retry after the longer wait. When only the chat remains held, the
   Connection token stays available to another chat. Check shared holds between Account link replies
-  and Pages on the fake Telegram server with manual clocks.
+  and Pages on the fake Telegram server with manual clocks. Pause a Page during the Connection
+  lookup and set the hold from another replica before resuming.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
@@ -287,6 +292,12 @@ issue: 932
 the bot from replying to `/start` in that chat. A reply's hold leaves a Page to a different chat
 free to send. Two seconds after a reply in chat A gets a one-second hold, a `429` on a Page in chat B
 holds the Connection for a Page in chat C. A reply and a Page limited in the same chat count once.
+
+`TestIntegrationTelegramPreparedPage` pauses a Page after it took a token. While it looks up the bot,
+one Account link reply holds its chat or replies in two other chats hold the Connection. Check that
+the fake sees only the replies and that the Page waits without a new receipt, failure log or attempt.
+After expiry the fake receives the Page once. `TestTelegramPreparedPage` also checks overlapping
+deadlines and advances the business clock between the last read and settlement.
 
 `TestShortLivedPruningOfTelegramChatHolds` in `internal/leader` runs the Leader's `short_lived_pruning`
 task twice. Deleting two expired holds raises `muster_short_lived_rows_pruned_total{table="telegram_chat_holds"}`
