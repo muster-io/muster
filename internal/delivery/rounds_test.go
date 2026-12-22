@@ -2611,7 +2611,8 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	var locked int64
 	add := func(head dbgen.LockDueDirectEditsRow) {
 		if !head.Hidden {
-			if locked >= p.Lim {
+			// A preset Deferred models a row skipped under another lock.
+			if head.Deferred || locked >= p.Lim {
 				if !p.Live {
 					return
 				}
@@ -3067,9 +3068,12 @@ func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
 		batch     int32
 		busy      int
 		editAfter time.Duration
+		early     string
 	}{
-		{"one busy", 1, 1, 0}, {"two busy", 1, 2, 0}, {"two replies", 2, 2, 0},
-		{"eligible edit first", 1, 2, time.Second}, {"reply wins tie", 1, 1, 2 * time.Second},
+		{"one busy", 1, 1, 0, ""}, {"two busy", 1, 2, 0, ""}, {"two replies", 2, 2, 0, ""},
+		{"eligible edit first", 1, 2, time.Second, ""}, {"reply wins tie", 1, 1, 2 * time.Second, ""},
+		{"busy locked head", 1, 1, 0, "locked"}, {"busy hidden head", 1, 1, 0, "hidden"},
+		{"busy beyond limit", 1, 1, 0, "deferred"}, {"free skipped head", 1, 1, 0, "skipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -3100,12 +3104,49 @@ func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
 					e.enqueue(t, g, groups.System, created())
 					threads = append(threads, g)
 				}
+				advance := 2 * time.Second
+				earlyDest := int64(14)
+				var remaining []dbgen.LockDueDirectEditsRow
+				if tc.early != "" {
+					// A reply due at +1 must leave the slot to the free
+					// Connection at +2. Its own line is busy or has a
+					// yet earlier edit the claim skipped under a lock.
+					advance = 5 * time.Second
+					route := int64(4)
+					head := heads[0]
+					heads = heads[1:]
+					head.DueAt = now.Add(advance)
+					switch tc.early {
+					case "hidden":
+						head.Hidden, head.Blocker = true, "other replica"
+					case "deferred":
+						// The batch and the extra slot for the busy
+						// Connection both fill before its edit at +5.
+						remaining = append(slices.Clone(heads), head)
+						for i := range 2 {
+							id := int64(20 + i)
+							heads = append(heads, dbgen.LockDueDirectEditsRow{ID: id, ConnectionID: id, UserID: id,
+								DueAt: now.Add(time.Duration(3+i) * time.Second)})
+						}
+					case "skipped":
+						route, earlyDest = routeID, destMM
+						heads = append(heads, dbgen.LockDueDirectEditsRow{ID: 20, ConnectionID: connID, UserID: 20,
+							DueAt: now.Add(500 * time.Millisecond), Deferred: true})
+					}
+					heads = append(heads, head)
+					g := groupOn(e.env, route, 100, "early")
+					e.enqueue(t, g, groups.System, created())
+					threads = append(threads, g)
+				}
 				e.round(t)
 				for _, g := range threads {
 					e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
 				}
 				for _, r := range e.repliesTo(destOther) {
 					r.next = now.Add(2 * time.Second)
+				}
+				for _, r := range e.repliesTo(earlyDest) {
+					r.next = now.Add(time.Second)
 				}
 				e.round(t)
 				e.rec.Reset()
@@ -3120,6 +3161,13 @@ func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
 				e.db.connLimits[connOther] = [2]int64{int64(tc.batch), 1}
 				q := addDirectEdit(e)
 				q.editDue, q.row.ConnectionID, q.due = false, connOther, now.Add(tc.editAfter)
+				if remaining != nil {
+					// Another replica settles both earlier edits while
+					// the reply holds the last worker slot.
+					reply := deliverytest.OK()
+					reply.Then = func() { q.otherHeads = remaining }
+					e.rec.Script(deliverytest.MethodReply, reply)
+				}
 				started, release := make(chan struct{}), make(chan struct{})
 				for range tc.busy {
 					answer := deliverytest.OK()
@@ -3133,13 +3181,18 @@ func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
 							<-started
 						}
 						q.otherHeads, q.editDue = heads, tc.editAfter > 0
-						e.business.Advance(2 * time.Second)
+						e.business.Advance(advance)
 					}
 				})
 				var err error
 				go func() { _, err = e.w.Round(ctx) }()
 				synctest.Wait()
-				replies := e.rec.Count(deliverytest.MethodReply)
+				var replies int
+				for _, call := range e.rec.Calls() {
+					if call.Method == deliverytest.MethodReply && call.Destination.ID == destOther {
+						replies++
+					}
+				}
 				close(release)
 				synctest.Wait()
 				wantReplies, wantEdits := int(tc.batch), 0

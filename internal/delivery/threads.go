@@ -127,13 +127,17 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				if err != nil {
 					return nil, err
 				}
-				// A due Page can hide an edit without holding a lease.
-				// Wait only for a live lease owned by this round.
 				eligible := edits[:0]
 				for _, edit := range edits {
+					// Every head precedes later replies, even one skipped
+					// under a lock. In the live pass an earlier reply on
+					// any busy line must also leave the batch to free lines.
+					stopConnections = append(stopConnections, edit.ConnectionID)
+					stopAt = append(stopAt, edit.DueAt)
+					if (until.IsZero() || !edit.Hidden) && gateOf(ctx).busy(edit.ConnectionID) {
+						busy[edit.ConnectionID] = true
+					}
 					if edit.Deferred {
-						// Outside the locked batch. Only the following
-						// configuration claim needs this Connection.
 						pending = append(pending, edit.ConnectionID)
 						continue
 					}
@@ -141,6 +145,8 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 						eligible = append(eligible, edit)
 						continue
 					}
+					// A due Page can hide an edit without holding a lease.
+					// Wait only for a live lease owned by this round.
 					hidden.connections = append(hidden.connections, edit.ConnectionID)
 					hidden.through = append(hidden.through, edit.DueAt)
 					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
@@ -155,16 +161,11 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					}
 				}
 				edits = eligible
-				stopConnections = append(stopConnections, hidden.connections...)
-				stopAt = append(stopAt, hidden.through...)
 				// The live pass has only one batch. Remove busy lines
 				// before SQL compares the remaining heads with replies.
 				// The bounded visit instead repeats a trimmed claim.
 				free := edits[:0]
 				for _, edit := range edits {
-					if gateOf(ctx).busy(edit.ConnectionID) {
-						busy[edit.ConnectionID] = true
-					}
 					if until.IsZero() {
 						// Remember every live head before either batch limit.
 						// Even a reply on a different Connection can take
@@ -181,8 +182,6 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					}
 					free = append(free, edit)
 					times = append(times, edit.DueAt)
-					stopConnections = append(stopConnections, edit.ConnectionID)
-					stopAt = append(stopAt, edit.DueAt)
 				}
 				edits = free
 			}
