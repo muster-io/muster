@@ -26,9 +26,6 @@ files_touched:
   - internal/delivery/rounds_test.go
   - internal/delivery/presses.go
   - internal/delivery/presses_test.go
-  - internal/telegram/directmessages.go
-  - internal/mattermost/directmessages.go
-  - internal/slack/directmessages.go
   - internal/notificationrules/directlinks.go
   - internal/notificationrules/query.sql
   - internal/notificationrules/rules_test.go
@@ -118,8 +115,11 @@ issue: 938
   save and conflicts with deletion. Settlement must also let the press through. Read the committed bot revision
   after the link and message locks. Preserve the stronger Bridge press check and recheck the link revision
   on both sends and edits after reading Bridge info.
-  Each native adapter rechecks the bot revision after looking up its client and before the first HTTP
-  request. A replacement between preparation and lookup defers the attempt without spending a retry.
+  Use the delivery worker's existing `DirectContent.Check` transaction to recheck the bot and link revisions
+  after client lookup and before every native HTTP request, including Mattermost's intermediate requests and
+  Slack's plain retry. A replacement between preparation and lookup defers the attempt without spending a retry.
+  Renewing a lease leaves the original offer intact. An edit still requires the delivering bot and original
+  account. The Organization switch and the User's Role govern new sends only.
   Before every native edit, including after a deferral, compare the delivered bot revision with the current
   one. A known mismatch fails only the edit with `no_account_link`. Keep the existing edit and Command
   checks for messages from earlier senders without a bot revision.
@@ -209,7 +209,8 @@ None.
   checks the complete JSON response, including zero counts.
   The Slack lookup test in the Account links package uses an opaque upstream error to avoid an import cycle
   now that delivery calls Account links. The API test still checks the real limiter error and Retry-After.
-  The three native adapters own client lookup, so each must check the prepared bot before issuing a request.
+  The three native adapters already call the worker after lookup and before every request. Checking revisions
+  there keeps the lease, recipient and hold checks together without separate adapter changes.
 - The play of C-42.FR-8 is S-235's; S-246 teaches it the kind and this story completes it with the unreachable mark
   (plan review of #928).
 - An unreachable link stays `available` in a stored action: Muster still tries the next direct message (C-43.FR-19),
