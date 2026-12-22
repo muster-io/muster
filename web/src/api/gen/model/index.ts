@@ -208,6 +208,7 @@ export * from './destinationTestStepResult';
 export * from './destinationType';
 export * from './destinationWarning';
 export * from './destinationWarningKind';
+export * from './directUnreachableReason';
 export * from './durationStats';
 export * from './entityRef';
 export * from './escalationChain';

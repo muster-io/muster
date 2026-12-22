@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (86)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (87)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":86`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":87`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":86`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":87`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (86)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (87)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":86`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":87`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7689,6 +7689,37 @@ func TestIntegrationDirectMessagePages(t *testing.T) {
 			t.Fatal("assigned an earlier message to the current bot")
 		}
 		e.exec(t, `UPDATE direct_messages SET bridge_bot_version = 1 WHERE message_id = 'other'`)
+		// earlierDirectSender left a link and both sent messages in place.
+		for range 2 {
+			e.step(t, 1)
+			if e.count(t, `SELECT count(*) FROM direct_messages WHERE direct_link_version IS NULL AND
+				direct_refusal_version IS NULL AND direct_bot_version IS NULL`) != 2 ||
+				e.count(t, `SELECT count(*) FROM account_links WHERE direct_link_version = 1
+				AND direct_refusal_version = 0 AND direct_unreachable_at IS NULL AND direct_unreachable_reason IS NULL`) != 1 {
+				t.Fatal("lost a link or invented a delivery or mark for an earlier replica")
+			}
+			for _, fields := range []string{"direct_unreachable_at = created_at", "direct_unreachable_reason = 'bot_blocked'",
+				"direct_unreachable_at = created_at, direct_unreachable_reason = 'direct_unknown'"} {
+				refusedBy(t, "UPDATE account_links SET "+fields, "account_links_direct_unreachable_check")
+			}
+			for _, reason := range []string{"bot_blocked", "account_unavailable", "direct_messages_not_accepted"} {
+				e.exec(t, `UPDATE account_links SET direct_unreachable_at = created_at, direct_unreachable_reason = '`+reason+`'`)
+			}
+			e.exec(t, `UPDATE account_links SET last_used_at = created_at`)
+			if e.count(t, `SELECT count(*) FROM account_links WHERE direct_unreachable_at IS NOT NULL AND direct_link_version = 1`) != 1 {
+				t.Fatal("touching a link cleared its mark")
+			}
+			// The shape of UpdateAccountLink from migration 0086.
+			e.exec(t, `UPDATE account_links SET username = username, display_name = display_name, connection_id = connection_id`)
+			if e.count(t, `SELECT count(*) FROM account_links WHERE direct_unreachable_at IS NULL AND
+				direct_unreachable_reason IS NULL AND direct_link_version = 2`) != 1 {
+				t.Fatal("an earlier replica's relink retained its mark or version")
+			}
+			e.step(t, -1)
+			if e.count(t, `SELECT count(*) FROM pg_proc WHERE proname='relink_direct_messages'`) != 0 {
+				t.Fatal("rollback left the relink function")
+			}
+		}
 		e.step(t, -1)
 		if e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
 			AND table_name = 'direct_messages' AND column_name = 'bridge_bot_version'`) != 0 {

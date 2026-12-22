@@ -48,7 +48,8 @@ func (q *Queries) DeleteRules(ctx context.Context, arg DeleteRulesParams) (int64
 }
 
 const getDirectTarget = `-- name: GetDirectTarget :one
-SELECT o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+SELECT o.direct_messages, al.direct_unreachable_reason, c.bridge_info,
+       coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
        c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
 FROM organizations o
@@ -65,17 +66,18 @@ type GetDirectTargetParams struct {
 }
 
 type GetDirectTargetRow struct {
-	DirectMessages     bool
-	BridgeInfo         []byte
-	BridgeInbound      bool
-	UserStatus         string
-	UserRole           string
-	LinkID             pgtype.Int8
-	Messenger          pgtype.Text
-	ConnectionID       pgtype.Int8
-	ConnectionPublicID pgtype.Text
-	ConnectionName     pgtype.Text
-	Deleted            bool
+	DirectMessages          bool
+	DirectUnreachableReason pgtype.Text
+	BridgeInfo              []byte
+	BridgeInbound           bool
+	UserStatus              string
+	UserRole                string
+	LinkID                  pgtype.Int8
+	Messenger               pgtype.Text
+	ConnectionID            pgtype.Int8
+	ConnectionPublicID      pgtype.Text
+	ConnectionName          pgtype.Text
+	Deleted                 bool
 }
 
 func (q *Queries) GetDirectTarget(ctx context.Context, arg GetDirectTargetParams) (GetDirectTargetRow, error) {
@@ -83,6 +85,7 @@ func (q *Queries) GetDirectTarget(ctx context.Context, arg GetDirectTargetParams
 	var i GetDirectTargetRow
 	err := row.Scan(
 		&i.DirectMessages,
+		&i.DirectUnreachableReason,
 		&i.BridgeInfo,
 		&i.BridgeInbound,
 		&i.UserStatus,
@@ -278,7 +281,8 @@ func (q *Queries) InsertRuleRun(ctx context.Context, arg InsertRuleRunParams) (i
 }
 
 const listDirectLinks = `-- name: ListDirectLinks :many
-SELECT o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+SELECT o.direct_messages, al.direct_unreachable_at, al.direct_unreachable_reason,
+       c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
        coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
@@ -294,14 +298,16 @@ type ListDirectLinksParams struct {
 }
 
 type ListDirectLinksRow struct {
-	DirectMessages     bool
-	BridgeInfo         []byte
-	BridgeInbound      bool
-	PublicID           string
-	Messenger          string
-	ConnectionPublicID string
-	ConnectionName     string
-	ConnectionDeleted  bool
+	DirectMessages          bool
+	DirectUnreachableAt     pgtype.Timestamptz
+	DirectUnreachableReason pgtype.Text
+	BridgeInfo              []byte
+	BridgeInbound           bool
+	PublicID                string
+	Messenger               string
+	ConnectionPublicID      string
+	ConnectionName          string
+	ConnectionDeleted       bool
 }
 
 // ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
@@ -317,6 +323,8 @@ func (q *Queries) ListDirectLinks(ctx context.Context, arg ListDirectLinksParams
 		var i ListDirectLinksRow
 		if err := rows.Scan(
 			&i.DirectMessages,
+			&i.DirectUnreachableAt,
+			&i.DirectUnreachableReason,
 			&i.BridgeInfo,
 			&i.BridgeInbound,
 			&i.PublicID,

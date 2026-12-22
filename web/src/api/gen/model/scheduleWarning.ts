@@ -4,6 +4,7 @@
  */
 import type { DestinationRef } from './destinationRef';
 import type { DestinationType } from './destinationType';
+import type { DirectUnreachableReason } from './directUnreachableReason';
 import type { EntityRef } from './entityRef';
 import type { NullablePublicId } from './nullablePublicId';
 import type { ReachReason } from './reachReason';
@@ -14,26 +15,30 @@ export interface ScheduleWarning {
   kind: ScheduleWarningKind;
   /** Null for a gap. */
   user: UserRef | null;
-  /** The Rotation layer of the Shifts that are skipped, or for `unreachable` the one whose Shift makes the person On-call in the segment; null otherwise. */
+  /** The Rotation layer of the Shifts that are skipped, or for either reach warning the one whose Shift makes the person On-call in the segment; null otherwise. */
   rotation_layer: EntityRef | null;
-  /** The Override that is skipped, or for `unreachable` the one that makes the person On-call in the segment; null otherwise. */
+  /** The Override that is skipped, or for either reach warning the one that makes the person On-call in the segment; null otherwise. */
   override_id: NullablePublicId | null;
   /**
-     * The start of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+     * The start of the gap or of either reach warning's segment, cut to the period; null for another kind.
      * @nullable
      */
   start: string | null;
   /**
-     * The end of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+     * The end of the gap or of either reach warning's segment, cut to the period; null for another kind.
      * @nullable
      */
   end: string | null;
   /** The Destination of the Team, or of an Escalation chain that Pages the Schedule — of a Route or a Team that names the chain —, that a Mention of the person cannot reach; null for another kind. */
   destination: DestinationRef | null;
-  /** The messenger of `destination` — the type of its Connection, or `webhook` for an outgoing webhook; null for another kind. */
+  /** The messenger of the Account link for `direct_unreachable`, the type of the Destination for `unreachable`, otherwise null. */
   messenger: DestinationType | null;
   /** Why a Mention of the person cannot reach `destination`; null for another kind. */
   reason: ReachReason | null;
+  /** Why a direct message could not reach the On-call, null for another kind. */
+  direct_reason: DirectUnreachableReason | null;
+  /** Set for every `unreachable` warning. True if direct messages are enabled and either effective rule names a qualifying Account link with no unreachable mark. */
+  direct_message_reaches?: boolean;
   /** Set on every `unreachable` warning, true when the person has a confirmed contact at a Notification gateway, so that a call through it reaches them; whether that gateway is Broken is not considered. Left out for another kind. */
   gateway_reaches?: boolean;
 }

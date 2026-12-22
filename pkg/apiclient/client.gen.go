@@ -45,19 +45,28 @@ func (e AccountLinkDirectMessagesState) Valid() bool {
 
 // Defines values for AccountLinkDirectMessagesReason.
 const (
-	AccountLinkDirectMessagesReasonBridgeNoDirectMessages AccountLinkDirectMessagesReason = "bridge_no_direct_messages"
-	AccountLinkDirectMessagesReasonConnectionDeleted      AccountLinkDirectMessagesReason = "connection_deleted"
-	AccountLinkDirectMessagesReasonDirectMessagesDisabled AccountLinkDirectMessagesReason = "direct_messages_disabled"
+	AccountLinkDirectMessagesReasonAccountUnavailable        AccountLinkDirectMessagesReason = "account_unavailable"
+	AccountLinkDirectMessagesReasonBotBlocked                AccountLinkDirectMessagesReason = "bot_blocked"
+	AccountLinkDirectMessagesReasonBridgeNoDirectMessages    AccountLinkDirectMessagesReason = "bridge_no_direct_messages"
+	AccountLinkDirectMessagesReasonConnectionDeleted         AccountLinkDirectMessagesReason = "connection_deleted"
+	AccountLinkDirectMessagesReasonDirectMessagesDisabled    AccountLinkDirectMessagesReason = "direct_messages_disabled"
+	AccountLinkDirectMessagesReasonDirectMessagesNotAccepted AccountLinkDirectMessagesReason = "direct_messages_not_accepted"
 )
 
 // Valid indicates whether the value is a known member of the AccountLinkDirectMessagesReason enum.
 func (e AccountLinkDirectMessagesReason) Valid() bool {
 	switch e {
+	case AccountLinkDirectMessagesReasonAccountUnavailable:
+		return true
+	case AccountLinkDirectMessagesReasonBotBlocked:
+		return true
 	case AccountLinkDirectMessagesReasonBridgeNoDirectMessages:
 		return true
 	case AccountLinkDirectMessagesReasonConnectionDeleted:
 		return true
 	case AccountLinkDirectMessagesReasonDirectMessagesDisabled:
+		return true
+	case AccountLinkDirectMessagesReasonDirectMessagesNotAccepted:
 		return true
 	default:
 		return false
@@ -1282,6 +1291,27 @@ func (e DestinationWarningKind) Valid() bool {
 	case LiteralCredential:
 		return true
 	case PreviousSigningSecretActive:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DirectUnreachableReason.
+const (
+	DirectUnreachableReasonAccountUnavailable        DirectUnreachableReason = "account_unavailable"
+	DirectUnreachableReasonBotBlocked                DirectUnreachableReason = "bot_blocked"
+	DirectUnreachableReasonDirectMessagesNotAccepted DirectUnreachableReason = "direct_messages_not_accepted"
+)
+
+// Valid indicates whether the value is a known member of the DirectUnreachableReason enum.
+func (e DirectUnreachableReason) Valid() bool {
+	switch e {
+	case DirectUnreachableReasonAccountUnavailable:
+		return true
+	case DirectUnreachableReasonBotBlocked:
+		return true
+	case DirectUnreachableReasonDirectMessagesNotAccepted:
 		return true
 	default:
 		return false
@@ -3927,16 +3957,19 @@ func (e ScheduleGapAlert) Valid() bool {
 
 // Defines values for ScheduleWarningKind.
 const (
-	ScheduleWarningKindDisabled    ScheduleWarningKind = "disabled"
-	ScheduleWarningKindGap         ScheduleWarningKind = "gap"
-	ScheduleWarningKindNotInTeam   ScheduleWarningKind = "not_in_team"
-	ScheduleWarningKindUnreachable ScheduleWarningKind = "unreachable"
-	ScheduleWarningKindViewer      ScheduleWarningKind = "viewer"
+	ScheduleWarningKindDirectUnreachable ScheduleWarningKind = "direct_unreachable"
+	ScheduleWarningKindDisabled          ScheduleWarningKind = "disabled"
+	ScheduleWarningKindGap               ScheduleWarningKind = "gap"
+	ScheduleWarningKindNotInTeam         ScheduleWarningKind = "not_in_team"
+	ScheduleWarningKindUnreachable       ScheduleWarningKind = "unreachable"
+	ScheduleWarningKindViewer            ScheduleWarningKind = "viewer"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleWarningKind enum.
 func (e ScheduleWarningKind) Valid() bool {
 	switch e {
+	case ScheduleWarningKindDirectUnreachable:
+		return true
 	case ScheduleWarningKindDisabled:
 		return true
 	case ScheduleWarningKindGap:
@@ -5779,7 +5812,7 @@ type AccountLink struct {
 
 // AccountLinkDirectMessages Whether a direct message can Page the User through this Account link.
 type AccountLinkDirectMessages struct {
-	// Reason Null when available. For unsupported, the Organization disabled direct messages, the Connection was deleted, or the Bridge does not support Pages by direct message.
+	// Reason Null when available. For unsupported, the Organization disabled direct messages, the Connection was deleted, or the Bridge does not support Pages by direct message. For unreachable, the reason the messenger could not deliver a Page. Muster still tries the next direct message.
 	Reason nullable.Nullable[AccountLinkDirectMessagesReason] `json:"reason"`
 
 	// Since When the link became unreachable, otherwise null.
@@ -6934,6 +6967,9 @@ type ChainPlayEntry struct {
 	// Destinations The Destinations whose Threads a `page` or a `rule_action` would be made in, every one of the chain's and not only this one, by name; the Destination of a `webhook`; empty otherwise, and for a Page that no Destination would carry.
 	Destinations []ChainPlayDestination `json:"destinations"`
 
+	// DirectUnreachableReason The refusal recorded on the Account link of a direct message the play would send, otherwise null.
+	DirectUnreachableReason nullable.Nullable[DirectUnreachableReason] `json:"direct_unreachable_reason"`
+
 	// Gateway The Notification gateway of a `call`, or of a call skipped; null when it no longer exists.
 	Gateway nullable.Nullable[EntityRef] `json:"gateway"`
 
@@ -7525,6 +7561,9 @@ type DestinationWarning struct {
 
 // DestinationWarningKind defines model for DestinationWarning.Kind.
 type DestinationWarningKind string
+
+// DirectUnreachableReason defines model for DirectUnreachableReason.
+type DirectUnreachableReason string
 
 // DurationStats defines model for DurationStats.
 type DurationStats struct {
@@ -9240,6 +9279,9 @@ type NotificationRuleAccountLink struct {
 	// Connection A Connection by name, with its type.
 	Connection ConnectionRef `json:"connection"`
 
+	// DirectMessages Always present on reads. An unreachable link still runs. Ignored on writes.
+	DirectMessages *AccountLinkDirectMessages `json:"direct_messages,omitempty"`
+
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id        PublicId  `json:"id"`
 	Messenger Messenger `json:"messenger"`
@@ -9562,6 +9604,9 @@ type OnCallNow struct {
 // OnCallReach A Destination of the Team, or of an Escalation chain that Pages its main Schedule, that a Mention of its On-call cannot reach, with why (C-27.FR-8).
 type OnCallReach struct {
 	Destination DestinationRef `json:"destination"`
+
+	// DirectMessageReaches Always set. True if direct messages are enabled and either effective rule of the On-call names a qualifying Account link with no unreachable mark.
+	DirectMessageReaches *bool `json:"direct_message_reaches,omitempty"`
 
 	// GatewayReaches True when the current On-call has a confirmed contact at a Notification gateway, so that a call through it reaches them; whether that gateway is Broken is not considered (C-27.FR-8).
 	GatewayReaches *bool `json:"gateway_reaches,omitempty"`
@@ -9906,10 +9951,13 @@ type PageStatisticsItem struct {
 	// CallsCount The Pages by a call through a Notification gateway that named the User, one per Page however many Alert Groups its call combined (C-30.FR-4).
 	CallsCount int `json:"calls_count"`
 
-	// NotReachedCount The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+	// DirectMessagesCount The Pages by direct message that named the User.
+	DirectMessagesCount int `json:"direct_messages_count"`
+
+	// NotReachedCount The Pages of every kind that ended without reaching the User (C-32.FR-10).
 	NotReachedCount int `json:"not_reached_count"`
 
-	// OutsideWorkingHoursCount The Pages of both kinds made outside the Working hours of their chain's owning Team, else the Organization's, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
+	// OutsideWorkingHoursCount The Pages of every kind made outside the Working hours of their chain's owning Team, else the Organization's, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
 	OutsideWorkingHoursCount int `json:"outside_working_hours_count"`
 
 	// PagedCount The Pages by Mention that named the User.
@@ -10908,35 +10956,41 @@ type ScheduleWarning struct {
 	// Destination The Destination of the Team, or of an Escalation chain that Pages the Schedule — of a Route or a Team that names the chain —, that a Mention of the person cannot reach; null for another kind.
 	Destination nullable.Nullable[DestinationRef] `json:"destination"`
 
-	// End The end of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+	// DirectMessageReaches Set for every `unreachable` warning. True if direct messages are enabled and either effective rule names a qualifying Account link with no unreachable mark.
+	DirectMessageReaches *bool `json:"direct_message_reaches,omitempty"`
+
+	// DirectReason Why a direct message could not reach the On-call, null for another kind.
+	DirectReason nullable.Nullable[DirectUnreachableReason] `json:"direct_reason"`
+
+	// End The end of the gap or of either reach warning's segment, cut to the period; null for another kind.
 	End nullable.Nullable[time.Time] `json:"end"`
 
 	// GatewayReaches Set on every `unreachable` warning, true when the person has a confirmed contact at a Notification gateway, so that a call through it reaches them; whether that gateway is Broken is not considered. Left out for another kind.
 	GatewayReaches *bool `json:"gateway_reaches,omitempty"`
 
-	// Kind `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8).
+	// Kind `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8). A `direct_unreachable` segment names the On-call, the messenger of their unreachable Account link and the `direct_reason` (C-43.FR-19).
 	Kind ScheduleWarningKind `json:"kind"`
 
-	// Messenger The messenger of `destination` — the type of its Connection, or `webhook` for an outgoing webhook; null for another kind.
+	// Messenger The messenger of the Account link for `direct_unreachable`, the type of the Destination for `unreachable`, otherwise null.
 	Messenger nullable.Nullable[DestinationType] `json:"messenger"`
 
-	// OverrideId The Override that is skipped, or for `unreachable` the one that makes the person On-call in the segment; null otherwise.
+	// OverrideId The Override that is skipped, or for either reach warning the one that makes the person On-call in the segment; null otherwise.
 	OverrideId nullable.Nullable[NullablePublicId] `json:"override_id"`
 
 	// Reason Why a Mention of the person cannot reach `destination`; null for another kind.
 	Reason nullable.Nullable[ReachReason] `json:"reason"`
 
-	// RotationLayer The Rotation layer of the Shifts that are skipped, or for `unreachable` the one whose Shift makes the person On-call in the segment; null otherwise.
+	// RotationLayer The Rotation layer of the Shifts that are skipped, or for either reach warning the one whose Shift makes the person On-call in the segment; null otherwise.
 	RotationLayer nullable.Nullable[EntityRef] `json:"rotation_layer"`
 
-	// Start The start of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+	// Start The start of the gap or of either reach warning's segment, cut to the period; null for another kind.
 	Start nullable.Nullable[time.Time] `json:"start"`
 
 	// User Null for a gap.
 	User nullable.Nullable[UserRef] `json:"user"`
 }
 
-// ScheduleWarningKind `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8).
+// ScheduleWarningKind `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8). A `direct_unreachable` segment names the On-call, the messenger of their unreachable Account link and the `direct_reason` (C-43.FR-19).
 type ScheduleWarningKind string
 
 // SecretStatus What a read shows instead of a Secret. The value itself is never returned.
@@ -18339,7 +18393,7 @@ type ClientInterface interface {
 
 	// GetPageStatistics Read the statistics of the people Paged
 	//
-	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated: by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of case, then by `public_id`.
 	//
 	// Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
 	GetPageStatistics(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -18564,7 +18618,7 @@ type ClientInterface interface {
 
 	// GetScheduleOnCall Read the On-call and the Result of a Schedule
 	//
-	// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
+	// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the On-call's effective Notification rules, even without a Destination (C-43.FR-19). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
 	//
 	// Corresponds with GET /schedules/{schedule_id}/on-call (the `GetScheduleOnCall` operationId).
 	GetScheduleOnCall(ctx context.Context, scheduleId ScheduleId, params *GetScheduleOnCallParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22612,7 +22666,7 @@ func (c *Client) ListSeverityValues(ctx context.Context, reqEditors ...RequestEd
 
 // GetPageStatistics Read the statistics of the people Paged
 //
-// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated: by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of case, then by `public_id`.
 //
 // Corresponds with GET /page-statistics (the `GetPageStatistics` operationId).
 func (c *Client) GetPageStatistics(ctx context.Context, params *GetPageStatisticsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -23127,7 +23181,7 @@ func (c *Client) UpdateSchedule(ctx context.Context, scheduleId ScheduleId, para
 
 // GetScheduleOnCall Read the On-call and the Result of a Schedule
 //
-// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
+// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the On-call's effective Notification rules, even without a Destination (C-43.FR-19). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
 //
 // Corresponds with GET /schedules/{schedule_id}/on-call (the `GetScheduleOnCall` operationId).
 func (c *Client) GetScheduleOnCall(ctx context.Context, scheduleId ScheduleId, params *GetScheduleOnCallParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -37486,7 +37540,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetPageStatisticsWithResponse Read the statistics of the people Paged
 	//
-	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+	// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated: by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of case, then by `public_id`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -37741,7 +37795,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetScheduleOnCallWithResponse Read the On-call and the Result of a Schedule
 	//
-	// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
+	// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the On-call's effective Notification rules, even without a Destination (C-43.FR-19). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -59805,7 +59859,7 @@ func (c *ClientWithResponses) ListSeverityValuesWithResponse(ctx context.Context
 
 // GetPageStatisticsWithResponse Read the statistics of the people Paged
 //
-// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+// Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated: by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of case, then by `public_id`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -60234,7 +60288,7 @@ func (c *ClientWithResponses) UpdateScheduleWithResponse(ctx context.Context, sc
 
 // GetScheduleOnCallWithResponse Read the On-call and the Result of a Schedule
 //
-// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
+// The Result of the Schedule over a period on the business clock: its segments, each with the person On-call or none in a gap, the Shifts of each Rotation layer and the Overrides in the period, and the warnings about the people who may not be Paged — Viewers, disabled Users and Users not in the Team, whose Shifts and Overrides are skipped — followed by a warning `gap` with its `start` and `end` for each gap of the period, cut to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each Destination of the Schedule's Team, and each Destination of a Route or a Team that names an Escalation chain with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the On-call's effective Notification rules, even without a Destination (C-43.FR-19). The period is from `from` to `to`, by default the business clock's now and `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it, else `422` `out_of_range` at `/query/to`. A wall-clock time that a change of the clocks skips is the instant the clocks move, and one that happens twice its first occurrence.
 //
 // Returns a wrapper object for the known response body format(s).
 //

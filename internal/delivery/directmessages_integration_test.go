@@ -531,10 +531,219 @@ func TestIntegrationDirectLateAnswer(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM timeline_entries WHERE event='page_not_delivered'`) != 0 {
-			t.Fatal("late attempt changed the result")
+		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM timeline_entries WHERE event='page_not_delivered'`) != 0 ||
+			l.count(t, `SELECT direct_refusal_version FROM account_links WHERE id=$1`, l.link) != 0 ||
+			strings.Contains(l.log.String(), "account_link_unreachable") {
+			t.Fatal("late attempt changed the result or marked the link")
 		}
 		l.want(t, m.Page, "sent", "")
+	})
+}
+
+// Replace the bot after preparation. The private request cannot use the
+// replacement client while still settling under the old bot's revision.
+func TestIntegrationDirectNativeClientChange(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Replacement", false)
+		l.replaceNativeClient(t)
+		l.want(t, m.Page, "waiting", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+			AND attempts=0 AND first_failed_at IS NULL AND last_error_class IS NULL`, m.Page) != 1 {
+			t.Fatal("charged a retry against the replacement")
+		}
+		l.business.Advance(delivery.FailureBackoff)
+		l.b.Adapters[delivery.TypeTelegram] = &l.sender
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=1 AND direct_bot_version=2`, m.Page) != 1 {
+			t.Fatal("fresh delivery used stale bot evidence")
+		}
+	})
+}
+
+func (l *directLive) replaceNativeClient(t *testing.T) {
+	t.Helper()
+	adapter, fake := telegram429(t, l.tg, nil)
+	l.a.Adapters[delivery.TypeTelegram] = adapter
+	var replaced bool
+	var replaceErr error
+	ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+		if event == delivery.RoundRuns {
+			_, replaceErr = l.d.Pool.Exec(t.Context(), `UPDATE connections SET version=version+1,
+				bot_token_ciphertext='\x02' WHERE id=$1`, l.tg)
+			replaced = true
+		}
+	})
+	if _, err := l.a.Round(ctx); err != nil || replaceErr != nil || !replaced {
+		t.Fatalf("replace between preparation and lookup: %v, %v", err, replaceErr)
+	}
+	if len(fake.Requests()) != 0 {
+		t.Fatal("issued a request against the replacement")
+	}
+}
+
+func TestIntegrationDirectNativeEditBot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"replacement", "rename", "rotation", "earlier sender"} {
+			t.Run(change, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "EditBot", false)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				l.ack(t, m.GroupPublicID)
+				switch change {
+				case "replacement":
+					l.replaceNativeClient(t)
+					if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due'
+						AND edit_next_attempt_at=$2 AND edit_attempts=0 AND edit_first_failed_at IS NULL`,
+						m.Page, l.business.Now().Add(delivery.FailureBackoff)) != 1 {
+						t.Fatal("did not defer the edit without charging a retry")
+					}
+					l.business.Advance(delivery.FailureBackoff)
+				case "rename":
+					l.exec(t, `UPDATE connections SET version=version+1, name='renamed' WHERE id=$1`, l.tg)
+				case "rotation":
+					l.exec(t, `UPDATE connections SET bot_token_ciphertext='\x02' WHERE id=$1`, l.tg)
+				case "earlier sender":
+					l.exec(t, `UPDATE direct_messages SET direct_link_version=NULL, direct_bot_version=NULL WHERE page_id=$1`, m.Page)
+				}
+				var calls atomic.Int32
+				l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+					calls.Add(1)
+					return acceptedDirect(m)
+				}
+				l.round(t, l.b)
+				l.want(t, m.Page, "sent", "")
+				state, reason, want := "edited", "", int32(1)
+				if change == "replacement" {
+					state, reason, want = "failed", groups.PageNoAccountLink, 0
+				}
+				if calls.Load() != want || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+					AND chat_id='85296374' AND message_id='81' AND edit_state=$2 AND coalesce(edit_error,'')=$3
+					AND edit_attempts=$4 AND edit_next_attempt_at IS NULL`, m.Page, state, reason, want) != 1 {
+					t.Fatalf("%s: %d edits, want %d and state %s", change, calls.Load(), want, state)
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectReachability(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		const marked = `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_at IS NOT NULL`
+		const event = `"event":"account_link_unreachable"`
+		for i, reason := range []string{groups.PageBotBlocked, groups.PageAccountUnavailable, groups.PageDirectMessagesNotAccepted} {
+			m := l.queue(t, fmt.Sprintf("Retry%d", i), true)
+			l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+			}
+			l.round(t, l.a)
+			l.want(t, m.Page, "waiting", "")
+			if l.count(t, marked, l.link) != 0 || strings.Count(l.log.String(), event) != i {
+				t.Fatal("a retry marked the link")
+			}
+			var due time.Time
+			if err := l.d.Pool.QueryRow(t.Context(), `SELECT next_attempt_at FROM direct_messages
+				WHERE page_id=$1 AND attempts=1`, m.Page).Scan(&due); err != nil {
+				t.Fatal(err)
+			}
+			l.business.Set(due)
+			l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: reason}
+			}
+			l.both(t)
+			l.want(t, m.Page, "not_delivered", reason)
+			if l.count(t, `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_at=$2
+				AND direct_unreachable_reason=$3`, l.link, l.business.Now(), reason) != 1 ||
+				strings.Count(l.log.String(), event) != i+1 || strings.Contains(l.log.String(), "85296374") {
+				t.Fatalf("wrong mark or event count for %s", reason)
+			}
+			l.sender.send = acceptedDirect
+			l.business.Advance(time.Second)
+			next := l.queue(t, fmt.Sprintf("Delivered%d", i), false)
+			l.round(t, l.b)
+			l.want(t, next.Page, "sent", "")
+			if l.count(t, marked, l.link) != 0 {
+				t.Fatal("a delivered Page retained the mark")
+			}
+			l.business.Advance(time.Second)
+		}
+	})
+}
+
+// A writer holds the link or message while the worker returns from HTTP.
+// If settlement locked the message first, unlink's SET NULL would deadlock.
+func TestIntegrationDirectReachWriter(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"unlink", "relink", "change bot", "change bot during message wait", "expire", "rollback"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				m := l.queue(t, "Blocked", false)
+				if name == "rollback" {
+					l.exec(t, `CREATE FUNCTION reject_mark() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN RAISE EXCEPTION 'rollback'; END; $$`)
+					l.exec(t, `CREATE CONSTRAINT TRIGGER reject_mark AFTER UPDATE ON account_links
+						DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_mark()`)
+				}
+				started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+					close(started)
+					<-release
+					return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageBotBlocked}
+				}
+				var workErr error
+				go func() { defer close(done); _, workErr = l.a.Round(ctx) }()
+				select {
+				case <-started:
+				case <-done:
+					t.Fatalf("no send: %v", workErr)
+				}
+				err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+					var pid int32
+					lock, id := `SELECT pg_backend_pid() FROM account_links WHERE id=$1 FOR UPDATE`, l.link
+					if name == "change bot during message wait" {
+						lock, id = `SELECT pg_backend_pid() FROM direct_messages WHERE page_id=$1 FOR NO KEY UPDATE`, m.Page
+					}
+					err := tx.QueryRow(ctx, lock, id).Scan(&pid)
+					close(release)
+					if err != nil {
+						return err
+					}
+					if !l.blockedOrDone(t, done, pid) {
+						return errors.New("settlement passed the locked row")
+					}
+					switch name {
+					case "unlink":
+						_, err = tx.Exec(ctx, `DELETE FROM account_links WHERE id=$1`, l.link)
+					case "relink":
+						_, err = tx.Exec(ctx, `UPDATE account_links SET connection_id=connection_id WHERE id=$1`, l.link)
+					case "change bot", "change bot during message wait":
+						_, err = tx.Exec(ctx, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x02' WHERE id=$1`, l.tg)
+					case "expire":
+						l.real.Advance(delivery.Lease)
+					}
+					return err
+				})
+				<-done
+				if err != nil || workErr != nil {
+					t.Fatal(err, workErr)
+				}
+				if l.count(t, `SELECT count(*) FROM account_links WHERE direct_unreachable_at IS NOT NULL`) != 0 ||
+					strings.Contains(l.log.String(), "account_link_unreachable") {
+					t.Fatal("stale or rolled-back write changed the mark or logged it")
+				}
+				if name == "expire" || name == "rollback" {
+					if l.count(t, `SELECT count(*) FROM pages WHERE id=$1 AND state='pending'`, m.Page) != 1 {
+						t.Fatal("lost the pending Page")
+					}
+				} else {
+					l.want(t, m.Page, "not_delivered", groups.PageBotBlocked)
+				}
+			})
+		}
 	})
 }
 
@@ -2148,6 +2357,109 @@ func TestIntegrationDirectButtonDurations(t *testing.T) {
 	})
 }
 
+func TestIntegrationDirectPressVersions(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			name, change string
+			clear        bool
+		}{
+			{"rename", `UPDATE connections SET name='renamed',version=version+1 WHERE type='telegram'`, true},
+			{"rotate", `UPDATE connections SET bot_token_ciphertext='\x02' WHERE type='telegram'`, true},
+			{"token", `UPDATE connections SET version=version+1,bot_token_ciphertext='\x02' WHERE type='telegram'`, false},
+			{"endpoint", `UPDATE connections SET version=version+1,telegram_bot_api_base_url='http://another' WHERE type='telegram'`, false},
+			{"relink", `UPDATE account_links SET connection_id=connection_id WHERE messenger='telegram'`, false},
+			{"earlier", `UPDATE direct_messages SET direct_link_version=NULL,direct_bot_version=NULL`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Versions", false)
+				l.round(t, l.a)
+				who := l.presser(l.binding(t, m.Page))
+				l.exec(t, tc.change)
+				l.exec(t, `UPDATE account_links SET direct_unreachable_at=created_at,direct_unreachable_reason='bot_blocked' WHERE id=$1`, l.link)
+				if _, err := l.groups.Acknowledge(t.Context(), who, m.GroupPublicID); err != nil {
+					t.Fatal(err)
+				}
+				if cleared := l.count(t, `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_at IS NULL`, l.link) == 1; cleared != tc.clear {
+					t.Fatalf("cleared=%t, want %t", cleared, tc.clear)
+				}
+			})
+		}
+	})
+}
+
+// LockDirectPress may wait on an edit. A native save can replace the bot
+// during that wait without taking the message or Account link lock.
+func TestIntegrationDirectPressBotDuringMessageWait(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		m := l.queue(t, "PressBot", false)
+		l.round(t, l.a)
+		who := l.presser(l.binding(t, m.Page))
+		l.exec(t, `UPDATE account_links SET direct_unreachable_at=created_at,direct_unreachable_reason='bot_blocked' WHERE id=$1`, l.link)
+		var pressErr error
+		done := make(chan struct{})
+		err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM direct_messages WHERE page_id=$1 FOR NO KEY UPDATE`, m.Page).Scan(&pid); err != nil {
+				return err
+			}
+			go func() { defer close(done); _, pressErr = l.groups.Acknowledge(ctx, who, m.GroupPublicID) }()
+			if !l.blockedOrDone(t, done, pid) {
+				return errors.New("the press passed the message lock")
+			}
+			_, err := tx.Exec(ctx, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x02' WHERE id=$1`, l.tg)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if pressErr != nil || l.count(t, `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_reason='bot_blocked'`, l.link) != 1 {
+			t.Fatalf("the press must run without clearing the mark: %v", pressErr)
+		}
+	})
+}
+
+// Two different Alert Groups can share the same Account link.
+func TestIntegrationConcurrentDirectPresses(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		first := l.queue(t, "First", false)
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+		second := l.queue(t, "Second", false)
+		l.round(t, l.b)
+		a, b := l.presser(l.binding(t, first.Page)), l.presser(l.binding(t, second.Page))
+		l.exec(t, `UPDATE account_links SET direct_unreachable_at=created_at,direct_unreachable_reason='bot_blocked' WHERE id=$1`, l.link)
+		check := a.CheckPress
+		var other error
+		done := make(chan struct{})
+		a.CheckPress = func(ctx context.Context, tx groups.DBTX, g *groups.Group, p auth.Permission) error {
+			if err := check(ctx, tx, g, p); err != nil {
+				return err
+			}
+			var pid int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				return err
+			}
+			go func() { defer close(done); _, other = l.groups.Acknowledge(t.Context(), b, second.GroupPublicID) }()
+			if !l.blockedOrDone(t, done, pid) {
+				return errors.New("the second press passed the first link lock")
+			}
+			return nil
+		}
+		if _, err := l.groups.Acknowledge(t.Context(), a, first.GroupPublicID); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if other != nil || l.count(t, `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_at IS NULL`, l.link) != 1 {
+			t.Fatalf("concurrent presses failed to clear the mark: %v", other)
+		}
+	})
+}
+
 // The messenger found a live User and binding. An Admin commits a change
 // before the dispatcher can acquire the User lock. Both Commands must see it.
 func TestIntegrationDirectPressRace(t *testing.T) {
@@ -2160,6 +2472,7 @@ func TestIntegrationDirectPressRace(t *testing.T) {
 				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
 				l.round(t, l.a)
 				who := l.presser(l.binding(t, m.Page))
+				l.exec(t, `UPDATE account_links SET direct_unreachable_at=created_at,direct_unreachable_reason='bot_blocked' WHERE id=$1`, l.link)
 				var other int64
 				if strings.HasPrefix(name, "owned") {
 					other = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
@@ -2220,6 +2533,9 @@ func TestIntegrationDirectPressRace(t *testing.T) {
 				}
 				<-done
 				var forbidden *groups.ForbiddenError
+				if name != "deleted" && name != "relinked" && l.count(t, `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_reason='bot_blocked'`, l.link) != 1 {
+					t.Fatal("a refused press cleared the mark")
+				}
 				var refused *groups.RefusedError
 				switch name {
 				case "viewer":
@@ -2289,6 +2605,66 @@ func TestIntegrationDirectEditRank(t *testing.T) {
 					t.Fatalf("replies before edit: %d, all calls %s", before, methods(l.rec.Calls()))
 				}
 			})
+		}
+	})
+}
+
+// A normal Connection save may be waiting on setWebhook. A refusal must
+// release the link and a press on another Page must clear it during the save.
+func TestIntegrationDirectSave(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		first := l.queue(t, "First", false)
+		l.round(t, l.a)
+		who := l.presser(l.binding(t, first.Page))
+		l.business.Advance(time.Second)
+		next := l.queue(t, "Next", false)
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageBotBlocked}
+		}
+		const marked = `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_reason='bot_blocked'`
+		var workErr error
+		var done chan struct{}
+		err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			if _, err := connectiondb.New(tx).LockConnection(ctx, connectiondb.LockConnectionParams{
+				OrgID: l.orgID, PublicID: "CN0000000000TG"}); err != nil {
+				return err
+			}
+			var pid int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				return err
+			}
+			done = make(chan struct{})
+			go func() {
+				defer close(done)
+				if _, workErr = l.b.Round(ctx); workErr != nil {
+					return
+				}
+				var count int
+				if workErr = l.d.Pool.QueryRow(ctx, marked, l.link).Scan(&count); workErr != nil {
+					return
+				}
+				if count != 1 {
+					workErr = errors.New("the refusal did not mark the link")
+					return
+				}
+				_, workErr = l.groups.Acknowledge(ctx, who, first.GroupPublicID)
+			}()
+			if l.blockedOrDone(t, done, pid) {
+				return errors.New("the Connection save blocked settlement or the press")
+			}
+			return nil
+		})
+		if done != nil {
+			<-done
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.want(t, next.Page, "not_delivered", groups.PageBotBlocked)
+		if workErr != nil || l.count(t, marked, l.link) != 0 {
+			t.Fatalf("press during the save: %v", workErr)
 		}
 	})
 }
@@ -3456,8 +3832,10 @@ func TestIntegrationDirectNativeLookup(t *testing.T) {
 // buttons must not change the meaning of the signed original keyboard.
 type bridgeReplay struct {
 	*deliverytest.Recorder
-	key   string
-	calls int
+	key                string
+	calls              int
+	onFirst            func()
+	refuseOther, fresh bool
 }
 
 func (r *bridgeReplay) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
@@ -3473,12 +3851,18 @@ func (r *bridgeReplay) SendDirect(ctx context.Context, c delivery.Call, m delive
 			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 		}
 		r.key = c.Key
+		if r.onFirst != nil {
+			r.onFirst()
+		}
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient, Unanswered: true}}
+	}
+	if r.refuseOther && c.Key != r.key {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageBotBlocked}
 	}
 	if c.Key != r.key || len(m.Message.Buttons) > 0 || len(m.Message.Lines) != 6 {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
-	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, Replayed: true, MessageID: "1"}, ChatID: "private"}
+	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, Replayed: !r.fresh, MessageID: "1"}, ChatID: "private"}
 }
 func (*bridgeReplay) EditDirect(context.Context, delivery.Call, delivery.DirectContent) delivery.DirectOutcome {
 	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
@@ -3486,6 +3870,10 @@ func (*bridgeReplay) EditDirect(context.Context, delivery.Call, delivery.DirectC
 
 func TestIntegrationBridgeDirectRetry(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"relink", "earlier writer", "lease recovery", "fresh",
+			"unchanged mark", "later refusal", "fresh after refusal"} {
+			t.Run(change, func(t *testing.T) { bridgeReplayAfterRelink(t, s, change) })
+		}
 		for _, change := range []string{"support lost", "bot replaced", "buttons lost"} {
 			l := newDirectLive(t, s)
 			l.nativeConnection(t, delivery.TypeBridge)
@@ -3523,6 +3911,95 @@ func TestIntegrationBridgeDirectRetry(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The first POST reached the Bridge but its answer was lost. A later refusal
+// survives a replay even at the same business time. A press on the replay is
+// fresh evidence only for the original link and bot.
+func bridgeReplayAfterRelink(t *testing.T, s dbtest.Server, change string) {
+	t.Helper()
+	l := newDirectLive(t, s)
+	l.nativeConnection(t, delivery.TypeBridge)
+	l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+		VALUES($1,'AKAAAAAAAAAAA2',$2,'bridge',$3,'U1',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+	l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"pages":true,
+		"bot_can_start":true},"buttons":{"max_per_message":2}}}' WHERE id=$1`, l.tg)
+	l.exec(t, `UPDATE routes SET snooze_durations_seconds='{14400,3600,7200}' WHERE id=$1`, l.routeID)
+	relink := change == "relink" || change == "lease recovery" || change == "fresh"
+	r := &bridgeReplay{Recorder: l.rec, refuseOther: true, fresh: change == "fresh" || change == "fresh after refusal"}
+	if change == "lease recovery" {
+		r.onFirst = func() { l.real.Advance(delivery.Lease) }
+	}
+	mark := func() {
+		t.Helper()
+		if err := accountlinks.MarkUnreachable(t.Context(), l.d.Pool, l.orgID, l.link, l.business.Now(), groups.PageBotBlocked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark()
+	l.a.Adapters[delivery.TypeBridge], l.b.Adapters[delivery.TypeBridge] = r, r
+	first := l.queue(t, "Original", true)
+	l.round(t, l.a)
+	if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND direct_link_version=1
+		AND bridge_bot_version=1 AND direct_refusal_version=1 AND direct_bot_version IS NULL`, first.Page) != 1 {
+		t.Fatal("the first offer did not freeze its link, bot and refusal")
+	}
+	l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true}}}'
+		WHERE id=$1`, l.tg)
+	if change == "earlier writer" {
+		l.exec(t, `UPDATE direct_messages SET direct_link_version=NULL, direct_refusal_version=NULL WHERE page_id=$1`, first.Page)
+	} else if relink {
+		l.exec(t, `UPDATE account_links SET connection_id=connection_id WHERE id=$1`, l.link)
+	}
+	if change == "lease recovery" {
+		// The abandoned lease still occupies the queue for this person.
+		mark()
+	} else {
+		l.want(t, first.Page, "waiting", "")
+		if change != "unchanged mark" {
+			next := l.queue(t, "Later", true)
+			l.round(t, l.b)
+			l.want(t, next.Page, "not_delivered", groups.PageBotBlocked)
+		}
+	}
+	const marked = `SELECT count(*) FROM account_links WHERE id=$1 AND direct_unreachable_reason='bot_blocked' AND direct_unreachable_at=$2`
+	refusal := int64(2)
+	if change == "unchanged mark" {
+		refusal = 1
+	}
+	if l.count(t, marked, l.link, t0) != 1 || l.count(t, `SELECT direct_refusal_version FROM account_links WHERE id=$1`, l.link) != refusal {
+		t.Fatal("missing refusal at the original business time")
+	}
+	l.business.Advance(time.Minute)
+	l.round(t, l.b)
+	l.want(t, first.Page, "sent", "")
+	want := int64(1)
+	if r.fresh && relink {
+		want = 2
+	}
+	if change == "earlier writer" {
+		want = 0
+	}
+	wantCleared := r.fresh || change == "unchanged mark"
+	if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND coalesce(direct_link_version,0)=$2
+		AND coalesce(direct_bot_version,0)=$3`, first.Page, want, min(want, 1)) != 1 ||
+		(l.count(t, marked, l.link, t0) == 0) != wantCleared {
+		t.Fatalf("%s: incorrect evidence or mark on settlement", change)
+	}
+	if wantCleared {
+		return
+	}
+	b, err := l.svc.DirectBinding(t.Context(), l.tg, strings.TrimPrefix(r.key, "direct/"), "private", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	who := l.presser(b)
+	who.Transport = audit.TransportBridge
+	who.CheckPress = b.CheckDirect(accountlinks.SpaceBridge(l.tg), "U1", l.user, auth.Roles{"responder": {groups.PermissionAcknowledge}}, 0)
+	if _, err := l.groups.Acknowledge(t.Context(), who, first.GroupPublicID); err != nil ||
+		(l.count(t, marked, l.link, t0) == 0) != (change == "later refusal") {
+		t.Fatalf("wrong mark after a press on the replay: %v", err)
+	}
 }
 
 // Both replicas go through the real Bridge adapter and client. The barrier

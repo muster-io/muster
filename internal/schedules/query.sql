@@ -450,12 +450,22 @@ LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
 WHERE d.deleted_at IS NULL
 ORDER BY x.schedule_id, lower(d.name), d.id;
 
--- ListAccountLinkSpaces reads the Identity spaces in which the Users @user_ids have an Account link (C-27.FR-8).
+-- As in notificationrules.Effective, a missing row means the Organization's sequences.
+-- Check membership once per link even for repeated actions or a link in both rules.
 -- name: ListAccountLinkSpaces :many
-SELECT user_id, identity_space
-FROM account_links
-WHERE org_id = @org_id AND user_id = ANY(@user_ids::bigint[])
-ORDER BY user_id, identity_space;
+SELECT a.user_id, a.identity_space, a.messenger, a.direct_unreachable_reason,
+       c.bridge_info, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted,
+       coalesce(a.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+       o.direct_messages,
+       ((coalesce(n.normal, o.notification_rules->'normal') || coalesce(n.important, o.notification_rules->'important'))
+           @> jsonb_build_array(jsonb_build_object('kind', 'direct_message', 'account_link_id', a.public_id)))::boolean
+           AS direct_action
+FROM account_links a
+JOIN organizations o ON o.id = a.org_id
+JOIN connections c ON c.org_id = a.org_id AND c.id = a.connection_id
+LEFT JOIN notification_rules n ON n.org_id = a.org_id AND n.user_id = a.user_id
+WHERE a.org_id = @org_id AND a.user_id = ANY(@user_ids::bigint[])
+ORDER BY a.user_id, a.identity_space;
 
 -- ListGatewayReachUsers reads which of the Users @user_ids have a confirmed contact at a Notification gateway, a Bridge
 -- Connection that is not deleted and whose stored info has the role gateway; whether the gateway is Broken is not

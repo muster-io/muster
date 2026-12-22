@@ -12,6 +12,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearUnreachable = `-- name: ClearUnreachable :exec
+UPDATE account_links
+SET direct_unreachable_at = NULL, direct_unreachable_reason = NULL
+WHERE org_id = $1 AND id = $2 AND direct_unreachable_at IS NOT NULL
+`
+
+type ClearUnreachableParams struct {
+	OrgID int64
+	ID    int64
+}
+
+func (q *Queries) ClearUnreachable(ctx context.Context, arg ClearUnreachableParams) error {
+	_, err := q.db.Exec(ctx, clearUnreachable, arg.OrgID, arg.ID)
+	return err
+}
+
 const consumeLinkRequest = `-- name: ConsumeLinkRequest :one
 UPDATE account_link_requests r
 SET consumed_at = $1::timestamptz
@@ -747,6 +763,7 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 
 const listAccountLinksOfUser = `-- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
+       al.direct_unreachable_reason, al.direct_unreachable_at,
        c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
        c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
@@ -763,19 +780,21 @@ type ListAccountLinksOfUserParams struct {
 }
 
 type ListAccountLinksOfUserRow struct {
-	PublicID           string
-	Messenger          string
-	ExternalID         string
-	Username           pgtype.Text
-	DisplayName        pgtype.Text
-	LastUsedAt         pgtype.Timestamptz
-	CreatedAt          time.Time
-	ConnectionPublicID string
-	ConnectionName     string
-	DirectMessages     bool
-	BridgeInfo         []byte
-	BridgeInbound      bool
-	ConnectionDeleted  bool
+	PublicID                string
+	Messenger               string
+	ExternalID              string
+	Username                pgtype.Text
+	DisplayName             pgtype.Text
+	LastUsedAt              pgtype.Timestamptz
+	CreatedAt               time.Time
+	DirectUnreachableReason pgtype.Text
+	DirectUnreachableAt     pgtype.Timestamptz
+	ConnectionPublicID      string
+	ConnectionName          string
+	DirectMessages          bool
+	BridgeInfo              []byte
+	BridgeInbound           bool
+	ConnectionDeleted       bool
 }
 
 // ListAccountLinksOfUser lists the links of a User with the Connection each was made through.
@@ -796,6 +815,8 @@ func (q *Queries) ListAccountLinksOfUser(ctx context.Context, arg ListAccountLin
 			&i.DisplayName,
 			&i.LastUsedAt,
 			&i.CreatedAt,
+			&i.DirectUnreachableReason,
+			&i.DirectUnreachableAt,
 			&i.ConnectionPublicID,
 			&i.ConnectionName,
 			&i.DirectMessages,
@@ -1024,6 +1045,32 @@ func (q *Queries) LookupAccountLink(ctx context.Context, arg LookupAccountLinkPa
 	return i, err
 }
 
+const markUnreachable = `-- name: MarkUnreachable :exec
+UPDATE account_links
+SET direct_unreachable_at = $1::timestamptz, direct_unreachable_reason = $2::text,
+    direct_refusal_version = direct_refusal_version + 1
+WHERE org_id = $3 AND id = $4
+`
+
+type MarkUnreachableParams struct {
+	At     time.Time
+	Reason string
+	OrgID  int64
+	ID     int64
+}
+
+// Both writes follow the original Account link lock in the caller's transaction.
+// Two Pages may fail for the same reason at the same business time.
+func (q *Queries) MarkUnreachable(ctx context.Context, arg MarkUnreachableParams) error {
+	_, err := q.db.Exec(ctx, markUnreachable,
+		arg.At,
+		arg.Reason,
+		arg.OrgID,
+		arg.ID,
+	)
+	return err
+}
+
 const notifyOpenGroupUpdates = `-- name: NotifyOpenGroupUpdates :exec
 SELECT pg_notify($1::text, '')
 `
@@ -1165,7 +1212,7 @@ type UpdateAccountLinkParams struct {
 }
 
 // UpdateAccountLink keeps a link whose account is linked again by its User, with the username, the display name and
-// the Connection of the new link.
+// the Connection of the new link. Writing connection_id also clears the direct message mark, even if unchanged.
 func (q *Queries) UpdateAccountLink(ctx context.Context, arg UpdateAccountLinkParams) error {
 	_, err := q.db.Exec(ctx, updateAccountLink,
 		arg.Username,

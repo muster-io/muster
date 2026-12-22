@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/auth"
@@ -1179,23 +1180,52 @@ func TestDirectBinding(t *testing.T) {
 
 type lockedPress struct {
 	groups.DBTX
-	role, status       string
-	durations, buttons []int64
-	args               []any
-	err                error
+	recipient, sender, cleared []any
+	relinked, earlier          bool
+	senderErr                  error
+	role, status               string
+	durations, buttons         []int64
+	args                       []any
+	err                        error
 }
 
 func (r *lockedPress) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
-	r.args = args
+	if r.recipient == nil {
+		r.recipient = args
+		return r
+	}
+	if r.args == nil {
+		r.args = args
+	} else {
+		r.sender = args
+	}
 	return r
 }
 
+func (r *lockedPress) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	r.cleared = args
+	return pgconn.CommandTag{}, nil
+}
+
 func (r *lockedPress) Scan(dst ...any) error {
+	if r.sender != nil {
+		*dst[0].(*int64) = connID
+		return r.senderErr
+	}
+	if len(dst) == 1 {
+		*dst[0].(*int64) = 1
+		return nil
+	}
 	if r.err != nil {
 		return r.err
 	}
 	*dst[0].(*string), *dst[1].(*string) = r.role, r.status
-	*dst[2].(*[]int64), *dst[3].(*[]int64) = r.durations, r.buttons
+	*dst[2].(*[]int64), *dst[5].(*[]int64) = r.durations, r.buttons
+	*dst[3].(*pgtype.Int8) = pgtype.Int8{Int64: 1, Valid: !r.earlier}
+	if r.relinked {
+		dst[3].(*pgtype.Int8).Int64++
+	}
+	*dst[4].(*pgtype.Int8) = pgtype.Int8{Int64: 7, Valid: !r.earlier}
 	return nil
 }
 
@@ -1208,7 +1238,7 @@ func TestDirectBindingLocked(t *testing.T) {
 	}
 	g := &groups.Group{ID: 13, PublicID: b.Direct.GroupPublicID, RouteID: 21}
 	roles := auth.Roles{"responder": {groups.PermissionAcknowledge, groups.PermissionSnooze}}
-	for _, name := range []string{"same", "role", "disabled", "missing", "read", "duration", "index", "keyboard", "recipient", "ack"} {
+	for _, name := range []string{"same", "role", "disabled", "missing", "read", "duration", "index", "keyboard", "recipient", "ack", "relinked", "earlier", "changed bot", "sender read"} {
 		t.Run(name, func(t *testing.T) {
 			tx := &lockedPress{role: "responder", status: "active", durations: []int64{3600}, buttons: []int64{3600}}
 			user, index := int64(11), 0
@@ -1233,6 +1263,14 @@ func TestDirectBindingLocked(t *testing.T) {
 				user, want = 12, delivery.ErrNotBound
 			case "ack":
 				tx.buttons, permission = nil, groups.PermissionAcknowledge
+			case "relinked":
+				tx.relinked = true
+			case "earlier":
+				tx.earlier = true
+			case "changed bot":
+				tx.senderErr = pgx.ErrNoRows
+			case "sender read":
+				tx.senderErr, want = errBoom, errBoom
 			}
 			check := b.CheckDirect("telegram", "5001", user, roles, index)
 			err := check(ctx, tx, g, permission)
@@ -1245,6 +1283,23 @@ func TestDirectBindingLocked(t *testing.T) {
 			}
 			if name != "recipient" && !slices.Equal(tx.args, []any{g.RouteID, int64(orgID), "DM0000000000D1", g.ID, user, int64(12), int64(connID), "5001", "81", "telegram", "5001"}) {
 				t.Fatal("the locked check used a different message, person or link")
+			}
+			if name != "recipient" && !slices.Equal(tx.recipient, []any{int64(orgID), int64(12), user, int64(connID), "5001"}) {
+				t.Fatal("the first lock did not name the original recipient")
+			}
+			if name == "ack" || name == "same" || tx.senderErr != nil {
+				if !slices.Equal(tx.sender, []any{int64(orgID), int64(connID), int64(7)}) {
+					t.Fatal("the final check did not use the bot that sent the message")
+				}
+			} else if tx.sender != nil {
+				t.Fatal("checked a bot without a verified message and link")
+			}
+			if name == "ack" || name == "same" {
+				if !slices.Equal(tx.cleared, []any{int64(orgID), int64(12)}) {
+					t.Fatal("the verified press did not clear its own link")
+				}
+			} else if tx.cleared != nil {
+				t.Fatal("a refused or superseded press cleared the mark")
 			}
 		})
 	}

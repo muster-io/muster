@@ -636,7 +636,9 @@ func testUnreachableAPI(t *testing.T, x *testAPI, fs *fakeSchedules) {
 	u := schedules.Unreachable{Destination: dest, Messenger: "mattermost", Reason: schedules.ReachNoAccountLink}
 	ref := fs.result.RotationLayers[0].RotationLayer
 	fs.result.Warnings = append(fs.result.Warnings, schedules.Warning{Kind: schedules.WarningUnreachable,
-		User: apiPetr, RotationLayer: &ref, Start: t0.Add(time.Hour), End: t0.Add(2 * time.Hour), Unreachable: &u})
+		User: apiPetr, RotationLayer: &ref, Start: t0.Add(time.Hour), End: t0.Add(2 * time.Hour), Unreachable: &u},
+		schedules.Warning{Kind: schedules.WarningDirectUnreachable, User: apiPetr, RotationLayer: &ref,
+			Start: t0.Add(time.Hour), End: t0.Add(2 * time.Hour), Direct: &schedules.DirectUnreachable{Messenger: "telegram", Reason: "bot_blocked"}})
 	fs.onCall[1].Unreachable = []schedules.Unreachable{u}
 	a := x.as(t, schedulesViewer, http.MethodGet, "/api/v1/schedules/"+scheduleID+"/on-call", "")
 	var res struct {
@@ -650,10 +652,12 @@ func testUnreachableAPI(t *testing.T, x *testAPI, fs *fakeSchedules) {
 				Health         struct{ State, Since, Reason string }
 			}
 			Messenger, Reason *string
+			DirectReason      *string `json:"direct_reason"`
+			Direct            *bool   `json:"direct_message_reaches"`
 		}
 	}
 	decodeInto(t, a, &res)
-	if a.status != http.StatusOK || len(res.Warnings) != 4 {
+	if a.status != http.StatusOK || len(res.Warnings) != 5 {
 		t.Fatalf("on-call = %d %s", a.status, a.body)
 	}
 	for _, w := range res.Warnings[:3] {
@@ -662,11 +666,17 @@ func testUnreachableAPI(t *testing.T, x *testAPI, fs *fakeSchedules) {
 		}
 	}
 	if w := res.Warnings[3]; w.Kind != "unreachable" || w.User.Login != "petr" || w.RotationLayer.Name !=
-		"Around the clock" || *w.Start != "2026-10-05T13:00:00Z" || *w.End != "2026-10-05T14:00:00Z" ||
+		"Around the clock" || w.Direct == nil || *w.Direct || w.DirectReason != nil ||
+		*w.Start != "2026-10-05T13:00:00Z" || *w.End != "2026-10-05T14:00:00Z" ||
 		w.Destination.ID != "DSAAAAAAAAAAPN" || w.Destination.Name != "payments-notice" ||
 		w.Destination.Type != "mattermost" || w.Destination.Health.State != "broken" ||
 		w.Destination.Health.Reason != "403" || *w.Messenger != "mattermost" || *w.Reason != "no_account_link" {
 		t.Errorf("unreachable %+v in %s", w, a.body)
+	}
+	if w := res.Warnings[4]; w.Kind != "direct_unreachable" || w.User.Login != "petr" || *w.Messenger != "telegram" ||
+		w.DirectReason == nil || *w.DirectReason != "bot_blocked" || w.Reason != nil || w.Destination != nil || w.Direct != nil ||
+		*w.Start != *res.Warnings[3].Start || *w.End != *res.Warnings[3].End {
+		t.Errorf("direct warning %+v in %s", w, a.body)
 	}
 	a = x.as(t, schedulesViewer, http.MethodGet, "/api/v1/on-call-now", "")
 	var now struct {
@@ -682,6 +692,7 @@ func testUnreachableAPI(t *testing.T, x *testAPI, fs *fakeSchedules) {
 	if a.status != http.StatusOK || len(now.Items) != 4 || now.Items[0].Unreachable == nil ||
 		len(now.Items[0].Unreachable) != 0 || len(now.Items[1].Unreachable) != 1 ||
 		now.Items[1].Unreachable[0].Destination.ID != "DSAAAAAAAAAAPN" ||
+		!strings.Contains(string(a.body), `"direct_message_reaches":false`) ||
 		now.Items[1].Unreachable[0].Messenger != "mattermost" || now.Items[1].Unreachable[0].Reason != "no_account_link" ||
 		!strings.Contains(string(a.body), `"unreachable":[]`) {
 		t.Errorf("on call now = %d %s", a.status, a.body)

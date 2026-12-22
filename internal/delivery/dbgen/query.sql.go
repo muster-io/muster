@@ -2131,8 +2131,13 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 
 const getDirectAttempt = `-- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.account_link_id, m.attempts, m.first_failed_at,
+       coalesce(a.direct_link_version, 0)::bigint AS link_version,
+       coalesce(m.direct_link_version, 0)::bigint AS original_link_version,
+       coalesce(a.direct_refusal_version, 0)::bigint AS refusal_version,
+       m.direct_refusal_version AS original_refusal_version, m.direct_bot_version AS delivered_bot_version,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger, c.version AS connection_version,
-       c.bridge_bot_version AS current_bot_version, m.bridge_bot_version AS original_bot_version,
+       (CASE WHEN c.type = 'bridge' THEN c.bridge_bot_version ELSE c.direct_bot_version END)::bigint AS current_bot_version,
+       m.bridge_bot_version AS original_bot_version,
        c.bridge_info, coalesce(a.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (m.snooze_button_seconds IS NOT NULL)::boolean AS buttons_frozen,
        m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
@@ -2195,6 +2200,11 @@ type GetDirectAttemptRow struct {
 	AccountLinkID          pgtype.Int8
 	Attempts               int32
 	FirstFailedAt          pgtype.Timestamptz
+	LinkVersion            int64
+	OriginalLinkVersion    int64
+	RefusalVersion         int64
+	OriginalRefusalVersion pgtype.Int8
+	DeliveredBotVersion    pgtype.Int8
 	ConnectionPublicID     string
 	ConnectionName         string
 	Messenger              string
@@ -2252,6 +2262,11 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.AccountLinkID,
 		&i.Attempts,
 		&i.FirstFailedAt,
+		&i.LinkVersion,
+		&i.OriginalLinkVersion,
+		&i.RefusalVersion,
+		&i.OriginalRefusalVersion,
+		&i.DeliveredBotVersion,
 		&i.ConnectionPublicID,
 		&i.ConnectionName,
 		&i.Messenger,
@@ -5485,7 +5500,7 @@ func (q *Queries) LockDirectMessage(ctx context.Context, arg LockDirectMessagePa
 }
 
 const lockDirectPress = `-- name: LockDirectPress :one
-SELECT u.role, u.status, r.snooze_durations_seconds,
+SELECT u.role, u.status, r.snooze_durations_seconds, m.direct_link_version, m.direct_bot_version,
        (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
@@ -5504,7 +5519,7 @@ WHERE m.org_id = $2 AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_buttons_c
   AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
   AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
   AND a.identity_space = $10 AND a.external_id = $11
-FOR SHARE OF a, m, u, r
+FOR SHARE OF m, u, r
 FOR KEY SHARE OF c
 `
 
@@ -5526,11 +5541,15 @@ type LockDirectPressRow struct {
 	Role                   string
 	Status                 string
 	SnoozeDurationsSeconds []int64
+	DirectLinkVersion      pgtype.Int8
+	DirectBotVersion       pgtype.Int8
 	ButtonSeconds          []int64
 }
 
 // Recheck the exact sent message and the original Account link in the
 // dispatcher's transaction. A new link to the same person cannot substitute.
+// The recipient lock already excludes newer marks. Return the revisions
+// recorded on delivery. LockDirectSender checks the bot after any wait here.
 func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams) (LockDirectPressRow, error) {
 	row := q.db.QueryRow(ctx, lockDirectPress,
 		arg.RouteID,
@@ -5550,9 +5569,65 @@ func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams
 		&i.Role,
 		&i.Status,
 		&i.SnoozeDurationsSeconds,
+		&i.DirectLinkVersion,
+		&i.DirectBotVersion,
 		&i.ButtonSeconds,
 	)
 	return i, err
+}
+
+const lockDirectRecipient = `-- name: LockDirectRecipient :one
+SELECT direct_link_version
+FROM account_links
+WHERE org_id = $1 AND id = $2 AND user_id = $3 AND connection_id = $4
+  AND external_id = $5
+FOR NO KEY UPDATE
+`
+
+type LockDirectRecipientParams struct {
+	OrgID        int64
+	ID           int64
+	UserID       int64
+	ConnectionID int64
+	ExternalID   string
+}
+
+// Unlink locks the Account link before ON DELETE SET NULL touches the message.
+// Take the write lock directly, even for presses on different Alert Groups.
+func (q *Queries) LockDirectRecipient(ctx context.Context, arg LockDirectRecipientParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockDirectRecipient,
+		arg.OrgID,
+		arg.ID,
+		arg.UserID,
+		arg.ConnectionID,
+		arg.ExternalID,
+	)
+	var direct_link_version int64
+	err := row.Scan(&direct_link_version)
+	return direct_link_version, err
+}
+
+const lockDirectSender = `-- name: LockDirectSender :one
+SELECT id FROM connections
+WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL
+  AND (CASE WHEN type = 'bridge' THEN bridge_bot_version ELSE direct_bot_version END) = $3::bigint
+FOR KEY SHARE
+`
+
+type LockDirectSenderParams struct {
+	OrgID      int64
+	ID         int64
+	BotVersion int64
+}
+
+// As for a press, serialize with deletion but let an ordinary save through.
+// Waiting on setWebhook here would hold the Account link needed to answer a
+// press. GetDirectAttempt checks the bot again after the message lock.
+func (q *Queries) LockDirectSender(ctx context.Context, arg LockDirectSenderParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockDirectSender, arg.OrgID, arg.ID, arg.BotVersion)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockDueDirectEdits = `-- name: LockDueDirectEdits :many
@@ -6820,8 +6895,11 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
     next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
     sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
-    snooze_buttons_confirmed = ($1 = 'sent' AND NOT $7::boolean),
-    snooze_button_seconds = coalesce($8::bigint[], snooze_button_seconds),
+    direct_link_version = CASE WHEN $1 = 'sent' THEN nullif($7::bigint, 0)
+                               WHEN $1 = 'waiting' THEN direct_link_version END,
+    direct_bot_version = CASE WHEN $1 = 'sent' AND $7::bigint <> 0 THEN $8::bigint END,
+    snooze_buttons_confirmed = ($1 = 'sent' AND NOT $9::boolean),
+    snooze_button_seconds = coalesce($10::bigint[], snooze_button_seconds),
     edit_state = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN $3::timestamptz END,
     edit_status = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -6829,11 +6907,11 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     edit_until = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_until END,
     edit_actor_user_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
     edit_actor_service_account_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
-    attempts = attempts + CASE WHEN $9::boolean THEN 1 ELSE 0 END,
-    last_error_class = CASE WHEN $10::boolean THEN last_error_class ELSE $11::text END,
-    first_failed_at = CASE WHEN $11::text = 'transient'
+    attempts = attempts + CASE WHEN $11::boolean THEN 1 ELSE 0 END,
+    last_error_class = CASE WHEN $12::boolean THEN last_error_class ELSE $13::text END,
+    first_failed_at = CASE WHEN $13::text = 'transient'
                            THEN coalesce(first_failed_at, $3::timestamptz) ELSE first_failed_at END
-WHERE org_id = $12 AND id = $13 AND lease_owner = $14::text AND lease_until > $15::timestamptz
+WHERE org_id = $14 AND id = $15 AND lease_owner = $16::text AND lease_until > $17::timestamptz
 `
 
 type RecordDirectAttemptParams struct {
@@ -6843,6 +6921,8 @@ type RecordDirectAttemptParams struct {
 	Due            time.Time
 	ChatID         pgtype.Text
 	MessageID      pgtype.Text
+	LinkVersion    int64
+	BotVersion     int64
 	Plain          bool
 	OfferedSeconds []int64
 	Counted        bool
@@ -6863,6 +6943,8 @@ func (q *Queries) RecordDirectAttempt(ctx context.Context, arg RecordDirectAttem
 		arg.Due,
 		arg.ChatID,
 		arg.MessageID,
+		arg.LinkVersion,
+		arg.BotVersion,
 		arg.Plain,
 		arg.OfferedSeconds,
 		arg.Counted,
@@ -8860,25 +8942,35 @@ func (q *Queries) SpaceDirectMessages(ctx context.Context, arg SpaceDirectMessag
 
 const startDirectSend = `-- name: StartDirectSend :execrows
 UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz,
+    direct_link_version = CASE WHEN bridge_bot_version IS NULL AND $2::bigint IS NOT NULL
+                               THEN $3::bigint ELSE direct_link_version END,
+    direct_refusal_version = CASE WHEN bridge_bot_version IS NULL AND $2::bigint IS NOT NULL
+                                  THEN $4::bigint ELSE direct_refusal_version END,
     bridge_bot_version = coalesce(bridge_bot_version, $2::bigint),
-    snooze_button_seconds = coalesce(snooze_button_seconds, $3::bigint[])
-WHERE org_id = $4 AND id = $5 AND lease_owner = $6::text AND lease_until > $7::timestamptz
+    snooze_button_seconds = coalesce(snooze_button_seconds, $5::bigint[])
+WHERE org_id = $6 AND id = $7 AND lease_owner = $8::text AND lease_until > $9::timestamptz
 `
 
 type StartDirectSendParams struct {
-	Until         time.Time
-	BotVersion    pgtype.Int8
-	ButtonSeconds []int64
-	OrgID         int64
-	ID            int64
-	Owner         string
-	RealNow       time.Time
+	Until          time.Time
+	BotVersion     pgtype.Int8
+	LinkVersion    int64
+	RefusalVersion int64
+	ButtonSeconds  []int64
+	OrgID          int64
+	ID             int64
+	Owner          string
+	RealNow        time.Time
 }
 
+// A Bridge can replay the first offer even after lease recovery. Freeze the
+// link and refusal versions with that offer. An older sender froze the bot alone.
 func (q *Queries) StartDirectSend(ctx context.Context, arg StartDirectSendParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startDirectSend,
 		arg.Until,
 		arg.BotVersion,
+		arg.LinkVersion,
+		arg.RefusalVersion,
 		arg.ButtonSeconds,
 		arg.OrgID,
 		arg.ID,

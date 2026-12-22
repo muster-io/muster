@@ -81,6 +81,7 @@ type fLink struct {
 	displayName *string
 	createdAt   time.Time
 	lastUsed    *time.Time
+	unreachable string
 }
 
 func (l fLink) space() string {
@@ -337,6 +338,10 @@ func (s *fakeStore) ListAccountLinksOfUser(_ context.Context, a dbgen.ListAccoun
 			r := dbgen.ListAccountLinksOfUserRow{PublicID: l.publicID, Messenger: l.messenger, ExternalID: l.external,
 				Username: ptrText(l.username), DisplayName: ptrText(l.displayName), CreatedAt: l.createdAt,
 				ConnectionDeleted: c.deleted, DirectMessages: s.directMessages, ConnectionPublicID: c.publicID, ConnectionName: c.name}
+			if l.unreachable != "" {
+				r.DirectUnreachableAt = pgtype.Timestamptz{Time: t0, Valid: true}
+				r.DirectUnreachableReason = text(l.unreachable)
+			}
 			if l.lastUsed != nil {
 				r.LastUsedAt = pgtype.Timestamptz{Time: *l.lastUsed, Valid: true}
 			}
@@ -438,6 +443,7 @@ func (s *fakeStore) UpdateAccountLink(_ context.Context, a dbgen.UpdateAccountLi
 		if a.OrgID == org && l.id == a.ID {
 			s.links[i].username, s.links[i].connID = textPtr(a.Username), a.ConnectionID
 			s.links[i].displayName = textPtr(a.DisplayName)
+			s.links[i].unreachable = ""
 		}
 	}
 	return nil
@@ -852,12 +858,18 @@ func TestLists(t *testing.T) {
 			t.Errorf("%s reason %q, want %q", links[i].Messenger, got, want)
 		}
 	}
+	e.store.links[1].unreachable = "bot_blocked"
+	links, err = e.s.ListOfUser(t.Context(), bobPID)
+	if err != nil || links[1].DirectMessageReason != "bot_blocked" || links[1].DirectUnreachableAt == nil ||
+		!links[1].DirectUnreachableAt.Equal(t0) {
+		t.Fatalf("blocked link = %+v, %v", links, err)
+	}
 	e.store.directMessages = false
 	if got, err := e.s.ListOfUser(t.Context(), strings.ToLower(bobPID)); err != nil || len(got) != 4 {
 		t.Errorf("ListOfUser = %+v, %v", got, err)
 	} else {
 		for _, link := range got {
-			if link.DirectMessageReason != "direct_messages_disabled" {
+			if link.DirectMessageReason != "direct_messages_disabled" || link.DirectUnreachableAt != nil {
 				t.Errorf("disabled link = %+v", link)
 			}
 		}

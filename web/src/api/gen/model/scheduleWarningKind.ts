@@ -4,7 +4,7 @@
  */
 
 /**
- * `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8).
+ * `disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with the `messenger` and the `reason` (C-27.FR-8). A `direct_unreachable` segment names the On-call, the messenger of their unreachable Account link and the `direct_reason` (C-43.FR-19).
  */
 export type ScheduleWarningKind = typeof ScheduleWarningKind[keyof typeof ScheduleWarningKind];
 
@@ -15,4 +15,5 @@ export const ScheduleWarningKind = {
   not_in_team: 'not_in_team',
   gap: 'gap',
   unreachable: 'unreachable',
+  direct_unreachable: 'direct_unreachable',
 } as const;

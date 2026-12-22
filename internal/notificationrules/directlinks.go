@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"slices"
+	"time"
 
 	"fmt"
 
@@ -37,6 +38,9 @@ type DirectLink struct {
 	ConnectionName     string
 	ConnectionDeleted  bool
 	BridgePages        bool
+	// A mark informs the editor. Qualify still allows another attempt.
+	UnreachableAt     time.Time
+	UnreachableReason string
 }
 
 // BridgePages checks the same stored info and evidence in the Account link,
@@ -154,6 +158,7 @@ func (s *Service) check(ctx context.Context, q Queries, u user) (Check, error) {
 		check.DirectMessages = row.DirectMessages
 		if row.PublicID != "" {
 			check.DirectLinks = append(check.DirectLinks, DirectLink{PublicID: row.PublicID, Messenger: row.Messenger,
+				UnreachableAt: row.DirectUnreachableAt.Time, UnreachableReason: row.DirectUnreachableReason.String,
 				ConnectionPublicID: row.ConnectionPublicID, ConnectionName: row.ConnectionName, ConnectionDeleted: row.ConnectionDeleted, BridgePages: BridgePages(row.BridgeInfo, row.BridgeInbound)})
 		}
 	}
@@ -165,6 +170,7 @@ type DirectTarget struct {
 	UserRole, UserStatus                          string
 	LinkID, ConnectionID                          int64
 	ConnectionPublicID, ConnectionName, Messenger string
+	UnreachableReason                             string
 	Reason                                        string
 }
 
@@ -189,5 +195,6 @@ func (r *Runs) DirectTarget(ctx context.Context, tx DBTX, user int64, link strin
 	}
 	return DirectTarget{UserRole: row.UserRole, UserStatus: row.UserStatus, LinkID: row.LinkID.Int64, ConnectionID: row.ConnectionID.Int64,
 		ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String,
-		Messenger: row.Messenger.String, Reason: Qualify(current, row.DirectMessages)}, nil
+		UnreachableReason: row.DirectUnreachableReason.String,
+		Messenger:         row.Messenger.String, Reason: Qualify(current, row.DirectMessages)}, nil
 }

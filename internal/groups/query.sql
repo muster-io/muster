@@ -1344,7 +1344,7 @@ FULL OUTER JOIN resolved r ON r.user_id = a.user_id;
 
 -- PageStatistics aggregates the Pages of the Alert Groups of the selection per User they name (C-40.FR-6), whenever
 -- they were made: the Pages by Mention, the Pages by a call — one per Page, as a call that combined several Alert
--- Groups has a Page on each —, those of both kinds made outside Working hours, a Page without the record counting as
+-- Groups has a Page on each —, direct messages and all Pages outside Working hours, a Page without the record counting as
 -- inside, and those that did not reach the User; with the Alert Groups of the selection whose first acknowledgement
 -- the User made. A Page of a Team or of everyone in the chat has no page_users row and makes no row; a User with a
 -- first acknowledgement and no Page makes none either. At the sizes of P-96 the Pages and their people are joined by
@@ -1373,10 +1373,13 @@ WITH selected AS (
 ), paged AS (
     SELECT pu.user_id, count(*) FILTER (WHERE p.kind = 'mention')::bigint AS paged_count,
            count(*) FILTER (WHERE p.kind = 'call')::bigint AS calls_count,
+           count(*) FILTER (WHERE p.kind = 'direct_message')::bigint AS direct_messages_count,
            count(*) FILTER (WHERE coalesce(p.outside_working_hours, false))::bigint AS outside_working_hours_count,
            count(*) FILTER (WHERE pu.outcome = 'not_delivered')::bigint AS not_reached_count
     FROM selected s
-    JOIN pages p ON p.org_id = @org_id AND p.alert_group_id = s.id AND p.kind IN ('mention', 'call')
+    JOIN pages p ON p.org_id = @org_id AND p.alert_group_id = s.id
+        -- Mentions can have different failures per person and no shared reason.
+        AND (p.kind NOT IN ('call', 'direct_message') OR p.state <> 'not_delivered' OR p.reason IS NOT NULL)
     JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
     GROUP BY pu.user_id
 ), acknowledged AS (
@@ -1385,17 +1388,18 @@ WITH selected AS (
     WHERE first_acknowledged_by_user_id IS NOT NULL
     GROUP BY first_acknowledged_by_user_id
 )
-SELECT p.user_id, p.paged_count, p.calls_count, p.outside_working_hours_count, p.not_reached_count,
+SELECT p.user_id, p.paged_count, p.calls_count, p.direct_messages_count, p.outside_working_hours_count, p.not_reached_count,
        coalesce(a.n, 0)::bigint AS acknowledged_first_count
 FROM paged p
 LEFT JOIN acknowledged a ON a.user_id = p.user_id;
 
--- FirstRecordedPage covers the same Page kinds as PageStatistics: the earliest Mention or call in the Organization
+-- FirstRecordedPage covers the same Page kinds as PageStatistics: the earliest Page in the Organization
 -- that records whether it was made outside Working hours (migration 0061), no row while none does.
 -- name: FirstRecordedPage :one
 SELECT created_at
 FROM pages
-WHERE org_id = @org_id AND kind IN ('mention', 'call') AND outside_working_hours IS NOT NULL
+WHERE org_id = @org_id AND outside_working_hours IS NOT NULL
+  AND (kind NOT IN ('call', 'direct_message') OR state <> 'not_delivered' OR reason IS NOT NULL)
 ORDER BY created_at
 LIMIT 1;
 

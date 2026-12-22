@@ -89,6 +89,7 @@ export function playEntry(
     action: null,
     gateway: null,
     messenger: null,
+    direct_unreachable_reason: null,
     reason: null,
     count: null,
     ...overrides,

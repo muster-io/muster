@@ -17,13 +17,14 @@ import (
 	"github.com/muster-io/muster/internal/groups/dbgen"
 )
 
-// PageStatisticsItem is one row of "Who was Paged" (C-40.FR-6): a User a Page named, the Pages by Mention and by a
-// call that named them, those of both kinds made outside Working hours and those that did not reach them, and the
+// PageStatisticsItem is one row of "Who was Paged" (C-40.FR-6): a User a Page named, the Pages by Mention, by a
+// call and by direct message, those of every kind made outside Working hours and those that did not reach them, and the
 // Alert Groups of the selection they acknowledged first.
 type PageStatisticsItem struct {
 	User                ActorRef
 	Paged               int64
 	Calls               int64
+	DirectMessages      int64
 	OutsideWorkingHours int64
 	NotReached          int64
 	AcknowledgedFirst   int64
@@ -39,7 +40,7 @@ type PageStatistics struct {
 
 // PageStatistics aggregates the Pages of the Alert Groups that started in the period and match f, as Statistics
 // selects them, per User they name (C-40.FR-6), whenever the Pages were made. A Page of a Team or of everyone in the
-// chat names nobody; deleted Users are left out. The items go by Paged plus Calls, most first, then by name regardless
+// chat names nobody; deleted Users are left out. The items go by total Pages, most first, then by name regardless
 // of case, then by public_id.
 func (s *Service) PageStatistics(ctx context.Context, f Filter) (PageStatistics, error) {
 	sel, err := s.selection(ctx, f, s.clock.Now())
@@ -79,11 +80,12 @@ func (s *Service) PageStatistics(ctx context.Context, f Filter) (PageStatistics,
 			continue
 		}
 		out.Items = append(out.Items, PageStatisticsItem{User: user, Paged: r.PagedCount, Calls: r.CallsCount,
+			DirectMessages:      r.DirectMessagesCount,
 			OutsideWorkingHours: r.OutsideWorkingHoursCount, NotReached: r.NotReachedCount,
 			AcknowledgedFirst: r.AcknowledgedFirstCount})
 	}
 	slices.SortFunc(out.Items, func(a, b PageStatisticsItem) int {
-		return cmp.Or(cmp.Compare(b.Paged+b.Calls, a.Paged+a.Calls),
+		return cmp.Or(cmp.Compare(b.Paged+b.Calls+b.DirectMessages, a.Paged+a.Calls+a.DirectMessages),
 			cmp.Compare(strings.ToLower(a.User.Name), strings.ToLower(b.User.Name)),
 			cmp.Compare(a.User.PublicID, b.User.PublicID))
 	})

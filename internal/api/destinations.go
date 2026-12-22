@@ -523,6 +523,10 @@ func chainPlayEntryOf(x escalation.PlayEntry) gen.ChainPlayEntry {
 		e.Action.Set(gen.ChainPlayEntryAction(x.Action))
 	}
 	e.Messenger.SetNull()
+	e.DirectUnreachableReason.SetNull()
+	if x.DirectUnreachableReason != "" {
+		e.DirectUnreachableReason.Set(gen.DirectUnreachableReason(x.DirectUnreachableReason))
+	}
 	if x.Messenger != "" {
 		e.Messenger.Set(gen.ConnectionType(x.Messenger))
 	}

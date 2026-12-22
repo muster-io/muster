@@ -32,6 +32,12 @@ INFO · fields: `messenger`, `connection`, `user`, `reason` · C-18
 
 An Account link was removed and recorded as account_link.unlink: messenger is telegram, mattermost, bridge or slack, connection the public_id of the Connection it was made through, user the public_id of its User, reason removed when the User or an Admin unlinked it, replaced when a new link of the User in the same identity space took its place, or user_deleted when its User was deleted.
 
+### `account_link_unreachable`
+
+WARN · fields: `messenger`, `connection`, `reason` · C-43
+
+A Page marked an Account link unreachable by direct message. Muster still tries the next Page.
+
 ### `active_key_not_held`
 
 ERROR · fields: `active_key_id`, `key_ids`, `error` · C-02

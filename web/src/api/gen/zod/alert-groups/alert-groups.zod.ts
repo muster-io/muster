@@ -451,7 +451,7 @@ export const GetAlertTitleStatisticsResponse = zod.object({
 })
 
 /**
- * Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of case, then by `public_id`.
+ * Who was Paged (C-40.FR-6), the load of On-calls: for the Alert Groups that started in [`from`, `to`) and match the filters, which combine with AND, matched as in `getAlertGroupStatistics`, one item per User whom a Page of an Escalation chain named on at least one of them — the On-call of a Schedule, a chosen person, or a person called through a Notification gateway, by a step or by a later action of their Notification rule —, whenever the Page was made, also after `to`. A Page of a Team or of everyone in the chat names nobody and makes no item; a person with a first acknowledgement and no Page is not an item either, as they are in `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated: by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of case, then by `public_id`.
  * @summary Read the statistics of the people Paged
  */
 export const getPageStatisticsQueryRouteItemRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -488,8 +488,9 @@ export const GetPageStatisticsResponse = zod.object({
 }).describe('The User the Pages named; always of the kind `user`, with the login.'),
   "paged_count": zod.int().describe('The Pages by Mention that named the User.'),
   "calls_count": zod.int().describe('The Pages by a call through a Notification gateway that named the User, one per Page however many Alert Groups its call combined (C-30.FR-4).'),
-  "outside_working_hours_count": zod.int().describe('The Pages of both kinds made outside the Working hours of their chain\'s owning Team, else the Organization\'s, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.'),
-  "not_reached_count": zod.int().describe('The Pages of both kinds that ended without reaching the User (C-32.FR-10).'),
+  "direct_messages_count": zod.int().describe('The Pages by direct message that named the User.'),
+  "outside_working_hours_count": zod.int().describe('The Pages of every kind made outside the Working hours of their chain\'s owning Team, else the Organization\'s, as recorded on each Page when it was made, so that a later change of the Working hours changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.'),
+  "not_reached_count": zod.int().describe('The Pages of every kind that ended without reaching the User (C-32.FR-10).'),
   "acknowledged_first_count": zod.int().describe('The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as `getAlertGroupActorStatistics` counts them.')
 })).describe('Complete, not paginated; see `getPageStatistics` for who is an item and the order.')
 })

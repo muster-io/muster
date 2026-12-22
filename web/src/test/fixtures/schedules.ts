@@ -137,6 +137,7 @@ export function warning(overrides: Partial<ScheduleWarning>): ScheduleWarning {
     destination: null,
     messenger: null,
     reason: null,
+    direct_reason: null,
     ...overrides,
   };
 }

@@ -692,10 +692,19 @@ func (q *Queries) IsTeamUser(ctx context.Context, arg IsTeamUserParams) (bool, e
 }
 
 const listAccountLinkSpaces = `-- name: ListAccountLinkSpaces :many
-SELECT user_id, identity_space
-FROM account_links
-WHERE org_id = $1 AND user_id = ANY($2::bigint[])
-ORDER BY user_id, identity_space
+SELECT a.user_id, a.identity_space, a.messenger, a.direct_unreachable_reason,
+       c.bridge_info, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted,
+       coalesce(a.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+       o.direct_messages,
+       ((coalesce(n.normal, o.notification_rules->'normal') || coalesce(n.important, o.notification_rules->'important'))
+           @> jsonb_build_array(jsonb_build_object('kind', 'direct_message', 'account_link_id', a.public_id)))::boolean
+           AS direct_action
+FROM account_links a
+JOIN organizations o ON o.id = a.org_id
+JOIN connections c ON c.org_id = a.org_id AND c.id = a.connection_id
+LEFT JOIN notification_rules n ON n.org_id = a.org_id AND n.user_id = a.user_id
+WHERE a.org_id = $1 AND a.user_id = ANY($2::bigint[])
+ORDER BY a.user_id, a.identity_space
 `
 
 type ListAccountLinkSpacesParams struct {
@@ -704,11 +713,19 @@ type ListAccountLinkSpacesParams struct {
 }
 
 type ListAccountLinkSpacesRow struct {
-	UserID        int64
-	IdentitySpace string
+	UserID                  int64
+	IdentitySpace           string
+	Messenger               string
+	DirectUnreachableReason pgtype.Text
+	BridgeInfo              []byte
+	ConnectionDeleted       bool
+	BridgeInbound           bool
+	DirectMessages          bool
+	DirectAction            bool
 }
 
-// ListAccountLinkSpaces reads the Identity spaces in which the Users @user_ids have an Account link (C-27.FR-8).
+// As in notificationrules.Effective, a missing row means the Organization's sequences.
+// Check membership once per link even for repeated actions or a link in both rules.
 func (q *Queries) ListAccountLinkSpaces(ctx context.Context, arg ListAccountLinkSpacesParams) ([]ListAccountLinkSpacesRow, error) {
 	rows, err := q.db.Query(ctx, listAccountLinkSpaces, arg.OrgID, arg.UserIds)
 	if err != nil {
@@ -718,7 +735,17 @@ func (q *Queries) ListAccountLinkSpaces(ctx context.Context, arg ListAccountLink
 	items := []ListAccountLinkSpacesRow{}
 	for rows.Next() {
 		var i ListAccountLinkSpacesRow
-		if err := rows.Scan(&i.UserID, &i.IdentitySpace); err != nil {
+		if err := rows.Scan(
+			&i.UserID,
+			&i.IdentitySpace,
+			&i.Messenger,
+			&i.DirectUnreachableReason,
+			&i.BridgeInfo,
+			&i.ConnectionDeleted,
+			&i.BridgeInbound,
+			&i.DirectMessages,
+			&i.DirectAction,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

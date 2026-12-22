@@ -3529,6 +3529,24 @@ SET edit_status = @status::text, edit_actor_user_id = sqlc.narg('actor_user_id')
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND account_link_id IS NOT NULL
   AND edit_status IS NULL AND (state = 'sent' OR (state = 'sending' AND lease_until IS NOT NULL));
 
+-- Unlink locks the Account link before ON DELETE SET NULL touches the message.
+-- Take the write lock directly, even for presses on different Alert Groups.
+-- name: LockDirectRecipient :one
+SELECT direct_link_version
+FROM account_links
+WHERE org_id = @org_id AND id = @id AND user_id = @user_id AND connection_id = @connection_id
+  AND external_id = @external_id
+FOR NO KEY UPDATE;
+
+-- As for a press, serialize with deletion but let an ordinary save through.
+-- Waiting on setWebhook here would hold the Account link needed to answer a
+-- press. GetDirectAttempt checks the bot again after the message lock.
+-- name: LockDirectSender :one
+SELECT id FROM connections
+WHERE org_id = @org_id AND id = @id AND deleted_at IS NULL
+  AND (CASE WHEN type = 'bridge' THEN bridge_bot_version ELSE direct_bot_version END) = @bot_version::bigint
+FOR KEY SHARE;
+
 -- Lock only after the dispatcher locked the Alert Group. Check expiry after acquiring the lock.
 -- name: LockDirectMessage :one
 SELECT lease_until FROM direct_messages
@@ -3539,8 +3557,13 @@ FOR NO KEY UPDATE;
 -- Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
 -- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.account_link_id, m.attempts, m.first_failed_at,
+       coalesce(a.direct_link_version, 0)::bigint AS link_version,
+       coalesce(m.direct_link_version, 0)::bigint AS original_link_version,
+       coalesce(a.direct_refusal_version, 0)::bigint AS refusal_version,
+       m.direct_refusal_version AS original_refusal_version, m.direct_bot_version AS delivered_bot_version,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger, c.version AS connection_version,
-       c.bridge_bot_version AS current_bot_version, m.bridge_bot_version AS original_bot_version,
+       (CASE WHEN c.type = 'bridge' THEN c.bridge_bot_version ELSE c.direct_bot_version END)::bigint AS current_bot_version,
+       m.bridge_bot_version AS original_bot_version,
        c.bridge_info, coalesce(a.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (m.snooze_button_seconds IS NOT NULL)::boolean AS buttons_frozen,
        m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
@@ -3586,8 +3609,14 @@ LEFT JOIN schedules s ON s.org_id = p.org_id AND s.id = p.schedule_id
 LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
 WHERE m.org_id = @org_id AND m.id = @id;
 
+-- A Bridge can replay the first offer even after lease recovery. Freeze the
+-- link and refusal versions with that offer. An older sender froze the bot alone.
 -- name: StartDirectSend :execrows
 UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz,
+    direct_link_version = CASE WHEN bridge_bot_version IS NULL AND sqlc.narg('bot_version')::bigint IS NOT NULL
+                               THEN @link_version::bigint ELSE direct_link_version END,
+    direct_refusal_version = CASE WHEN bridge_bot_version IS NULL AND sqlc.narg('bot_version')::bigint IS NOT NULL
+                                  THEN @refusal_version::bigint ELSE direct_refusal_version END,
     bridge_bot_version = coalesce(bridge_bot_version, sqlc.narg('bot_version')::bigint),
     snooze_button_seconds = coalesce(snooze_button_seconds, @button_seconds::bigint[])
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
@@ -3598,6 +3627,9 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     ended_at = CASE WHEN @state = 'waiting' THEN NULL ELSE @at::timestamptz END,
     next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
     sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
+    direct_link_version = CASE WHEN @state = 'sent' THEN nullif(@link_version::bigint, 0)
+                               WHEN @state = 'waiting' THEN direct_link_version END,
+    direct_bot_version = CASE WHEN @state = 'sent' AND @link_version::bigint <> 0 THEN @bot_version::bigint END,
     snooze_buttons_confirmed = (@state = 'sent' AND NOT @plain::boolean),
     snooze_button_seconds = coalesce(sqlc.narg('offered_seconds')::bigint[], snooze_button_seconds),
     edit_state = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
@@ -3748,8 +3780,10 @@ LIMIT 1;
 
 -- Recheck the exact sent message and the original Account link in the
 -- dispatcher's transaction. A new link to the same person cannot substitute.
+-- The recipient lock already excludes newer marks. Return the revisions
+-- recorded on delivery. LockDirectSender checks the bot after any wait here.
 -- name: LockDirectPress :one
-SELECT u.role, u.status, r.snooze_durations_seconds,
+SELECT u.role, u.status, r.snooze_durations_seconds, m.direct_link_version, m.direct_bot_version,
        (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
@@ -3768,5 +3802,5 @@ WHERE m.org_id = @org_id AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_butt
   AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
   AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text
   AND a.identity_space = @identity_space AND a.external_id = @external_id
-FOR SHARE OF a, m, u, r
+FOR SHARE OF m, u, r
 FOR KEY SHARE OF c;

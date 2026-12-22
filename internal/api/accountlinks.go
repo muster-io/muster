@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/api/gen"
@@ -364,18 +365,26 @@ func accountLinkOf(l accountlinks.Link) gen.AccountLink {
 	out := gen.AccountLink{Id: l.PublicID, Messenger: gen.Messenger(l.Messenger), ExternalId: l.ExternalID,
 		CreatedAt: l.CreatedAt.UTC(), LastUsedAt: nullableTime(l.LastUsedAt),
 		Connection: &gen.EntityRef{Id: l.ConnectionPublicID, Name: l.ConnectionName}, DisplayName: l.DisplayName}
-	out.DirectMessages.Since.SetNull()
-	if l.DirectMessageReason == "" {
-		out.DirectMessages.State = gen.AccountLinkDirectMessagesStateAvailable
-		out.DirectMessages.Reason.SetNull()
-	} else {
-		out.DirectMessages.State = gen.AccountLinkDirectMessagesStateUnsupported
-		out.DirectMessages.Reason.Set(gen.AccountLinkDirectMessagesReason(l.DirectMessageReason))
-	}
+	out.DirectMessages = directMessagesOf(l.DirectMessageReason, l.DirectUnreachableAt)
 	if l.Username != nil {
 		out.Username.Set(*l.Username)
 	} else {
 		out.Username.SetNull()
 	}
+	return out
+}
+
+func directMessagesOf(reason string, since *time.Time) gen.AccountLinkDirectMessages {
+	out := gen.AccountLinkDirectMessages{Since: nullableTime(since)}
+	if reason == "" {
+		out.State = gen.AccountLinkDirectMessagesStateAvailable
+		out.Reason.SetNull()
+		return out
+	}
+	out.State = gen.AccountLinkDirectMessagesStateUnsupported
+	if since != nil {
+		out.State = gen.AccountLinkDirectMessagesStateUnreachable
+	}
+	out.Reason.Set(gen.AccountLinkDirectMessagesReason(reason))
 	return out
 }

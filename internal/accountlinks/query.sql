@@ -59,6 +59,7 @@ WHERE org_id = @org_id AND public_id = @public_id;
 -- ListAccountLinksOfUser lists the links of a User with the Connection each was made through.
 -- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
+       al.direct_unreachable_reason, al.direct_unreachable_at,
        c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
        c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
@@ -99,11 +100,24 @@ DELETE FROM account_links
 WHERE org_id = @org_id AND id = @id;
 
 -- UpdateAccountLink keeps a link whose account is linked again by its User, with the username, the display name and
--- the Connection of the new link.
+-- the Connection of the new link. Writing connection_id also clears the direct message mark, even if unchanged.
 -- name: UpdateAccountLink :exec
 UPDATE account_links
 SET username = @username, display_name = @display_name, connection_id = @connection_id
 WHERE org_id = @org_id AND id = @id;
+
+-- Both writes follow the original Account link lock in the caller's transaction.
+-- Two Pages may fail for the same reason at the same business time.
+-- name: MarkUnreachable :exec
+UPDATE account_links
+SET direct_unreachable_at = @at::timestamptz, direct_unreachable_reason = @reason::text,
+    direct_refusal_version = direct_refusal_version + 1
+WHERE org_id = @org_id AND id = @id;
+
+-- name: ClearUnreachable :exec
+UPDATE account_links
+SET direct_unreachable_at = NULL, direct_unreachable_reason = NULL
+WHERE org_id = @org_id AND id = @id AND direct_unreachable_at IS NOT NULL;
 
 -- name: InsertAccountLink :one
 INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username, display_name,

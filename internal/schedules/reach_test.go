@@ -452,6 +452,50 @@ func TestUnreachableWithoutPeople(t *testing.T) {
 	}
 }
 
+func TestOnCallDirectReach(t *testing.T) {
+	marked := dbgen.ListAccountLinkSpacesRow{UserID: petr.ID, IdentitySpace: "telegram", Messenger: "telegram",
+		DirectMessages: true, DirectAction: true, DirectUnreachableReason: pgtype.Text{Valid: true, String: "bot_blocked"}}
+	bridge := dbgen.ListAccountLinkSpacesRow{UserID: petr.ID, IdentitySpace: "bridge:33", Messenger: "bridge", DirectMessages: true, DirectAction: true,
+		BridgeInfo: []byte(`{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":false}}}`)}
+	svc, store, _ := newReachService(t, nil, nil)
+	read := func(links ...dbgen.ListAccountLinkSpacesRow) reach {
+		t.Helper()
+		store.links = links
+		r, err := svc.readReach(t.Context(), store, map[int64]int64{7: 1}, map[int64]bool{petr.ID: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	r := read(marked, bridge)
+	res := Result{Segments: []Segment{
+		{User: &petr, Start: t0, End: t0.Add(time.Hour), Source: &Source{Kind: SourceOverride, Override: "VR0000000000AA"}},
+		{User: &olga}, {User: &petr, Start: t0.Add(2 * time.Hour), End: t0.Add(3 * time.Hour), Source: &Source{Kind: SourceRotationLayer, RotationLayer: RotationLayerRef{Name: "Main"}}},
+	}}
+	got := unreachableWarnings(res, 7, r)
+	if r.direct[petr.ID] || len(got) != 2 || got[0].Kind != WarningDirectUnreachable || got[0].Direct.Reason != "bot_blocked" ||
+		got[0].Direct.Messenger != "telegram" || got[0].Override != "VR0000000000AA" || got[1].RotationLayer.Name != "Main" ||
+		got[1].Start != res.Segments[2].Start || got[1].End != res.Segments[2].End {
+		t.Fatalf("without Destinations: %+v", got)
+	}
+	bridge.BridgeInbound = true
+	store.dests = reachDests()
+	r = read(marked, bridge)
+	if len(r.failed[petr.ID]) != 1 || !r.direct[petr.ID] || !r.unreachable(7, petr.ID)[0].DirectMessageReaches {
+		t.Fatal("the Bridge did not reach the person beside a blocked bot")
+	}
+	bridge.ConnectionDeleted = true
+	marked.DirectMessages = false
+	r = read(marked, bridge)
+	if r.direct[petr.ID] || len(r.failed[petr.ID]) != 0 {
+		t.Fatal("disabled direct messages or a deleted Connection affected reach")
+	}
+	marked.DirectMessages, marked.DirectAction = true, false
+	if len(read(marked).failed[petr.ID]) != 0 {
+		t.Fatal("an unused link warned")
+	}
+}
+
 // TestOnCallGatewayReaches is C-27.FR-8: each warning unreachable carries gateway_reaches, true for petr, who has a
 // confirmed contact at a Notification gateway, false for olga, who has none or has one that is not confirmed — the
 // query reads confirmed contacts only —, and the same for every Destination of the segment.

@@ -236,7 +236,7 @@ func teamOnCallOf(t schedules.TeamOnCall) gen.TeamOnCall {
 	for _, u := range t.Unreachable {
 		out.Unreachable = append(out.Unreachable, gen.OnCallReach{Destination: reachDestinationOf(u.Destination),
 			Messenger: gen.DestinationType(u.Messenger), Reason: gen.ReachReason(u.Reason),
-			GatewayReaches: &u.GatewayReaches})
+			GatewayReaches: &u.GatewayReaches, DirectMessageReaches: &u.DirectMessageReaches})
 	}
 	out.Schedule.SetNull()
 	out.User.SetNull()
@@ -525,6 +525,13 @@ func warningOf(w schedules.Warning) gen.ScheduleWarning {
 	out.Destination.SetNull()
 	out.Messenger.SetNull()
 	out.Reason.SetNull()
+	out.DirectReason.SetNull()
+	if d := w.Direct; d != nil {
+		out.Start.Set(w.Start.UTC())
+		out.End.Set(w.End.UTC())
+		out.Messenger.Set(gen.DestinationType(d.Messenger))
+		out.DirectReason.Set(gen.DirectUnreachableReason(d.Reason))
+	}
 	if u := w.Unreachable; u != nil {
 		out.Start.Set(w.Start.UTC())
 		out.End.Set(w.End.UTC())
@@ -532,6 +539,7 @@ func warningOf(w schedules.Warning) gen.ScheduleWarning {
 		out.Messenger.Set(gen.DestinationType(u.Messenger))
 		out.Reason.Set(gen.ReachReason(u.Reason))
 		out.GatewayReaches = &u.GatewayReaches
+		out.DirectMessageReaches = &u.DirectMessageReaches
 	}
 	return out
 }

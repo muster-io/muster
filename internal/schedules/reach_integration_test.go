@@ -266,6 +266,54 @@ func TestIntegrationReachReads(t *testing.T) {
 			"tg-payments"}) {
 			t.Errorf("the Destinations by name = %v", names)
 		}
+		// A repeated action in both rules names a single marked link. The other action
+		// works only for the Bridge bot that received petr's inbound message.
+		e.exec(t, `UPDATE connections SET bridge_info = '{"capabilities":{"native_mentions":true,
+			"direct_messages":{"pages":true,"bot_can_start":false}}}' WHERE id=$1`, native)
+		e.exec(t, `UPDATE account_links SET bridge_inbound_bot_version = 1 WHERE connection_id=$1`, native)
+		e.exec(t, `UPDATE account_links SET direct_unreachable_reason = 'bot_blocked', direct_unreachable_at = created_at
+			WHERE connection_id=$1 AND external_id = '00001'`, tg)
+		e.exec(t, `INSERT INTO notification_rules (org_id, user_id, state, normal, important, updated_at)
+			SELECT org_id, id, 'custom', '[{"kind":"direct_message","account_link_id":"AK000000000001"}]',
+				'[{"kind":"direct_message","account_link_id":"AK000000000001"},
+				  {"kind":"direct_message","account_link_id":"AK000000000002"}]', $2
+			FROM users WHERE public_id=$1`, e.people["petr"], t0)
+		checkDirect := func(marked int, works bool) {
+			t.Helper()
+			effective, err := e.svc.OnCall(ctx, sc.PublicID, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failed, destinations int
+			for _, w := range effective.Warnings {
+				if !w.Start.Equal(effective.Segments[0].Start) {
+					continue
+				}
+				switch w.Kind {
+				case schedules.WarningUnreachable:
+					destinations++
+					if w.Unreachable.DirectMessageReaches != works {
+						t.Errorf("direct message to petr: %+v, want reaches %v", w.Unreachable, works)
+					}
+				case schedules.WarningDirectUnreachable:
+					failed++
+					if w.Direct.Messenger != "telegram" || w.Direct.Reason != "bot_blocked" || w.User.Login != "petr" {
+						t.Errorf("direct message warning: %+v", w)
+					}
+				}
+			}
+			if failed != marked || destinations != len(names) {
+				t.Errorf("warnings: %d direct, %d Destinations, want %d, %d", failed, destinations, marked, len(names))
+			}
+		}
+		checkDirect(1, true)
+		e.exec(t, `UPDATE connections SET version = version + 1, bot_token_ciphertext = '\x03' WHERE id = $1`, native)
+		checkDirect(1, false)
+		e.exec(t, `UPDATE account_links SET direct_unreachable_reason = NULL, direct_unreachable_at = NULL
+			WHERE connection_id=$1`, tg)
+		checkDirect(0, true)
+		e.exec(t, `DELETE FROM notification_rules WHERE org_id = $1`, e.orgID)
+		checkDirect(0, false)
 		e.clock.Set(time.Date(2026, 11, 3, 12, 0, 0, 0, time.UTC))
 		list, err := e.svc.OnCallNow(ctx, 0)
 		if err != nil || len(list) != 1 || list[0].Current.User == nil || list[0].Current.User.Login != "olga" {

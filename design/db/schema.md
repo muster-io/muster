@@ -233,9 +233,11 @@
   [`0084_telegram_chat_holds`](../../internal/db/migrations/0084_telegram_chat_holds.up.sql)
   (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11),
   [`0085_direct_snooze_buttons`](../../internal/db/migrations/0085_direct_snooze_buttons.up.sql)
-  (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14), and
+  (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14),
   [`0086_direct_bridge_bot`](../../internal/db/migrations/0086_direct_bridge_bot.up.sql)
-  (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14), in
+  (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14), and
+  [`0087_account_links_direct_unreachable`](../../internal/db/migrations/0087_account_links_direct_unreachable.up.sql)
+  (Account links unreachable by direct message, C-43.FR-19), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1261,6 +1263,13 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   including a change back, while a rename, an info refresh and a Master key rotation keep it.
   `account_links_clear_bridge_inbound_bot` clears the proof on a relink, including one by an earlier replica.
   Only a new inbound token restores it. The proof contains no token or messenger account details.
+  Migration 0087 pairs `direct_unreachable_at` (business time) with `direct_unreachable_reason` under
+  `account_links_direct_unreachable_check`. Both are null until a Page ends `bot_blocked`, `account_unavailable`
+  or `direct_messages_not_accepted`. Delivery or a verified press clears both in its transaction.
+  `account_links_relink_direct_messages` clears both and advances `direct_link_version` (initially 1) on each
+  relink, including one by an earlier replica. Each new mark advances `direct_refusal_version` (initially 0),
+  even when two Pages fail at the same business time for the same reason. A last-use update changes none
+  of these fields.
 - **`account_link_requests`** — pending links started from the web session: the hashed Telegram token (looked up by
   hash alone when `/start` arrives, so it has a unique partial index) or the hashed Mattermost code with its target
   account and `attempts` (`account_link.mattermost_code`). Two indexes back the request limits per requesting User and
@@ -2579,6 +2588,20 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   the first Bridge send, including a send whose answer is lost. Only the same bot may retry the send,
   edit the message or accept a press. Changing the token or URL and then changing it back still advances
   the version (0082). Other messengers and Bridge Pages awaiting their first send leave the column null.
+  From migration 0087 the sender records `direct_link_version` and `direct_bot_version` for a delivered message.
+  The first Bridge offer freezes `direct_link_version` and `direct_refusal_version` before HTTP, alongside
+  `bridge_bot_version`. Waiting and lease recovery retain them. A replay can clear a mark only when the
+  original link, bot and refusal versions are all known and unchanged. It keeps the original link revision
+  or leaves both delivery revisions null when an earlier sender did not record the link. A fresh delivery
+  uses its own link and bot revisions. The bot revision is `connections.bridge_bot_version` for a Bridge.
+  For native messengers the trigger
+  `connections_change_direct_bot` advances `connections.direct_bot_version` (initially 1) on token and endpoint
+  changes, including a change back. Renaming and Master key rotation preserve it. A known change from the
+  delivered bot revision prevents a native edit. Messages from earlier native senders retain their edit
+  checks. A verified press needs only the same link and bot versions to clear a mark, including after a
+  replay. Earlier senders leave both null, so a verified Command on an earlier
+  message cannot clear a newer mark. Settlement and presses lock the Alert Group, then the Account
+  link for no key update, then the message, in that order. Deleting the link sets the reference null.
   Migration 0083 also adds `direct_message` to `pages_kind_v2_check` and requires `direct_connection_id`
   exactly for this kind. `pages_reason_v3_check` and `page_users_reason_v3_check` admit the reasons of C-43.FR-17.
   A stopped, unleased waiting message ends its Page without a reason, with its person's outcome still pending.

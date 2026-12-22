@@ -64,6 +64,12 @@ export function warningText(
       return t("schedule.warnings.notInTeam", { who });
     case "unreachable":
       return t("schedule.warnings.unreachableFor", { who, reason: unreachableText(t, warning) });
+    case "direct_unreachable":
+      // The localized refusal is supplied with the direct message views.
+      return t("schedule.warnings.unreachableFor", {
+        who,
+        reason: warning.messenger === null ? "" : destinationTypeName(t, warning.messenger),
+      });
     default:
       return unreachable(warning.kind);
   }
