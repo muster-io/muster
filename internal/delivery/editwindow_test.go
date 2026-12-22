@@ -724,24 +724,28 @@ func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
 // configuration work on the same Connection. A failed replacement must
 // still leave the token and due time of the reply alone.
 func TestBridgeReplyBehindLocalEdit(t *testing.T) {
-	for _, mode := range []string{"edit", "replacement retry"} {
+	for _, mode := range []string{"edit", "replacement retry", "gone"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e, d := detachedWithConfiguration(t)
 				r := e.db.replies[len(e.db.replies)-1]
-				if mode == "edit" {
+				switch mode {
+				case "edit":
 					e.enqueue(t, newGroup(e, 1, "other"), groups.System, created())
 					e.rec.Script(deliverytest.MethodPublish, publishedAs("other", "other-thread"))
 					e.w.PrepareCall(t, orgID, false)()
+					e.rec.Reset()
 					e.enqueue(t, newGroup(e, 1, "other changed"), groups.System)
 					e.retitled(t, groups.StatusFiring, "live", 4)
-				} else {
+				case "gone":
+					e.retitled(t, groups.StatusFiring, "live", 4)
+					e.rec.Script(deliverytest.MethodUpdate, deliverytest.Failure(delivery.OutcomeGone, "no such message"))
+				case "replacement retry":
 					e.business.Advance(11 * time.Minute)
 					e.retitled(t, groups.StatusAcknowledged, "live", 4)
 					e.w.Batch = 1
+					e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
 				}
-				e.rec.Reset()
-				e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
 				takes := e.db.calls["TakeTokens"]
 				e.w.Concurrency = 2
 				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
@@ -774,9 +778,27 @@ func TestBridgeReplyBehindLocalEdit(t *testing.T) {
 						calls[1].Root.MessageID != "m1" || textOf(calls[1]) != "#7 detached" || calls[2].MessageID != "other" {
 						t.Errorf("calls %s", callMethods(calls))
 					}
-				} else if callMethods(calls) != "publish" || e.db.calls["TakeTokens"] != takes+1 ||
-					r.owner != "" || r.state != "pending" || !r.next.Equal(business0) {
+					return
+				}
+				want := "publish"
+				if mode == "gone" {
+					want = "update"
+				}
+				if callMethods(calls) != want || e.db.calls["TakeTokens"] != takes+1 || r.owner != "" ||
+					!r.until.IsZero() || r.state != "pending" || r.attempts != 0 || !r.next.Equal(business0) {
 					t.Errorf("calls %s, takes %d, reply %+v", callMethods(calls), e.db.calls["TakeTokens"]-takes, r)
+				}
+				if mode == "gone" {
+					if d.messageID != nil || d.publishedAt != nil || d.state != "pending" {
+						t.Fatalf("delivery after deletion %+v", d)
+					}
+					e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+					e.round(t)
+					e.round(t)
+					if rr := e.replies(); len(rr) != 1 || rr[0].Root.MessageID != "m2" ||
+						rr[0].Root.ThreadAnchorID != "t-2" || textOf(rr[0]) != "#7 detached" || r.state != "sent" {
+						t.Errorf("replies %+v, state %s", rr, r.state)
+					}
 				}
 			})
 		})

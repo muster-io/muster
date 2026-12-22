@@ -403,9 +403,10 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 		var n int64
 		if d.Type == TypeBridge && attachReply(groups.Event(row.Event)) {
 			// The local delivery this reply waited for may have left a
-			// replacement pending. Give up the reply before taking tokens.
+			// replacement pending. A NULL argument would skip the check
+			// when Gone cleared the message id.
 			n, err = q.RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: id,
-				DeliveryID: row.DeliveryID, BridgeRoot: row.MessageID, Owner: w.Lease.Owner,
+				DeliveryID: row.DeliveryID, BridgeRoot: pgtype.Text{String: root.MessageID, Valid: true}, Owner: w.Lease.Owner,
 				Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
 		} else {
 			n, err = q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
