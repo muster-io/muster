@@ -631,6 +631,19 @@ a minute leave nothing for these edits until they calm down.
 
     ![Organization → Alert handling: Buttons of Root messages with Only the buttons I tick chosen and Resolve unticked](https://muster-io.github.io/muster/latest/assets/screenshots/configure/organization/03-alert-handling.png){ .screenshot }
 
+### Direct messages { #direct-messages }
+
+On **Organization → Alert handling**, **Direct messages** (`organization.direct_messages`) is on by default.
+With `organization:write`, an Admin can clear it and **Save**. Turn it off if alert titles must stay out of
+personal chats. The title can contain Group key values such as `cluster=prod, namespace=payments`, and the
+messenger and the person's devices can keep the text after Muster removes the Alert Group.
+
+The Audit log records the setting change. While it is off, the editor disables **Direct message**. A stored
+action stays in the person's [Notification rules](https://muster-io.github.io/muster/latest/concepts/notification-rules.md#direct-messages) and is
+skipped with `direct_messages_disabled`. Make sure the rules can still reach people by Mention or call. Turning
+the setting back on lets stored actions run again. The setting applies to Pages only. Account link codes still
+work. The Organization's default rules cannot include direct messages even when the setting is on.
+
 ## Security
 
 **Organization → Security**

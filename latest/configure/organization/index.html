@@ -601,6 +601,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Alert handling">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3296,6 +3313,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Alert handling">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3504,6 +3538,16 @@ a minute leave nothing for these edits until they calm down.</p>
 <p><img alt="Organization → Alert handling: Buttons of Root messages with Only the buttons I tick chosen and Resolve unticked" class="screenshot" src="../../assets/screenshots/configure/organization/03-alert-handling.png" /></p>
 </li>
 </ol>
+<h3 id="direct-messages">Direct messages<a class="headerlink" href="#direct-messages" title="Permanent link">&para;</a></h3>
+<p>On <strong>Organization → Alert handling</strong>, <strong>Direct messages</strong> (<code>organization.direct_messages</code>) is on by default.
+With <code>organization:write</code>, an Admin can clear it and <strong>Save</strong>. Turn it off if alert titles must stay out of
+personal chats. The title can contain Group key values such as <code>cluster=prod, namespace=payments</code>, and the
+messenger and the person's devices can keep the text after Muster removes the Alert Group.</p>
+<p>The Audit log records the setting change. While it is off, the editor disables <strong>Direct message</strong>. A stored
+action stays in the person's <a href="../../concepts/notification-rules/#direct-messages">Notification rules</a> and is
+skipped with <code>direct_messages_disabled</code>. Make sure the rules can still reach people by Mention or call. Turning
+the setting back on lets stored actions run again. The setting applies to Pages only. Account link codes still
+work. The Organization's default rules cannot include direct messages even when the setting is on.</p>
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
 <p><strong>Organization → Security</strong></p>
 <dl>

@@ -1090,6 +1090,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#where-answers-to-presses-show" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3554,6 +3565,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#where-answers-to-presses-show" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3943,6 +3965,13 @@ someone invites the bot back. See <a href="../../concepts/broken-destinations/">
 Slack email or name in their profile, and the bot sends a code by direct message, in the Messages tab of the app. The
 code has 8 characters, is valid for 10 minutes and allows 5 attempts (<code>account_link.slack_code</code>). See <a href="../account-links/#link-slack">Link
 Slack</a>.</p>
+<h2 id="direct-messages">Direct messages<a class="headerlink" href="#direct-messages" title="Permanent link">&para;</a></h2>
+<p>To <a href="../account-links/#direct-messages">Page a linked person</a>, the bot needs <code>im:write</code> and the app's Messages tab
+enabled, as for Account link codes. Slack can open the chat with the tab off but refuses the message. Check the
+profile and the Schedule for that refusal or an unavailable account. A press can be answered privately in the chat.</p>
+<p>Personal notification settings apply. A new direct message pushed with its text with default settings. Pausing
+notifications stopped the push and an edit made no push (F-153). The title may include
+<code>cluster=prod, namespace=payments</code>. Slack keeps it under the workspace's retention rules.</p>
 <h2 id="where-answers-to-presses-show">Where answers to presses show<a class="headerlink" href="#where-answers-to-presses-show" title="Permanent link">&para;</a></h2>
 <p>A successful press is not answered: the Root message changes. Whatever the person who pressed must read — that the press
 was refused, that their Slack account is not linked to Muster yet, or that the button could not be verified — shows in

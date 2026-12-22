@@ -3617,6 +3617,9 @@ line says:</p>
 <li>the actions of each person's <a href="../notification-rules/">Notification rule</a>, each with its own waits, so that a person
   with "mention, wait 5 minutes, mention" has two lines. <strong>would mention</strong> is such an action, and <strong>would call</strong> {person}
   <strong>through</strong> {gateway} is a call, written without the contact;</li>
+<li><strong>would send a direct message to @petr in Telegram</strong> for a <a href="../notification-rules/#direct-messages">direct message</a>.
+  An unreachable link shows its previous refusal because the next Page still tries it. A deleted link or an
+  Organization with direct messages turned off skips the action and shows why. Other actions still appear.</li>
 <li><strong>skipped</strong>, with the reason: only during Working hours, not for this Severity level, a gap in the Schedule, a gateway
   that is gone, no confirmed contact, a person who is a Viewer or is disabled;</li>
 <li><strong>Page not delivered</strong>, in the colour of errors, for a person whom a Page would not reach, with the reason, such as

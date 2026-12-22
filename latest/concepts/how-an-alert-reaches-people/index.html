@@ -1833,6 +1833,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#how-a-page-reaches-a-person" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        How a Page reaches a person
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-timeline-of-the-chains" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1849,6 +1860,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         The critical Alert
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-personal-rule-for-petr" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A personal rule for Petr
       </span>
     </span>
   </a>
@@ -3261,6 +3283,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#how-a-page-reaches-a-person" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        How a Page reaches a person
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-timeline-of-the-chains" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3277,6 +3310,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         The critical Alert
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-personal-rule-for-petr" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        A personal rule for Petr
       </span>
     </span>
   </a>
@@ -3400,19 +3444,46 @@ only where the configuration asks for it, such as a call through a Notification 
    because "Run the Teams' Escalation chains" is on. Both start when the Alert Group is first published
    (<a href="../escalation-chains/#when-chains-run">When chains run</a>). The Team <code>devops</code> is not a Team of this Alert, but its
    chain runs all the same: the Route names it.</li>
-<li><strong>Where each chain Pages.</strong> A chain Pages only in the Threads of its own Destinations: <code>devops</code> in the Thread in
+<li><strong>Where each chain Pages.</strong> A chain writes Mentions only in the Threads of its own Destinations: <code>devops</code> in the Thread in
    <code>infra-notice</code>, <code>payments</code> in the Thread in <code>payments-notice</code>
    (<a href="../escalation-chains/#where-chains-page">Where chains Page</a>). So a step that Pages everyone in a chat never rings
    another team's chat.</li>
 <li><strong>Pages.</strong> A step Pages a person by one of their two Notification rules: normal or important. A Mention of the rule
    is a reply in the Thread, and it rings the person only where they have an Account link in the Identity space of that
-   Destination's Connection. A call of the rule goes through a Notification gateway to the person's confirmed contact,
+   Destination's Connection. A direct message uses the Account link named in the rule. A call of the rule goes through a Notification gateway to the person's confirmed contact,
    and needs no Root message and no messenger (<a href="../escalation-chains/#how-a-page-reaches-a-person">How a Page reaches a person</a>).</li>
 <li><strong>Assignees.</strong> A person whom a Page reached becomes an Assignee, and the Root messages and the Alert Group page name
    the Assignees until somebody acknowledges.</li>
-<li><strong>Acknowledge.</strong> An acknowledgement from any Destination, from the web UI or from a call stops every chain and makes
+<li><strong>Acknowledge.</strong> An acknowledgement from a direct message, any Destination, the web UI or from a call stops every chain and makes
    the person the Owner.</li>
 </ol>
+<h2 id="how-a-page-reaches-a-person">How a Page reaches a person<a class="headerlink" href="#how-a-page-reaches-a-person" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>What arrives</th>
+<th>What it needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mention</td>
+<td>A reply everyone in the Thread can read</td>
+<td>A Root message and an Account link in the Identity space of the Destination's Connection</td>
+</tr>
+<tr>
+<td>Direct message</td>
+<td>A message from the bot in a private chat, with buttons</td>
+<td>The person has an Account link in a messenger that qualifies and the messenger can reach them</td>
+</tr>
+<tr>
+<td>Call</td>
+<td>A call through a Notification gateway</td>
+<td>A confirmed contact at that gateway</td>
+</tr>
+</tbody>
+</table>
 <h2 id="the-timeline-of-the-chains">The timeline of the chains<a class="headerlink" href="#the-timeline-of-the-chains" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>sequenceDiagram
   participant D as "chain devops"
@@ -3462,6 +3533,13 @@ rule are not delivered, since he has no Account link; the call needs none. Once 
 an Assignee, as by a delivered Mention; a call the gateway refuses leaves the Assignees as they were. Calls to the same
 person through the same gateway that come due close together go in one call
 (<a href="../escalation-chains/#calls-through-a-notification-gateway">Calls through a Notification gateway</a>).</p>
+<h3 id="a-personal-rule-for-petr">A personal rule for Petr<a class="headerlink" href="#a-personal-rule-for-petr" title="Permanent link">&para;</a></h3>
+<p>Keep the same critical Alert and step 3. Now Petr links Telegram and sets his own important rule to a Mention and
+a <a href="../notification-rules/#direct-messages">direct message</a> at once, then a wait of 3 minutes and a call. The
+Mattermost Mention still fails. The Telegram bot writes to Petr in its own chat. When Telegram accepts the
+message, Petr becomes an Assignee. If he presses <strong>Acknowledge</strong> within those 3 minutes, both chains stop and the
+bot edits its message. Otherwise the call still goes to his confirmed contact, even if he muted the bot or blocked
+it. The Timeline shows a blocked bot as a failed Page. Nothing about that failure appears in the Thread.</p>
 <h2 id="what-the-people-see">What the people see<a class="headerlink" href="#what-the-people-see" title="Permanent link">&para;</a></h2>
 <p><img alt="The Alert Group page lists the chains that run, devops and payments, each at step 2 with the time of its next step" class="screenshot" src="../../assets/screenshots/concepts/escalation-chains/05-alert-group-chains.png" /></p>
 <p>The Alert Group page lists the chains that run with their current step and the time of their next step, and names the

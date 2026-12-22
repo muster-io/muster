@@ -110,6 +110,14 @@ and posts there. Make sure your server lets the bot open direct messages with th
 example, if **Enable users to open Direct Message channels with** is restricted to members of a team, add the bot to
 the teams of those people.
 
+The same bot can [Page a linked person](account-links.md#direct-messages) with no extra setup. They need never
+have written to it. Muster checks whether the account is active before sending. A missing or deactivated account
+or a refusal to open the channel shows in the profile and in warnings on the Schedule. A bot with the role Member
+can edit its post but cannot show a refusal of a button press in the direct channel. Check the Alert Group in Muster.
+
+Personal notification settings apply. Do Not Disturb stopped the push (F-146). Push with it off remains unverified.
+A Page title can include `cluster=prod, namespace=payments`. Mattermost keeps it under its own retention rules.
+
 ## Let button presses reach Muster
 
 A press on a button makes the Mattermost server call Muster at the Connection's callback address, which the Connection

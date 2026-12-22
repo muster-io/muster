@@ -3479,6 +3479,9 @@ and the periods when Muster itself was down. Each entry that records something M
 tell people also shows whether it was Loud and whom it Mentioned.</p>
 <p>You can filter the Timeline by kind and read it oldest first or newest first. Notes belong to it: Responders and Admins
 can add one, up to 4,000 characters (<code>alert_group.note_max_length</code>).</p>
+<p>For a <a href="../notification-rules/#direct-messages">direct message</a>, the Timeline and <strong>How it went</strong> show who was
+Paged, the messenger and whether delivery is pending, succeeded or failed. A refusal names the reason. A skipped
+action shows why it was skipped. No Thread reply announces the direct message.</p>
 <h2 id="changing-a-route-does-not-change-an-alert-group">Changing a Route does not change an Alert Group<a class="headerlink" href="#changing-a-route-does-not-change-an-alert-group" title="Permanent link">&para;</a></h2>
 <p>Edits of a Route's settings apply at once, also to its open Alert Groups, whose messages are updated. They never change
 an Alert Group's status. A new Group key or new Matchers apply only to Alerts that start firing afterwards.</p>
@@ -3601,17 +3604,20 @@ Notification gateway, by the step itself or by a later action of their <a href="
 <dd>The Pages by a call through a <a href="../../messengers/notification-gateways/">Notification gateway</a> that named the person,
 one per Page however many Alert Groups its call combined: a call about several Alert Groups is a Page on each of
 them, and each of those Alert Groups that is in the selection counts once.</dd>
+<dt><strong>Direct messages</strong></dt>
+<dd>One per Page by direct message, including a failed delivery. A waiting message dropped when the run stopped
+does not count.</dd>
 <dt><strong>Outside Working hours</strong></dt>
-<dd>Those Pages of both kinds that were made outside the <a href="../teams/#working-hours">Working hours</a> of the chain's owning
+<dd>Those Pages of every kind that were made outside the <a href="../teams/#working-hours">Working hours</a> of the chain's owning
 Team, else the Organization's.</dd>
 <dt><strong>Not reached</strong></dt>
-<dd>Those Pages of both kinds that ended without reaching the person
+<dd>Those Pages of every kind that ended without reaching the person
 (<a href="../escalation-chains/#undelivered-pages">Undelivered Pages</a>).</dd>
 <dt><strong>Acknowledged first</strong></dt>
 <dd>The Alert Groups of the selection whose <a href="#who-gets-the-credit">first acknowledgement</a> the person made, as in
 <a href="#by-people">By people</a>. Only people who were Paged have a row; <strong>By people</strong> lists everyone who acknowledged.</dd>
 </dl>
-<p>The rows go by <strong>Paged</strong> plus <strong>Calls</strong>, most first, then by name; click a column to sort by it. A Page of a whole
+<p>The rows go by the sum of <strong>Paged</strong>, <strong>Calls</strong> and <strong>Direct messages</strong>, most first, then by name; click a column to sort by it. A Page of a whole
 Team, or of everyone in the chat, names nobody and is not counted.</p>
 <p>Whether a Page came outside Working hours is recorded on the Page when it is made, with the Working hours of that
 moment, so a later change of the Working hours never changes past counts. Pages made before the version of Muster that
@@ -3665,7 +3671,8 @@ delivery state of each Destination with its link to the Root message.</p>
 <dt><code>retention.alert_group_summaries</code></dt>
 <dd>
 <p>kept for: 2 years</p>
-<p>The summary row of an Alert Group: number, title, summary, times, Route, status, and its Notes; and the calls
+<p>The summary row of an Alert Group: number, title, summary, times, Route, status, its Notes and the records of
+direct messages and their Pages (the records hold no message text); and the calls
 through a <a href="../../messengers/notification-gateways/#how-calls-are-made">Notification gateway</a> about it, once every Alert Group
 a call was about is removed. The text of a call, which names its Alert Groups, is cleared when the call ends.</p>
 </dd>
