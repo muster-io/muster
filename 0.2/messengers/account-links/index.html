@@ -1175,6 +1175,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#unlink" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1601,6 +1612,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1787,6 +1802,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1795,6 +1837,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3330,6 +3399,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#unlink" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3549,6 +3629,28 @@ or a second Telegram bot. What a link covers differs by messenger:</p>
 is allowed, but the Route editor warns when two or more of a Route's Destinations deliver to the same chat — one
 Telegram chat, or one Mattermost server and channel — since their messages appear twice. The Destinations list, the
 Route editor and the Alert Group page name each Destination's Connection and channel, so you can tell them apart.</p>
+<h2 id="direct-messages">Direct messages<a class="headerlink" href="#direct-messages" title="Permanent link">&para;</a></h2>
+<p>To receive a Page in a private chat, add <strong>Direct message</strong> to a <a href="../../concepts/notification-rules/#direct-messages">personal Notification
+rule</a>. Linking alone sends no Pages. A Mention needs a link in
+the Destination's Identity space. A direct message goes through the bot of the Connection on the chosen link.</p>
+<ul>
+<li>In <a href="../telegram/#direct-messages">Telegram</a>, press <strong>Start</strong> in the bot when linking. Unblock that bot if needed.</li>
+<li>In <a href="../slack/#direct-messages">Slack</a>, the app needs <code>im:write</code> and its Messages tab enabled.</li>
+<li>In <a href="../mattermost/#direct-messages">Mattermost</a>, the bot that sends the link code can Page you. With the Member
+  role it cannot show a refusal of a button press in the direct channel. Check the Alert Group in Muster.</li>
+<li>A <a href="../write-a-bridge/#pages-by-direct-message">bridge</a> must offer Pages. If its bot cannot start a chat, link by
+  sending a token to that bot.</li>
+</ul>
+<p><strong>Profile → Linked accounts</strong> shows when the bot is blocked, the account is unavailable or the messenger refuses
+direct messages. The <a href="../../concepts/schedules/#unreachable-on-calls">Schedule</a> warns about a link your rules use.
+The editor offers no new action through an unreachable link. An existing action still tries it on the next Page.
+Unblock the bot or fix the account. The warning clears on successful delivery through that link, a verified button
+press from it or linking again. An unsupported link, such as a bridge without Page support, cannot send Pages.</p>
+<p><img alt="Linked accounts after Telegram refused a Page because the person blocked the bot, with the warning and Learn more link" class="screenshot" src="../../assets/screenshots/concepts/notification-rules/04-unreachable.png" /></p>
+<p>Do Not Disturb and your messenger's notification settings still apply. A title can carry label values such as
+<code>cluster=prod, namespace=payments</code>. Your devices can keep it and your messenger applies its own retention.
+Remove the action from both rules to stop future Pages by direct message. Unlinking stops edits and leaves
+existing messages in your chat.</p>
 <h2 id="unlink">Unlink<a class="headerlink" href="#unlink" title="Permanent link">&para;</a></h2>
 <p>Nothing can be unlinked from a chat. Removing a link, like making one, is recorded in the Audit log with who did it and
 from where.</p>

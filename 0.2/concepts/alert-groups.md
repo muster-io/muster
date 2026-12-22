@@ -219,6 +219,10 @@ tell people also shows whether it was Loud and whom it Mentioned.
 You can filter the Timeline by kind and read it oldest first or newest first. Notes belong to it: Responders and Admins
 can add one, up to 4,000 characters (`alert_group.note_max_length`).
 
+For a [direct message](notification-rules.md#direct-messages), the Timeline and **How it went** show who was
+Paged, the messenger and whether delivery is pending, succeeded or failed. A refusal names the reason. A skipped
+action shows why it was skipped. No Thread reply announces the direct message.
+
 ## Changing a Route does not change an Alert Group
 
 Edits of a Route's settings apply at once, also to its open Alert Groups, whose messages are updated. They never change
@@ -238,6 +242,9 @@ are split in your time zone. Everyone who can read Alert Groups sees every view 
 
 An Alert Group that a Maintenance window kept back counts like any other: its time to acknowledge runs from its start,
 the window included ([Maintenance windows](maintenance-windows.md#statistics)).
+
+[Statistics leaves out an Alert Group resolved with its main Alert Group](attach-and-detach.md#statistics).
+An Alert Group that detached or resolved on its own still counts.
 
 The period counts the Alert Groups that **started** in it, not those that were open during it. Choose the **Period** —
 **Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**. The Home page sums up the same numbers in its
@@ -373,19 +380,23 @@ Notification gateway, by the step itself or by a later action of their [Notifica
     one per Page however many Alert Groups its call combined: a call about several Alert Groups is a Page on each of
     them, and each of those Alert Groups that is in the selection counts once.
 
+**Direct messages**
+:   One per Page by direct message, including a failed delivery. A waiting message dropped when the run stopped
+    does not count.
+
 **Outside Working hours**
-:   Those Pages of both kinds that were made outside the [Working hours](teams.md#working-hours) of the chain's owning
+:   Those Pages of every kind that were made outside the [Working hours](teams.md#working-hours) of the chain's owning
     Team, else the Organization's.
 
 **Not reached**
-:   Those Pages of both kinds that ended without reaching the person
+:   Those Pages of every kind that ended without reaching the person
     ([Undelivered Pages](escalation-chains.md#undelivered-pages)).
 
 **Acknowledged first**
 :   The Alert Groups of the selection whose [first acknowledgement](#who-gets-the-credit) the person made, as in
     [By people](#by-people). Only people who were Paged have a row; **By people** lists everyone who acknowledged.
 
-The rows go by **Paged** plus **Calls**, most first, then by name; click a column to sort by it. A Page of a whole
+The rows go by the sum of **Paged**, **Calls** and **Direct messages**, most first, then by name; click a column to sort by it. A Page of a whole
 Team, or of everyone in the chat, names nobody and is not counted.
 
 Whether a Page came outside Working hours is recorded on the Page when it is made, with the Working hours of that
@@ -451,7 +462,8 @@ was Paged** included, as everyone sees **By people**. No Permission is added, an
 `retention.alert_group_summaries`
 :   kept for: 2 years
 
-    The summary row of an Alert Group: number, title, summary, times, Route, status, and its Notes; and the calls
+    The summary row of an Alert Group: number, title, summary, times, Route, status, its Notes and the records of
+    direct messages and their Pages (the records hold no message text); and the calls
     through a [Notification gateway](../messengers/notification-gateways.md#how-calls-are-made) about it, once every Alert Group
     a call was about is removed. The text of a call, which names its Alert Groups, is cleared when the call ends.
 

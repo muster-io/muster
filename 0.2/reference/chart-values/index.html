@@ -1425,6 +1425,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1611,6 +1615,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1619,6 +1650,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3321,6 +3379,28 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         <code>extraEnv</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#extravolumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumes</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#extravolumesmounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumesMounts</code>
       </span>
     </span>
   </a>
@@ -5265,6 +5345,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#extravolumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumes</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#extravolumesmounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumesMounts</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#resources" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6876,6 +6978,12 @@
 <h3 id="extraenv"><code>extraEnv</code><a class="headerlink" href="#extraenv" title="Permanent link">&para;</a></h3>
 <p>array · default: <code>[]</code></p>
 <p>Extra environment variables of the Muster containers, as in a container spec.</p>
+<h3 id="extravolumes"><code>extraVolumes</code><a class="headerlink" href="#extravolumes" title="Permanent link">&para;</a></h3>
+<p>array · default: <code>[]</code></p>
+<p>Additional Pod volumes in Kubernetes volume format. The chart appends them to its Secret volumes.</p>
+<h3 id="extravolumesmounts"><code>extraVolumesMounts</code><a class="headerlink" href="#extravolumesmounts" title="Permanent link">&para;</a></h3>
+<p>array · default: <code>[]</code></p>
+<p>Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.</p>
 <h3 id="resources"><code>resources</code><a class="headerlink" href="#resources" title="Permanent link">&para;</a></h3>
 <p>object · default: <code>{}</code></p>
 <p>The resource requests and limits of the Muster containers.</p>

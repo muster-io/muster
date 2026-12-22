@@ -446,6 +446,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#additional-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Additional volumes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-two-public-addresses" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1590,6 +1601,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1776,6 +1791,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1784,6 +1826,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3275,6 +3344,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#additional-volumes" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Additional volumes
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#the-two-public-addresses" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3557,6 +3637,25 @@ chart rejects a value it does not know. Environment variables that have no value
 <p>The chart sets <code>MUSTER_MIGRATE_ON_START</code> off and runs <code>muster migrate</code> in an init container instead, under a database
 lock, so that the pods of a rollout do not migrate at once. The pods run as a non-root user with a read-only root file
 system. The readiness probe checks only the database, and a startup probe gives a slow start up to five minutes.</p>
+<h2 id="additional-volumes">Additional volumes<a class="headerlink" href="#additional-volumes" title="Permanent link">&para;</a></h2>
+<p>Use <code>extraVolumes</code> to add volumes to the Pod and <code>extraVolumesMounts</code> to mount them in both the <code>migrate</code> init
+container and the <code>muster</code> server. Both lists default to <code>[]</code>. Use Kubernetes <code>volumes</code> and <code>volumeMounts</code> entries
+as written. The chart does not evaluate templates in these lists.</p>
+<p>For example, to make the CA certificate from an existing <code>postgres-ca</code> ConfigMap available to both containers,
+add these values. With a key named <code>ca.crt</code>, the file appears at <code>/etc/muster/postgres-ca/ca.crt</code>.
+Configure the database client to use the file separately.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">extraVolumes</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
+<span class="w">    </span><span class="nt">configMap</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
+<span class="nt">extraVolumesMounts</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
+<span class="w">    </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/muster/postgres-ca</span>
+<span class="w">    </span><span class="nt">readOnly</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<p>The chart keeps its <code>secrets</code> volume at <code>/etc/muster/secrets</code>. When the database password comes from a separate
+Secret, it also mounts <code>database</code> at <code>/etc/muster/database</code>. Each volume needs a unique name and each mount needs
+a unique path. The same volume can be mounted at several paths.</p>
 <h2 id="the-two-public-addresses">The two public addresses<a class="headerlink" href="#the-two-public-addresses" title="Permanent link">&para;</a></h2>
 <p>Muster has two addresses that other systems use, and the chart takes both as values:</p>
 <dl>

@@ -1187,6 +1187,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#pages-by-direct-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pages by direct message
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2011,6 +2022,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -2197,6 +2212,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -2205,6 +2247,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3806,6 +3875,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#pages-by-direct-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Pages by direct message
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4228,7 +4308,7 @@ live in Muster's repository, and it may stay closed: the protocol is MIT license
   end
   messenger["Your messenger"]
 
-  calls -- "getInfo, postMessage, editMessage, replyInThread, checkChannel, answerEvent, findUsers, sendDirectMessage" --&gt; api
+  calls -- "getInfo, postMessage, editMessage, replyInThread, checkChannel, answerEvent, findUsers, sendDirectMessage, editDirectMessage" --&gt; api
   api -- "calls the messenger's own API" --&gt; messenger
   messenger -- "presses, Thread messages, direct messages, deletions" --&gt; queue
   poller -- "poll mode: pollEvents" --&gt; queue
@@ -4351,7 +4431,8 @@ fictional messenger; its client <code>parleyClient</code> stands for whatever li
 <span class="p">}</span>
 </code></pre></div>
 <p>For the features you declare, also implement <code>UserFinder</code> (when <code>UserLookup</code> is not <code>none</code>), <code>DirectMessenger</code> (when
-the bridge offers direct messages) and <code>Deleter</code> (when it offers deletion). <code>bridge.New</code> refuses a configuration whose
+the bridge offers direct messages), <code>DirectMessageEditor</code> (for <a href="#pages-by-direct-message">Pages</a>) and <code>Deleter</code>
+(when it offers deletion). <code>bridge.New</code> refuses a configuration whose
 features lack their interface, or whose <code>info</code> would not match the protocol, and names the reason.</p>
 <p><strong>2. Answer failures with error classes.</strong> A method returns <code>bridge.TransientError</code>, <code>bridge.RateLimitedError</code>,
 <code>bridge.GoneError</code> (with <code>bridge.ReasonEditWindowClosed</code> for an edit that the messenger refuses only for the message's
@@ -4463,8 +4544,9 @@ token, the one a Bridge Connection in Muster would hold:</p>
 <span class="nb">printf</span><span class="w"> </span>example-token<span class="w"> </span>&gt;<span class="w"> </span>/tmp/bt
 go<span class="w"> </span>run<span class="w"> </span>./examples/minimal<span class="w"> </span>-token-file<span class="w"> </span>/tmp/bt
 </code></pre></div>
-<p>It listens on <code>127.0.0.1:18095</code>, knows the channels <code>alerts</code> and <code>ops</code> and the people <code>alice</code> and <code>bob</code>, and offers
-every feature of the protocol. In another terminal:</p>
+<p>It listens on <code>127.0.0.1:18095</code> and knows the channels <code>alerts</code> and <code>ops</code> and the people <code>alice</code> and <code>bob</code>.
+In <code>v0.1.2</code>, direct messages carry Account link codes only. A check that includes the
+<a href="#pages-by-direct-message">Page step</a> skips it for this version. In another terminal:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span>-w<span class="w"> </span><span class="s1">'%{http_code}\n'</span><span class="w"> </span><span class="m">127</span>.0.0.1:18095/v1/info<span class="w">          </span><span class="c1"># 401: no token</span>
 curl<span class="w"> </span>-s<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Authorization: Bearer example-token'</span><span class="w"> </span><span class="m">127</span>.0.0.1:18095/v1/info<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-c<span class="w"> </span><span class="s1">'{protocol_version, user_lookup}'</span><span class="w">                                 </span><span class="c1"># {"protocol_version":"1","user_lookup":"login"}</span>
@@ -4487,6 +4569,7 @@ PASS thread_ref
 PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
+SKIP direct_message_page: the bridge does not offer direct_messages.pages
 PASS delete
 PASS poll
 SKIP press: --no-interactive
@@ -4580,8 +4663,9 @@ stands for whatever library your messenger has.</p>
             <span class="k">raise</span> <span class="n">classify</span><span class="p">(</span><span class="n">error</span><span class="p">)</span> <span class="kn">from</span><span class="w"> </span><span class="nn">error</span>
 </code></pre></div>
 <p>For the features you declare, also implement <code>UserFinder</code> (<code>find_user</code>, when <code>user_lookup</code> is not <code>none</code>),
-<code>DirectMessenger</code> (<code>send_direct_message</code>, when the bridge offers direct messages) and <code>Deleter</code> (<code>delete_message</code>, when
-it offers deletion). <code>BridgeApp</code> raises <code>ConfigError</code> for a configuration whose features lack their methods, or whose
+<code>DirectMessenger</code> (<code>send_direct_message</code>, when the bridge offers direct messages), <code>DirectMessageEditor</code>
+(<code>edit_direct_message</code>, for <a href="#pages-by-direct-message">Pages</a>) and <code>Deleter</code> (<code>delete_message</code>, when it offers
+deletion). <code>BridgeApp</code> raises <code>ConfigError</code> for a configuration whose features lack their methods, or whose
 <code>info</code> would not match the protocol, and names every reason.</p>
 <p><strong>2. Answer failures with error classes.</strong> A method raises <code>Transient</code>, <code>RateLimited</code> (with the wait <code>retry_after</code> in
 seconds, and <code>scope</code> <code>"channel"</code> or <code>"bot"</code>), <code>Gone</code> (with <code>edit_window_closed=True</code> for an edit that the messenger
@@ -4718,8 +4802,9 @@ pip<span class="w"> </span>install<span class="w"> </span>uvicorn
 python<span class="w"> </span>examples/memory_bridge.py<span class="w"> </span>--token-file<span class="w"> </span>/tmp/bt
 </code></pre></div>
 <p>Like the Go library's example, it listens on <code>127.0.0.1:18095</code>, knows the channels <code>alerts</code> and <code>ops</code> and the people
-<code>alice</code> and <code>bob</code>, and offers every feature of the protocol, or only those that <code>BRIDGE_FEATURES</code> lists. The <code>curl</code>
-calls and the <code>muster bridge check</code> command of <a href="#the-go-library">the Go library</a> give the same answers against it.
+<code>alice</code> and <code>bob</code>. The <code>curl</code> calls and the <code>muster bridge check</code> command of <a href="#the-go-library">the Go library</a>
+give the same answers with the default features. The <code>v0.1.2</code> example sends Account link codes and skips the
+<a href="#pages-by-direct-message">Page step</a>. Set <code>BRIDGE_FEATURES</code> to limit the features it offers.
 Outside the protocol, the example serves <code>POST /demo/press</code>, which presses the first button of a message as a person,
 so that a script can play the person of an interactive check. It has no authentication of its own: keep it on
 loopback.</p>
@@ -4727,8 +4812,9 @@ loopback.</p>
 <h3 id="the-example-bridge">The example bridge<a class="headerlink" href="#the-example-bridge" title="Permanent link">&para;</a></h3>
 <p>The <strong>example bridge</strong> is built on the Go library and lives in its repository, in <code>examples/chat</code>. It is a small chat
 that runs in memory, with a web page: channels, Threads, buttons, direct chats between a person and the bot, and users
-found by login. It offers every feature of the protocol, one by one switchable, and both event delivery modes. Use it
-to try Muster without a real messenger, and as a reference for your own bridge.</p>
+found by login. It offers both event delivery modes. Its direct chats support Account links by code, even though
+the chat does not declare <code>direct_messages.pages</code>. Use it to try Muster without a real messenger. To test Pages,
+use the <a href="#pages-by-direct-message">examples that support sending and editing them</a>.</p>
 <p>Its image is <code>ghcr.io/muster-io/muster-example-bridge</code>, tagged <code>vX.Y.Z</code> with each release of the Go library; <code>edge</code>
 follows the <code>master</code> branch of the library's repository.</p>
 <div class="highlight"><pre><span></span><code>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-p<span class="w"> </span><span class="m">8095</span>:8095<span class="w"> </span>-e<span class="w"> </span><span class="nv">BRIDGE_TOKEN</span><span class="o">=</span>example-token<span class="w"> </span>ghcr.io/muster-io/muster-example-bridge:v0.1.2
@@ -4999,8 +5085,8 @@ that was deleted, is <code>gone</code>. A reply may carry buttons, such as "Stil
 <li><code>GET /v1/users?handle=alice</code> is offered when <code>user_lookup</code> is not <code>none</code>. Muster calls it when a person asks to link
   an account by a code. The answer lists the one account with that handle, or none; a handle you cannot search for is
   <code>invalid</code>.</li>
-<li><code>POST /v1/direct-messages</code> is offered when <code>capabilities.direct_messages</code> is declared with <code>bot_can_start</code>. Muster
-  uses it to send the code of an Account link. An account that cannot receive a message from the bot is <code>forbidden</code>.</li>
+<li><code>POST /v1/direct-messages</code> sends <a href="#pages-by-direct-message">Pages</a> with <code>direct_messages.pages</code>. With
+  <code>direct_messages.bot_can_start</code>, it sends the code of an Account link. An account that cannot receive a message from the bot is <code>forbidden</code>.</li>
 </ul>
 <div class="highlight"><pre><span></span><code><span class="nf">GET</span> <span class="nn">/v1/users?handle=alice</span> <span class="kr">HTTP</span><span class="o">/</span><span class="m">1.1</span>
 <span class="na">Authorization</span><span class="o">:</span> <span class="l">Bearer &lt;token&gt;</span>
@@ -5019,6 +5105,48 @@ that was deleted, is <code>gone</code>. A reply may carry buttons, such as "Stil
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"message_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"dm-12"</span><span class="p">,</span><span class="w"> </span><span class="nt">"replayed"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
+<h3 id="pages-by-direct-message">Pages by direct message<a class="headerlink" href="#pages-by-direct-message" title="Permanent link">&para;</a></h3>
+<p>The optional <code>pages</code> flag in version 1 lets a messenger bridge deliver <a href="../../concepts/notification-rules/#direct-messages">Pages</a>.
+For the Page check, use the example and library from the same revision. The <code>v0.1.2</code> examples above send
+Account link codes only. The following changes add both <code>DirectMessenger</code> support for Pages and the separate
+<code>DirectMessageEditor</code>.</p>
+<ul>
+<li><a href="https://github.com/muster-io/muster-bridge-go/pull/34">Go #34</a> enables Pages in <code>examples/minimal</code>.</li>
+<li><a href="https://github.com/muster-io/muster-bridge-python/pull/45">Python #45</a> enables Pages in <code>examples/memory_bridge.py</code>.</li>
+</ul>
+<p>With their default features, run <a href="#muster-bridge-check">the check</a> with <code>--handle alice</code> against either updated
+example. Expect <code>PASS direct_message_page</code>. Go's <code>examples/chat</code> still sends only codes for Account links, even
+with the updated library. Its check skips <code>direct_message_page</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"capabilities"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"direct_messages"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"bot_can_start"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"pages"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<p>Declare this in <code>info</code> only if the bot can send <strong>and edit</strong> Pages. Use <code>bot_can_start: false</code> if the person must
+write first. Then Muster needs proof that this person sent an Account link token to this bot. After a bot change,
+link again by token. A bridge that only serves as a Notification gateway cannot deliver these Pages.</p>
+<ol>
+<li><strong>Send.</strong> A <code>layout</code> in <code>sendDirectMessage</code> identifies a Page. Render the CommonMark <code>body</code> or the plain text
+   of the layout. For the layout, show the first two notices (three on an edit), title, sole link and remaining
+   notices, each on its own line. If you declare <code>buttons</code>, show the supplied buttons in order and keep their
+   signed <code>data</code> unchanged. Answer <code>201</code> with <code>chat_id</code>, <code>message_id</code> and <code>replayed: false</code>. Reusing the same
+   <code>Idempotency-Key</code> returns both ids and <code>replayed: true</code>. A code needs no chat id.</li>
+<li><strong>Press.</strong> Confirm the press to the messenger within its deadline. Report a <code>press</code> with <code>direct_chat_id</code>
+   equal to the returned <code>chat_id</code>, the original <code>message_id</code>, the actual person and the unchanged button data.
+   Keep the answer private. Without an ephemeral answer or pop-up, show it in that person's direct chat.</li>
+<li><strong>Edit.</strong> <code>editDirectMessage</code> uses <code>PUT /v1/direct-messages/{message_id}</code> with <code>chat_id</code>, <code>body</code> and <code>layout</code>.
+   Replace the content, remove all buttons and avoid another notification where possible. Return <code>204</code> even on
+   a repeat. Return <code>gone</code> for a deleted Page. Never report a deleted direct message as <code>message_deleted</code>.</li>
+</ol>
+<p><strong>Go.</strong> Set <code>Capabilities.DirectMessages.Pages</code> to <code>new(true)</code>. In <code>SendDirectMessage(ctx, bot, in)</code>, return
+<code>DirectMessageSent</code> with <code>MessageId</code> and <code>ChatId</code> for a Page. Call <code>b.Press(ctx, bot, press)</code> with <code>DirectChatId</code>,
+<code>MessageID</code>, <code>User</code> and <code>Data</code>. Implement <code>EditDirectMessage(ctx, bot, messageID, in)</code> using <code>in.ChatId</code> and the
+separate message id.</p>
+<p><strong>Python.</strong> Configure <code>CapabilitiesDirectMessages(bot_can_start=True, pages=True)</code>. In
+<code>send_direct_message(bot, message)</code>, return <code>DirectMessageSent(chat_id=chat_id, message_id=message_id)</code>.
+Report <code>await bridge.press(bot, direct_chat_id=chat_id, message_id=message_id, user=person, data=button.data)</code>.
+Implement <code>async def edit_direct_message(self, bot, message_id, message)</code> using <code>message.chat_id</code>.</p>
+<p>For a Page refused with <code>403</code> and class <code>forbidden</code>, set the problem's <code>reason</code> to <code>bot_blocked</code> or
+<code>account_unavailable</code> when known. Use <code>bridge.ForbiddenError(detail, bridge.ReasonBotBlocked)</code> in Go or
+<code>raise Forbidden(detail, reason="bot_blocked")</code> in Python for a blocked bot. Omit the reason for other refusals.
+Muster records those as <code>direct_messages_not_accepted</code>. No Destination becomes Broken.</p>
 <h2 id="required-and-optional-features">Required and optional features<a class="headerlink" href="#required-and-optional-features" title="Permanent link">&para;</a></h2>
 <p>The <code>capabilities</code> of <code>info</code> declare the optional features. A missing member means the feature is not offered, and
 Muster adapts:</p>
@@ -5034,7 +5162,7 @@ the bot, <code>mentions_only</code> only those that mention the bot (the command
 <dd>Without it: Account links work by token only: the person sends the token to the bot. With both, a person can also
 link by a code that the bot sends.</dd>
 <dt><code>private_answers</code></dt>
-<dd>Without it: Muster's answer to a press appears in the Thread of the message instead of privately. <code>ephemeral</code> is a
+<dd>Without it, channel presses are answered in the Thread. A direct message always gets a private answer. <code>ephemeral</code> is a
 message only the person sees, <code>popup</code> a short plain-text pop-up.</dd>
 <dt><code>native_mentions</code></dt>
 <dd>Without it: a Mention marker of a person is rendered as the person's name in plain text, which notifies nobody.</dd>
@@ -5524,7 +5652,8 @@ answers where:</p>
 <dl>
 <dt>A <code>press</code></dt>
 <dd>Privately (<code>ephemeral</code> or <code>popup</code>) when the messenger allows it, with <code>private_answers</code>, and the press is recent
-enough; otherwise in the Thread of the message (<code>thread</code>).</dd>
+enough. Otherwise, for a press with <code>direct_chat_id</code>, answer in the direct chat with the person who pressed
+(<code>direct</code>). Only a channel press can fall back to the Thread of the message (<code>thread</code>).</dd>
 <dt>A <code>thread_message</code></dt>
 <dd>In that Thread (<code>thread</code>), never as a pop-up.</dd>
 <dt>An <code>account_link</code></dt>
@@ -5541,7 +5670,7 @@ call</a>.</dd>
   participant B as Bridge
   participant M as Muster
 
-  P-&gt;&gt;X: presses a button
+  P-&gt;&gt;X: presses a button on a Root message
   X-&gt;&gt;B: callback with the button's data
   B-&gt;&gt;X: confirms the press at once, within 3 seconds
   B-&gt;&gt;B: queues a press event
@@ -5568,7 +5697,10 @@ call</a>.</dd>
 Connection. It drops a press or a Text command whose <code>occurred_at</code> is more than an hour old.</p>
 <h2 id="error-classes">Error classes<a class="headerlink" href="#error-classes" title="Permanent link">&para;</a></h2>
 <p>Errors are RFC 9457 problems (<code>application/problem+json</code>) with a <code>class</code> member that <strong>the bridge chooses</strong>, because
-only the bridge knows what its messenger's codes mean. Muster acts on the class:</p>
+only the bridge knows what its messenger's codes mean. For <a href="#pages-by-direct-message">Pages by direct message</a>,
+<code>rate_limited</code> holds the Connection and a refusal affects the individual Page. A direct message has no Destination
+to mark Broken, and a failed edit never causes another send.</p>
+<p>For delivery to a Destination, Muster acts on the class as follows.</p>
 <dl>
 <dt><code>transient</code></dt>
 <dd>
@@ -5612,8 +5744,7 @@ person and never put a secret in it.</p>
 </code></pre></div>
 <p><strong>Who decides <code>gone</code>.</strong> Only the bridge. Muster never treats a message as gone because of a status code, and a <code>404</code>
 without the class <code>gone</code> is <code>invalid</code>. A bridge that means <code>gone</code> says so in <code>class</code>. Use it for a message, a Thread or
-an event that no longer exists. Muster reacts by publishing the Alert Group again, once, so do not use it for anything
-else.</p>
+an event that no longer exists. For a missing Root message, Muster publishes the Alert Group again once.</p>
 <p><strong>Why a missing channel is <code>forbidden</code>.</strong> A channel that does not exist, or that the bot cannot see, is
 <strong><code>forbidden</code>, never <code>gone</code></strong>. <code>gone</code> makes Muster post the message again, and that would fail again at once.
 <code>forbidden</code> marks the Destination Broken with your <code>detail</code>, which the Admin reads ("The bot is not a member of this
@@ -5649,7 +5780,7 @@ like this, as the <code>classify</code> function above does:</p>
 <dt><code>text_too_long</code>, <code>bad_request</code></dt>
 <dd>class: <code>invalid</code> · why: this request cannot succeed</dd>
 <dt><code>user_blocked_bot</code> on a direct message</dt>
-<dd>class: <code>forbidden</code> · why: the account cannot receive a message from the bot</dd>
+<dd>class: <code>forbidden</code> with <code>reason</code> <code>bot_blocked</code> for a <a href="#pages-by-direct-message">Page</a></dd>
 </dl>
 <h3 id="edit-windows">Edit windows<a class="headerlink" href="#edit-windows" title="Permanent link">&para;</a></h3>
 <p>Some messengers let a bot edit a message only for a while. Declare how long in <code>limits.edit_max_age_seconds</code>. Muster
@@ -5701,7 +5832,8 @@ Muster deduplicates.</p>
 <dt><code>press</code></dt>
 <dd>
 <p>needs: <code>buttons</code></p>
-<p>A person pressed a button of a message of the bot, already confirmed to the messenger.</p>
+<p>A person pressed a button of a message of the bot, already confirmed to the messenger. Include
+<code>direct_chat_id</code> only for a <a href="#pages-by-direct-message">press on a direct message</a>.</p>
 </dd>
 <dt><code>thread_message</code></dt>
 <dd>
@@ -5716,7 +5848,7 @@ Muster deduplicates.</p>
 <dt><code>message_deleted</code></dt>
 <dd>
 <p>needs: <code>deletion_events</code></p>
-<p>A message of the bot was deleted in the messenger.</p>
+<p>A message of the bot was deleted in a channel. Never report deletion of a direct message.</p>
 </dd>
 </dl>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -6354,7 +6486,7 @@ channel of <code>--channel</code>, delete its own message there when the bridge 
 <dt><code>--forbidden-channel &lt;id&gt;</code></dt>
 <dd>A channel the bot cannot use, which must answer <code>forbidden</code>; without it the step <code>forbidden_channel</code> is skipped.</dd>
 <dt><code>--handle &lt;handle&gt;</code></dt>
-<dd>A person to look up and write to; without it <code>user_lookup</code> and <code>direct_message</code> are skipped.</dd>
+<dd>A person to look up and write to; without it <code>user_lookup</code>, <code>direct_message</code> and <code>direct_message_page</code> are skipped.</dd>
 <dt><code>--contact &lt;contact&gt;</code></dt>
 <dd>Where a bridge in the role <code>gateway</code> reaches you, such as your phone number; without it <code>notification</code> and
 <code>notification_acknowledged</code> are skipped.</dd>
@@ -6367,16 +6499,21 @@ channel of <code>--channel</code>, delete its own message there when the bridge 
 <dt><code>--no-interactive</code></dt>
 <dd>Skip <code>press</code>, <code>push</code> and <code>notification_acknowledged</code>, which need a person.</dd>
 </dl>
+<p>With <code>direct_messages.pages</code>, <code>bot_can_start</code> and a person found by <code>--handle</code>, expect
+<code>PASS direct_message_page</code>. The check sends a Page with a layout and any buttons, then edits it in the returned
+chat. It skips this step when the bot cannot start a chat.</p>
 <p>Flags may come before or after the URL. The check prints one line per step as it ends: <code>PASS &lt;step&gt;</code>,
 <code>FAIL &lt;step&gt;: &lt;reason&gt;</code> or <code>SKIP &lt;step&gt;: &lt;why&gt;</code>. The steps run in this order: <code>info</code>, <code>channel_check</code>, <code>post</code>,
 <code>replayed_key</code>, <code>buttons</code>, <code>edit</code>, <code>thread_reply</code>, <code>thread_ref</code>, <code>forbidden_channel</code>, <code>user_lookup</code>, <code>direct_message</code>,
-<code>delete</code>, <code>poll</code>, <code>press</code>, <code>push</code>, <code>answer</code>, <code>notification</code> and <code>notification_acknowledged</code>. A failed <code>info</code> ends the
+<code>direct_message_page</code>, <code>delete</code>, <code>poll</code>, <code>press</code>, <code>push</code>, <code>answer</code>, <code>notification</code> and <code>notification_acknowledged</code>. A failed <code>info</code> ends the
 run; after it, <code>ROLES &lt;role&gt;…</code> names the roles the bridge declares, and the steps of a role it lacks are skipped: from
 <code>channel_check</code> to <code>delete</code>, <code>press</code> and <code>push</code> are the role <code>messenger</code>'s, <code>notification</code> and
 <code>notification_acknowledged</code> the role <code>gateway</code>'s. <code>replayed_key</code> posts the same request again with its
 <code>Idempotency-Key</code>, which must return the same <code>message_id</code> with <code>replayed</code>. <code>notification</code> sends a test notification to
 <code>--contact</code>, with 64 bytes of action data, and the same request again, which must answer <code>replayed</code>;
 <code>notification_acknowledged</code> waits for you to acknowledge it and answers the event.</p>
+<p>For example, the check against the <a href="#the-example-bridge">example chat</a> with <code>--handle alice</code> and
+<code>--no-interactive</code> skips the Page step.</p>
 <div class="highlight"><pre><span></span><code>PASS info
 ROLES messenger
 PASS channel_check
@@ -6389,6 +6526,7 @@ PASS thread_ref
 PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
+SKIP direct_message_page: the bridge does not offer direct_messages.pages
 PASS delete
 PASS poll
 SKIP press: --no-interactive
@@ -6410,15 +6548,17 @@ button of that message in your messenger, or play the person in a script.</p>
 </code></pre></div>
 <p>(<code>--network host</code> gives the container your loopback on Linux only.)</p>
 <h3 id="the-fake-bridge-of-muster-dev">The fake bridge of <code>muster dev</code><a class="headerlink" href="#the-fake-bridge-of-muster-dev" title="Permanent link">&para;</a></h3>
-<p><code>muster dev</code> starts a fake bridge on <code>127.0.0.1:18094</code> that offers every feature and both event delivery modes, and
-creates a Bridge Connection "Example Bridge" to it in poll mode, with the token <code>muster-dev-bridge-token</code>. The fake
+<p><code>muster dev</code> starts a fake bridge on <code>127.0.0.1:18094</code> with both event delivery modes. By default the fake offers
+Account link codes and leaves <code>direct_messages.pages</code> off. Muster creates a Bridge Connection "Example Bridge"
+to it in poll mode, with the token <code>muster-dev-bridge-token</code>. The fake
 serves a second bot with the token <code>muster-dev-bridge-token-b</code>, which <code>muster dev</code> creates no Connection for, so you can
 run the check against it without touching the demo. Its channels are <code>ch-alerts</code> and <code>ch-alerts-prod</code>, and <code>ch-nobot</code> is
 one it refuses with <code>forbidden</code>. It records every request at <code>/_fake/requests</code> and takes scripted faults at
 <code>/_fake/faults</code>. It is for Muster's own tests and for trying Muster; it is not a messenger.</p>
 <h3 id="the-example-bridge_1">The example bridge<a class="headerlink" href="#the-example-bridge_1" title="Permanent link">&para;</a></h3>
-<p>The <a href="#the-example-bridge">example bridge</a> passes every step of the check, and skips the optional ones when
-<code>BRIDGE_FEATURES</code> switches them off. Use it as a second opinion when your own bridge fails a step.</p>
+<p>With <code>--handle alice</code> and the default features the <a href="#the-example-bridge">example bridge</a> passes <code>direct_message</code>
+and skips <code>direct_message_page</code>. It also skips optional steps for features you switch off with <code>BRIDGE_FEATURES</code>.
+For the Page step use the updated <a href="#pages-by-direct-message">Go or Python example</a>.</p>
 <h3 id="check-a-bridge-before-saving-it">Check a bridge before saving it<a class="headerlink" href="#check-a-bridge-before-saving-it" title="Permanent link">&para;</a></h3>
 <p>The Admin can check a bridge before saving the Connection. <strong>Check connection</strong> in the form of a Bridge Connection runs
 the steps <code>info</code> and <code>event_delivery</code> against the base URL and token typed in the form, and stores nothing; see

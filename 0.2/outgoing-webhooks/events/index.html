@@ -1612,6 +1612,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1798,6 +1802,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1806,6 +1837,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3519,7 +3577,8 @@ field, for example <code>/events/headers/0/value</code>: the value is shown to e
 <span class="w">    </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"teams"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TM4D7K2Q9X1VBN"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Payments"</span><span class="p">,</span><span class="w"> </span><span class="nt">"slug"</span><span class="p">:</span><span class="w"> </span><span class="s2">"payments"</span><span class="w"> </span><span class="p">}],</span>
 <span class="w">    </span><span class="nt">"assignees"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
-<span class="w">    </span><span class="nt">"kept_back"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span>
+<span class="w">    </span><span class="nt">"kept_back"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"attached_to"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"alerts"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span>
@@ -3577,7 +3636,10 @@ null for none, <code>[]</code> once acknowledged, snoozed or resolved
 <code>true</code> while a Maintenance window keeps the Alert Group back: nothing else is delivered for it then — no Root
 message is published, no Thread reply is sent, an outgoing webhook in the template mode is held like a messenger —
 but the events mode is not held back and receives every event, as it does during a Storm. See
-<a href="#maintenance-windows">Maintenance windows</a>.</dd>
+<a href="#maintenance-windows">Maintenance windows</a>. <code>attached_to</code> contains the main Alert Group's <code>id</code> (its public ID)
+and number as of the event, after the change. It is null for an independent Alert Group, including after
+Detach or a resolution that ends the attachment. Events queued by an earlier version can omit the field.
+See <a href="../../concepts/attach-and-detach/">Attach and Detach</a>.</dd>
 <dt><code>alerts</code></dt>
 <dd>One element per Alert, by fingerprint, with its status, labels, annotations, times and the resolve reason.</dd>
 <dt><code>destination</code></dt>
@@ -3585,8 +3647,11 @@ but the events mode is not held back and receives every event, as it does during
 <code>escalation_webhook</code>, those of the outgoing webhook Destination the step sends to. No other event carries it.</dd>
 <dt><code>page</code></dt>
 <dd>Only on <code>paged</code> and <code>page_not_delivered</code>: the people the Page names in <code>users</code> (<code>id</code>, <code>name</code>, <code>login</code>), empty for
-a step "Page the whole Team"; the Notification gateway of a call in <code>gateway</code> (<code>id</code>, <code>name</code>), null for a Page by
-Mention; the <code>reason</code> of a <code>page_not_delivered</code>, null on <code>paged</code>; the Escalation chain whose step made the Page in
+a step "Page the whole Team"; the Notification gateway of a call in <code>gateway</code> (<code>id</code>, <code>name</code>), null for other kinds.
+For a direct message, <code>page.direct_connection</code> names its Connection by <code>id</code>, <code>name</code> and <code>type</code>. New events set
+this field to <code>null</code> for Mentions and calls. Events queued by an earlier version can omit the field. Retries
+keep the original body and <code>webhook-id</code>. The remaining fields give the <code>reason</code> of a <code>page_not_delivered</code>,
+null on <code>paged</code>; the Escalation chain whose step made the Page in
 <code>chain</code> (<code>id</code>, <code>name</code>), null when no step of a chain made it and once the chain was deleted, and the number of
 that step in <code>step</code>, null when no step of a chain made the Page and kept when the chain was deleted; and the
 <code>importance</code>, <code>normal</code> or <code>important</code>, null for a step "Page the whole Team" and a call. No other event carries
@@ -3601,7 +3666,8 @@ once the chain was deleted, the number of the step in <code>step</code>, and the
 <h3 id="event-names">Event names<a class="headerlink" href="#event-names" title="Permanent link">&para;</a></h3>
 <p>Every row of the lifecycle event tables is one event, Quiet ones and those with nothing to show in a messenger
 included. What delivery itself does — a Publication, a Storm summary, a final edit — is not a lifecycle event and is
-never sent.</p>
+never sent. Events recorded while an Alert Group is <a href="../../concepts/attach-and-detach/">attached</a> carry
+<code>notify: false</code> and no Mentions regardless of the defaults below.</p>
 <dl>
 <dt><code>created</code></dt>
 <dd><code>notify</code>: true</dd>
@@ -3651,7 +3717,9 @@ reached a new Destination because its Alerts raised its Severity level or brough
 Destination, named in <code>destination</code> (<a href="../../concepts/routing-to-teams/">Routing to Teams</a>).</dd>
 <dt><code>paged</code></dt>
 <dd>
-<p><code>notify</code>: true. A step of an Escalation chain, or an action of a person's Notification rule, Paged people, a Team
+<p>A call or direct message has <code>notify</code> false and no Mentions. The event names the person and the gateway or
+Connection. These Pages need no Root message and add nothing to any Thread.</p>
+<p>A Page by Mention has <code>notify</code> true. A step of an Escalation chain, or an action of a person's Notification rule, Paged people, a Team
 or everyone in the chat by a Mention in the Threads of the chain's Destinations
 (<a href="../../concepts/escalation-chains/#where-chains-page">Where chains Page</a>). It carries the people of the Page as
 <code>user</code> targets of <code>mentions</code> — every one of them, whether or not they have an Account link — or the Team of a step
@@ -3659,14 +3727,15 @@ or everyone in the chat by a Mention in the Threads of the chain's Destinations
 <code>token</code> (<code>{"type": "everyone", "token": "here"}</code> for <code>here</code>), and the Page in
 <code>page</code>, with its chain, step and importance. The receiver acts on it to reach them
 (<a href="../../concepts/escalation-chains/#how-a-page-reaches-a-person">How a Page reaches a person</a>). An events-mode
-Destination has no Root message and takes no reply, so it receives <code>paged</code> only when the Page replies in another
+Destination has no Root message and takes no reply, so it receives a Page by Mention only when the Page replies in another
 Destination of the chain; a chain whose only Destinations are outgoing webhooks in the events mode records no
-<code>paged</code>, but <code>page_not_delivered</code> with <code>no_root_message</code> for a Page of people and <code>escalation_step_skipped</code> with
+<code>paged</code> for a Mention, but <code>page_not_delivered</code> with <code>no_root_message</code> for a Page of people and <code>escalation_step_skipped</code> with
 <code>no_mention_possible</code> for a step "Page the whole Team".</p>
 <div class="highlight"><pre><span></span><code><span class="nt">"mentions"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"user"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"SR4V7K2Q9X1MPA"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Ivan Petrov"</span><span class="p">,</span><span class="w"> </span><span class="nt">"login"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ivan"</span><span class="w"> </span><span class="p">}],</span>
 <span class="nt">"page"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">  </span><span class="nt">"users"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"SR4V7K2Q9X1MPA"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Ivan Petrov"</span><span class="p">,</span><span class="w"> </span><span class="nt">"login"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ivan"</span><span class="w"> </span><span class="p">}],</span>
 <span class="w">  </span><span class="nt">"gateway"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"direct_connection"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"reason"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"chain"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"EC5R2W8M1K7Q3D"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"devops"</span><span class="w"> </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"step"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
@@ -3675,7 +3744,8 @@ Destination of the chain; a chain whose only Destinations are outgoing webhooks 
 </code></pre></div>
 </dd>
 <dt><code>page_not_delivered</code></dt>
-<dd><code>notify</code>: false. A call through a Notification gateway about the Alert Group ended Not delivered: the gateway
+<dd>
+<p><code>notify</code>: false. A call through a Notification gateway about the Alert Group ended Not delivered: the gateway
 refused it (<code>call_refused</code>), answered what Muster cannot classify (<code>call_unknown</code>), kept failing until the retry
 budget was used (<code>call_budget_used</code>), the person had no confirmed contact at the gateway
 (<code>no_confirmed_contact</code>), or the gateway was deleted before the call was sent (<code>gateway_deleted</code>); or a Page by
@@ -3684,16 +3754,26 @@ Mention reached its person nowhere: no Destination of the chain has the Alert Gr
 Thread reply that would mention them ended Not delivered, was withheld, or was never sent because its Root message
 ended Not delivered (<code>not_delivered</code>); named in <code>page</code>
 (<a href="../../messengers/notification-gateways/">Notification gateways</a>,
-<a href="../../concepts/escalation-chains/#undelivered-pages">Undelivered Pages</a>).</dd>
+<a href="../../concepts/escalation-chains/#undelivered-pages">Undelivered Pages</a>).</p>
+<p>For a direct message, the link may no longer qualify (<code>no_account_link</code>), the link or Connection may be
+deleted (<code>account_link_deleted</code>, <code>connection_deleted</code>), or the Organization may turn the action off
+(<code>direct_messages_disabled</code>). A blocked bot gives <code>bot_blocked</code>, an unavailable account <code>account_unavailable</code>
+and a refusal to accept direct messages <code>direct_messages_not_accepted</code>. Other refusals give <code>direct_refused</code>,
+unknown answers <code>direct_unknown</code> and exhausted retries <code>direct_budget_used</code>. A stop before sending adds no event.</p>
+</dd>
 <dt><code>escalation_step_skipped</code></dt>
-<dd><code>notify</code>: false. A step of an Escalation chain on the Alert Group was skipped, and the chain went on with its next
+<dd>
+<p>A direct message action is skipped if the link or Connection is already gone (<code>account_link_deleted</code>,
+<code>connection_deleted</code>) or the Organization has disabled direct messages (<code>direct_messages_disabled</code>).</p>
+<p><code>notify</code>: false. A step of an Escalation chain on the Alert Group was skipped, and the chain went on with its next
 step: outside the Working hours of its chain (<code>outside_working_hours</code>), for a Severity level its condition does not
 meet (<code>severity</code>), in a gap of the Schedule it Pages (<code>schedule_gap</code>), for a person it names who became a Viewer
 (<code>viewer</code>) or was disabled (<code>disabled</code>) since it was saved, or for a step "Send to an outgoing webhook" whose
 Destination was deleted (<code>destination_deleted</code>) or is no longer an outgoing webhook in the mode events or both
 (<code>webhook_events_required</code>), or for a step "Page the whole Team" that none of its chain's Destinations can
 mention (<code>no_mention_possible</code>); named in <code>escalation_step</code>
-(<a href="../../concepts/escalation-chains/#when-chains-run">Escalation chains</a>).</dd>
+(<a href="../../concepts/escalation-chains/#when-chains-run">Escalation chains</a>).</p>
+</dd>
 <dt><code>assignees_changed</code></dt>
 <dd><code>notify</code>: false. The Assignees of the Alert Group changed: a Page reached someone, or Acknowledge, Snooze or
 Resolve cleared them; <code>alert_group.assignees</code> holds them after the change
@@ -3712,9 +3792,22 @@ resolved. No Maintenance window keeps the Alert Group back any more — a window
 or was deleted with its object, the Alert Group became Urgent, a Team or an Alert of another Integration joined it,
 or it moved to another Route — and <code>alert_group.kept_back</code> is <code>false</code> from this event on; see
 <a href="../../concepts/maintenance-windows/#what-happens-at-the-end">What happens at the end</a>.</dd>
+<dt><code>attached</code></dt>
+<dd><code>notify</code>: false. The Alert Group attached to a main Alert Group.</dd>
+<dt><code>alert_group_attached</code></dt>
+<dd><code>notify</code>: false. Another Alert Group attached to this Alert Group.</dd>
+<dt><code>status_followed</code></dt>
+<dd><code>notify</code>: false. The attached Alert Group followed its main Alert Group's status, Owner or Snooze end.</dd>
+<dt><code>detached</code></dt>
+<dd><code>notify</code>: false. A person or Muster detached the Alert Group.</dd>
+<dt><code>alert_group_detached</code></dt>
+<dd><code>notify</code>: false. An Alert Group attached to this one was detached or resolved on its own.</dd>
 </dl>
 <p>The event <code>test</code> is sent only by a Destination test: it carries <code>test: true</code> and <code>sequence</code> 0 and belongs to no Alert
 Group's order.</p>
+<p>The <strong>Step-by-step test</strong> of the Destination sends, in place of it, one event for each of its eight steps, with
+<code>test: true</code> and the number of the step, 1 to 8, as <code>sequence</code>: see <a href="../../concepts/testing-a-destination/#what-each-step-sends">What each step
+sends</a>.</p>
 <h3 id="escalation_webhook">escalation_webhook<a class="headerlink" href="#escalation_webhook" title="Permanent link">&para;</a></h3>
 <p>A step "Send to an outgoing webhook" of an <a href="../../concepts/escalation-chains/#steps">Escalation chain</a> names an
 outgoing webhook Destination in the mode events or both. When the step is made, Muster sends that Destination one

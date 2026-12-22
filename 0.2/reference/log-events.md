@@ -32,6 +32,12 @@ INFO · fields: `messenger`, `connection`, `user`, `reason` · C-18
 
 An Account link was removed and recorded as account_link.unlink: messenger is telegram, mattermost, bridge or slack, connection the public_id of the Connection it was made through, user the public_id of its User, reason removed when the User or an Admin unlinked it, replaced when a new link of the User in the same identity space took its place, or user_deleted when its User was deleted.
 
+### `account_link_unreachable`
+
+WARN · fields: `messenger`, `connection`, `reason` · C-43
+
+A Page marked an Account link unreachable by direct message. Muster still tries the next Page.
+
 ### `active_key_not_held`
 
 ERROR · fields: `active_key_id`, `key_ids`, `error` · C-02
@@ -130,9 +136,9 @@ A call of pollEvents of a Bridge Connection failed after the retries of the back
 
 ### `bridge_press`
 
-INFO · fields: `connection`, `group`, `command`, `outcome`, `external_id`, `error` · C-22
+INFO · fields: `connection`, `group`, `command`, `outcome`, `external_id`, `direct_message`, `error` · C-22
 
-A press event of a Bridge Connection — a button press the bridge had already confirmed to its messenger — was handled, once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that pressed; group the public_id of the Alert Group and command the Command, once the button data is verified against the pressed message; outcome done or unchanged for a Command that ran, which is not answered; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring; test for a press of a test message; unknown_message for a press on a message Muster did not post through the Connection, which is not answered; failed when the Command failed. Every outcome but done, unchanged and unknown_message is answered through answerEvent; error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or the bridge refusing it — masked of the token. An answer that failed is not sent again.
+A press event of a Bridge Connection — a button press the bridge had already confirmed to its messenger — was handled, once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that pressed, empty for a direct message. direct_message is its public_id, empty otherwise. An outcome of other_user means a different person pressed. group the public_id of the Alert Group and command the Command, once the button data is verified against the pressed message; outcome done or unchanged for a Command that ran, which is not answered; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring; test for a press of a test message; unknown_message for a press on a message Muster did not post through the Connection, which is not answered; failed when the Command failed. Every outcome but done, unchanged and unknown_message is answered through answerEvent; error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or the bridge refusing it — masked of the token. An answer that failed is not sent again.
 
 ### `bridge_press_dropped`
 
@@ -150,7 +156,7 @@ The status of an Alert Group changed while its Bridge Root message was past the 
 
 INFO · fields: `connection`, `group`, `command`, `outcome`, `external_id`, `error` · C-22
 
-A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; unknown_message for one in the Thread of a message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.
+A thread_message event of a Bridge Connection was a Text command — one of the words of bridge.text_commands — and was handled once its id was recorded: connection is the public_id of the Connection, external_id the messenger account that wrote it, group the public_id of the Alert Group of the message whose Thread it is in, command the Command; outcome done or unchanged for a Command that ran, answered "Done: {command} #N"; refused, forbidden, not_linked, disabled or unknown_duration — a Snooze duration or preset the Route does not offer — for a Text command that changed nothing; test for one in the Thread of the Test message of a step-by-step test going on, which changed nothing and is answered that it is a test message; unknown_message for one in the Thread of any other message Muster did not post through the Connection, which is not answered; dropped for one older than bridge.event_max_age, which is not answered; failed when the Command failed. error, when present, says why the Command failed or why its answer was not made, masked of the token. Any other text in a Thread is neither answered nor logged.
 
 ### `clock_skew`
 
@@ -224,6 +230,30 @@ INFO · fields: `destination`, `broken_for_s` · C-11
 
 A Broken Destination is healthy again after a successful probe or Destination check: destination is its public_id and broken_for_s how long it was Broken, in seconds. Its deliveries resume with the current state.
 
+### `destination_test_press`
+
+INFO · fields: `destination`, `run`, `step`, `action` · C-42
+
+A press on a button of a Test message of a step-by-step test, or a Text command in the Thread of a Bridge run's Test message, reached Muster and was recorded on its run, which getDestinationTestRun lists: destination and run name the Destination and the run, step the step whose message was pressed, and action the Command of the button or of the Text command. It changed nothing and was answered that it is a test message; the line of the messenger's press names the account as it does for any press. The bot's own press of a Mattermost run's first step is logged after that step.
+
+### `destination_test_run_ended`
+
+INFO · fields: `destination`, `run`, `reason` · C-42
+
+A step-by-step test of a Destination ended: destination and run name the Destination and the run, and reason says why — completed, its last step was made; ended, a person ended it; expired, it made no step for destination_test.idle_timeout. Its Test messages stay in the Destination.
+
+### `destination_test_run_started`
+
+INFO · fields: `destination`, `run`, `source`, `severity_level` · C-42
+
+A person or a Service account started a step-by-step test of a Destination: destination is its public_id, run the public_id of the run (DT…), source the kind of its source, alert_group or example, and severity_level the Severity level of its Test message. Its first step follows at once.
+
+### `destination_test_step_made`
+
+INFO · fields: `destination`, `run`, `step`, `requests` · C-42
+
+A step of a step-by-step test of a Destination was made or tried: destination and run name the Destination and the run, step is the step, such as acknowledge, and requests each request of the step with its error class, as name:class separated by commas, such as update:none,reply_in_thread:none; a step with a class other than none failed and is made again by the next call, and one limited sent nothing.
+
 ### `destination_tested`
 
 INFO · fields: `destination`, `steps` · C-16
@@ -241,6 +271,48 @@ Development mode only: the development clock could not be read after a change on
 INFO · fields: `offset_seconds` · C-01
 
 Development mode only: this process runs on the development clock, offset_seconds ahead of the system time, as stored in the database for every replica; logged at start and after each advance.
+
+### `direct_message_attempt_failed`
+
+WARN · fields: `public_id`, `connection`, `group`, `error_class` · C-43
+
+A direct message will be retried. The error class identifies a Transient answer, RetryAfter or rejected markup before the plain text retry of a send or edit.
+
+### `direct_message_dropped`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The rule or chain stopped before the Page's direct message was sent.
+
+### `direct_message_edit_failed`
+
+WARN · fields: `public_id`, `connection`, `group`, `error_class` · C-43
+
+The edit of a direct message failed. The Page stays delivered.
+
+### `direct_message_edited`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The messenger accepted the single edit of a Page by direct message.
+
+### `direct_message_not_delivered`
+
+WARN · fields: `public_id`, `connection`, `group`, `reason` · C-43
+
+A Page by direct message ended Not delivered with its reason.
+
+### `direct_message_queued`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+A Page queued a direct message. The public ids identify the direct message, Connection and Alert Group.
+
+### `direct_message_sent`
+
+INFO · fields: `public_id`, `connection`, `group` · C-43
+
+The messenger accepted a Page by direct message.
 
 ### `downtime_recorded`
 
@@ -508,9 +580,9 @@ A Maintenance window started and every open Alert Group its object covers was de
 
 ### `mattermost_press`
 
-INFO · fields: `connection`, `group`, `command`, `outcome`, `answer`, `error` · C-13
+INFO · fields: `connection`, `group`, `direct_message`, `command`, `outcome`, `answer`, `error` · C-13
 
-The callback of a Mattermost Connection received a button press and answered 200 with a JSON object, never with update: connection is the public_id of the Connection, empty when it does not exist; group the public_id of the Alert Group and command the Command, once the signed action id is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing and was answered, a not_verified one only on a post delivered to a Destination of the Connection in the channel of the press; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message by a person, answered that nothing changed, and test_press for the bot's own press of it during a Destination test, answered with nothing; invalid_request for a body that is not a press, unknown_connection, or failed, answered once the press is bound to its post; answer how the person was answered: ephemeral_post for an ephemeral post in the channel, or in the Thread of the Root message for a press on a Reminder, ephemeral_text for the text in the callback's answer, shown in the Thread, when that post was not made, absent when nothing was answered; error why the press failed or why its ephemeral post was not sent, masked of secrets, never the 403 of a bot without the permission to make ephemeral posts.
+The callback of a Mattermost Connection received a button press and answered 200 with a JSON object, never with update: connection is the public_id of the Connection, empty when it does not exist; group the public_id of the Alert Group and command the Command, once the signed action id is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing, answered only after the post was matched. direct_message is the public_id of a direct message, empty for other presses. other_user is a press by someone else. expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message by a person, answered that nothing changed, and test_press for the bot's own press of it during a Destination test, answered with nothing; invalid_request for a body that is not a press, unknown_connection, or failed, answered once the press is bound to its post; answer how the person was answered: ephemeral_post for an ephemeral post in the channel, or in the Thread of the Root message for a press on a Reminder, ephemeral_text for the text in the callback's answer, shown in the Thread, when that post was not made, absent when nothing was answered; error why the press failed or why its ephemeral post was not sent, masked of secrets, never the 403 of a bot without the permission to make ephemeral posts.
 
 ### `migration_retried`
 
@@ -724,9 +796,9 @@ The server received SIGTERM or an interrupt: readiness answers 503, work in prog
 
 ### `slack_press`
 
-INFO · fields: `connection`, `group`, `command`, `outcome`, `answer`, `error` · C-24
+INFO · fields: `connection`, `group`, `direct_message`, `command`, `outcome`, `answer`, `error` · C-24
 
-A press of a Slack Connection was handled after Slack had its confirmation — the 200 of the callback in http mode: connection is the public_id of the Connection; group the public_id of the Alert Group and command the Command, once the signed action id is verified against the pressed message, the command alone for a test message; outcome done or unchanged for a Command that ran, which is not answered but "Still on it", which changes no message; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing and was answered; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; ignored for another kind of interaction, confirmed and not answered; failed when a read or the Command failed, or when the Connection could not be read and the callback answered 500. answer is how the person was answered: ephemeral for chat.postEphemeral in the channel of the press, in the Thread of the Root message for a press on a Reminder, or response_url for the press's response_url when that failed; absent when nothing was answered. error says why the press failed or why its answer was not made, with the tokens, the Slack signing secret and the response_url masked; an answer that fails both ways is not made again.
+A press of a Slack Connection was handled after Slack had its confirmation — the 200 of the callback in http mode or the receipt in Socket Mode. direct_message is the public_id of the direct message, empty for other presses. other_user is a press by someone else. connection is the public_id of the Connection, group the public_id of the Alert Group and command the Command, once the signed action id is verified against the pressed message, the command alone for a test message; outcome done or unchanged for a Command that ran, which is not answered but "Still on it", which changes no message; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing and was answered; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; ignored for another kind of interaction, confirmed and not answered; failed when a read or the Command failed, or when the Connection could not be read and the callback answered 500. answer is how the person was answered: ephemeral for chat.postEphemeral in the channel of the press, in the Thread of the Root message for a press on a Reminder, or response_url in a direct chat or when the ephemeral failed; absent when nothing was answered. error says why the press failed or why its answer was not made, with the tokens, the Slack signing secret and the response_url masked; an answer that fails both ways is not made again.
 
 ### `slack_press_rejected`
 
@@ -814,9 +886,9 @@ A long poll of a Telegram Connection failed after the retries of the background 
 
 ### `telegram_press`
 
-INFO · fields: `connection`, `group`, `command`, `outcome`, `error` · C-14
+INFO · fields: `connection`, `group`, `command`, `outcome`, `direct_message`, `error` · C-14
 
-A callback_query of a Telegram Connection — a button press — was handled and answered with answerCallbackQuery before the Root message was edited: connection is the public_id of the Connection; group the public_id of the Alert Group and command the Command, once the button data is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; failed when a read or the Command failed. error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or Telegram refusing an answer that came too late — masked of the bot token. The update is confirmed whatever the outcome, so that a press never runs twice.
+A callback_query of a Telegram Connection — a button press — was handled and answered with answerCallbackQuery before the Root message was edited: connection is the public_id of the Connection; group the public_id of the Alert Group and command the Command, once the button data is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; direct_message is the public_id of a private Page message, empty otherwise. other_user means another User pressed it. expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; failed when a read or the Command failed. error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or Telegram refusing an answer that came too late — masked of the bot token. The update is confirmed whatever the outcome, so that a press never runs twice.
 
 ### `telegram_press_dropped`
 

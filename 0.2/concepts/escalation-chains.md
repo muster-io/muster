@@ -7,7 +7,7 @@ wait, send to an outgoing webhook and repeat. Routes and Teams name their chains
 
 Chains run on Alert Groups at the points described under [When chains run](#when-chains-run): their steps follow one
 another with their waits and repeats, and a step is skipped where it cannot be made. A webhook step sends its event
-to its outgoing webhook ([Webhook steps](#webhook-steps)). A step that Pages people or a Team writes a Mention in the
+to its outgoing webhook ([Webhook steps](#webhook-steps)). A Mention goes in the
 Threads of its chain's own Destinations ([Where chains Page](#where-chains-page)); a step that calls through a
 Notification gateway, and the call actions of the Notification rules, call the person's confirmed contact
 ([Calls through a Notification gateway](#calls-through-a-notification-gateway)). Where no chain runs, the ack timeout
@@ -163,8 +163,8 @@ acknowledged, snoozed or resolved; starts over on Unacknowledge, the end of a Sn
 that ends an acknowledgement or a Snooze." gives its lifecycle, and "Run for" lists the Routes and Teams that name the
 chain, each with the Severity condition it meets. The Route form has "Escalation chains" with the conditions of its
 chains, and the Team page names a Team's chains. Under "Normal and important" the page reminds that each person's
-Notification rules decide what exactly a Page does, and that Muster sends no direct messages: a Page is a Mention in the
-Thread of the Root message.
+Notification rules decide how to Page them by Mention, direct message or call. A step that Pages a whole Team or
+everyone in a chat never sends a direct message.
 
 "How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
 it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
@@ -198,6 +198,7 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |
 | Acknowledge, Snooze, Resolve | Every chain stops |
 | A [Maintenance window](maintenance-windows.md): it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
+| An [attached Alert Group](attach-and-detach.md): it is attached to a main Alert Group, follows it, or is detached, by a person or because its main Alert Group resolved by itself | The Attach stops every chain, as at a start-over, with the runs of its Notification rules and its waiting calls, and its ack timeout and Reminders stop; following the main Alert Group starts none, whatever status it takes, since the main Alert Group's chains run for it; a Detach of a firing Alert Group starts the chains that apply over at their first step, or its ack timeout where none applies, and a Detach of an acknowledged one starts its Reminders from the Detach |
 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
@@ -236,7 +237,7 @@ steps 3 to the repeat three times in all, then goes on. Outgoing webhooks in the
 Steps are timer rows that any replica claims, and each step is a change of its Alert Group made by Muster, so a replica
 that stops never stops a chain. `getAlertGroup` gives the runs of the chains since they last started in
 `escalation_chains`: each with its chain, its sources, its state — `running`, `ran_out` once it passed its last step,
-`stopped` by Acknowledge, Snooze or Resolve, or by a start-over or a Maintenance window —, the step it is at and
+`stopped` by Acknowledge, Snooze or Resolve, or by a start-over, a Maintenance window or an Attach —, the step it is at and
 `next_step_at`, when its next step is due.
 `listEscalationChainRuns` (`GET /api/v1/escalation-chains/{escalation_chain_id}/runs`) lists the recent runs of a chain,
 newest first: each with its Alert Group, the steps it made and skipped with their reasons, and what stopped it — the
@@ -258,7 +259,7 @@ auto-unacknowledge.
 
 ## Where chains Page
 
-A chain Pages only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
+A chain writes Mentions only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
 another team's chat:
 
 - a chain of the Route, in those of the Route's Destinations that have the Alert Group's Root message;
@@ -278,7 +279,7 @@ falls to warning, the chain of a Team still Pages in the Team's critical channel
 not fall back to the Route's. A channel that several name belongs only to those whose entry reached it: when Team
 devops names a shared channel for any level and Team payments names it for critical only, a warning Alert Group that
 was never critical has its Root message there by devops' entry, so the chain of payments does not Page there, and its
-`@here` never rings devops' channel. A Page is a Thread reply that delivery sends like any
+`@here` never rings devops' channel. A Page by Mention is a Thread reply that delivery sends like any
 other: Loud, due at once without the Thread batching window, never combined with another reply. It says which step
 and which chain it comes from:
 
@@ -323,10 +324,11 @@ delivered: @petr has no linked Mattermost account" instead, which mentions nobod
 |---|---|---|
 | Mattermost | a Thread reply with `@username` | they have an Account link for the Connection; with the server's push notifications on through a push proxy and the person's default settings, the Mention pushes to their phone whether they follow the Thread or not (F-143), but not through Do Not Disturb (F-146) |
 | Slack | a Thread reply with `<@U…>` | they have an Account link for the Connection; with their default settings, the Mention pushes to their phone whether they follow the Thread or not (F-150), but not while their notifications are paused (F-153) |
-| Telegram | a comment in the discussion group with a `tg://user?id=` link | they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130), and without sound in a Focus mode of the phone (F-134, measured for a private message); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129) |
+| Telegram | a comment in the discussion group with a `tg://user?id=` link | they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129) |
 | Bridge | a Thread reply with a Mention marker | they have an Account link for the Connection and the bridge declares `native_mentions` |
 | Outgoing webhook, events mode | the event `paged`, with the people as `mentions` data, when the Page replies in another Destination of the chain | the receiver acts on it |
 | Outgoing webhook, template mode | the "reply in thread" request, when it has one | the receiver acts on it |
+| Direct message | a message from the bot in a private chat, with buttons | the person has an Account link in a messenger that qualifies and the messenger can reach them |
 | Notification gateway | a call to the confirmed contact | the gateway reaches them, whatever the messengers do |
 
 In Telegram the reply reads "Step 1: Ivan, you are needed" with Ivan as a link that mentions him, and in a bridge
@@ -349,10 +351,17 @@ delivered.
 !!! warning "At night"
     A Page by Mention reaches a phone as a push in Mattermost, Slack and Telegram when the person keeps their default
     settings, the app out of Do Not Disturb and the phone out of a Focus mode, and, in Mattermost, the server's push
-    notifications are on. None rings through the person's own Do Not Disturb or Focus settings: in Mattermost, Do Not
-    Disturb kept a direct message from pushing (F-146); in Slack, paused notifications did (F-153); and a Focus mode of
-    the phone made Telegram's push of a private message come without sound (F-134). An edit made no push in any of
-    them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. The pushes were measured on a
+    notifications are on. The same settings matter for direct messages.
+
+    With default settings, a new direct message pushed to a locked phone in Telegram (F-134) and Slack (F-153).
+    Do Not Disturb or a muted chat can stop the push. Muting the bot stopped it in Telegram, and pausing
+    notifications stopped it in Slack. In a Focus mode of the phone, Telegram's push of a direct message came at
+    once but without sound (F-134). A comment, Mattermost and Slack were not checked in one. In Mattermost,
+    Do Not Disturb stopped the push of a direct message (F-146). Its push with Do Not Disturb off remains unverified.
+    An edit made no push in any of the three (F-134, F-146, F-153). A Notification gateway reaches a person
+    whatever their phone and messenger do.
+
+    The pushes were measured on a
     locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed; a
     messenger may notify a desktop in use instead of the phone, by the person's settings for mobile notifications.
     Muster cannot see whether a push arrived. For people who must be reached whatever their phone and messenger do —
@@ -360,6 +369,17 @@ delivered.
     needs for the push: [Mattermost](../messengers/mattermost.md#who-gets-notified),
     [Slack](../messengers/slack.md#who-gets-notified) and
     [Telegram](../messengers/telegram.md#join-the-discussion-group-and-mute-the-channel).
+
+## Direct messages
+
+A [direct message](notification-rules.md#direct-messages) goes through the Account link in a person's rule.
+It needs no Destination, and a Broken Destination on the Connection does not hold it up. The Route form warns
+“Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no
+Destination.” No step names a direct message. Page the person or the On-call by the rule that includes it.
+
+The Timeline and **How it went** show the person, messenger and outcome. A Page of kind `direct_message` records
+`paged` quietly. A failure records `page_not_delivered` and its reason, such as a blocked bot. Neither writes
+in the Thread. A skipped action, for example after unlinking the account, leaves the other actions in place.
 
 ## Calls through a Notification gateway
 
@@ -410,7 +430,7 @@ A call through a Notification gateway that ends Not delivered records it too, wi
 
 A Page counts in `muster_pages_total{chain,kind,outcome}` once it ended: `delivered` once a delivered reply mentioned
 one of its people — for a Team or everyone in the chat, once one of its replies was delivered — or, for a call, once
-the gateway accepted it, and `not_delivered` otherwise; a Page whose chain was deleted before it ended, and a call not
+the gateway accepted it, or once the messenger accepted a direct message. Other outcomes count as `not_delivered`; a Page whose chain was deleted before it ended, and a call or direct message not
 made because its chain or rule stopped first, are not counted ([Metrics](../reference/metrics.md)).
 
 ## Assignees
@@ -418,7 +438,7 @@ made because its chain or rule stopped first, are not counted ([Metrics](../refe
 Until someone acknowledges, an Alert Group shows its **Assignees**: for each chain started on it, running or run out,
 the people its latest step Paging people by name — the On-call of a Schedule, chosen people or a call through a
 Notification gateway — reached, each with the owning Team of that chain. A person is reached once a delivered Thread
-reply mentions them, or a call to them that the gateway accepted, as the table of
+reply mentions them, a direct message is delivered or the gateway accepts a call to them, as the table of
 [How a Page reaches a person](#how-a-page-reaches-a-person) says for each messenger — a bridge's reply that names them
 by the plain name reaches nobody; a person a Page did not reach (see [Undelivered Pages](#undelivered-pages)) never
 becomes an Assignee.
@@ -426,7 +446,7 @@ becomes an Assignee.
 How they change, for each chain on its own:
 
 - a later step that reaches someone replaces the chain's Assignees, a repeated step included;
-- another reply of the same step, and the later Mentions of that step's rules, add to them; the later Mentions of an
+- another reply of the same step, and the later Pages of that step's rules, add to them; the later Pages of an
   earlier step's rules, and a reply of an earlier step that comes late, change nothing;
 - a step that reaches none of its people leaves them as they were, and a step that Pages a whole Team or everyone in
   the chat changes nothing;

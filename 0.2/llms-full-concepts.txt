@@ -224,6 +224,10 @@ tell people also shows whether it was Loud and whom it Mentioned.
 You can filter the Timeline by kind and read it oldest first or newest first. Notes belong to it: Responders and Admins
 can add one, up to 4,000 characters (`alert_group.note_max_length`).
 
+For a [direct message](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages), the Timeline and **How it went** show who was
+Paged, the messenger and whether delivery is pending, succeeded or failed. A refusal names the reason. A skipped
+action shows why it was skipped. No Thread reply announces the direct message.
+
 ## Changing a Route does not change an Alert Group
 
 Edits of a Route's settings apply at once, also to its open Alert Groups, whose messages are updated. They never change
@@ -243,6 +247,9 @@ are split in your time zone. Everyone who can read Alert Groups sees every view 
 
 An Alert Group that a Maintenance window kept back counts like any other: its time to acknowledge runs from its start,
 the window included ([Maintenance windows](https://muster-io.github.io/muster/0.2/concepts/maintenance-windows.md#statistics)).
+
+[Statistics leaves out an Alert Group resolved with its main Alert Group](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md#statistics).
+An Alert Group that detached or resolved on its own still counts.
 
 The period counts the Alert Groups that **started** in it, not those that were open during it. Choose the **Period** —
 **Last 7 days**, **Last 30 days**, **Last 90 days** or **Custom**. The Home page sums up the same numbers in its
@@ -378,19 +385,23 @@ Notification gateway, by the step itself or by a later action of their [Notifica
     one per Page however many Alert Groups its call combined: a call about several Alert Groups is a Page on each of
     them, and each of those Alert Groups that is in the selection counts once.
 
+**Direct messages**
+:   One per Page by direct message, including a failed delivery. A waiting message dropped when the run stopped
+    does not count.
+
 **Outside Working hours**
-:   Those Pages of both kinds that were made outside the [Working hours](https://muster-io.github.io/muster/0.2/concepts/teams.md#working-hours) of the chain's owning
+:   Those Pages of every kind that were made outside the [Working hours](https://muster-io.github.io/muster/0.2/concepts/teams.md#working-hours) of the chain's owning
     Team, else the Organization's.
 
 **Not reached**
-:   Those Pages of both kinds that ended without reaching the person
+:   Those Pages of every kind that ended without reaching the person
     ([Undelivered Pages](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#undelivered-pages)).
 
 **Acknowledged first**
 :   The Alert Groups of the selection whose [first acknowledgement](https://muster-io.github.io/muster/0.2/concepts/alert-groups.md#who-gets-the-credit) the person made, as in
     [By people](https://muster-io.github.io/muster/0.2/concepts/alert-groups.md#by-people). Only people who were Paged have a row; **By people** lists everyone who acknowledged.
 
-The rows go by **Paged** plus **Calls**, most first, then by name; click a column to sort by it. A Page of a whole
+The rows go by the sum of **Paged**, **Calls** and **Direct messages**, most first, then by name; click a column to sort by it. A Page of a whole
 Team, or of everyone in the chat, names nobody and is not counted.
 
 Whether a Page came outside Working hours is recorded on the Page when it is made, with the Working hours of that
@@ -456,7 +467,8 @@ was Paged** included, as everyone sees **By people**. No Permission is added, an
 `retention.alert_group_summaries`
 :   kept for: 2 years
 
-    The summary row of an Alert Group: number, title, summary, times, Route, status, and its Notes; and the calls
+    The summary row of an Alert Group: number, title, summary, times, Route, status, its Notes and the records of
+    direct messages and their Pages (the records hold no message text); and the calls
     through a [Notification gateway](https://muster-io.github.io/muster/0.2/messengers/notification-gateways.md#how-calls-are-made) about it, once every Alert Group
     a call was about is removed. The text of a call, which names its Alert Groups, is cleared when the call ends.
 
@@ -1048,6 +1060,9 @@ The tables above give the loudness of a Route that keeps all seven Loud events a
 acknowledgement** off, which is what every Route did before the settings below existed. A Route can make some of these
 changes Quiet ([Set per Route](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#set-per-route)); no Route can make an edit Loud. Whom a Loud change Mentions is set on each Destination.
 
+Every lifecycle event on an [attached Alert Group](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md#what-an-attached-alert-group-does) is Quiet
+and carries no Mentions regardless of the Route settings.
+
 ## Set per Route
 
 A Route has two Loud and Quiet settings. In the web UI they are the section **Loud and Quiet** of the Route form, which
@@ -1184,7 +1199,9 @@ New Alerts do not remove the acknowledgement in these cases:
 
 - an Alert that **replaces** another one, or that **continues** an Alert that resolved: they are not new Alerts;
 - new Alerts in a **snoozed** Alert Group: the Snooze stays;
-- a **Reopen**: the Alert Group keeps its Owner, whatever the Route says.
+- a **Reopen**: the Alert Group keeps its Owner, whatever the Route says;
+- new Alerts in an [attached Alert Group](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md): it follows its main Alert Group and new Alerts
+  never remove its acknowledgement.
 
 ### What it starts over
 
@@ -1450,6 +1467,8 @@ Acknowledged → Firing
 | **Unresolve** | Resolved by a person | The Alert Group is Firing again without an Owner. Web UI and API only. |
 | **Snooze** | Firing, Acknowledged, Snoozed | The Alert Group is Snoozed until a time in the future, until a [Snooze preset](https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md#snooze-presets), or with no end. A Snooze with a new end changes the end. |
 | **Unsnooze** | Snoozed | The Alert Group is Firing again without an Owner, and the ack timeout starts over. |
+| **Attach** | Open and independent, with none attached | Follows a main Alert Group. Web UI and API only. See [Attach and Detach](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md). |
+| **Detach** | Attached | Lives independently with the status it last followed. Web UI and API only. See [Attach and Detach](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md). |
 | **Add Note** | any | A Note appears in the Timeline with its author. Web UI and API only. |
 | **Still on it** | Acknowledged, while a Reminder waits | The Owner answers the Reminder. See below. |
 
@@ -1469,8 +1488,8 @@ Details:
   already resolved.
 - **Notes** are up to 4,000 characters (`alert_group.note_max_length`).
 - **Bulk commands.** In the list, select up to 100 Alert Groups (`alert_group.bulk_max`) and run Acknowledge, Resolve,
-  Snooze or Unsnooze on all of them. Each goes through the rules on its own and the result lists the outcome per Alert
-  Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
+  Snooze, Unsnooze or [Attach](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md#attach) on all of them. Each goes through the rules on its own
+  and the result lists the outcome per Alert Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
   owned by {Owner}"), so it never takes over by accident.
 - **Refusals** carry a stable code and a message, such as "already resolved", "not acknowledged" or "not permitted". The
   API answers `409` for a precondition and `403` for a permission.
@@ -1571,7 +1590,8 @@ are [Text commands](https://muster-io.github.io/muster/0.2/concepts/statuses-and
 A **Responder** or an **Admin** may acknowledge, resolve, snooze and add Notes. A **Viewer** may read and may not act:
 the command is refused. A **Service account** may run the commands its Role allows, except Acknowledge and Still on it,
 because an Owner is always a User. A Personal access token acts as its User, with at most that User's Permissions. Every
-command is recorded in the Audit log with its actor and the Transport.
+command is recorded in the Audit log with its actor and the Transport. Attach and Detach follow the
+[Attach and Detach permissions](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md#who-may).
 
 ## Commands in the web UI
 
@@ -1817,6 +1837,142 @@ ack timeout notices begin again.
 
 The Alert Group page shows the next scheduled notice or Reminder.
 
+<!-- Source: https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md -->
+# Attach and Detach
+
+## When to attach
+
+When several Alert Groups describe the same problem, choose one as the **main Alert Group**. Attach the others so you
+can act on the problem from one place. For several teams coordinating their work on one problem, Incidents are planned
+for L3.
+
+1. A database primary fails. **#1287 PostgresPrimaryDown** fires on the Route "databases". Within two minutes,
+   **#1288 CheckoutLatencyHigh** and **#1290 PaymentsErrorRate** fire on the Route "payments". Ivan attaches both to
+   #1287. Their Root messages in payments-critical read "Attached to #1287 PostgresPrimaryDown", with a link and
+   without buttons. The payments Escalation chains on those two Alert Groups stop Paging.
+2. Ivan acknowledges #1287 in Mattermost. Both attached Alert Groups follow it and show Ivan as their Owner. The page
+   of #1287 lists both under **Attached Alert Groups** and shows their Alerts.
+3. Petr finds that #1290 has a cause of its own and selects **Detach**. #1290 stays acknowledged by Ivan, its Root
+   message shows its own status and buttons again, and its Reminders start for Ivan.
+4. Ivan resolves #1287 after the failover. #1288 resolves with it. #1290 stays acknowledged.
+
+## What an attached Alert Group does
+
+- It immediately takes its main Alert Group's status, Owner and Snooze end, replacing any acknowledgement or Snooze
+  it already had. It follows later changes to those values. Its Escalation chains, Notification rule runs, waiting
+  calls, ack timeout, Reminders and Snooze timer stop. The main Alert Group's chains and timers continue to apply
+  to the main Alert Group.
+- It still takes its own Alerts by its Route and Group key. Its Severity level and Teams can change as Alerts arrive.
+  Its Alerts appear on the main Alert Group's page after the main Alert Group's own Alerts. They have no effect on
+  the main Alert Group's Alert counts, Severity level, Urgent flag, Teams, Destinations or Escalation chains. New
+  Alerts and a rise to critical leave a followed acknowledgement or Snooze in place.
+- Its lifecycle events are [Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md), with no Mentions. In each messenger Destination, its Root
+  message is one line with a link to the main Alert Group and no buttons. Where Thread replies can be delivered,
+  Attach and Detach each add a Quiet reply. The main Alert Group's Root messages list up to five attached numbers
+  and show how many more are attached. Its buttons still act on the main Alert Group.
+- It is [kept back by a Maintenance window](https://muster-io.github.io/muster/0.2/concepts/maintenance-windows.md) exactly while its main Alert Group is, under the
+  same windows, regardless of any windows on its own Route, Integrations or Teams. While kept back, its line is held
+  too. When the main Alert Group stops being kept back, Muster publishes or updates the line Quietly, without a
+  Thread reply or a restart of the attached Alert Group's own chains or timers.
+- Commands that change its status, such as Acknowledge or Snooze, are refused with `409` and `alert_group_attached`.
+  Act on the main Alert Group or detach it first. **Add Note** and **Detach** still work on the attached Alert Group.
+
+## Attach
+
+1. Open the Alert Group you want to attach and select **Attach to #…**.
+2. Under **Number or title**, find and select the main Alert Group. The dialog shows the status the Alert Group will
+   take and which chains and timers will stop. If the Alert Group is critical and the main one is of lower
+   Severity, the dialog warns that its Escalation chains for critical stop.
+3. Select **Attach**. In the list, the attached Alert Group shows **→ #N** with its main Alert Group's number,
+   and the main Alert Group shows how many are attached. Under **Attached**, choose **Only attached** or
+   **None attached** to filter the list.
+
+![The Attach dialog with the database Alert Group selected, showing the status, the chains that stop and the critical warning](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/alert-groups/11-attach-dialog.png){ .screenshot }
+
+An attachment can span Routes and Integrations within the same Organization. Both Alert Groups must be open.
+Attachment is one level deep. If the Alert Group you want to attach is already attached, detach it first. If it
+already has attached Alert Groups of its own, detach those first. If your intended main Alert Group is itself
+attached, choose its main Alert Group. A main Alert Group can have up to 100 attached Alert Groups
+(`alert_group.attach_max`).
+
+To attach several at once, select up to 100 Alert Groups in the list (`alert_group.bulk_max`), choose
+**Attach to #…**, and select the main Alert Group. The preview shows the changes for the Alert Groups that fit
+within the limit. Muster checks each selected Alert Group separately and reports which attached and why any
+were refused.
+
+During a rolling upgrade, single and bulk Attach can be refused with `409` and
+`attachment_upgrade_in_progress` while an earlier replica is live or finishing requests. On an installation
+with Alert Groups the first upgraded replica also allows two minutes for requests still in progress. Retry two
+minutes after the upgrade finishes. See [Version compatibility](https://muster-io.github.io/muster/0.2/install/versions.md).
+
+## Detach
+
+Select **Detach** in the notice on the attached Alert Group or in its row under **Attached Alert Groups** on the
+main Alert Group's page.
+
+![The database Alert Group page with the Attached Alert Groups section listing the checkout Alert Group and its Detach button](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/alert-groups/12-main-alert-group.png){ .screenshot }
+
+The detached Alert Group keeps the status, Owner and Snooze end it last followed. Its Root messages return to the
+layout and buttons for that status. Muster checks any Maintenance windows on the Alert Group's own Route,
+Integrations and Teams again.
+
+- **Firing.** Its Escalation chains start over at step 1. If no chain applies, its ack timeout (`route.ack_timeout`)
+  starts over.
+- **Acknowledged.** Its Reminders (`route.reminders`) start for the Owner, measured from the Detach.
+- **Snoozed.** Its Snooze ends at the time it kept.
+
+If a window keeps it back after the Detach, its chains, ack timeout and Reminders wait until the window stops keeping
+it back. If the main Alert Group was kept back and the detached Alert Group is now free of windows, Muster publishes
+it or brings it up to date as it would at the end of a window.
+
+## When an Alert Group resolves
+
+- **A person resolves the main Alert Group.** Each attached Alert Group resolves with it and shows
+  **Resolved with #N**. Its still-firing Alerts are grouped again after the Grace period of its own Route.
+- **Muster resolves the main Alert Group.** It detaches each Alert Group that still has firing Alerts. Each keeps its
+  last followed status, as after a Detach by a person.
+- **All Alerts in an attached Alert Group resolve.** Muster resolves that Alert Group on its own and removes it from
+  the main Alert Group's list of attached Alert Groups.
+
+Each resolution ends the attachment. An Unresolve or Reopen leaves the Alert Groups independent.
+
+## Statistics
+
+[Statistics](https://muster-io.github.io/muster/0.2/concepts/alert-groups.md#statistics) leaves out an Alert Group that resolved with its main Alert Group. The main
+Alert Group counts for the problem and its first acknowledgement is credited once. A detached Alert Group and one
+that resolved on its own while attached count as usual.
+
+## Who may
+
+Attach and Detach both require `alert-groups:attach`. Admins and Responders have this Permission, including Service
+accounts with either Role. Viewers can read the attachment. A Personal access token needs the Permission selected
+when it is created.
+
+Use the web UI or API. Messengers offer neither buttons nor Text commands for Attach or Detach. Support through the
+MCP server is planned.
+
+## From the API
+
+Create a [Personal access token](https://muster-io.github.io/muster/0.2/configure/api-tokens.md#create-a-personal-access-token) as a Responder with
+`alert-groups:attach` and `alert-groups:read`. Set `TOKEN` to that token and replace both example IDs with the
+Alert Groups' public IDs from their page URLs. Use your Muster URL.
+
+```sh
+MUSTER=https://muster.example.org
+MAIN=AGK7M3QX9P2RTA
+ATTACHED=AG9D2SN7W6H4FC
+
+curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  --data "{\"main_alert_group_id\":\"$MAIN\"}" "$MUSTER/api/v1/alert-groups/$ATTACHED/attach"
+
+curl --fail-with-body -sS -H "Authorization: Bearer $TOKEN" \
+  "$MUSTER/api/v1/alert-groups?attached_to=$MAIN&limit=100"
+```
+
+The first request (`attachAlertGroup`) returns `200` with `alert_group.attached_to.id` set to `MAIN`. The second
+(`listAlertGroups`) requests up to 100 items so the entire list of Alert Groups currently attached to `MAIN`
+fits on one page. Check `items` for `ATTACHED`.
+
 <!-- Source: https://muster-io.github.io/muster/0.2/concepts/broken-destinations.md -->
 # Broken Destinations
 
@@ -1916,7 +2072,8 @@ The Broken state ends when **any** of these succeeds:
 
 - the automatic probe;
 - **Check** on the Destination page, which runs the Destination check at once;
-- **Send test message** on the Destination page, when every step succeeds.
+- **Send test message** on the Destination page, when every step succeeds, or the first step of the **Step-by-step
+  test**: see [Testing a Destination](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md).
 
 Fix the cause first. Typical fixes are a replaced bot token, adding the bot back to the channel or giving it its admin
 rights again, enabling comments on a Telegram channel, correcting the address or the proxy of the Connection or the
@@ -1989,6 +2146,272 @@ end of the window, not as a deletion. See [Edit windows](https://muster-io.githu
 A deleted Destination receives one last edit of each open Root message, "No longer updated here; current state in Muster:
 {link}", and nothing after that. For a Bridge Root message past its edit window, the last edit is a Thread reply with
 the same text. An outgoing webhook in events mode sends no final event, and its queued events end as Not delivered.
+
+<!-- Source: https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md -->
+# Testing a Destination
+
+Before a Destination carries real alerts, you can check it from its page, under **Test and preview** on the tab
+**Test**. There are three checks, from the smallest to the largest:
+
+- **Send test message** sends one message and shows what it looked like. See [The Test message](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md#the-test-message).
+- **Step-by-step test** walks one Test message through the life of an Alert Group, one step each time you ask for it,
+  so that you see in the messenger every edit, Thread reply and button of an Alert Group's life. See [The step-by-step
+  test](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md#step-by-step).
+- **Escalation chains** with **Play** computes how the [Escalation chains](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md) that Page in this
+  Destination would run, and shows the timeline at once, without sending anything. See [Play the Escalation
+  chains](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md#play).
+
+All three need the Permission `destinations:test`, which only Admins have, whether they come from the web UI or from an
+API token. None of them changes an Alert Group.
+
+## The Test message
+
+**Send test message** sends one message marked "🧪 Test message", built from a source you choose: the built-in example
+or one of the recent Alert Groups of the Destination's Routes. The result lists each request that Muster made, with
+tokens and Secrets masked, the answer of the messenger or of your endpoint and the error class. For the built-in
+example this single message uses Muster's default layout and the language of the Default route.
+
+What the message is depends on the type of the Destination.
+
+Mattermost
+:   One Root message with the buttons of its status. Muster then presses the message's first button through the bot,
+    to check that presses reach Muster: see [Presses](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md#presses).
+
+Telegram
+:   One channel post, Quiet, with the buttons of its status.
+
+Slack
+:   One message with the buttons of its status. A bot cannot press its own button in Slack, so the test says so and
+    leaves the check of presses to you: see [Presses](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md#presses).
+
+Bridge
+:   One message of the kind `test`, Quiet, through the bridge.
+
+Outgoing webhook
+:   The `test` event in the events mode, the "Create" request in the template mode, or both in the mode both.
+
+A test that succeeds in every step also ends the [Broken state](https://muster-io.github.io/muster/0.2/concepts/broken-destinations.md#recovery) of the Destination.
+The test uses the saved settings of the Destination, so save your changes before you test them.
+
+## The step-by-step test { #step-by-step }
+
+The Test message shows one state. An Alert Group has many: it is created, grows, is acknowledged, reminded, taken over,
+snoozed, resolved and reopened, and each change edits the Root message, adds a Thread reply, or both. The step-by-step
+test shows all of them in your own channel before the first real alert does.
+
+![The step-by-step test of the Destination infra-critical after its first step: Created, Sent; Would mention: @devops, olga (has no linked Mattermost account), payments (Team payments, the Team has no Team mention for this Connection); the request to the Mattermost server with its token redacted; the button press that reached Muster; and the buttons Next: New Alert and End the test](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/testing-a-destination/01-step.png){ .screenshot }
+
+To start it, choose the source and the **Severity level** (by default the source's), and select **Start**. The first
+step, Created, is made at once. Every step after it is made only when you select **Next: {step}**: a step is never made
+on its own, so you can look at the message in the messenger between steps. Each run has its own Test message, so
+several runs, yours or another Admin's, may go on at once without touching each other.
+
+The eight steps, in order:
+
+| # | Step | Root message | Thread reply | Loud |
+|---|---|---|---|---|
+| 1 | Created | posted | no | by Route |
+| 2 | New Alert | edited: two Alerts | yes | by Route |
+| 3 | Acknowledge | edited: Acknowledged by you | no | no |
+| 4 | Reminder | not changed | yes, with the buttons "Still on it" and "Unack" | yes |
+| 5 | Takeover | edited: a new Owner | yes: "{new Owner} took over", would mention the previous Owner | yes |
+| 6 | Snooze | edited: Snoozed | no | no |
+| 7 | Resolve | edited: Resolved | no | no |
+| 8 | Unresolve | edited: Firing again, with no Owner | no | no |
+
+Each step is a valid transition of the step before it, so every message shows a state that an Alert Group can have.
+That is why the **Reminder** comes right after **Acknowledge**: a Reminder goes to the Owner, and after Unresolve an Alert
+Group has no Owner to remind. The end of a Snooze, an ack timeout notice and a rise to critical are not steps. The
+Acknowledge is made by you, as its Owner, and the Takeover by "Example person", a name written in the message only. A
+test started with a Service account's token has no Owner of its own, so there "Example person" acknowledges and "Second
+example person" takes over.
+
+The Snooze lasts the first Snooze duration of the Destination's button set, or 1 hour. A step is Loud or Quiet as the
+[Loud and Quiet table](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md) says for that event; the Loud events of the source's Route decide whether
+Created and New Alert are Loud, as they do for real alerts, and the Reminder and the Takeover are always Loud.
+
+For an Alert Group, each step uses the message layout, language and Loud events of its Route. For the built-in example,
+each step uses Muster's default layout. Its language and Loud events come from the first Route, by name, that names
+the Destination, or from the Default route if none does.
+
+What a step does:
+
+- **It sends through the interactive path.** Each request goes through the Destination's own rate limiter, within
+  `delivery.interactive_budget`, as a person's Command does. If a request gets no free limiter token in time, that request
+  is skipped. Earlier requests of the same step may already have gone through. For example, a webhook in both modes
+  may have received the event before the limit stopped the template request. Check the requests before you try again.
+- **It shows its requests.** Under each step, **Request** and **Answer** are folded: the request with every token and
+  Secret as `[redacted]`, the answer as plain text, and the duration and the error class.
+- **A failed step stops the run.** The page offers **Try again**, which makes the same step, and **End the test**. A
+  step made again starts from the state of the step before it. The first step counts as a Test message for the
+  [Broken state](https://muster-io.github.io/muster/0.2/concepts/broken-destinations.md#recovery): when it succeeds on a Broken Destination, the Destination is healthy
+  again, and when it fails the Destination stays Broken.
+- **A run ends** when its last step is made, when you select **End the test**, or after an hour without a step
+  (`destination_test.idle_timeout`). An idle run is ended when someone next touches it, so nothing needs to run in the
+  background; a step on an ended run is refused and the page says that the test ended.
+
+## What each step sends { #what-each-step-sends }
+
+Each step renders and sends what delivery sends for that event to that type of Destination, with the message layout of
+the source's Route (Muster's default for the built-in example) and the Destination's button set. Every Test message is
+sent Quiet: whether a step is Loud decides only whom it lists after "Would mention:".
+
+Mattermost
+:   Created posts the Root message. Each later step except Reminder edits it. Thread replies are posts under the Root
+    message. The first step also presses the first button through the bot.
+
+Telegram
+:   The Root message is a channel post, and a Thread reply is a message in the linked discussion group, under the
+    automatic copy of the post. Muster waits for that copy within the same budget, as delivery does, and when the copy
+    does not appear the reply fails as Transient. A Destination with no discussion group sends no Thread replies in
+    delivery either. Skipping such a reply is expected. Muster sends new Telegram posts and replies with
+    `disable_notification`, whether the step is Loud or Quiet.
+
+Slack
+:   The Root message is posted with `chat.postMessage`, edited with `chat.update` and answered in its thread. The bot
+    token is masked in every request.
+
+Bridge
+:   The Root message, its edits and its Thread replies are requests of the [Bridge
+    protocol](https://muster-io.github.io/muster/0.2/reference/bridge-protocol.md) with the bridge's own layout and edit window. Every Test message is
+    sent Quiet. Past the bridge's edit window, a step that keeps the status sends nothing to the Root message; a step
+    that changes the status posts a new Root message and a pointer reply under the old one, as in delivery.
+
+Outgoing webhook, events mode
+:   One event for each step, named as delivery names it: `created`, `alerts_added`, `acknowledged`, `reminder`,
+    `takeover`, `snoozed`, `resolved` and `unresolved`. Every event carries `test: true`, the number of the step, 1 to
+    8, as its `sequence`, and the version 1, and is signed with the Signing secret like every event. Every event is
+    Quiet, with no Mention as data, so the receiver can tell a test from a real event.
+
+Outgoing webhook, template mode
+:   The requests that the Destination's templates build for the step: "Create" for Created, "Update" for the steps that
+    edit the Root message, and "Reply in thread" for the steps with a Thread reply, preceded once by "Open thread"
+    when the Destination has it. The values that the extraction rules read from the answer of "Create" are kept for the
+    later steps. In the mode both, the event comes first.
+
+!!! warning "A template-mode request carries no test mark"
+    The requests of the template mode are built by your own templates, and Muster adds nothing to them. A chat that
+    receives them shows what looks like a real alert, to the people who read that chat. Test such a Destination against
+    a chat that nobody is watching, or tell them first.
+
+### Who would be mentioned
+
+A Test message **mentions nobody**, but a messenger can still notify people about a Quiet message. In Mattermost
+and Slack this depends on each member's settings. Telegram still delivers a push, and the automatic copy in the
+discussion group can ring. See [What Loud means in each Destination](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md#what-loud-means-in-each-destination)
+before you test in a live channel.
+
+For each Loud step the result lists whom the Destination's Mention entries would mention, including people, messenger
+groups, Teams, the On-call or everyone in the chat. The Reminder includes the Owner and the Takeover includes the
+previous Owner whatever the entries say. No "Mention not delivered" is recorded.
+
+In a messenger, the Test message lists only the names that would be mentioned, once each, as plain text after
+**Would mention:**. If there are none, it leaves out the line. Muster adds no such line to outgoing webhook requests.
+
+For each entry that would mention nobody, the result shows the reason in brackets, for example:
+
+- "has no linked {messenger} account": the person has no [Account link](https://muster-io.github.io/muster/0.2/messengers/account-links.md) there;
+- "this Connection cannot mention it now": for example a Slack user group, when the app lacks the scope
+  `usergroups:read`;
+- "is not in the discussion group of the channel": a person outside the channel's discussion group, where a Telegram
+  Thread reply and its Mentions stand. Muster knows this only from the last Destination check, which looks at the people
+  of the Teams that name the Destination; anyone else is listed without this reason;
+- "nobody is on call now", "the Team has no Team mention for this Connection", "the source has no Teams", "deleted" and
+  "an example person of the test". A Team that names the Destination is listed as in the screenshot above when it has
+  no Team mention there.
+
+Use the list to fix a Mention entry or an Account link before an alert needs it.
+
+## Presses
+
+The buttons of a Test message are those its status shows from the Destination's button set. A press on any of them, by
+anyone, **changes nothing**. Muster answers the person privately with "This is a test message; nothing was changed",
+even if the person has no Account link, and the run shows it as "A press reached Muster: {person}, {button}" under the
+step whose message was pressed. That is the proof that presses reach Muster from this messenger.
+
+- **Mattermost**: the first step presses the first button through the bot. When the step says that the press did not
+  reach Muster, Mattermost may not be allowed to call Muster's address: see [Let button presses reach
+  Muster](https://muster-io.github.io/muster/0.2/messengers/mattermost.md#let-button-presses-reach-muster) for the setting
+  `ServiceSettings.AllowedUntrustedInternalConnections`. A press that reached Muster shows under the step as made by
+  the bot, such as "A press reached Muster: @muster-bot, Acknowledge", and changes nothing. When the step says that
+  Muster does not know the bot yet, run the Connection check and test again. Neither fails the step, and the run goes
+  on.
+- **Telegram, Slack and Bridge**: a bot cannot press its own button, so a person presses one in the messenger, and the
+  press shows on the run. Presses of the Reminder's buttons count too.
+- **Bridge**: the [Text commands](https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md#text-commands) in the Thread of a Test message are answered
+  and shown the same way.
+
+## What a test never changes { #never-changes }
+
+A run changes nothing outside itself:
+
+- No Alert Group, Alert, Timeline entry, Note or Assignee is written, and no Page is recorded.
+- It counts in no statistic, and only in the outbound request metrics `muster_client_requests_total` and
+  `muster_client_request_duration_seconds`, with the client `interactive`, as the one-message test does.
+- Its messages are never reconciled: delivery does not know them.
+- **The Test messages stay in the Destination for good**, marked "🧪 Test message", when the run ends. Muster never
+  deletes a Test message, which would be an operation outside delivery. Delete them by hand in the messenger if you
+  wish.
+
+What the test does leave is its trail in the [Audit log](https://muster-io.github.io/muster/0.2/configure/organization.md#audit-log): each step that sends is
+recorded as a test of the Destination, `destination.tested`, with the run and the step. A step that sent even one request is
+recorded, including when the limit stopped a later request. A step that sent nothing is not recorded. Playing the Escalation chains sends nothing and is not recorded.
+
+## Play the Escalation chains { #play }
+
+The part **Escalation chains** of the Test tab answers a different question: if an alert like this stayed firing and
+nobody acknowledged it, whom would the chains Page, where, and when? It takes the source chosen above it and a
+**Severity level** of its own, whether or not a test run is going on.
+
+![The Escalation chains of the Destination infra-critical played for critical from Saturday at 03:00: devops would Page ivan at +0 min and call him through Phone gateway at +10 min, payments skips its first step outside Working hours and would Page petr importantly, with Page not delivered because petr has no linked Mattermost account, and at +25 min the chains have run out: Unclaimed](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/testing-a-destination/02-chains-timeline.png){ .screenshot }
+
+**Which chains are offered.** Muster checks the chains of the Routes that name this Destination. If the source's Route
+delivers to Teams and runs their chains, Muster also checks the chains of the Teams that name this Destination.
+For the built-in example, the first Route by name that names this Destination decides. If no Route names it directly,
+the Teams' chains are considered when at least one Route delivers to Teams and runs their chains.
+Each offer names the Route or Team and the Destinations its Pages would reach. Only chains that would Page in this
+Destination at the chosen Severity level are offered. A chain that only calls through a gateway, only sends to a webhook
+or Pages only in other Destinations is left out.
+
+**All chains** plays each distinct chain once, even if several Routes or Teams name it. When several Routes offer the
+same chain, Muster uses the source's Route if it is among them, otherwise the first of those Routes. If more than 50
+distinct chains would be played, choose which chains to play.
+
+**The start.** **Now** starts at the business clock's now. **A date and time** starts then, in your time zone, so that
+you can check a night, a weekend or a Shift change: a chain limited to Working hours, or an On-call Schedule with a gap,
+behaves at that time as it will then.
+
+**The timeline.** Select **Play**, and the timeline appears at once, without waiting, as moments from the start: "+0
+min", "+10 min", "+1 h 5 min". Overlapping chains stand on one timeline, each line naming its chain and step number. A
+line says:
+
+- **would Page** whom, normally or importantly: the On-call of a Schedule at that moment (with its Team and Schedule),
+  chosen people, a Team or everyone in the chat, and in the Threads of which Destinations, naming every Destination of the
+  chain and not only this one;
+- the actions of each person's [Notification rule](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md), each with its own waits, so that a person
+  with "mention, wait 5 minutes, mention" has two lines. **would mention** is such an action, and **would call** {person}
+  **through** {gateway} is a call, written without the contact;
+- **would send a direct message to @petr in Telegram** for a [direct message](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages).
+  An unreachable link shows its previous refusal because the next Page still tries it. A deleted link or an
+  Organization with direct messages turned off skips the action and shows why. Other actions still appear.
+- **skipped**, with the reason: only during Working hours, not for this Severity level, a gap in the Schedule, a gateway
+  that is gone, no confirmed contact, a person who is a Viewer or is disabled;
+- **Page not delivered**, in the colour of errors, for a person whom a Page would not reach, with the reason, such as
+  "@petr has no linked Mattermost account". The first Mention of a Page and its "Page not delivered" stand in one line;
+- **repeats**: a chain that repeats stands once, with the count of the passes after the first folded in its line, up to
+  the 4,020 steps that a run makes, and a note says when a chain repeats without end until that limit stops it;
+- **would send** `escalation_webhook` to {Destination}, for a webhook step;
+- **Unclaimed**, the moment the Alert Group would become [Unclaimed](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#unclaimed) when every chain has
+  run out, or when the limit of steps ends the chains.
+
+**It only computes.** Playing sends nothing through a messenger, a webhook or a gateway, writes no run, records no Page,
+makes no Assignee and counts in no metric. It posts nothing in the Thread of any Test message. It moves no clock, not
+the business clock and not the development clock: its moments are the start plus the waits. It reads the chains,
+Schedules, Notification rules, Account links and contacts **as they are when you play**, all read at one moment, so
+change one and play again. The timeline is shown only on the page, and it is gone when you leave.
+
+"Play" is a way to check the configuration and not a run of a chain: a real run starts only on a real Alert Group, as
+[Escalation chains](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#when-chains-run) describes.
 
 <!-- Source: https://muster-io.github.io/muster/0.2/concepts/teams.md -->
 # Teams
@@ -2551,18 +2974,26 @@ only where the configuration asks for it, such as a call through a Notification 
    because "Run the Teams' Escalation chains" is on. Both start when the Alert Group is first published
    ([When chains run](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#when-chains-run)). The Team `devops` is not a Team of this Alert, but its
    chain runs all the same: the Route names it.
-6. **Where each chain Pages.** A chain Pages only in the Threads of its own Destinations: `devops` in the Thread in
+6. **Where each chain Pages.** A chain writes Mentions only in the Threads of its own Destinations: `devops` in the Thread in
    `infra-notice`, `payments` in the Thread in `payments-notice`
    ([Where chains Page](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#where-chains-page)). So a step that Pages everyone in a chat never rings
    another team's chat.
 7. **Pages.** A step Pages a person by one of their two Notification rules: normal or important. A Mention of the rule
    is a reply in the Thread, and it rings the person only where they have an Account link in the Identity space of that
-   Destination's Connection. A call of the rule goes through a Notification gateway to the person's confirmed contact,
+   Destination's Connection. A direct message uses the Account link named in the rule. A call of the rule goes through a Notification gateway to the person's confirmed contact,
    and needs no Root message and no messenger ([How a Page reaches a person](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#how-a-page-reaches-a-person)).
 8. **Assignees.** A person whom a Page reached becomes an Assignee, and the Root messages and the Alert Group page name
    the Assignees until somebody acknowledges.
-9. **Acknowledge.** An acknowledgement from any Destination, from the web UI or from a call stops every chain and makes
+9. **Acknowledge.** An acknowledgement from a direct message, any Destination, the web UI or from a call stops every chain and makes
    the person the Owner.
+
+## How a Page reaches a person
+
+| Action | What arrives | What it needs |
+|---|---|---|
+| Mention | A reply everyone in the Thread can read | A Root message and an Account link in the Identity space of the Destination's Connection |
+| Direct message | A message from the bot in a private chat, with buttons | The person has an Account link in a messenger that qualifies and the messenger can reach them |
+| Call | A call through a Notification gateway | A confirmed contact at that gateway |
 
 ## The timeline of the chains
 
@@ -2621,6 +3052,15 @@ rule are not delivered, since he has no Account link; the call needs none. Once 
 an Assignee, as by a delivered Mention; a call the gateway refuses leaves the Assignees as they were. Calls to the same
 person through the same gateway that come due close together go in one call
 ([Calls through a Notification gateway](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#calls-through-a-notification-gateway)).
+
+### A personal rule for Petr
+
+Keep the same critical Alert and step 3. Now Petr links Telegram and sets his own important rule to a Mention and
+a [direct message](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages) at once, then a wait of 3 minutes and a call. The
+Mattermost Mention still fails. The Telegram bot writes to Petr in its own chat. When Telegram accepts the
+message, Petr becomes an Assignee. If he presses **Acknowledge** within those 3 minutes, both chains stop and the
+bot edits its message. Otherwise the call still goes to his confirmed contact, even if he muted the bot or blocked
+it. The Timeline shows a blocked bot as a failed Page. Nothing about that failure appears in the Thread.
 
 ## What the people see
 
@@ -3001,6 +3441,16 @@ fallback. The warning changes nothing that Muster sends: it says ahead of time w
     ([Join the discussion group](https://muster-io.github.io/muster/0.2/messengers/telegram.md#join-the-discussion-group-and-mute-the-channel)), and
     then someone selects **Check** on the Destination page, or saves the Destination.
 
+A warning about a Mention can say **A direct message works.** Muster checks both of the On-call's effective
+[Notification rules](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages) for an action with a qualifying Account link. A call
+can also reach the person through a confirmed contact. These are alternatives the rules can use, not proof that
+a phone will ring.
+
+A separate warning, **Unreachable by direct message in Telegram: the bot is blocked.**, for example, gives the
+messenger and the last refusal for a link used by a rule. This warning (`direct_unreachable`) can appear even
+without a Destination. Check the [linked account](https://muster-io.github.io/muster/0.2/messengers/account-links.md#direct-messages). The next Page
+still tries a link marked unreachable.
+
 The check of a Telegram Destination — on save, on **Check** and in `muster doctor`, which prints the people it found
 outside the group without recording them — asks Telegram, with `getChatMember`, about every active person of the Teams
 that name the Destination who has a Telegram Account link and is not a Viewer (a disabled User or a Viewer is never
@@ -3035,11 +3485,12 @@ A **Notification rule** says how a Page reaches a person. Every User has two: th
 **important** rule. A rule is a short sequence of actions:
 
 - **Mention**: a Thread reply that mentions the person;
+- **[Direct message](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages)** from the bot to one linked account.
 - **Call**: a call through a [Notification gateway](https://muster-io.github.io/muster/0.2/messengers/notification-gateways.md) to the person's confirmed
   contact there;
 - **Wait**: a pause of whole minutes before the next action.
 
-Actions without a wait between them happen at the same moment. Muster sends no direct messages to Page anyone. An
+Actions without a wait between them happen at the same moment. An
 [Escalation step](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md) decides whom to Page and when; the rule decides how, and
 [How an alert reaches people](https://muster-io.github.io/muster/0.2/concepts/how-an-alert-reaches-people.md) shows the two working together. The rules are read and
 changed through the API under `/api/v1/me/notification-rules` and `/api/v1/users/{user_id}/notification-rules`, listed
@@ -3058,11 +3509,11 @@ with `updateOrganization`, with the same checks; the change is recorded in the A
 `/notification_rules/normal` and `/notification_rules/important`. A call in the Organization's rules needs only an
 existing Notification gateway.
 
-A rule has at least one Mention or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
+A personal rule has at least one Mention, direct message or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
 (`notification_rule.limits`). The API gives a wait in seconds, `wait_seconds`, a multiple of 60 from 60 to 3600: a wait
 of 5 minutes is `{"kind": "wait", "wait_seconds": 300}`. A rule outside the limits is refused with `422`: `out_of_range`
 at the rule for more than 10 actions or at its `wait_seconds` for a wait such as 90 or 3660, and `required` at the rule
-when it has no Mention or call.
+when it has no action that Pages. The Organization's rules need a Mention or call.
 
 A call names its gateway with `gateway_id`, which may be left out while only one Notification gateway exists. A call
 whose gateway is deleted later, or at which the person no longer has a confirmed contact, stays in the rule: a read
@@ -3134,6 +3585,11 @@ Each rule is a list of actions, and each action has its kind:
 **Mention in the Thread**
 :   A Thread reply that mentions the person.
 
+**Direct message**
+:   Choose the [Account link](https://muster-io.github.io/muster/0.2/messengers/account-links.md#direct-messages) for the bot to use. With one available
+    link the editor selects it. With several, choose the messenger and, where needed, the Connection. A stored
+    action keeps its link even if you link another account later. Only personal rules offer this action.
+
 **Call through a Notification gateway**
 :   A call to the person's confirmed contact at a gateway. With more than one gateway, **Call through** chooses it.
 
@@ -3151,7 +3607,8 @@ The editor checks each rule as the API does (`notification_rule.limits`), while 
 - at most 10 actions, waits included: at 10, **Add action** is unavailable with "A rule has at most 10 actions, waits
   included.";
 - each wait a whole number of minutes from 1 to 60: "A wait is 1 to 60 minutes." at the wait;
-- at least one Mention or call: "A rule needs a Mention or a call." under the rule.
+- "A rule needs a Mention, a direct message or a call." under a personal rule with only waits. The Organization's
+  editor still says "A rule needs a Mention or a call."
 
 A problem shows at its action or rule, and **Save** stays unavailable while one remains, with "Fix the problems shown
 above to save.". A refusal of the server shows at the same places. Two things are allowed, as the API allows them and
@@ -3161,7 +3618,7 @@ and 30 minutes become one of 50. A warning never keeps **Save** unavailable.
 
 Under each rule, "What happens when you are Paged importantly" (or normally) previews a Page of that rule, from the
 moment an Escalation step Pages you: each moment, "At once" or "After N min", with what is made then — a Mention in the
-Thread, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
+Thread, a direct message in Telegram, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
 someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over". The preview follows
 every change at once. The important rule Mention, a wait of 3 minutes, a call through the gateway "Phone gateway", a
 wait of 10 minutes and a second call reads:
@@ -3238,8 +3695,9 @@ may have set them yourself in the [editor](https://muster-io.github.io/muster/0.
 An Admin sees and changes the rules of any User on the User's page, where custom rules read "These rules are custom:
 they were set by {name}, through the API or by an Admin.". **Edit sequences** opens the [editor of
 sequences](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#editor) in both places.
-**Linked accounts**, the first section of the Profile, says what a Mention needs: "A Page is a Mention in the Thread; it
-reaches only a linked account."
+**Linked accounts** lists your accounts and shows [past refusals](https://muster-io.github.io/muster/0.2/messengers/account-links.md#direct-messages).
+Open **Edit sequences** to see which links you can choose for a new **Direct message** action. For example,
+a bridge that sends Account link codes may lack support for Pages.
 
 ## With the steps of a chain
 
@@ -3250,7 +3708,7 @@ rule: it writes the Team mention, or the word for everyone in the chat, once. A 
 gateway" calls the persons it names through its gateway, whatever their rules say.
 
 The rule belongs to the Page that started it, and stops with it. It stops when the Alert Group is acknowledged,
-snoozed or resolved, and when its chain starts over; a Mention or a call that comes due after that is not made. A chain
+snoozed or resolved, and when its chain starts over; a Mention, direct message or call that comes due after that is not made. A chain
 that has only run out does not stop its rules: the later Mention of an important Page still comes due. The rule is read
 when the Page starts, so a change of a person's rules reaches their next Page and not the one that runs. The same person
 Paged by two steps, or by two chains, has two runs of their rule, each of its own.
@@ -3264,14 +3722,15 @@ A Mention of a rule is a Thread reply that names the person as their messenger u
 them only through an [Account link](https://muster-io.github.io/muster/0.2/messengers/account-links.md) in the Identity space of the Connection of the
 Destination in whose Thread the reply is written. A person with no Account link there is named in a line "Page not
 delivered: @petr has no linked Mattermost account" instead, which mentions nobody, and their rule's Mentions of that
-Destination do not make them an Assignee. Their calls are not affected: a call needs a confirmed contact at a gateway,
+Destination do not make them an Assignee. A direct message can still reach them through another linked account.
+Their calls are not affected: a call needs a confirmed contact at a gateway,
 not an Account link.
 
 An Identity space is all of Telegram, one Mattermost Connection, one Slack Connection or one Bridge. A person with
 Account links in several of them is Mentioned in each Destination whose Connection lies in one of their spaces, and a
 person linked in one Mattermost Connection is not Mentioned in the Destinations of another. Where they are Mentioned,
 the Mention pushes to their phone in Mattermost, Slack and Telegram with their default settings, but not through Do Not
-Disturb or a Focus mode of the phone, and Muster cannot see whether the push arrived; a call through a Notification
+Disturb, and Muster cannot see whether the push arrived; a call through a Notification
 gateway reaches them whatever their phone and messenger do
 ([At night](https://muster-io.github.io/muster/0.2/messengers/notification-gateways.md#at-night)).
 
@@ -3299,6 +3758,59 @@ one that ends Not delivered records `page_not_delivered` and lets the chain and 
 ([Calls through a Notification gateway](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#calls-through-a-notification-gateway)). When a rule
 comes due late, as after Muster was down, its overdue Mentions are made as one, and each overdue call is still made.
 
+## Direct messages { #direct-messages }
+
+A direct message goes to one person in a private chat with the bot. Anyone in the Destination can read a Mention
+in the Thread. The bot sends the direct message to the recipient's chat and writes nothing in the Thread.
+It needs an [Account link](https://muster-io.github.io/muster/0.2/messengers/account-links.md#direct-messages) that can receive Pages and works
+even without a Destination or Root message. A call needs a confirmed contact at a Notification gateway instead.
+
+1. In **Profile → Linked accounts**, link the account where you want the bot to write.
+2. In **Personal notification rules → Edit sequences**, under **Important**, choose **Direct message**.
+   The preview shows “At once: a direct message in Telegram” for a Telegram link. To reach two messengers at
+   once, add another action and choose the second account, with no wait between them.
+3. Check both previews and **Save**. You or an Admin can put this action in your own rules. The Organization's
+   default rules cannot name a person's Account link. To stop these messages, **Remove** the action wherever it
+   appears and save, or **Reset to the Organization's rules**. Keep at least one action that Pages in each rule.
+
+![An important rule with a direct message in Telegram and the preview of when the bot sends it](https://muster-io.github.io/muster/0.2/assets/screenshots/concepts/notification-rules/03-direct-message.png){ .screenshot }
+
+Through the API, use the id from `GET /api/v1/me/account-links`. For example, an important Page can Mention you
+in the Thread and send a direct message at the same time.
+
+```json
+{
+  "state": "custom",
+  "normal": [{"kind": "mention"}],
+  "important": [{"kind": "mention"}, {"kind": "direct_message", "account_link_id": "AK000000000001"}]
+}
+```
+
+Each action sends a new message for its Alert Group, including a repeat. After downtime, overdue actions of one
+run through the same link make one message. Different links still get one each. Sends to one person through one
+Connection are at least a second apart (`direct_message.person_spacing`). If the run stops before a waiting message
+goes out, Muster drops it. Other actions still run when a link goes missing or an Admin
+[turns direct messages off](https://muster-io.github.io/muster/0.2/configure/organization.md#direct-messages).
+
+### What the bot sends
+
+In your profile language the message gives the Severity level, step, chain and reason you were Paged, the title,
+number and link to the Alert Group, its Route and any Team. It includes no individual Alerts, annotations, summary,
+description or separate labels. The title is cut to 200 characters (`direct_message.title`). It can include the
+`alertname` or Group key values such as `cluster=prod, namespace=payments`. The messenger keeps this text under its
+own retention rules and your devices may keep it too. Unlinking stops edits and leaves the messages in your chat.
+
+In Muster, anyone with `connections:read` can open the Connection's
+[Request log](https://muster-io.github.io/muster/0.2/operations/request-log.md#who-may-read-it). It masks the recipient's id, but the message text,
+including the title, can appear in a request or response body.
+
+Use **Acknowledge** or **Snooze** for one of the Route's durations. Only the recipient can act from the original
+message, with the same Permissions as in Muster. Where buttons are unavailable, follow the link to act in Muster.
+The first acknowledgement, Snooze or resolution by anyone makes the bot edit the message once, showing that change
+and removing the buttons. A later Reopen leaves it alone. A new Page sends a new message.
+[Your notification settings](https://muster-io.github.io/muster/0.2/messengers/notification-gateways.md#at-night) still apply. Delivery cannot tell
+you whether the phone rang.
+
 <!-- Source: https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md -->
 # Escalation chains
 
@@ -3309,7 +3821,7 @@ wait, send to an outgoing webhook and repeat. Routes and Teams name their chains
 
 Chains run on Alert Groups at the points described under [When chains run](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#when-chains-run): their steps follow one
 another with their waits and repeats, and a step is skipped where it cannot be made. A webhook step sends its event
-to its outgoing webhook ([Webhook steps](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#webhook-steps)). A step that Pages people or a Team writes a Mention in the
+to its outgoing webhook ([Webhook steps](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#webhook-steps)). A Mention goes in the
 Threads of its chain's own Destinations ([Where chains Page](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#where-chains-page)); a step that calls through a
 Notification gateway, and the call actions of the Notification rules, call the person's confirmed contact
 ([Calls through a Notification gateway](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#calls-through-a-notification-gateway)). Where no chain runs, the ack timeout
@@ -3465,8 +3977,8 @@ acknowledged, snoozed or resolved; starts over on Unacknowledge, the end of a Sn
 that ends an acknowledgement or a Snooze." gives its lifecycle, and "Run for" lists the Routes and Teams that name the
 chain, each with the Severity condition it meets. The Route form has "Escalation chains" with the conditions of its
 chains, and the Team page names a Team's chains. Under "Normal and important" the page reminds that each person's
-Notification rules decide what exactly a Page does, and that Muster sends no direct messages: a Page is a Mention in the
-Thread of the Root message.
+Notification rules decide how to Page them by Mention, direct message or call. A step that Pages a whole Team or
+everyone in a chat never sends a direct message.
 
 "How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
 it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
@@ -3500,6 +4012,7 @@ A chain runs only while the Alert Group is firing, and only Alerts and Commands 
 | A change of configuration: saving a Team, turning on "Also to the Teams from the label" or "Run the Teams' Escalation chains", naming a chain on a Route or a Team or changing its condition, changing the Severity condition of a Destination, changing the Minimum severity | No chain starts, and the running chains go on |
 | Acknowledge, Snooze, Resolve | Every chain stops |
 | A [Maintenance window](https://muster-io.github.io/muster/0.2/concepts/maintenance-windows.md): it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it | Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none |
+| An [attached Alert Group](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md): it is attached to a main Alert Group, follows it, or is detached, by a person or because its main Alert Group resolved by itself | The Attach stops every chain, as at a start-over, with the runs of its Notification rules and its waiting calls, and its ack timeout and Reminders stop; following the main Alert Group starts none, whatever status it takes, since the main Alert Group's chains run for it; a Detach of a firing Alert Group starts the chains that apply over at their first step, or its ack timeout where none applies, and a Detach of an acknowledged one starts its Reminders from the Detach |
 
 A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
 configuration would apply to starts at the next point that starts or starts over the chains, such as an Unacknowledge.
@@ -3538,7 +4051,7 @@ steps 3 to the repeat three times in all, then goes on. Outgoing webhooks in the
 Steps are timer rows that any replica claims, and each step is a change of its Alert Group made by Muster, so a replica
 that stops never stops a chain. `getAlertGroup` gives the runs of the chains since they last started in
 `escalation_chains`: each with its chain, its sources, its state — `running`, `ran_out` once it passed its last step,
-`stopped` by Acknowledge, Snooze or Resolve, or by a start-over or a Maintenance window —, the step it is at and
+`stopped` by Acknowledge, Snooze or Resolve, or by a start-over, a Maintenance window or an Attach —, the step it is at and
 `next_step_at`, when its next step is due.
 `listEscalationChainRuns` (`GET /api/v1/escalation-chains/{escalation_chain_id}/runs`) lists the recent runs of a chain,
 newest first: each with its Alert Group, the steps it made and skipped with their reasons, and what stopped it — the
@@ -3560,7 +4073,7 @@ auto-unacknowledge.
 
 ## Where chains Page
 
-A chain Pages only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
+A chain writes Mentions only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
 another team's chat:
 
 - a chain of the Route, in those of the Route's Destinations that have the Alert Group's Root message;
@@ -3580,7 +4093,7 @@ falls to warning, the chain of a Team still Pages in the Team's critical channel
 not fall back to the Route's. A channel that several name belongs only to those whose entry reached it: when Team
 devops names a shared channel for any level and Team payments names it for critical only, a warning Alert Group that
 was never critical has its Root message there by devops' entry, so the chain of payments does not Page there, and its
-`@here` never rings devops' channel. A Page is a Thread reply that delivery sends like any
+`@here` never rings devops' channel. A Page by Mention is a Thread reply that delivery sends like any
 other: Loud, due at once without the Thread batching window, never combined with another reply. It says which step
 and which chain it comes from:
 
@@ -3625,10 +4138,11 @@ delivered: @petr has no linked Mattermost account" instead, which mentions nobod
 |---|---|---|
 | Mattermost | a Thread reply with `@username` | they have an Account link for the Connection; with the server's push notifications on through a push proxy and the person's default settings, the Mention pushes to their phone whether they follow the Thread or not (F-143), but not through Do Not Disturb (F-146) |
 | Slack | a Thread reply with `<@U…>` | they have an Account link for the Connection; with their default settings, the Mention pushes to their phone whether they follow the Thread or not (F-150), but not while their notifications are paused (F-153) |
-| Telegram | a comment in the discussion group with a `tg://user?id=` link | they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130), and without sound in a Focus mode of the phone (F-134, measured for a private message); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129) |
+| Telegram | a comment in the discussion group with a `tg://user?id=` link | they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129) |
 | Bridge | a Thread reply with a Mention marker | they have an Account link for the Connection and the bridge declares `native_mentions` |
 | Outgoing webhook, events mode | the event `paged`, with the people as `mentions` data, when the Page replies in another Destination of the chain | the receiver acts on it |
 | Outgoing webhook, template mode | the "reply in thread" request, when it has one | the receiver acts on it |
+| Direct message | a message from the bot in a private chat, with buttons | the person has an Account link in a messenger that qualifies and the messenger can reach them |
 | Notification gateway | a call to the confirmed contact | the gateway reaches them, whatever the messengers do |
 
 In Telegram the reply reads "Step 1: Ivan, you are needed" with Ivan as a link that mentions him, and in a bridge
@@ -3651,10 +4165,17 @@ delivered.
 !!! warning "At night"
     A Page by Mention reaches a phone as a push in Mattermost, Slack and Telegram when the person keeps their default
     settings, the app out of Do Not Disturb and the phone out of a Focus mode, and, in Mattermost, the server's push
-    notifications are on. None rings through the person's own Do Not Disturb or Focus settings: in Mattermost, Do Not
-    Disturb kept a direct message from pushing (F-146); in Slack, paused notifications did (F-153); and a Focus mode of
-    the phone made Telegram's push of a private message come without sound (F-134). An edit made no push in any of
-    them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. The pushes were measured on a
+    notifications are on. The same settings matter for direct messages.
+
+    With default settings, a new direct message pushed to a locked phone in Telegram (F-134) and Slack (F-153).
+    Do Not Disturb or a muted chat can stop the push. Muting the bot stopped it in Telegram, and pausing
+    notifications stopped it in Slack. In a Focus mode of the phone, Telegram's push of a direct message came at
+    once but without sound (F-134). A comment, Mattermost and Slack were not checked in one. In Mattermost,
+    Do Not Disturb stopped the push of a direct message (F-146). Its push with Do Not Disturb off remains unverified.
+    An edit made no push in any of the three (F-134, F-146, F-153). A Notification gateway reaches a person
+    whatever their phone and messenger do.
+
+    The pushes were measured on a
     locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed; a
     messenger may notify a desktop in use instead of the phone, by the person's settings for mobile notifications.
     Muster cannot see whether a push arrived. For people who must be reached whatever their phone and messenger do —
@@ -3662,6 +4183,17 @@ delivered.
     needs for the push: [Mattermost](https://muster-io.github.io/muster/0.2/messengers/mattermost.md#who-gets-notified),
     [Slack](https://muster-io.github.io/muster/0.2/messengers/slack.md#who-gets-notified) and
     [Telegram](https://muster-io.github.io/muster/0.2/messengers/telegram.md#join-the-discussion-group-and-mute-the-channel).
+
+## Direct messages
+
+A [direct message](https://muster-io.github.io/muster/0.2/concepts/notification-rules.md#direct-messages) goes through the Account link in a person's rule.
+It needs no Destination, and a Broken Destination on the Connection does not hold it up. The Route form warns
+“Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no
+Destination.” No step names a direct message. Page the person or the On-call by the rule that includes it.
+
+The Timeline and **How it went** show the person, messenger and outcome. A Page of kind `direct_message` records
+`paged` quietly. A failure records `page_not_delivered` and its reason, such as a blocked bot. Neither writes
+in the Thread. A skipped action, for example after unlinking the account, leaves the other actions in place.
 
 ## Calls through a Notification gateway
 
@@ -3712,7 +4244,7 @@ A call through a Notification gateway that ends Not delivered records it too, wi
 
 A Page counts in `muster_pages_total{chain,kind,outcome}` once it ended: `delivered` once a delivered reply mentioned
 one of its people — for a Team or everyone in the chat, once one of its replies was delivered — or, for a call, once
-the gateway accepted it, and `not_delivered` otherwise; a Page whose chain was deleted before it ended, and a call not
+the gateway accepted it, or once the messenger accepted a direct message. Other outcomes count as `not_delivered`; a Page whose chain was deleted before it ended, and a call or direct message not
 made because its chain or rule stopped first, are not counted ([Metrics](https://muster-io.github.io/muster/0.2/reference/metrics.md)).
 
 ## Assignees
@@ -3720,7 +4252,7 @@ made because its chain or rule stopped first, are not counted ([Metrics](https:/
 Until someone acknowledges, an Alert Group shows its **Assignees**: for each chain started on it, running or run out,
 the people its latest step Paging people by name — the On-call of a Schedule, chosen people or a call through a
 Notification gateway — reached, each with the owning Team of that chain. A person is reached once a delivered Thread
-reply mentions them, or a call to them that the gateway accepted, as the table of
+reply mentions them, a direct message is delivered or the gateway accepts a call to them, as the table of
 [How a Page reaches a person](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#how-a-page-reaches-a-person) says for each messenger — a bridge's reply that names them
 by the plain name reaches nobody; a person a Page did not reach (see [Undelivered Pages](https://muster-io.github.io/muster/0.2/concepts/escalation-chains.md#undelivered-pages)) never
 becomes an Assignee.
@@ -3728,7 +4260,7 @@ becomes an Assignee.
 How they change, for each chain on its own:
 
 - a later step that reaches someone replaces the chain's Assignees, a repeated step included;
-- another reply of the same step, and the later Mentions of that step's rules, add to them; the later Mentions of an
+- another reply of the same step, and the later Pages of that step's rules, add to them; the later Pages of an
   earlier step's rules, and a reply of an earlier step that comes late, change nothing;
 - a step that reaches none of its people leaves them as they were, and a step that Pages a whole Team or everyone in
   the chat changes nothing;

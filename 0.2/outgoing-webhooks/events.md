@@ -125,7 +125,8 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     "url": "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA",
     "teams": [{ "id": "TM4D7K2Q9X1VBN", "name": "Payments", "slug": "payments" }],
     "assignees": [],
-    "kept_back": false
+    "kept_back": false,
+    "attached_to": null
   },
   "alerts": [
     {
@@ -190,7 +191,10 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
     `true` while a Maintenance window keeps the Alert Group back: nothing else is delivered for it then — no Root
     message is published, no Thread reply is sent, an outgoing webhook in the template mode is held like a messenger —
     but the events mode is not held back and receives every event, as it does during a Storm. See
-    [Maintenance windows](#maintenance-windows).
+    [Maintenance windows](#maintenance-windows). `attached_to` contains the main Alert Group's `id` (its public ID)
+    and number as of the event, after the change. It is null for an independent Alert Group, including after
+    Detach or a resolution that ends the attachment. Events queued by an earlier version can omit the field.
+    See [Attach and Detach](../concepts/attach-and-detach.md).
 
 `alerts`
 :   One element per Alert, by fingerprint, with its status, labels, annotations, times and the resolve reason.
@@ -201,8 +205,11 @@ One `POST` per lifecycle event, with the version 1 body as `application/json`:
 
 `page`
 :   Only on `paged` and `page_not_delivered`: the people the Page names in `users` (`id`, `name`, `login`), empty for
-    a step "Page the whole Team"; the Notification gateway of a call in `gateway` (`id`, `name`), null for a Page by
-    Mention; the `reason` of a `page_not_delivered`, null on `paged`; the Escalation chain whose step made the Page in
+    a step "Page the whole Team"; the Notification gateway of a call in `gateway` (`id`, `name`), null for other kinds.
+    For a direct message, `page.direct_connection` names its Connection by `id`, `name` and `type`. New events set
+    this field to `null` for Mentions and calls. Events queued by an earlier version can omit the field. Retries
+    keep the original body and `webhook-id`. The remaining fields give the `reason` of a `page_not_delivered`,
+    null on `paged`; the Escalation chain whose step made the Page in
     `chain` (`id`, `name`), null when no step of a chain made it and once the chain was deleted, and the number of
     that step in `step`, null when no step of a chain made the Page and kept when the chain was deleted; and the
     `importance`, `normal` or `important`, null for a step "Page the whole Team" and a call. No other event carries
@@ -220,7 +227,8 @@ The body is rendered when the event is recorded, so a retry hours later still ca
 
 Every row of the lifecycle event tables is one event, Quiet ones and those with nothing to show in a messenger
 included. What delivery itself does — a Publication, a Storm summary, a final edit — is not a lifecycle event and is
-never sent.
+never sent. Events recorded while an Alert Group is [attached](../concepts/attach-and-detach.md) carry
+`notify: false` and no Mentions regardless of the defaults below.
 
 `created`
 :   `notify`: true
@@ -290,7 +298,10 @@ never sent.
     Destination, named in `destination` ([Routing to Teams](../concepts/routing-to-teams.md)).
 
 `paged`
-:   `notify`: true. A step of an Escalation chain, or an action of a person's Notification rule, Paged people, a Team
+:   A call or direct message has `notify` false and no Mentions. The event names the person and the gateway or
+    Connection. These Pages need no Root message and add nothing to any Thread.
+
+    A Page by Mention has `notify` true. A step of an Escalation chain, or an action of a person's Notification rule, Paged people, a Team
     or everyone in the chat by a Mention in the Threads of the chain's Destinations
     ([Where chains Page](../concepts/escalation-chains.md#where-chains-page)). It carries the people of the Page as
     `user` targets of `mentions` — every one of them, whether or not they have an Account link — or the Team of a step
@@ -298,9 +309,9 @@ never sent.
     `token` (`{"type": "everyone", "token": "here"}` for `here`), and the Page in
     `page`, with its chain, step and importance. The receiver acts on it to reach them
     ([How a Page reaches a person](../concepts/escalation-chains.md#how-a-page-reaches-a-person)). An events-mode
-    Destination has no Root message and takes no reply, so it receives `paged` only when the Page replies in another
+    Destination has no Root message and takes no reply, so it receives a Page by Mention only when the Page replies in another
     Destination of the chain; a chain whose only Destinations are outgoing webhooks in the events mode records no
-    `paged`, but `page_not_delivered` with `no_root_message` for a Page of people and `escalation_step_skipped` with
+    `paged` for a Mention, but `page_not_delivered` with `no_root_message` for a Page of people and `escalation_step_skipped` with
     `no_mention_possible` for a step "Page the whole Team".
 
     ```json
@@ -308,6 +319,7 @@ never sent.
     "page": {
       "users": [{ "id": "SR4V7K2Q9X1MPA", "name": "Ivan Petrov", "login": "ivan" }],
       "gateway": null,
+      "direct_connection": null,
       "reason": null,
       "chain": { "id": "EC5R2W8M1K7Q3D", "name": "devops" },
       "step": 1,
@@ -327,8 +339,17 @@ never sent.
     ([Notification gateways](../messengers/notification-gateways.md),
     [Undelivered Pages](../concepts/escalation-chains.md#undelivered-pages)).
 
+    For a direct message, the link may no longer qualify (`no_account_link`), the link or Connection may be
+    deleted (`account_link_deleted`, `connection_deleted`), or the Organization may turn the action off
+    (`direct_messages_disabled`). A blocked bot gives `bot_blocked`, an unavailable account `account_unavailable`
+    and a refusal to accept direct messages `direct_messages_not_accepted`. Other refusals give `direct_refused`,
+    unknown answers `direct_unknown` and exhausted retries `direct_budget_used`. A stop before sending adds no event.
+
 `escalation_step_skipped`
-:   `notify`: false. A step of an Escalation chain on the Alert Group was skipped, and the chain went on with its next
+:   A direct message action is skipped if the link or Connection is already gone (`account_link_deleted`,
+    `connection_deleted`) or the Organization has disabled direct messages (`direct_messages_disabled`).
+
+    `notify`: false. A step of an Escalation chain on the Alert Group was skipped, and the chain went on with its next
     step: outside the Working hours of its chain (`outside_working_hours`), for a Severity level its condition does not
     meet (`severity`), in a gap of the Schedule it Pages (`schedule_gap`), for a person it names who became a Viewer
     (`viewer`) or was disabled (`disabled`) since it was saved, or for a step "Send to an outgoing webhook" whose
@@ -359,8 +380,27 @@ never sent.
     or it moved to another Route — and `alert_group.kept_back` is `false` from this event on; see
     [What happens at the end](../concepts/maintenance-windows.md#what-happens-at-the-end).
 
+`attached`
+:   `notify`: false. The Alert Group attached to a main Alert Group.
+
+`alert_group_attached`
+:   `notify`: false. Another Alert Group attached to this Alert Group.
+
+`status_followed`
+:   `notify`: false. The attached Alert Group followed its main Alert Group's status, Owner or Snooze end.
+
+`detached`
+:   `notify`: false. A person or Muster detached the Alert Group.
+
+`alert_group_detached`
+:   `notify`: false. An Alert Group attached to this one was detached or resolved on its own.
+
 The event `test` is sent only by a Destination test: it carries `test: true` and `sequence` 0 and belongs to no Alert
 Group's order.
+
+The **Step-by-step test** of the Destination sends, in place of it, one event for each of its eight steps, with
+`test: true` and the number of the step, 1 to 8, as `sequence`: see [What each step
+sends](../concepts/testing-a-destination.md#what-each-step-sends).
 
 ### escalation_webhook
 

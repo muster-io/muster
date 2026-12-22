@@ -1300,6 +1300,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#testing-the-destination" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Testing the Destination
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1573,6 +1584,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1759,6 +1774,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1767,6 +1809,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3306,6 +3375,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#testing-the-destination" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Testing the Destination
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -3507,6 +3587,12 @@ request, and the Internal alert <code>MusterTemplateError</code> fires with the 
 <code>template</code>. The next request of the Destination that renders clears the error and resolves the alert.</p>
 <p>Preview a request template before you save it with <code>POST /api/v1/template-previews</code> and the kind <code>webhook_request</code>: it
 renders against a sample, with Secrets shown as <code>[redacted]</code> and extracted values as <code>example-&lt;name&gt;</code>.</p>
+<h2 id="testing-the-destination">Testing the Destination<a class="headerlink" href="#testing-the-destination" title="Permanent link">&para;</a></h2>
+<p><strong>Send test message</strong> on the Destination page sends the "Create" request. The <strong>Step-by-step test</strong> sends, one step each
+time you ask, the "Create", "Update" and "Reply in thread" requests that your templates build for the eight steps of an
+Alert Group's life, with the values extracted from "Create" (and "Open thread") kept for the later steps. Unlike the events of the events
+mode, <strong>these requests carry no test mark</strong>: a chat that receives them shows what looks like a real alert. Test against a
+chat nobody is watching. See <a href="../../concepts/testing-a-destination/#what-each-step-sends">Testing a Destination</a>.</p>
 
 
 

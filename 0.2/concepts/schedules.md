@@ -273,6 +273,16 @@ fallback. The warning changes nothing that Muster sends: it says ahead of time w
     ([Join the discussion group](../messengers/telegram.md#join-the-discussion-group-and-mute-the-channel)), and
     then someone selects **Check** on the Destination page, or saves the Destination.
 
+A warning about a Mention can say **A direct message works.** Muster checks both of the On-call's effective
+[Notification rules](notification-rules.md#direct-messages) for an action with a qualifying Account link. A call
+can also reach the person through a confirmed contact. These are alternatives the rules can use, not proof that
+a phone will ring.
+
+A separate warning, **Unreachable by direct message in Telegram: the bot is blocked.**, for example, gives the
+messenger and the last refusal for a link used by a rule. This warning (`direct_unreachable`) can appear even
+without a Destination. Check the [linked account](../messengers/account-links.md#direct-messages). The next Page
+still tries a link marked unreachable.
+
 The check of a Telegram Destination — on save, on **Check** and in `muster doctor`, which prints the people it found
 outside the group without recording them — asks Telegram, with `getChatMember`, about every active person of the Teams
 that name the Destination who has a Telegram Account link and is not a Viewer (a disabled User or a Viewer is never

@@ -1427,6 +1427,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1613,6 +1617,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../broken-destinations/" class="md-nav__link">
         
   
@@ -1621,6 +1652,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -1970,6 +2028,17 @@
     <span class="md-ellipsis">
       <span class="md-typeset">
         How a Page reaches a person
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
       </span>
     </span>
   </a>
@@ -3385,6 +3454,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#calls-through-a-notification-gateway" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3455,7 +3535,7 @@ wait, send to an outgoing webhook and repeat. Routes and Teams name their chains
 <code>/api/v1/escalation-chains</code>, listed in the <a href="../../reference/api/">API reference</a>.</p>
 <p>Chains run on Alert Groups at the points described under <a href="#when-chains-run">When chains run</a>: their steps follow one
 another with their waits and repeats, and a step is skipped where it cannot be made. A webhook step sends its event
-to its outgoing webhook (<a href="#webhook-steps">Webhook steps</a>). A step that Pages people or a Team writes a Mention in the
+to its outgoing webhook (<a href="#webhook-steps">Webhook steps</a>). A Mention goes in the
 Threads of its chain's own Destinations (<a href="#where-chains-page">Where chains Page</a>); a step that calls through a
 Notification gateway, and the call actions of the Notification rules, call the person's confirmed contact
 (<a href="#calls-through-a-notification-gateway">Calls through a Notification gateway</a>). Where no chain runs, the ack timeout
@@ -3626,8 +3706,8 @@ acknowledged, snoozed or resolved; starts over on Unacknowledge, the end of a Sn
 that ends an acknowledgement or a Snooze." gives its lifecycle, and "Run for" lists the Routes and Teams that name the
 chain, each with the Severity condition it meets. The Route form has "Escalation chains" with the conditions of its
 chains, and the Team page names a Team's chains. Under "Normal and important" the page reminds that each person's
-Notification rules decide what exactly a Page does, and that Muster sends no direct messages: a Page is a Mention in the
-Thread of the Root message.</p>
+Notification rules decide how to Page them by Mention, direct message or call. A step that Pages a whole Team or
+everyone in a chat never sends a direct message.</p>
 <p>"How it went" lists the recent Alert Groups the chain ran on, with their Pages, the steps it skipped and what stopped
 it. Each Page has its outcome, and each person it names one of their own: where these differ, as for a Page delivered
 to one person and not to another who has no linked account, the Page lists its people, each with theirs and the
@@ -3685,6 +3765,10 @@ start.</p>
 <td>A <a href="../maintenance-windows/">Maintenance window</a>: it starts to keep the Alert Group back, it stops keeping it back, or a Team joins it</td>
 <td>Becoming kept back stops every chain, as at a start-over; when it stops being kept back while firing and nobody owns it, the chains that apply start over at their first step; a Team that joins, in a window or not, stops none</td>
 </tr>
+<tr>
+<td>An <a href="../attach-and-detach/">attached Alert Group</a>: it is attached to a main Alert Group, follows it, or is detached, by a person or because its main Alert Group resolved by itself</td>
+<td>The Attach stops every chain, as at a start-over, with the runs of its Notification rules and its waiting calls, and its ack timeout and Reminders stop; following the main Alert Group starts none, whatever status it takes, since the main Alert Group's chains run for it; a Detach of a firing Alert Group starts the chains that apply over at their first step, or its ack timeout where none applies, and a Detach of an acknowledged one starts its Reminders from the Detach</td>
+</tr>
 </tbody>
 </table>
 <p>A chain whose condition the Alert Group no longer meets after its Severity level falls goes on. A chain that a change of
@@ -3721,7 +3805,7 @@ steps 3 to the repeat three times in all, then goes on. Outgoing webhooks in the
 <p>Steps are timer rows that any replica claims, and each step is a change of its Alert Group made by Muster, so a replica
 that stops never stops a chain. <code>getAlertGroup</code> gives the runs of the chains since they last started in
 <code>escalation_chains</code>: each with its chain, its sources, its state — <code>running</code>, <code>ran_out</code> once it passed its last step,
-<code>stopped</code> by Acknowledge, Snooze or Resolve, or by a start-over or a Maintenance window —, the step it is at and
+<code>stopped</code> by Acknowledge, Snooze or Resolve, or by a start-over, a Maintenance window or an Attach —, the step it is at and
 <code>next_step_at</code>, when its next step is due.
 <code>listEscalationChainRuns</code> (<code>GET /api/v1/escalation-chains/{escalation_chain_id}/runs</code>) lists the recent runs of a chain,
 newest first: each with its Alert Group, the steps it made and skipped with their reasons, and what stopped it — the
@@ -3739,7 +3823,7 @@ Destination is an outgoing webhook in events mode, the first event delivered aft
 their schedule, but a Reminder due while it is kept back is not sent and does not count as unanswered for
 auto-unacknowledge.</p>
 <h2 id="where-chains-page">Where chains Page<a class="headerlink" href="#where-chains-page" title="Permanent link">&para;</a></h2>
-<p>A chain Pages only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
+<p>A chain writes Mentions only in the Threads of its own Destinations, so that a step that Pages everyone in the chat never rings
 another team's chat:</p>
 <ul>
 <li>a chain of the Route, in those of the Route's Destinations that have the Alert Group's Root message;</li>
@@ -3758,7 +3842,7 @@ falls to warning, the chain of a Team still Pages in the Team's critical channel
 not fall back to the Route's. A channel that several name belongs only to those whose entry reached it: when Team
 devops names a shared channel for any level and Team payments names it for critical only, a warning Alert Group that
 was never critical has its Root message there by devops' entry, so the chain of payments does not Page there, and its
-<code>@here</code> never rings devops' channel. A Page is a Thread reply that delivery sends like any
+<code>@here</code> never rings devops' channel. A Page by Mention is a Thread reply that delivery sends like any
 other: Loud, due at once without the Thread batching window, never combined with another reply. It says which step
 and which chain it comes from:</p>
 <div class="highlight"><pre><span></span><code>Step 1: @ivan, you are needed
@@ -3816,7 +3900,7 @@ delivered: @petr has no linked Mattermost account" instead, which mentions nobod
 <tr>
 <td>Telegram</td>
 <td>a comment in the discussion group with a <code>tg://user?id=</code> link</td>
-<td>they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130), and without sound in a Focus mode of the phone (F-134, measured for a private message); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129)</td>
+<td>they have a Telegram Account link and are in the discussion group (F-014); the Mention pushes to an ordinary member's phone even through a muted channel and group (F-130); the creator of the group, anonymous in it, who muted it was not rung by a Mention (F-129)</td>
 </tr>
 <tr>
 <td>Bridge</td>
@@ -3832,6 +3916,11 @@ delivered: @petr has no linked Mattermost account" instead, which mentions nobod
 <td>Outgoing webhook, template mode</td>
 <td>the "reply in thread" request, when it has one</td>
 <td>the receiver acts on it</td>
+</tr>
+<tr>
+<td>Direct message</td>
+<td>a message from the bot in a private chat, with buttons</td>
+<td>the person has an Account link in a messenger that qualifies and the messenger can reach them</td>
 </tr>
 <tr>
 <td>Notification gateway</td>
@@ -3860,10 +3949,15 @@ delivered.</p>
 <p class="admonition-title">At night</p>
 <p>A Page by Mention reaches a phone as a push in Mattermost, Slack and Telegram when the person keeps their default
 settings, the app out of Do Not Disturb and the phone out of a Focus mode, and, in Mattermost, the server's push
-notifications are on. None rings through the person's own Do Not Disturb or Focus settings: in Mattermost, Do Not
-Disturb kept a direct message from pushing (F-146); in Slack, paused notifications did (F-153); and a Focus mode of
-the phone made Telegram's push of a private message come without sound (F-134). An edit made no push in any of
-them (F-012, F-134, F-146, F-153), so every Page by Mention is a new Thread reply. The pushes were measured on a
+notifications are on. The same settings matter for direct messages.</p>
+<p>With default settings, a new direct message pushed to a locked phone in Telegram (F-134) and Slack (F-153).
+Do Not Disturb or a muted chat can stop the push. Muting the bot stopped it in Telegram, and pausing
+notifications stopped it in Slack. In a Focus mode of the phone, Telegram's push of a direct message came at
+once but without sound (F-134). A comment, Mattermost and Slack were not checked in one. In Mattermost,
+Do Not Disturb stopped the push of a direct message (F-146). Its push with Do Not Disturb off remains unverified.
+An edit made no push in any of the three (F-134, F-146, F-153). A Notification gateway reaches a person
+whatever their phone and messenger do.</p>
+<p>The pushes were measured on a
 locked phone with the app in the background, and in Mattermost and Slack with the desktop client closed; a
 messenger may notify a desktop in use instead of the phone, by the person's settings for mobile notifications.
 Muster cannot see whether a push arrived. For people who must be reached whatever their phone and messenger do —
@@ -3872,6 +3966,14 @@ needs for the push: <a href="../../messengers/mattermost/#who-gets-notified">Mat
 <a href="../../messengers/slack/#who-gets-notified">Slack</a> and
 <a href="../../messengers/telegram/#join-the-discussion-group-and-mute-the-channel">Telegram</a>.</p>
 </div>
+<h2 id="direct-messages">Direct messages<a class="headerlink" href="#direct-messages" title="Permanent link">&para;</a></h2>
+<p>A <a href="../notification-rules/#direct-messages">direct message</a> goes through the Account link in a person's rule.
+It needs no Destination, and a Broken Destination on the Connection does not hold it up. The Route form warns
+“Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no
+Destination.” No step names a direct message. Page the person or the On-call by the rule that includes it.</p>
+<p>The Timeline and <strong>How it went</strong> show the person, messenger and outcome. A Page of kind <code>direct_message</code> records
+<code>paged</code> quietly. A failure records <code>page_not_delivered</code> and its reason, such as a blocked bot. Neither writes
+in the Thread. A skipped action, for example after unlinking the account, leaves the other actions in place.</p>
 <h2 id="calls-through-a-notification-gateway">Calls through a Notification gateway<a class="headerlink" href="#calls-through-a-notification-gateway" title="Permanent link">&para;</a></h2>
 <p>A step "Call through a Notification gateway" (<code>call</code>) calls the On-call of its Schedule at that moment, or each person
 it names who may still be Paged, through its gateway; a person whose <a href="../notification-rules/">Notification rule</a> has a
@@ -3915,20 +4017,20 @@ with <code>gateway_deleted</code>; a person it would call who has no confirmed c
 (<a href="#calls-through-a-notification-gateway">Calls through a Notification gateway</a>).</p>
 <p>A Page counts in <code>muster_pages_total{chain,kind,outcome}</code> once it ended: <code>delivered</code> once a delivered reply mentioned
 one of its people — for a Team or everyone in the chat, once one of its replies was delivered — or, for a call, once
-the gateway accepted it, and <code>not_delivered</code> otherwise; a Page whose chain was deleted before it ended, and a call not
+the gateway accepted it, or once the messenger accepted a direct message. Other outcomes count as <code>not_delivered</code>; a Page whose chain was deleted before it ended, and a call or direct message not
 made because its chain or rule stopped first, are not counted (<a href="../../reference/metrics/">Metrics</a>).</p>
 <h2 id="assignees">Assignees<a class="headerlink" href="#assignees" title="Permanent link">&para;</a></h2>
 <p>Until someone acknowledges, an Alert Group shows its <strong>Assignees</strong>: for each chain started on it, running or run out,
 the people its latest step Paging people by name — the On-call of a Schedule, chosen people or a call through a
 Notification gateway — reached, each with the owning Team of that chain. A person is reached once a delivered Thread
-reply mentions them, or a call to them that the gateway accepted, as the table of
+reply mentions them, a direct message is delivered or the gateway accepts a call to them, as the table of
 <a href="#how-a-page-reaches-a-person">How a Page reaches a person</a> says for each messenger — a bridge's reply that names them
 by the plain name reaches nobody; a person a Page did not reach (see <a href="#undelivered-pages">Undelivered Pages</a>) never
 becomes an Assignee.</p>
 <p>How they change, for each chain on its own:</p>
 <ul>
 <li>a later step that reaches someone replaces the chain's Assignees, a repeated step included;</li>
-<li>another reply of the same step, and the later Mentions of that step's rules, add to them; the later Mentions of an
+<li>another reply of the same step, and the later Pages of that step's rules, add to them; the later Pages of an
   earlier step's rules, and a reply of an earlier step that comes late, change nothing;</li>
 <li>a step that reaches none of its people leaves them as they were, and a step that Pages a whole Team or everyone in
   the chat changes nothing;</li>

@@ -93,6 +93,9 @@ The tables above give the loudness of a Route that keeps all seven Loud events a
 acknowledgement** off, which is what every Route did before the settings below existed. A Route can make some of these
 changes Quiet ([Set per Route](#set-per-route)); no Route can make an edit Loud. Whom a Loud change Mentions is set on each Destination.
 
+Every lifecycle event on an [attached Alert Group](attach-and-detach.md#what-an-attached-alert-group-does) is Quiet
+and carries no Mentions regardless of the Route settings.
+
 ## Set per Route
 
 A Route has two Loud and Quiet settings. In the web UI they are the section **Loud and Quiet** of the Route form, which
@@ -229,7 +232,9 @@ New Alerts do not remove the acknowledgement in these cases:
 
 - an Alert that **replaces** another one, or that **continues** an Alert that resolved: they are not new Alerts;
 - new Alerts in a **snoozed** Alert Group: the Snooze stays;
-- a **Reopen**: the Alert Group keeps its Owner, whatever the Route says.
+- a **Reopen**: the Alert Group keeps its Owner, whatever the Route says;
+- new Alerts in an [attached Alert Group](attach-and-detach.md): it follows its main Alert Group and new Alerts
+  never remove its acknowledgement.
 
 ### What it starts over
 

@@ -991,6 +991,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-muster-sends" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1584,6 +1595,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1770,6 +1785,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1778,6 +1820,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3318,6 +3387,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct-messages" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Direct messages
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-muster-sends" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3470,6 +3550,9 @@ group, and Muster writes everything about an Alert Group after its Root message 
    Links in the screenshot start with <code>http://localhost:8080</code>, the address of a development installation; yours start
    with your <code>MUSTER_PUBLIC_URL</code>.</p>
 <p><img alt="The result of the test message: Test passed, Message: Sent, with the request to the Bot API" class="screenshot" src="../../assets/screenshots/messengers/telegram/06-test-message.png" /></p>
+<p>The <strong>Step-by-step test</strong> under it walks one Test message through the life of an Alert Group, with its Thread
+replies in the discussion group, and every Telegram Test message is sent Quiet: see <a href="../../concepts/testing-a-destination/#step-by-step">Testing a
+Destination</a>.</p>
 </li>
 </ol>
 <p>Muster keeps sending to that channel and that group: when comments are moved to another group later, or the
@@ -3507,8 +3590,8 @@ modes</strong>, set on the Connection:</p>
   Someone who only subscribed to the channel sees the Root messages, but not what happens to them later.</li>
 <li>Muting does not hide a Mention from an ordinary member: on a locked phone, with the channel and the discussion group
   both muted, a comment that mentioned the member pushed at once, while a comment without a Mention did not (F-130);
-  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. In a Focus
-  mode of the phone, a push came at once but without sound (F-134, checked for a private message). The creator of the
+  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. A Focus
+  mode was not tested for comments. The creator of the
   group, who is anonymous in it, was not rung by a Mention in a group they had muted, so a person who created the
   discussion group or is anonymous in it should not mute it. The Destination check cannot see that.</li>
 </ul>
@@ -3519,6 +3602,15 @@ everyone in the chat. A person whom an entry names without a Telegram Account li
 <p>A Quiet Root message is sent with <code>disable_notification</code>, which in Telegram silences the notification but does not
 remove it. Members of the discussion group still get a notification <strong>with sound</strong> for every new Alert Group, because
 Telegram notifies them about the copy of the post in the group, and that copy cannot be sent without sound.</p>
+<h2 id="direct-messages">Direct messages<a class="headerlink" href="#direct-messages" title="Permanent link">&para;</a></h2>
+<p>Press <strong>Start</strong> in the Connection's bot when <a href="../account-links/#link-telegram">linking Telegram</a>. Its private chat
+can then receive Pages, even without a discussion group. A Telegram link works across bots for Mentions, but a
+direct message uses the bot you linked through. Before Start Telegram refuses the send. A blocked bot or a missing
+chat also prevents delivery. Check <a href="../account-links/#direct-messages">Linked accounts</a> and the Schedule for the
+reason. Unblock the bot and press <strong>Start</strong> again.</p>
+<p>Your notification settings apply. Muting this chat stopped the push. In a Focus mode a new message pushed at once
+without sound and an edit made no push (F-134). A button press gets a private answer in Telegram. A Page title may
+include <code>cluster=prod, namespace=payments</code>. Telegram keeps it under its own retention rules.</p>
 <h2 id="what-muster-sends">What Muster sends<a class="headerlink" href="#what-muster-sends" title="Permanent link">&para;</a></h2>
 <ul>
 <li>The Root message is a regular message in Telegram's HTML, with the layout of

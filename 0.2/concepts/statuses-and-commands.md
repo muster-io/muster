@@ -112,6 +112,8 @@ Acknowledged → Firing
 | **Unresolve** | Resolved by a person | The Alert Group is Firing again without an Owner. Web UI and API only. |
 | **Snooze** | Firing, Acknowledged, Snoozed | The Alert Group is Snoozed until a time in the future, until a [Snooze preset](#snooze-presets), or with no end. A Snooze with a new end changes the end. |
 | **Unsnooze** | Snoozed | The Alert Group is Firing again without an Owner, and the ack timeout starts over. |
+| **Attach** | Open and independent, with none attached | Follows a main Alert Group. Web UI and API only. See [Attach and Detach](attach-and-detach.md). |
+| **Detach** | Attached | Lives independently with the status it last followed. Web UI and API only. See [Attach and Detach](attach-and-detach.md). |
 | **Add Note** | any | A Note appears in the Timeline with its author. Web UI and API only. |
 | **Still on it** | Acknowledged, while a Reminder waits | The Owner answers the Reminder. See below. |
 
@@ -131,8 +133,8 @@ Details:
   already resolved.
 - **Notes** are up to 4,000 characters (`alert_group.note_max_length`).
 - **Bulk commands.** In the list, select up to 100 Alert Groups (`alert_group.bulk_max`) and run Acknowledge, Resolve,
-  Snooze or Unsnooze on all of them. Each goes through the rules on its own and the result lists the outcome per Alert
-  Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
+  Snooze, Unsnooze or [Attach](attach-and-detach.md#attach) on all of them. Each goes through the rules on its own
+  and the result lists the outcome per Alert Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
   owned by {Owner}"), so it never takes over by accident.
 - **Refusals** carry a stable code and a message, such as "already resolved", "not acknowledged" or "not permitted". The
   API answers `409` for a precondition and `403` for a permission.
@@ -233,7 +235,8 @@ are [Text commands](#text-commands).
 A **Responder** or an **Admin** may acknowledge, resolve, snooze and add Notes. A **Viewer** may read and may not act:
 the command is refused. A **Service account** may run the commands its Role allows, except Acknowledge and Still on it,
 because an Owner is always a User. A Personal access token acts as its User, with at most that User's Permissions. Every
-command is recorded in the Audit log with its actor and the Transport.
+command is recorded in the Audit log with its actor and the Transport. Attach and Detach follow the
+[Attach and Detach permissions](attach-and-detach.md#who-may).
 
 ## Commands in the web UI
 

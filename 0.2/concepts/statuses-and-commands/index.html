@@ -17,7 +17,7 @@
         <link rel="prev" href="../loud-and-quiet/">
       
       
-        <link rel="next" href="../broken-destinations/">
+        <link rel="next" href="../attach-and-detach/">
       
       
         
@@ -1427,6 +1427,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1866,6 +1870,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../broken-destinations/" class="md-nav__link">
         
   
@@ -1874,6 +1905,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3695,6 +3753,16 @@ acknowledgement</a>.</p>
 <td>The Alert Group is Firing again without an Owner, and the ack timeout starts over.</td>
 </tr>
 <tr>
+<td><strong>Attach</strong></td>
+<td>Open and independent, with none attached</td>
+<td>Follows a main Alert Group. Web UI and API only. See <a href="../attach-and-detach/">Attach and Detach</a>.</td>
+</tr>
+<tr>
+<td><strong>Detach</strong></td>
+<td>Attached</td>
+<td>Lives independently with the status it last followed. Web UI and API only. See <a href="../attach-and-detach/">Attach and Detach</a>.</td>
+</tr>
+<tr>
 <td><strong>Add Note</strong></td>
 <td>any</td>
 <td>A Note appears in the Timeline with its author. Web UI and API only.</td>
@@ -3722,8 +3790,8 @@ acknowledgement</a>.</p>
   already resolved.</li>
 <li><strong>Notes</strong> are up to 4,000 characters (<code>alert_group.note_max_length</code>).</li>
 <li><strong>Bulk commands.</strong> In the list, select up to 100 Alert Groups (<code>alert_group.bulk_max</code>) and run Acknowledge, Resolve,
-  Snooze or Unsnooze on all of them. Each goes through the rules on its own and the result lists the outcome per Alert
-  Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
+  Snooze, Unsnooze or <a href="../attach-and-detach/#attach">Attach</a> on all of them. Each goes through the rules on its own
+  and the result lists the outcome per Alert Group. One refusal never stops the others. A bulk Acknowledge skips an Alert Group that another user owns ("skipped:
   owned by {Owner}"), so it never takes over by accident.</li>
 <li><strong>Refusals</strong> carry a stable code and a message, such as "already resolved", "not acknowledged" or "not permitted". The
   API answers <code>409</code> for a precondition and <code>403</code> for a permission.</li>
@@ -3809,7 +3877,8 @@ are <a href="#text-commands">Text commands</a>.</p>
 <p>A <strong>Responder</strong> or an <strong>Admin</strong> may acknowledge, resolve, snooze and add Notes. A <strong>Viewer</strong> may read and may not act:
 the command is refused. A <strong>Service account</strong> may run the commands its Role allows, except Acknowledge and Still on it,
 because an Owner is always a User. A Personal access token acts as its User, with at most that User's Permissions. Every
-command is recorded in the Audit log with its actor and the Transport.</p>
+command is recorded in the Audit log with its actor and the Transport. Attach and Detach follow the
+<a href="../attach-and-detach/#who-may">Attach and Detach permissions</a>.</p>
 <h2 id="commands-in-the-web-ui">Commands in the web UI<a class="headerlink" href="#commands-in-the-web-ui" title="Permanent link">&para;</a></h2>
 <p>The page of an Alert Group offers the commands its status allows, and the list offers them for several Alert Groups at
 once (<a href="#commands">Bulk commands</a>).</p>

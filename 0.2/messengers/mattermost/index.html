@@ -1623,6 +1623,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1809,6 +1813,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1817,6 +1848,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3514,6 +3572,8 @@ Admin in <code>MUSTER_TOKEN</code>:</p>
 reached Muster at the callback address; when it did not, read
 <a href="#let-button-presses-reach-muster">Let button presses reach Muster</a>.</p>
 <p><img alt="The step Button press of the test: Button presses reach Muster" class="screenshot" src="../../assets/screenshots/messengers/mattermost/07-button-press.png" /></p>
+<p>To see every edit, Thread reply and button of an Alert Group's life in the channel, one step at a time, use the
+<strong>Step-by-step test</strong> under it: see <a href="../../concepts/testing-a-destination/#step-by-step">Testing a Destination</a>.</p>
 </li>
 </ol>
 <p><strong>Check</strong> on the Destination page runs the Destination check at any time.</p>
@@ -3522,6 +3582,12 @@ reached Muster at the callback address; when it did not, read
 and posts there. Make sure your server lets the bot open direct messages with the people who link their accounts — for
 example, if <strong>Enable users to open Direct Message channels with</strong> is restricted to members of a team, add the bot to
 the teams of those people.</p>
+<p>The same bot can <a href="../account-links/#direct-messages">Page a linked person</a> with no extra setup. They need never
+have written to it. Muster checks whether the account is active before sending. A missing or deactivated account
+or a refusal to open the channel shows in the profile and in warnings on the Schedule. A bot with the role Member
+can edit its post but cannot show a refusal of a button press in the direct channel. Check the Alert Group in Muster.</p>
+<p>Personal notification settings apply. Do Not Disturb stopped the push (F-146). Push with it off remains unverified.
+A Page title can include <code>cluster=prod, namespace=payments</code>. Mattermost keeps it under its own retention rules.</p>
 <h2 id="let-button-presses-reach-muster">Let button presses reach Muster<a class="headerlink" href="#let-button-presses-reach-muster" title="Permanent link">&para;</a></h2>
 <p>A press on a button makes the Mattermost server call Muster at the Connection's callback address, which the Connection
 page shows:</p>

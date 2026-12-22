@@ -79,6 +79,267 @@ After a recovery from a failed migration below, run [`muster doctor`](../operati
 line is `WARN` while migrations remain, `OK` once `muster migrate` or a replica's start has applied them, and `FAIL`
 while the schema is still dirty.
 
+0.2.4
+:   Migration 0068 adds the step-by-step tests of Destinations, one row per test going on, which a test deletes when
+    it ends or an hour after its last step. It is expand only: the table is new and empty, and a 0.2.3 replica that
+    still runs during a rolling update neither reads nor writes it. It runs in one transaction under a `lock_timeout`
+    of 5 seconds and a `statement_timeout` of 5 minutes; a failure leaves nothing of it, but the schema recorded as
+    dirty at version 68. To recover, with the same database role as Muster, run
+    `UPDATE schema_migrations SET version = 67, dirty = false;` and start the replica again, or run `muster migrate`.
+
+    Migration 0069 adds the presses on the Test messages of those tests that reached Muster, which go with their test.
+    It is expand only too, runs under the same timeouts, and a failure leaves the schema dirty at version 69: recover
+    with `UPDATE schema_migrations SET version = 68, dirty = false;` the same way.
+
+    Migration 0070 adds Attach and Detach: the main Alert Group an Alert Group is attached to and the one it resolved
+    with, none after the upgrade, the other Alert Group of their Timeline entries and the person whose Command an
+    attached Alert Group followed, and the Permission
+    `alert-groups:attach`, which Admins and Responders get. Roles get it at once; a Personal access token keeps the
+    Permissions it was issued with, so issue a new one to attach. It is expand only: a 0.2.3 replica that still runs
+    during a rolling update neither reads nor writes the new columns, and every row it writes satisfies the widened
+    CHECKs. It runs in four transactions under a `lock_timeout` of 5 seconds: the first adds the columns, the foreign
+    keys and the new CHECKs, the second builds two small partial indexes on `alert_groups` under a `statement_timeout`
+    of 5 minutes, the third validates the foreign keys and the CHECKs, the fourth drops the CHECKs they replace. A
+    failure leaves the schema recorded as dirty at version 70. Stop the replicas and any migration process before
+    recovering. Use the same database role as Muster.
+
+    1. In `psql`, confirm that the version is 70 and dirty, then check whether the first transaction took effect.
+
+        ```sql
+        SELECT version, dirty FROM schema_migrations;
+        ```
+
+        ```sql
+        SELECT count(*) FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'alert_groups' AND column_name = 'attached_to_id';
+        ```
+
+    2. If the count is 0, transaction one rolled back. Restore the version that includes the Destination tests.
+
+        ```sql
+        UPDATE schema_migrations SET version = 69, dirty = false WHERE version = 70 AND dirty;
+        ```
+
+    3. If the count is 1, run the following as a script with `psql -X -v ON_ERROR_STOP=1 -f recovery.sql`.
+       If a statement fails, stop, correct the error and repeat from step 1. The last transaction clears the dirty
+       mark only after the constraints have been validated and the old ones dropped.
+
+        ```sql
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
+        CREATE INDEX IF NOT EXISTS alert_groups_attached_to_idx
+            ON alert_groups (org_id, attached_to_id) WHERE attached_to_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS alert_groups_resolved_with_idx
+            ON alert_groups (resolved_with_id) WHERE resolved_with_id IS NOT NULL;
+        COMMIT;
+
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_id_fkey;
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_resolved_with_id_fkey;
+        ALTER TABLE alert_groups VALIDATE CONSTRAINT alert_groups_attached_to_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_v6_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_event_kind_v6_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_event_v5_check;
+        ALTER TABLE timeline_entries VALIDATE CONSTRAINT timeline_entries_system_v5_check;
+        ALTER TABLE webhook_events VALIDATE CONSTRAINT webhook_events_event_v6_check;
+        ALTER TABLE thread_replies VALIDATE CONSTRAINT thread_replies_event_v4_check;
+        COMMIT;
+
+        BEGIN;
+        SET LOCAL lock_timeout = '5s';
+        SET LOCAL statement_timeout = '5min';
+        ALTER TABLE timeline_entries DROP CONSTRAINT IF EXISTS timeline_entries_event_v5_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_event_kind_v5_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_system_event_v4_check,
+            DROP CONSTRAINT IF EXISTS timeline_entries_system_v4_check;
+        ALTER TABLE webhook_events DROP CONSTRAINT IF EXISTS webhook_events_event_v5_check;
+        ALTER TABLE thread_replies DROP CONSTRAINT IF EXISTS thread_replies_event_v3_check;
+        UPDATE schema_migrations SET dirty = false WHERE version = 70 AND dirty;
+        COMMIT;
+        ```
+
+    4. Start the 0.2.4 replica again, or run `muster migrate`.
+
+    Migration 0071 lets each replica record whether it can handle attachments. During a rolling update, a 0.2.3
+    replica could resolve a main Alert Group and leave its attached Alert Groups open. During the update, 0.2.4
+    returns `409` `attachment_upgrade_in_progress` for Attach, including bulk Attach, without changing any
+    Alert Group. Other Commands and ingestion continue. Migration 0075 keeps the time of the last refresh by an
+    older replica, even after it takes itself off the list of live replicas. This lets it finish requests such as
+    Route changes before the first Attach. An older replica might have removed its record before migration
+    0075. On an installation with Alert Groups, the first 0.2.4 replica therefore also allows two minutes for
+    those requests from its own start. Retry two minutes after the upgrade finishes. Later restarts of 0.2.4
+    do not start a new wait.
+
+    Migration 0072 checks the status, Owner and Snooze end of both sides of an attachment at commit. An older
+    replica may still be finishing a request after its record has gone. If it changes just one side, the transaction
+    rolls back. An HTTP Command on that replica can return `500`. Check the Alert Group and retry the Command on
+    an upgraded replica if still needed.
+
+    Migration 0073 keeps the ids of the Alert Group and Destination when retention removes outgoing webhook events.
+    A webhook in mode `events` or `both` can then keep receiving the Alert Group's events. An unconditional
+    Route or Team entry restores delivery even when retention removed the events before the upgrade. For a
+    conditional entry, Muster cannot recover earlier eligibility if those events were its only record.
+
+    Migration 0074 marks a webhook that loses its last Route or Team entry inactive for the Alert Group. It also
+    protects the Alert Group if an older replica finishes a Command such as Add Note that leaves the status
+    unchanged. If it returns `500`, check for the Note and retry on the upgraded replica if needed.
+
+    Migration 0076 records the first registration separately from earlier replicas leaving. A change of a
+    Team's Destinations also records whether the save checked the webhook conditions. A worker can still
+    process changes queued by 0.2.3.
+
+    Migration 0077 also records the check on the Team entry. If the condition changes while an update is
+    waiting or a worker holds its lease, the worker reads the result for the current entry.
+
+    Migration 0078 checks the condition in the same transaction on both 0.2.3 and 0.2.4. The 0.2.4 worker
+    respects this check even if Severity falls before it runs. A 0.2.3 worker still tests the current level
+    when it runs and can publish a Root message after a fall. To avoid this, change Team webhook entries
+    after all replicas have upgraded.
+
+    Migration 0079 keeps an outgoing webhook eligible for subsequent events if an earlier replica queues
+    a rise to critical after the webhook was removed and added back with the critical condition.
+
+    Migration 0080 checks existing webhook recipients again at commit when either version changes a Route
+    entry. Removing the last entry stops new events. Returning with an unmet condition does not resume them.
+
+    Migration 0081 checks existing pairs when a Team joins an Alert Group or delivery to its Teams
+    changes on the Route. A matching Team entry can restore the webhook even on an earlier replica.
+
+    Migration 0082 adds the Organization's direct messages setting, on by default, and records which Bridge bot
+    received an Account link token. Existing links have no record of an inbound message. This migration only adds
+    columns and triggers. **Wait for every replica to upgrade** before changing the setting or adding a direct
+    message to a Notification rule. An earlier replica ignores the setting and can skip the action. The default
+    rules stay unchanged.
+
+    Migrations 0071 to 0082 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
+    Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
+    and inspect only the objects of the dirty version in `psql` against its migration file.
+
+    - **71**. Check `\d replicas` for `supports_attachments` of type boolean, not null, default false.
+    - **72**. Check `\df+ check_attachment_state` and `\d alert_groups` for the function and the constraint
+      trigger `alert_groups_attachment_state_check`, deferrable and initially deferred.
+    - **73**. Check `\d webhook_reach`, `\df+ keep_webhook_reach` and `\d webhook_events` for the table with
+      its keys, the function and the statement trigger `webhook_events_keep_reach`.
+    - **74**. Check `\d webhook_reach` for `active` of type boolean, not null, default true. Check
+      `\df+ check_attachment_writer` and `\d alert_groups` for the function and the trigger
+      `alert_groups_attachment_writer_check`.
+    - **75**. Check `\d attachment_drain`, `\df+ remember_attachment_drain` and `\d replicas` for the table,
+      the function and the trigger `replicas_attachment_drain`.
+    - **76**. Check `\d attachment_drain` for `registered` and `\d open_group_updates` for `webhook_reach_checked`.
+      Both columns have type `boolean`, `NOT NULL` and default `false`.
+    - **77**. Check `\d team_destinations` for the nullable boolean `webhook_reach_checked` with default
+      `false` and the trigger `team_webhook_condition`. Check `\df+ reset_team_webhook_condition` for its function.
+    - **78**. Check `\d team_destinations` for the trigger `team_webhook_reach` and
+      `\df+ sync_team_webhook_reach` for its function.
+    - **79**. Check `\d webhook_events` for the trigger `webhook_events_legacy_rise` and
+      `\df+ remember_legacy_webhook_rise` for its function.
+    - **80**. Check `\d route_destinations` for the trigger `route_webhook_reach` with
+      `DEFERRABLE INITIALLY DEFERRED` and `\df+ sync_route_webhook_reach` for its function.
+    - **81**. Check `\d routes` for `route_team_webhook_membership` and `\d alert_group_teams` for
+      `joined_team_webhook_membership`, both `DEFERRABLE INITIALLY DEFERRED`. Check
+      `\df+ sync_team_webhook_membership` for their function.
+    - **82**. Check `\d organizations` for `direct_messages` (boolean, default true) and `\d connections` for
+      `bridge_bot_version` (bigint, default 1), both non-null. Check the nullable bigint columns
+      `account_link_requests.bridge_bot_version` and `account_links.bridge_inbound_bot_version`. Check the triggers
+      `connections_change_bridge_bot` and `account_links_clear_bridge_inbound_bot` and their functions
+      `change_bridge_bot` and `clear_bridge_inbound_bot`.
+
+    If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
+    If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
+    If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
+    dirty version 71, run **only one** of the following statements. Substitute 72 to 82 for 71 in the condition
+    when recovering those versions.
+
+    If no objects exist, run
+
+    ```sql
+    UPDATE schema_migrations SET version = version - 1, dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    If all objects match, run
+
+    ```sql
+    UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
+    ```
+
+    Confirm one row changed before running `muster migrate`.
+
+    Migration 0083 adds Pages by direct message. The rollout limits under migration 0085 apply.
+    Earlier replicas can still write Pages but cannot stop or queue direct messages. The migration has three
+    transactions, each with a 5 second lock timeout and a 5 minute statement timeout.
+
+    For dirty version 83 stop the replicas and the migration process. Check `\d direct_messages`,
+    `\d pages`, `\d page_users` and `\d timeline_entries` against `0083_direct_messages.up.sql`.
+    If none of the new objects exist, correct the failure and use the rollback statement above for version 83.
+    If the first transaction committed, the new table and indexes, `direct_connection_id`, `direct_page_id`
+    and new constraints exist. If any new constraints are marked `NOT VALID`, run the second transaction
+    of the migration to validate them. If the old `pages_kind_check`, `pages_reason_v2_check` and
+    `page_users_reason_v2_check` still exist, run the third transaction to remove them. Investigate any other
+    combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
+    version 83 as above. Run `muster migrate` and confirm version 87 is clean before restarting.
+
+    Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
+    schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds.
+    If version 84 is dirty, stop the replicas and check the
+    table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
+    failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
+    version 84. Run `muster migrate` and confirm a clean version 87 before restarting.
+
+    Migration 0085 adds `snooze_button_seconds` and `snooze_buttons_confirmed` to `direct_messages` in one
+    transaction with a 5 second lock timeout and a 5 minute statement timeout. A running replica on schema 84
+    can still send a Page. The `direct_messages_settle_earlier_send` trigger handles an Alert Group changing
+    while that replica sends, scheduling the edit only on delivery with the original link still present.
+    Once all replicas have upgraded, Acknowledge works on those earlier messages.
+    Snooze needs a message sent by an upgraded replica so Muster can check the duration shown on the button.
+
+    **Do not add the Direct message action to Notification rules on intermediate builds.** Wait for
+    the release with the complete direct message capability (C-43). Upgrade the database to schema
+    87 or later and run that release or a later one on every replica before adding the action.
+
+    Schema 85 cannot detect a replacement bot on the same Connection. The later migration 0087
+    lets upgraded senders record the bot revision for each new direct message. It cannot recover
+    that revision for messages sent by earlier replicas. **Do not replace the bot on a Connection
+    with direct messages that lack a recorded bot revision**, even after upgrading.
+
+    If version 85 is dirty, stop the replicas and the migration process. Check the two columns and trigger
+    with `\d direct_messages` and the function with `\sf settle_earlier_direct_send` against
+    `0085_direct_snooze_buttons.up.sql`. If all four objects are absent, correct the failure and use the
+    rollback statement above for version 85. If all four match the migration, clear the dirty flag for version 85.
+    Investigate any other combination before proceeding. Run `muster migrate` and confirm version 87 is
+    clean before restarting.
+
+    Migration 0086 adds the nullable `bridge_bot_version` to `direct_messages` in one transaction with a
+    5 second lock timeout and a 5 minute statement timeout. Earlier replicas leave the column null.
+    Finish upgrading all replicas before enabling Pages through a Bridge. A replacement bot cannot
+    retry or edit a Page sent through the previous bot or accept its buttons.
+
+    If version 86 is dirty, stop the replicas and the migration process. Check `\d direct_messages`
+    against `0086_direct_bridge_bot.up.sql`. If the column is absent, correct the failure and use the
+    rollback statement above for version 86. If the column matches, clear the dirty flag for version 86.
+    Investigate any other result before proceeding. Run `muster migrate` and confirm version 87 is clean
+    before restarting.
+
+    Migration 0087 records unreachable Account links in one transaction with a 5 second lock timeout and a
+    5 minute statement timeout. A running replica on schema 86 can still relink an account and clear the mark.
+    Only upgraded senders record reachability and the versions needed for a button press to clear the mark.
+    A Bridge replay can clear a mark only if the sender recorded the refusal version before the first offer
+    and no later refusal has changed it.
+
+    If version 87 is dirty, stop the replicas and the migration process. Check `\d account_links` for the four
+    columns, constraint and trigger, `\sf relink_direct_messages` for its function, `\d connections` for
+    `direct_bot_version` and its trigger, `\sf change_direct_bot` for its function and `\d direct_messages` for
+    the three new version columns against `0087_account_links_direct_unreachable.up.sql`. If all additions are absent,
+    correct the failure and use the rollback statement above for version 87. If all match, clear the dirty
+    flag for version 87. Investigate any other result before proceeding. Run `muster migrate` and confirm
+    version 87 is clean before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 87 with `schema_too_new`, so going back to 0.2.3
+    needs the database backup taken before the upgrade, as [Upgrades](../operations/upgrades.md) describes.
+
 0.2.3
 :   Migration 0063 adds the Maintenance windows of Integrations, Routes and Teams, none after the upgrade, and the
     Permissions `maintenance:read`, which every Role gets, and `maintenance:write`, which Admins and Responders get.

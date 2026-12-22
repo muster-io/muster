@@ -68,7 +68,9 @@
 - [Snapshot semantics](https://muster-io.github.io/muster/0.2/concepts/snapshot-semantics.md): Alertmanager does not tell Muster "this alert started" and "this alert stopped" as separate events.
 - [Loud and Quiet](https://muster-io.github.io/muster/0.2/concepts/loud-and-quiet.md): Every change to an Alert Group is either **Loud** or **Quiet**.
 - [Statuses and commands](https://muster-io.github.io/muster/0.2/concepts/statuses-and-commands.md): An Alert Group is always in one of four statuses, and only a few things move it from one to another.
+- [Attach and Detach](https://muster-io.github.io/muster/0.2/concepts/attach-and-detach.md): When several Alert Groups describe the same problem, choose one as the **main Alert Group**.
 - [Broken Destinations](https://muster-io.github.io/muster/0.2/concepts/broken-destinations.md): A Destination is **Broken** when Muster has decided that it cannot deliver there until something…
+- [Testing a Destination](https://muster-io.github.io/muster/0.2/concepts/testing-a-destination.md): Before a Destination carries real alerts, you can check it from its page, under **Test and preview**…
 - [Teams](https://muster-io.github.io/muster/0.2/concepts/teams.md): A **Team** says who owns what: Routes and Destinations may name the Team that owns them, so that…
 - [Routing to Teams](https://muster-io.github.io/muster/0.2/concepts/routing-to-teams.md): One Route can serve many teams.
 - [How an alert reaches people](https://muster-io.github.io/muster/0.2/concepts/how-an-alert-reaches-people.md): This page follows one Alert from the moment Alertmanager sends it to the moment a person…
@@ -127,12 +129,12 @@
 The full text, one file per section of the document map; [`llms-full.txt`](https://muster-io.github.io/muster/0.2/llms-full.txt) lists them.
 
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/0.2/llms-full-home.txt): 3 pages, about 7378 tokens.
-- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, about 33694 tokens.
-- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, about 15890 tokens.
+- [Install](https://muster-io.github.io/muster/0.2/llms-full-install.txt): 3 pages, about 38669 tokens.
+- [Configure](https://muster-io.github.io/muster/0.2/llms-full-configure.txt): 3 pages, about 16234 tokens.
 - [Integrations](https://muster-io.github.io/muster/0.2/llms-full-integrations.txt): 3 pages, about 11322 tokens.
-- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, about 71570 tokens.
-- [Outgoing webhooks](https://muster-io.github.io/muster/0.2/llms-full-outgoing-webhooks.txt): 3 pages, about 14930 tokens.
+- [Messengers](https://muster-io.github.io/muster/0.2/llms-full-messengers.txt): 10 pages, about 74736 tokens.
+- [Outgoing webhooks](https://muster-io.github.io/muster/0.2/llms-full-outgoing-webhooks.txt): 3 pages, about 15783 tokens.
 - [Sign-in](https://muster-io.github.io/muster/0.2/llms-full-sign-in.txt): 5 pages, about 11398 tokens.
-- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 15 pages, about 79143 tokens.
-- [Operations](https://muster-io.github.io/muster/0.2/llms-full-operations.txt): 26 pages, about 32353 tokens.
-- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, about 34262 tokens.
+- [Concepts](https://muster-io.github.io/muster/0.2/llms-full-concepts.txt): 17 pages, about 89314 tokens.
+- [Operations](https://muster-io.github.io/muster/0.2/llms-full-operations.txt): 26 pages, about 32471 tokens.
+- [Reference](https://muster-io.github.io/muster/0.2/llms-full-reference.txt): 8 pages, about 35566 tokens.

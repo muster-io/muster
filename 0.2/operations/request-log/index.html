@@ -1425,6 +1425,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -1611,6 +1615,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../concepts/broken-destinations/" class="md-nav__link">
         
   
@@ -1619,6 +1650,33 @@
     
   
   Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
 
     
   </span>
@@ -3293,7 +3351,7 @@ an Alert Group's delivery: the Request log keeps the requests themselves, for a 
 <p><strong>Requests Muster sends</strong> for a Connection or an outgoing webhook Destination: Root messages, their edits, Thread
 replies, final edits, Storm summaries and deletions; test messages, and the button press a Mattermost test makes through
 the bot (a Slack test makes none, because a bot cannot press its own button); answers to people, such as ephemeral
-messages and callback answers; the requests of Account links, such as finding a person and sending a direct message;
+messages and callback answers; sends and edits of direct messages that Page people; the requests of Account links, such as finding a person and sending a direct message;
 channel lists, bridge info and webhook registration; event polling (Telegram <code>getUpdates</code>, Bridge <code>pollEvents</code>), and the
 request that opens a Slack Socket Mode connection; and the requests of checks and tests — the Connection check, the
 check before saving, also of a Connection that does not exist yet, the Destination check, the test message and the probe
@@ -3385,6 +3443,10 @@ Every masked value reads <code>[redacted]</code>.</p>
   press, the <code>key_id</code> and the callback <code>secret</code> in the integration data of a Mattermost button, in the posts Muster
   sends and in the presses it receives, and the tokens and codes of Account links — <code>/start &lt;token&gt;</code> in a Telegram update, the <code>token</code> of an
   <code>account_link</code> event, the code in a direct message.</li>
+<li><strong>Direct messages that Page people</strong>. Muster masks the recipient's messenger id and private chat id in calls to
+  the messenger, as well as the signed button data. Message text can still appear in the Request log, including
+  the Alert Group title and any label values it contains. The Page and delivery rows store no text. The Audit log
+  records rule changes and Commands, with no entry for sending a direct message.</li>
 <li><strong>What a Notification gateway is sent</strong>: the <code>contact</code> and the <code>text</code> of every request to <code>sendNotification</code>, in the
   request and in its answer, since a contact is personal data and the text names Alert Groups or carries the code that
   confirms a contact (<a href="../../messengers/notification-gateways/#privacy">Notification gateways</a>). They are masked as the

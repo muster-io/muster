@@ -1,7 +1,7 @@
 openapi: 3.1.2
 info:
   title: Muster API
-  version: 0.2.3 # x-release-please-version
+  version: 0.2.4 # x-release-please-version
   summary: Muster L1 API
   description: |-
     Spec-first contract of Muster L1: alert grouping and on-call after Alertmanager.
@@ -88,7 +88,7 @@ tags:
     Admins.
 - name: Notification rules
   description: The normal and the important Notification rule of every User, each a short sequence of Mentions in the
-    Thread, calls through a Notification gateway and waits, in one of four states; a person changes their own from the
+    Thread, direct messages, calls through a Notification gateway and waits, in one of four states; a person changes their own from the
     web session, an Admin any User's. The Organization's default rules are the field `notification_rules` of
     `organization`.
 - name: Request log
@@ -3934,7 +3934,8 @@ paths:
         to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each
         Destination of the Schedule''s Team, and each Destination of a Route or a Team that names an Escalation chain
         with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the
-        reason (C-27.FR-8, C-32.FR-8). The
+        reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the
+        On-call''s effective Notification rules, even without a Destination (C-43.FR-19). The
         period is from `from` to `to`, by default the business clock''s now and
         `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at
         `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it,
@@ -4781,6 +4782,8 @@ paths:
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
       - $ref: '#/components/parameters/AgKeptBack'
+      - $ref: '#/components/parameters/AgAttached'
+      - $ref: '#/components/parameters/AgAttachedTo'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgNumber'
@@ -4832,6 +4835,8 @@ paths:
       - $ref: '#/components/parameters/AgDeliveryProblem'
       - $ref: '#/components/parameters/AgUnclaimed'
       - $ref: '#/components/parameters/AgKeptBack'
+      - $ref: '#/components/parameters/AgAttached'
+      - $ref: '#/components/parameters/AgAttachedTo'
       - $ref: '#/components/parameters/From'
       - $ref: '#/components/parameters/To'
       - $ref: '#/components/parameters/AgQuery'
@@ -5034,7 +5039,8 @@ paths:
         no item; a person with a first acknowledgement and no Page is not an item either, as they are in
         `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their
         Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The
-        items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of
+        counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated:
+        by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of
         case, then by `public_id`.'
       x-permission: alert-groups:read
       x-listener: app
@@ -5105,6 +5111,9 @@ paths:
       tags:
       - Alert groups
       summary: List the Alerts of an Alert Group
+      description: 'Its own Alerts, firing first, then, for a main Alert Group, those of each Alert Group attached to it in
+        the order of their numbers, firing first within each, each naming its `alert_group` (C-37.FR-12). The Severity
+        level, Urgent flag, Teams and Destinations of the main Alert Group take only its own Alerts into account.'
       x-permission: alerts:read
       x-listener: app
       security:
@@ -5119,6 +5128,13 @@ paths:
         description: Filter by firing or resolved; firing Alerts come first.
         schema:
           $ref: '#/components/schemas/AlertState'
+      - name: include_attached
+        in: query
+        description: 'False: only the Alert Group''s own Alerts. True, the default: after them, the Alerts of the Alert
+          Groups attached to it.'
+        schema:
+          type: boolean
+          default: true
       responses:
         '200':
           description: A page of Alerts.
@@ -5362,7 +5378,8 @@ paths:
       description: 'From firing or snoozed: the caller becomes the Owner and a Snooze ends. By the current Owner it changes
         nothing (`outcome` `unchanged`). By another user it is a Takeover: ownership moves, a Loud event mentions the previous
         Owner. A Personal access token acts as its User and may; a Service account token cannot become an Owner and is refused
-        with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`.'
+        with `409` `command-refused` and the code `owner_must_be_user`. Other refusals: `already_resolved`, and
+        `alert_group_attached` on an attached Alert Group, which follows its main Alert Group.'
       x-permission: alert-groups:acknowledge
       x-permission-check: dispatcher
       x-listener: app
@@ -5396,7 +5413,7 @@ paths:
       - Alert groups
       summary: Unacknowledge
       description: Allowed to every user with the Permission, not only the Owner. The Alert Group becomes firing without an
-        Owner. Refused with the code `not_acknowledged`.
+        Owner. Refused with the code `not_acknowledged`, and `alert_group_attached` on an attached Alert Group.
       x-permission: alert-groups:acknowledge
       x-permission-check: dispatcher
       x-listener: app
@@ -5429,7 +5446,9 @@ paths:
       tags:
       - Alert groups
       summary: Resolve
-      description: Resolves by the user, with an optional Note recorded in the same request. Refused with the code `already_resolved`.
+      description: Resolves by the user, with an optional Note recorded in the same request. Refused with the code
+        `already_resolved`, and `alert_group_attached` on an attached Alert Group. The Alert Groups attached to it are
+        resolved with it by the same person (`resolved_with`).
       x-permission: alert-groups:resolve
       x-permission-check: dispatcher
       x-listener: app
@@ -5509,7 +5528,7 @@ paths:
       summary: Snooze
       description: 'A Snooze until a future time (`until`), with no end (`no_end: true`) or until a Snooze preset
         (`preset`), chosen explicitly. A preset''s end is computed when the Command runs and stored as an instant. Allowed
-        from firing, acknowledged and snoozed.'
+        from firing, acknowledged and snoozed; refused with the code `alert_group_attached` on an attached Alert Group.'
       x-permission: alert-groups:snooze
       x-permission-check: dispatcher
       x-listener: app
@@ -5563,7 +5582,8 @@ paths:
       tags:
       - Alert groups
       summary: Unsnooze
-      description: The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`.
+      description: The Alert Group becomes firing without an Owner. Refused with the code `not_snoozed`, and
+        `alert_group_attached` on an attached Alert Group.
       x-permission: alert-groups:snooze
       x-permission-check: dispatcher
       x-listener: app
@@ -5699,22 +5719,117 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /alert-groups/{alert_group_id}/attach:
+    post:
+      operationId: attachAlertGroup
+      tags:
+      - Alert groups
+      summary: Attach to a main Alert Group
+      description: 'Attaches the Alert Group to the main Alert Group `main_alert_group_id`, of any Route and Integration of
+        the Organization (C-37.FR-1 to FR-4): it takes the main Alert Group''s status with its Owner and Snooze end, even
+        when that ends its own acknowledgement or Snooze, records `attached`, and the main Alert Group records
+        `alert_group_attached`. Messengers never offer it. A main Alert Group that does not exist in the Organization is
+        `404`; otherwise refused with `409` `command-refused` and the code of the first of these checks that fails, in this
+        order: `attach_to_itself`, `already_resolved`, `already_attached`, `has_attached_alert_groups`, `main_resolved`,
+        `main_is_attached` (`related_alert_group` names the main Alert Group to attach to instead) and
+        `attach_limit_reached` (`alert_group.attach_max`). A Service account may attach. During an upgrade, Attach returns
+        `409` (`attachment_upgrade_in_progress`) while an earlier replica is live or finishing requests,
+        including the first two minutes after the upgrade on an installation with Alert Groups.'
+      x-permission: alert-groups:attach
+      x-permission-check: dispatcher
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/AlertGroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttachRequest'
+      responses:
+        '200':
+          description: The outcome and the Alert Group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResult'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /alert-groups/{alert_group_id}/detach:
+    post:
+      operationId: detachAlertGroup
+      tags:
+      - Alert groups
+      summary: Detach from its main Alert Group
+      description: 'The attached Alert Group lives on its own again with the status, Owner and Snooze end it took last
+        (C-37.FR-8), records `detached`, and its main Alert Group records `alert_group_detached`. Messengers never offer
+        it. Refused with `409` `command-refused` and the code `not_attached` for an Alert Group that is not attached.'
+      x-permission: alert-groups:attach
+      x-permission-check: dispatcher
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/AlertGroupId'
+      responses:
+        '200':
+          description: The outcome and the Alert Group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /alert-groups/bulk-commands:
     post:
       operationId: runBulkCommand
       tags:
       - Alert groups
       summary: Run a Command on several Alert Groups
-      description: 'Acknowledge, Resolve, Snooze or Unsnooze on up to `alert_group.bulk_max` Alert Groups. Each goes through
-        the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk Acknowledge
-        skips Alert Groups another user owns and never makes a Takeover. `x-permission` lists alternatives: the caller needs
-        the Permission of the chosen command (`acknowledge` needs `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`,
-        `snooze` and `unsnooze` need `alert-groups:snooze`). A bulk Snooze with a `preset` computes its end once, so every
-        Alert Group gets the same end; the pointers of its problems start with `/snooze`.'
+      description: 'Acknowledge, Resolve, Snooze, Unsnooze or Attach on up to `alert_group.bulk_max` Alert Groups. Each goes
+        through the dispatcher on its own, with its own Audit log and Timeline entry; a refusal never stops the others. Bulk
+        Acknowledge skips Alert Groups another user owns and never makes a Takeover. An Alert Group attached to a main
+        Alert Group is refused with `alert_group_attached` by Acknowledge, Resolve, Snooze and Unsnooze (C-37.FR-9).
+        `x-permission` lists alternatives: the caller needs the Permission of the chosen command (`acknowledge` needs
+        `alert-groups:acknowledge`, `resolve` needs `alert-groups:resolve`, `snooze` and `unsnooze` need
+        `alert-groups:snooze`, `attach` needs `alert-groups:attach`), checked once before the arguments and any Alert
+        Group. A bulk Snooze with a `preset` computes its end once, so every Alert Group gets the same end; the pointers
+        of its problems start with `/snooze`. A bulk Attach attaches every Alert Group to the main Alert Group
+        `main_alert_group_id` (C-37.FR-13), each refused with the code of the first check of `attachAlertGroup` that
+        fails, `attach_limit_reached` included once the main Alert Group has `alert_group.attach_max`.
+        The upgrade conflict of `attachAlertGroup` (`409` `attachment_upgrade_in_progress`) applies to the whole
+        request before bulk Attach processes its first item.'
       x-permission:
       - alert-groups:acknowledge
       - alert-groups:resolve
       - alert-groups:snooze
+      - alert-groups:attach
       x-permission-check: dispatcher
       x-listener: app
       security:
@@ -5758,6 +5873,13 @@ paths:
                   alert_group_ids:
                   - AGK7M3QX9P2RTA
                   note: Fixed by the rollback.
+              attach:
+                value:
+                  command: attach
+                  main_alert_group_id: AGP3D5W8RB1MZQ
+                  alert_group_ids:
+                  - AGK7M3QX9P2RTA
+                  - AGC71D0EH5MXQB
       responses:
         '200':
           description: One outcome per Alert Group.
@@ -5794,6 +5916,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
@@ -6642,6 +6766,301 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/test-runs:
+    post:
+      operationId: createDestinationTestRun
+      tags:
+      - Destinations
+      summary: Start a step-by-step test
+      description: 'Starts a test run of the Destination from a source — a recent Alert Group of one of its Routes or the
+        built-in example, as `testDestination` takes it — and a Severity level, by default the source''s, and makes its
+        first step, `created`: the Root message, Loud, marked "🧪 Test message", through the interactive path. The run
+        is stored, so that any replica makes its next step; several runs, of one person or of several, go on at once on
+        one Destination and share nothing. A run ends when its last step is made, on `deleteDestinationTestRun`, or once
+        it has made no step for `destination_test.idle_timeout` (1 hour) on the business clock; then its steps and
+        reads answer `404`, and its Test messages stay in the Destination. A run writes no Alert Group, Timeline or
+        delivery and counts in no statistic; its requests count only in `muster_client_requests_total` with the
+        client `interactive`. A first step that succeeds on a Broken Destination ends the Broken state. Each step that
+        sends is audited as `destination.tested`. A Destination of a type whose steps this build cannot make answers
+        `501`; in this build every Destination type has them: Mattermost, Telegram, Slack, Bridge and outgoing webhook
+        Destinations.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationTestRunRequest'
+      responses:
+        '201':
+          description: The run, with the result of its first step.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestRun'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/test-runs/{run_id}:
+    get:
+      operationId: getDestinationTestRun
+      tags:
+      - Destinations
+      summary: Read a step-by-step test
+      description: The run with its source, its Severity level, the steps made — and the last step tried when it failed —
+        with their results, the next step and the presses on its Test messages that reached Muster. A run of another
+        Destination, an ended or an expired one answers `404`; reading a run makes no step and does not keep it from
+        expiring.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '200':
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestRun'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      operationId: deleteDestinationTestRun
+      tags:
+      - Destinations
+      summary: End a step-by-step test
+      description: Ends the run before its last step. Its Test messages stay in the Destination; ending a run is not
+        audited. An ended or expired run answers `404`.
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '204':
+          description: Ended.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /destinations/{destination_id}/test-runs/{run_id}/steps:
+    post:
+      operationId: createDestinationTestRunStep
+      tags:
+      - Destinations
+      summary: Make the next step of a step-by-step test
+      description: 'Makes the next step of the run, in the order `created`, `new_alert`, `acknowledge`, `reminder`,
+        `takeover`, `snooze`, `resolve`, `unresolve`, each a valid transition of the step before it, and answers its
+        result. Each step sends what delivery sends for that lifecycle event to the Destination — an edit of the Root
+        message, a Thread reply, or both, as the Loud and Quiet table says — with the compact layout and the
+        Destination''s button set, through the interactive path under `delivery.interactive_budget`; it never
+        mentions anyone: a Loud step writes whom it would mention as plain text after "Would mention:". A step that got
+        no limiter token in time ends with `error_class` `limited`, and a step that failed stops the run: the next call
+        makes that same step again ("Try again"). After the last step, `unresolve`, the run has ended, so a further
+        call answers `404`, as a call on an ended or expired run does. A step is made by one call at a time: a call
+        while another makes a step of the same run sends nothing and answers `409` (`test_step_in_progress`). Each
+        step that sends is audited once as `destination.tested` with the run and the step. Takes no body.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - $ref: '#/components/parameters/DestinationTestRunId'
+      responses:
+        '201':
+          description: The result of the step made.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DestinationTestStepResult'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /destinations/{destination_id}/chain-play-offers:
+    get:
+      operationId: listDestinationChainPlayOffers
+      tags:
+      - Destinations
+      summary: List the Escalation chains a Destination would Page in
+      description: 'The chains that would run on an Alert Group of the source and the Severity level and Page in this
+        Destination (C-42.FR-7) — the same offers, for the same source and Severity level, that
+        `createDestinationChainPlay` plays when its `plays` are left out: each chain that a Route naming this
+        Destination names and, where the source''s Route delivers to the Teams from the label and runs their chains
+        (for the example of a Destination that no Route names, where any Route does), each chain that a Team naming
+        this Destination names, whose Severity condition the Severity level meets; and of those only a chain with a
+        step that Pages by Mention, whose own Severity condition the Severity level meets, whose Pages would be made in
+        the Threads of this Destination, so that a chain that Pages only through a gateway, only in other
+        Destinations or only at another Severity level, is not offered. A step beyond the run limit does not count.
+        For named people, at least one who can be Paged must have a Mention in the effective rule for the step,
+        even after a wait. The On-call and Working hours depend on the chosen start and are checked when playing.
+        Each offer names its chain, its
+        origin — the Route or the Team, whose id a play takes as `route_id` or `team_id` — and every Destination whose
+        Threads its Pages would be made in, by name; a chain that several Routes or Teams name is offered once from
+        each. The offers assume that the Alert Group reaches the Route, as the Destination''s Route preview does: a
+        Route''s matchers and Minimum severity are those of the Alert Groups that arrive. The source is taken as
+        `testDestination` takes it, flattened into `source_kind` and `source_alert_group_id`, whether or not a
+        step-by-step test of the Destination is going on; the Severity level is the source''s when it is left out. The
+        offers read the Routes, the Teams, the chains and their Destinations as they are, in a read-only transaction,
+        and store nothing; they are complete and not paginated. Each candidate chain is resolved as a play resolves it,
+        with a read of where its Pages would go for each kind of Page, the states of named people and their rules
+        once per person and importance. A listing reads each candidate chain that
+        the Routes and Teams naming this Destination name, and only a holder of `destinations:test` may ask for it.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      - name: source_kind
+        in: query
+        required: true
+        description: The kind of the source, as `TestSource.kind`.
+        schema:
+          type: string
+          enum:
+          - alert_group
+          - example
+      - name: source_alert_group_id
+        in: query
+        description: A recent Alert Group of one of the Destination's Routes, as `TestSource.alert_group_id`; required
+          for `alert_group`, refused with `422` `required` at `/query/source_alert_group_id` when it is missing and
+          `unknown_id` when it is no such Alert Group.
+        schema:
+          type: string
+      - name: severity_level
+        in: query
+        description: The Severity level of the Alert Group, which the chains' Severity conditions are checked against;
+          the source's when it is left out.
+        schema:
+          $ref: '#/components/schemas/SeverityLevel'
+      responses:
+        '200':
+          description: The chains offered; nothing was stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChainPlayOffers'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /destinations/{destination_id}/chain-plays:
+    post:
+      operationId: createDestinationChainPlay
+      tags:
+      - Destinations
+      summary: Play Escalation chains
+      description: 'Plays the Escalation chains of `plays` — every chain that `listDestinationChainPlayOffers` offers
+        for the same source and Severity level when `plays` is left out — from `start` — the business clock''s now when
+        it is left out, or any time before or after it, so that nights, weekends and Shifts can be checked — as they
+        would run on an Alert Group of the source and the Severity level if nobody acknowledged, and answers the
+        timeline at once (C-42.FR-8): overlapping chains on one timeline, ordered by moment and then by chain name; each
+        step with its number and its chain, whom it would Page — the On-call of a Schedule at that moment from its
+        Result, chosen people, a Team or everyone in the chat —, normally or importantly, in the Threads of which
+        Destinations of the chain, every one named and not only this one; each action of each person''s Notification
+        rule at its own moment; each person a Page would not reach and why; each skipped step and person with the
+        reason of `escalation_step_skipped`; repeats, the passes after the first folded into one entry; a webhook step
+        as the Destination it would send `escalation_webhook` to; and when the Alert Group would become Unclaimed. The
+        source is taken as `testDestination` takes it, and the Severity level is the source''s when it is left out;
+        the Destination only chooses the source''s Routes. Playing is only a computation: it runs in a read-only
+        transaction that sees the configuration in one snapshot, the offers it plays included, as it is when the play
+        is made, stores nothing — no run, step, timer, Page, Notification rule run or call —, sends nothing
+        through a messenger, an outgoing webhook or a Notification gateway, records no Timeline entry, makes no
+        Assignee, counts in no metric, moves neither the business nor the development clock, posts nothing in the
+        Thread of any Test message of a step-by-step test, and is not recorded in the Audit log. A chain that does not
+        exist, or that the Route or the Team given does not name, is refused with `422` `unknown_id` at its play; a
+        start that is not a time with `400`; with `plays` left out, more than 50 chains to play with `422` `too_long`
+        at `/plays`, and no chain offered answers a timeline without moments.'
+      x-permission: destinations:test
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/DestinationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DestinationChainPlayRequest'
+      responses:
+        '200':
+          description: The timeline of the chains played; nothing was stored or sent.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChainPlay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /destinations/{destination_id}/secrets:
     get:
       operationId: listDestinationSecrets
@@ -8591,6 +9010,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8632,6 +9052,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8669,6 +9090,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8706,6 +9128,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8743,6 +9166,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8780,6 +9204,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8817,6 +9242,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8858,6 +9284,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8896,6 +9323,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8935,6 +9363,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -8975,6 +9404,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     resolved_at: '2026-10-03T09:58:03Z'
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
@@ -9013,6 +9443,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9053,6 +9484,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9101,6 +9533,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9145,6 +9578,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9185,6 +9619,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9225,6 +9660,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     snooze_until: '2026-10-03T15:00:00Z'
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
@@ -9266,6 +9702,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9306,6 +9743,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9351,6 +9789,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9388,6 +9827,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9429,6 +9869,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9473,6 +9914,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                     owner:
                       id: SR2K9D1VW3MPTE
                       name: Alice Smith
@@ -9518,6 +9960,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9559,6 +10002,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9599,6 +10043,7 @@ webhooks:
                     started_at: '2026-10-03T09:12:40Z'
                     reopen_count: 0
                     url: https://muster.example.org/alert-groups/AGK7M3QX9P2RTA
+                    attached_to: null
                   alerts:
                   - fingerprint: 3a1f9c0be2d47a55
                     status: firing
@@ -9854,6 +10299,25 @@ components:
       description: Only the Alert Groups a Maintenance window keeps back (C-34.FR-21), or, with `false`, the others.
       schema:
         type: boolean
+    AgAttached:
+      name: attached
+      in: query
+      description: '`only`: the Alert Groups attached to a main Alert Group (C-37.FR-13); `none`: those that are not;
+        `any`, the default: both.'
+      schema:
+        type: string
+        enum:
+        - any
+        - only
+        - none
+        default: any
+    AgAttachedTo:
+      name: attached_to
+      in: query
+      description: The Alert Groups attached to this main Alert Group (`public_id`); one that names no Alert Group of the
+        Organization is `422` `unknown_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
     AgNumber:
       name: number
       in: query
@@ -9972,6 +10436,13 @@ components:
       in: path
       required: true
       description: Destination `public_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
+    DestinationTestRunId:
+      name: run_id
+      in: path
+      required: true
+      description: The `public_id` of a step-by-step test of the Destination (`DT…`).
       schema:
         $ref: '#/components/schemas/PublicId'
     UserId:
@@ -10617,6 +11088,14 @@ components:
             the account, and the token sent to the bot still links it (`startBridgeCodeLink`); or Slack refused the
             direct message to the account with `cannot_dm_bot`, `user_not_found`, or `channel_not_found` for its user
             id (`startSlackLink`). The pointer is `/handle`.
+        - code: account_link_required
+          description: A direct message needs an Account link of the person whose rules are being changed, through
+            a Connection that supports it. The pointer is the action's.
+        - code: direct_messages_disabled
+          description: The Organization has turned off direct messages. The pointer is the new action's.
+        - code: direct_message_not_allowed
+          description: The Organization's default Notification rules cannot include a direct message. The pointer
+            is the action's.
         - code: gateway_required
           description: A call of a Notification rule, the state `call` of a User's rules, or a `call` Escalation step,
             while no Notification gateway exists; the pointer is the action's, the step's or `/gateway_id`.
@@ -10740,11 +11219,17 @@ components:
         - code: last_admin
           description: The change would leave the Organization without an active Admin; the last active Admin cannot be
             disabled, deleted or given a lower Role.
+        - code: attachment_upgrade_in_progress
+          description: An earlier replica can still process Alert Groups without handling Attach. Retry Attach or
+            bulk Attach two minutes after the upgrade finishes.
+        - code: test_step_in_progress
+          description: Another call is making a step of the same step-by-step test (`createDestinationTestRunStep`);
+            nothing was sent. Read the run, then make its next step.
       - type: command-refused
         in: code
         codes:
         - code: already_resolved
-          description: Acknowledge, Resolve or Snooze on a resolved Alert Group.
+          description: Acknowledge, Resolve or Snooze on a resolved Alert Group, or Attach of one.
         - code: not_acknowledged
           description: Unacknowledge on an Alert Group that is not acknowledged.
         - code: not_snoozed
@@ -10766,6 +11251,25 @@ components:
           description: '"Still on it" with no Reminder waiting.'
         - code: owner_must_be_user
           description: 'Acknowledge or "Still on it" from a Service account: an Owner is always a User.'
+        - code: attach_to_itself
+          description: Attach to the Alert Group itself.
+        - code: already_attached
+          description: Attach of an Alert Group attached already; detach it first.
+        - code: has_attached_alert_groups
+          description: Attach of an Alert Group that other Alert Groups are attached to.
+        - code: main_resolved
+          description: Attach to a resolved main Alert Group.
+        - code: main_is_attached
+          description: Attach to a main Alert Group that is attached itself; `related_alert_group` names its main Alert
+            Group, to attach to instead.
+        - code: attach_limit_reached
+          description: Attach to a main Alert Group that has `alert_group.attach_max` attached Alert Groups already.
+        - code: not_attached
+          description: Detach of an Alert Group that is not attached.
+        - code: alert_group_attached
+          description: 'Acknowledge, Unacknowledge, Resolve, Snooze or Unsnooze of an attached Alert Group, which follows
+            the status of its main Alert Group (C-37.FR-9): "#{N} follows #{M}; act on #{M}, or detach it first";
+            `related_alert_group` names the main Alert Group.'
       - type: rate-limited
         in: code
         codes:
@@ -10864,6 +11368,10 @@ components:
         number:
           type: integer
           description: The `#N` of the Alert Group.
+        title:
+          type: string
+          description: The title of the Alert Group, where the reference shows it, such as the main Alert Group of an
+            attached one (`attached_to`) and the other Alert Group of the Timeline entries of Attach and Detach.
     Labels:
       type: object
       description: Label names and values.
@@ -10982,6 +11490,7 @@ components:
         | `integrations:read`, `routes:read`, `connections:read`, `destinations:read`, `link-rules:read`, `lookup-tables:read` (Secrets masked) | yes | yes | yes |
         | `teams:read` (Teams, the people in them and their Working hours) | yes | yes | yes |
         | `alert-groups:acknowledge` (also "Still on it"), `alert-groups:resolve`, `alert-groups:snooze`, `alert-groups:note` | yes | yes | no |
+        | `alert-groups:attach` (Attach and Detach) | yes | yes | no |
         | `integrations:write`, `routes:write`, `connections:write`, `destinations:write`, `destinations:test`, `link-rules:write`, `lookup-tables:write`, `templates:preview` | yes | no | no |
         | `teams:write` (Teams and the people in them) | yes | no | no |
         | `schedules:read` (Schedules, Rotation layers, Overrides and the On-call) | yes | yes | yes |
@@ -11004,6 +11513,7 @@ components:
       - alert-groups:resolve
       - alert-groups:snooze
       - alert-groups:note
+      - alert-groups:attach
       - alerts:read
       - integrations:read
       - integrations:write
@@ -11121,7 +11631,9 @@ components:
         `owner_deleted`), `reminders_unanswered` when nobody answered the last two Reminders and the Alert Group was
         unacknowledged automatically, `minimum_severity` when the Severity level was raised by the Minimum severity of
         the Route, or `new_alerts` ("New Alerts arrived") when new Alerts removed the acknowledgement where the Route
-        says so. Null when the entry has no reason or its reason has no code.'
+        says so. On `status_followed`, `snooze_ended` names the end of the main Alert Group''s Snooze and
+        `urgency_raised` a rise to Urgent that ended its Snooze or removed its acknowledgement.
+        Null when the entry has no reason or its reason has no code.'
       enum:
       - resolved
       - gone
@@ -11132,6 +11644,8 @@ components:
       - reminders_unanswered
       - minimum_severity
       - new_alerts
+      - snooze_ended
+      - urgency_raised
       - null
     Language:
       type: string
@@ -12273,10 +12787,11 @@ components:
       type: object
       description: 'One action of a Notification rule (C-31.FR-1): `mention`, a Mention in the Thread; `call`, a call
         through the Notification gateway `gateway_id`, required when more than one Notification gateway exists and
-        otherwise the only one; `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from
+        otherwise the only one; `direct_message`, a direct message through the person''s own Account link
+        (C-43.FR-1 to FR-4); `wait`, a wait of `wait_seconds` before the next action, a whole number of minutes from
         1 to 60 (`notification_rule.limits`): a multiple of 60 from 60 to 3600, else `422` `out_of_range` at its
         `wait_seconds`, `required` without it. Actions without a wait between them happen at the same moment. Fields
-        the kind does not take are ignored. `gateway`, `available` and `unavailable_reason` are set in reads and
+        the kind does not take are ignored. `gateway`, `account_link`, `available` and `unavailable_reason` are set in reads and
         ignored in requests, so that a read can be sent back.'
       required:
       - kind
@@ -12286,7 +12801,17 @@ components:
           enum:
           - mention
           - call
+          - direct_message
           - wait
+        account_link_id:
+          description: With `direct_message`, omit to select the only qualifying Account link. Reads always return
+            the stored id for this action, even after the link was removed.
+          $ref: '#/components/schemas/PublicId'
+        account_link:
+          description: In reads of a direct message, the named Account link or null after its removal.
+          oneOf:
+          - $ref: '#/components/schemas/NotificationRuleAccountLink'
+          - type: 'null'
         gateway_id:
           $ref: '#/components/schemas/PublicId'
         wait_seconds:
@@ -12301,27 +12826,50 @@ components:
           - type: 'null'
         available:
           type: boolean
-          description: Set in reads; false for a call that cannot run now, which stays in the rule.
+          description: Set in reads; false for a call or direct message that cannot run now, which stays in the rule.
         unavailable_reason:
           description: Set in reads; why `available` is false, null when it is true.
           oneOf:
           - $ref: '#/components/schemas/NotificationRuleUnavailableReason'
           - type: 'null'
+    NotificationRuleAccountLink:
+      type: object
+      required: [id, messenger, connection]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        messenger:
+          $ref: '#/components/schemas/Messenger'
+        connection:
+          $ref: '#/components/schemas/ConnectionRef'
+        direct_messages:
+          description: Always present on reads. An unreachable link still runs. Ignored on writes.
+          $ref: '#/components/schemas/AccountLinkDirectMessages'
     NotificationRuleUnavailableReason:
       type: string
       description: '`gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more;
-        `no_confirmed_contact`: the person has no confirmed contact at it (never in the Organization''s rules).'
+        `no_confirmed_contact`: the person has no confirmed contact at it. A direct message may have lost its
+        Account link or Connection, been disabled by the Organization, or lack Page support on its Bridge.'
       enum:
       - gateway_deleted
       - no_confirmed_contact
+      - account_link_deleted
+      - connection_deleted
+      - direct_messages_disabled
+      - bridge_no_direct_messages
     NotificationRuleSet:
       type: object
       description: 'The normal and the important rule, each at most 10 actions (`notification_rule.limits`, else `422`
-        `out_of_range` at the rule) with at least one `mention` or `call` (else `422` `required` at the rule). A call
+        `out_of_range` at the rule) with at least one `mention`, `call` or `direct_message` (else `422` `required` at the rule). A call
         while no Notification gateway exists is `422` `gateway_required` at the action; one whose `gateway_id` names a
         Connection that is no Notification gateway `unknown_id` at its `gateway_id`. As many calls through a gateway
         as the stored rules of the same owner have, across both rules, pass without these checks, which keeps an
-        action whose gateway was deleted; a further call through it is checked.'
+        action whose gateway was deleted; a further call through it is checked. A direct message is allowed only
+        in a User''s rules (else `422` `direct_message_not_allowed` at the action). It needs a qualifying Account link
+        of that User (else `422` `account_link_required` at the action). With several, omitting `account_link_id`
+        is `422` `required` at that field. With `organization.direct_messages` off, a new action gets `422`
+        `direct_messages_disabled` at the action. As many direct messages through a named link as the User''s
+        stored rules have across both rules are kept even if the link is gone or the setting is off.'
       required:
       - normal
       - important
@@ -12491,6 +13039,10 @@ components:
             older than this, and otherwise get `401` with `oidc_recheck_required` until the owner signs in through OIDC
             again. Accounts with an offline token are re-checked in the background instead and have no such limit. Service
             account tokens are not affected. Edited on Organization → Security.'
+        direct_messages:
+          type: boolean
+          description: Whether people can be Paged by direct message (`organization.direct_messages`, default true).
+            Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
         notification_rules:
           description: 'The Organization''s default Notification rules (`organization.notification_rules`, C-31.FR-2;
             default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in
@@ -12531,6 +13083,7 @@ components:
         - working_hours
         - outgoing_heartbeat
         - notification_rules
+        - direct_messages
         - etag
         properties:
           id:
@@ -14444,13 +14997,18 @@ components:
       description: '`disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is
         a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its
         `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with
-        the `messenger` and the `reason` (C-27.FR-8).'
+        the `messenger` and the `reason` (C-27.FR-8). A `direct_unreachable` segment names the On-call, the
+        messenger of their unreachable Account link and the `direct_reason` (C-43.FR-19).'
       enum:
       - disabled
       - viewer
       - not_in_team
       - gap
       - unreachable
+      - direct_unreachable
+    DirectUnreachableReason:
+      type: string
+      enum: [bot_blocked, account_unavailable, direct_messages_not_accepted]
     ScheduleWarning:
       type: object
       required:
@@ -14463,6 +15021,7 @@ components:
       - destination
       - messenger
       - reason
+      - direct_reason
       properties:
         kind:
           $ref: '#/components/schemas/ScheduleWarningKind'
@@ -14472,24 +15031,24 @@ components:
           - $ref: '#/components/schemas/UserRef'
           - type: 'null'
         rotation_layer:
-          description: The Rotation layer of the Shifts that are skipped, or for `unreachable` the one whose Shift makes
+          description: The Rotation layer of the Shifts that are skipped, or for either reach warning the one whose Shift makes
             the person On-call in the segment; null otherwise.
           oneOf:
           - $ref: '#/components/schemas/EntityRef'
           - type: 'null'
         override_id:
           $ref: '#/components/schemas/NullablePublicId'
-          description: The Override that is skipped, or for `unreachable` the one that makes the person On-call in the
+          description: The Override that is skipped, or for either reach warning the one that makes the person On-call in the
             segment; null otherwise.
         start:
-          description: The start of the gap, or of the segment of `unreachable`, cut to the period; null for another
+          description: The start of the gap or of either reach warning's segment, cut to the period; null for another
             kind.
           type:
           - string
           - 'null'
           format: date-time
         end:
-          description: The end of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+          description: The end of the gap or of either reach warning's segment, cut to the period; null for another kind.
           type:
           - string
           - 'null'
@@ -14501,8 +15060,8 @@ components:
           - $ref: '#/components/schemas/DestinationRef'
           - type: 'null'
         messenger:
-          description: The messenger of `destination` — the type of its Connection, or `webhook` for an outgoing
-            webhook; null for another kind.
+          description: The messenger of the Account link for `direct_unreachable`, the type of the Destination for
+            `unreachable`, otherwise null.
           oneOf:
           - $ref: '#/components/schemas/DestinationType'
           - type: 'null'
@@ -14511,6 +15070,15 @@ components:
           oneOf:
           - $ref: '#/components/schemas/ReachReason'
           - type: 'null'
+        direct_reason:
+          description: Why a direct message could not reach the On-call, null for another kind.
+          oneOf:
+          - $ref: '#/components/schemas/DirectUnreachableReason'
+          - type: 'null'
+        direct_message_reaches:
+          type: boolean
+          description: Set for every `unreachable` warning. True if direct messages are enabled and either effective
+            rule names a qualifying Account link with no unreachable mark.
         gateway_reaches:
           type: boolean
           description: Set on every `unreachable` warning, true when the person has a confirmed contact at a
@@ -14546,6 +15114,10 @@ components:
           description: The messenger of the Destination — the type of its Connection, or `webhook`.
         reason:
           $ref: '#/components/schemas/ReachReason'
+        direct_message_reaches:
+          type: boolean
+          description: Always set. True if direct messages are enabled and either effective rule of the On-call
+            names a qualifying Account link with no unreachable mark.
         gateway_reaches:
           type: boolean
           description: True when the current On-call has a confirmed contact at a Notification gateway, so that a call
@@ -14839,7 +15411,7 @@ components:
         `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE`
         Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN`
         Connection, `CR` check run, `DE` delivery
-        event, `DS` Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
+        event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
         access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service
         account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup
         table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses
@@ -15574,8 +16146,12 @@ components:
       - unsnooze
       - still_on_it
       - add_note
+      - attach
+      - detach
       description: The Commands a caller may run on an Alert Group now (`allowed_commands`). `still_on_it` appears while a
-        Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`. A Service
+        Reminder is pending and the caller is the Owner; `add_note` while the caller holds `alert-groups:note`; `attach`
+        on an open Alert Group that is not attached and has none attached to it, and `detach` on an attached one, while
+        the caller holds `alert-groups:attach`. An attached Alert Group offers only `add_note` and `detach`. A Service
         account is never offered `acknowledge` or `still_on_it`.
     ResolvedBy:
       type: object
@@ -15696,6 +16272,9 @@ components:
       - assignees
       - kept_back
       - maintenance_windows
+      - attached_to
+      - attached_count
+      - resolved_with
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -15776,6 +16355,22 @@ components:
           description: The Maintenance windows that keep it back, by id; empty while it is not kept back.
           items:
             $ref: '#/components/schemas/MaintenanceWindowRef'
+        attached_to:
+          description: 'The main Alert Group it is attached to, with its title, whose status it follows (C-37.FR-1);
+            null while it lives on its own. Changes arrive as the `alert-group` hint.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
+        attached_count:
+          type: integer
+          description: How many Alert Groups are attached to it, at most `alert_group.attach_max` (C-37.FR-16).
+        resolved_with:
+          description: 'The main Alert Group, with its title, whose resolve by a person resolved it while it was attached
+            ("Resolved with #{M}", C-37.FR-6, FR-14); null otherwise, once an Unresolve lets it live on its own, and once
+            retention deleted that Alert Group. The statistics leave such an Alert Group out (C-37.FR-14).'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         next_notice:
           description: The next scheduled ack timeout notice or Reminder.
           $ref: '#/components/schemas/NextNotice'
@@ -16087,7 +16682,9 @@ components:
         `not_delivered`. A Page that could reach nobody when it was made ends `not_delivered` at once. A call is
         `pending` until it ends, `delivered` once the gateway accepted it, and `not_delivered` when it ended Not
         delivered, with its reason, or when it was not made because the chain or the rule that Paged stopped first, as
-        on an acknowledgement, without one (C-30.FR-4). `reason`, only with `not_delivered`: for a Page of people that
+        on an acknowledgement, without one (C-30.FR-4). A direct message is `pending` until sent or ended,
+        `delivered` once sent, and `not_delivered` with a reason on failure or without one when dropped by a stop
+        before the send (C-43.FR-5, FR-17). `reason`, only with `not_delivered`: for a Page of people that
         ended at once, the one reason all its people missed it for, such as `no_account_link`, null when they missed
         it for several; for one whose Thread replies ended without reaching anyone, `not_delivered`; for a call, why it
         ended Not delivered, such as `call_refused`; null for a Page of a Team or of everyone in the chat.'
@@ -16098,6 +16695,8 @@ components:
       - team
       - everyone
       - gateway
+      - direct_connection
+      - direct_edit
       - destination_types
       - outcome
       - reason
@@ -16106,13 +16705,31 @@ components:
           type: string
           description: '`mention`, a Page by Mention in the Threads of the chain''s Destinations; `call`, a call through
             a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a
-            Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an
+            Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through
+            the Account link of a person, pending until sent or ended. A stop before the send gives
+            `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an
             unknown one as it is.'
           enum:
           - mention
           - call
+          - direct_message
+        direct_edit:
+          type:
+          - string
+          - 'null'
+          description: The outcome of the single edit of a delivered direct message (C-43.FR-8). Null until
+            the edit ends or when no edit applies. A failed edit leaves the Page delivered.
+          enum:
+          - edited
+          - failed
+          - null
+        direct_connection:
+          description: The Connection of a direct message, deleted ones included. Null for every other kind.
+          oneOf:
+          - $ref: '#/components/schemas/ConnectionRef'
+          - type: 'null'
         gateway:
-          description: The Notification gateway of a call, deleted ones included; null for a Page by Mention.
+          description: The Notification gateway of a call, deleted ones included; null for other Pages.
           oneOf:
           - $ref: '#/components/schemas/EntityRef'
           - type: 'null'
@@ -16166,7 +16783,8 @@ components:
         the Page did not reach them, as the `page_not_delivered` of the Timeline names them for it, such as
         `no_account_link`, `not_delivered` or, for a call, `no_confirmed_contact`; null for the person of a call that
         ended without a reason, as when it was not made because the chain or the rule that Paged stopped first
-        (C-30.FR-4).'
+        (C-30.FR-4). A direct message leaves its person `pending` until delivery ends, or indefinitely when a stop
+        dropped it before the attempt. The Page itself then reads `not_delivered` with no reason (C-43.FR-5).'
       required:
       - user
       - outcome
@@ -16217,7 +16835,9 @@ components:
         mention, as a Telegram channel cannot (`no_mention_possible`), or for a step "Call through a Notification
         gateway" or a call action of a Notification rule whose gateway was deleted or is no Notification gateway any
         more (`gateway_deleted`), or for a person it would call who has no confirmed contact there
-        (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3). Null when the
+        (`no_confirmed_contact`), with the person in `paged_users` (C-32.FR-14, C-30.FR-9, C-31.FR-3).
+        A direct message is skipped when the link or its Connection was deleted (`account_link_deleted`,
+        `connection_deleted`) or the Organization turned off direct messages (`direct_messages_disabled`). Null when the
         step was made. Later versions add reasons; clients show an unknown one as it is.'
       enum:
       - outside_working_hours
@@ -16230,6 +16850,9 @@ components:
       - no_mention_possible
       - gateway_deleted
       - no_confirmed_contact
+      - account_link_deleted
+      - connection_deleted
+      - direct_messages_disabled
       - null
     AlertGroupList:
       type: object
@@ -16276,9 +16899,16 @@ components:
       - last_seen_at
       - alertmanager_groups
       - teams
+      - alert_group
       properties:
         fingerprint:
           type: string
+        alert_group:
+          description: 'The attached Alert Group the Alert belongs to, with its title, in the Alerts of a main Alert Group
+            (C-37.FR-12, `include_attached`); null for an Alert of the Alert Group itself.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         integration:
           $ref: '#/components/schemas/EntityRef'
         labels:
@@ -16618,6 +17248,7 @@ components:
       - user
       - paged_count
       - calls_count
+      - direct_messages_count
       - outside_working_hours_count
       - not_reached_count
       - acknowledged_first_count
@@ -16632,14 +17263,17 @@ components:
           type: integer
           description: The Pages by a call through a Notification gateway that named the User, one per Page however many
             Alert Groups its call combined (C-30.FR-4).
+        direct_messages_count:
+          type: integer
+          description: The Pages by direct message that named the User.
         outside_working_hours_count:
           type: integer
-          description: The Pages of both kinds made outside the Working hours of their chain's owning Team, else the
+          description: The Pages of every kind made outside the Working hours of their chain's owning Team, else the
             Organization's, as recorded on each Page when it was made, so that a later change of the Working hours
             changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
         not_reached_count:
           type: integer
-          description: The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+          description: The Pages of every kind that ended without reaching the User (C-32.FR-10).
         acknowledged_first_count:
           type: integer
           description: The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as
@@ -16685,6 +17319,11 @@ components:
       - assignees_changed
       - maintenance_started
       - maintenance_ended
+      - attached
+      - alert_group_attached
+      - status_followed
+      - detached
+      - alert_group_detached
       x-event-kinds:
         status:
         - created
@@ -16699,6 +17338,9 @@ components:
         - snoozed
         - unsnoozed
         - auto_unacknowledged
+        - attached
+        - status_followed
+        - detached
         alerts:
         - alerts_added
         - alert_replaced
@@ -16721,6 +17363,8 @@ components:
         - destination_joined
         - maintenance_started
         - maintenance_ended
+        - alert_group_attached
+        - alert_group_detached
         escalation:
         - paged
         - page_not_delivered
@@ -16876,6 +17520,19 @@ components:
               that a version without it recorded.
             oneOf:
             - $ref: '#/components/schemas/EntityRef'
+            - type: 'null'
+          main_alert_group:
+            description: The main Alert Group of `attached`, `status_followed` and `detached` (C-37.FR-15), with its
+              title. Omitted after summary retention deletes it and for other entries.
+            oneOf:
+            - $ref: '#/components/schemas/AlertGroupRef'
+            - type: 'null'
+          caused_by:
+            description: 'The User or Service account whose Command on the main Alert Group a `status_followed`
+              follows, the person behind it, and on a resolve its resolver (C-37.FR-5, FR-6): the entry''s `actor` is
+              the system. Null for a change the system made, whose reason `reason` gives, and for the other entries.'
+            oneOf:
+            - $ref: '#/components/schemas/ActorRef'
             - type: 'null'
     TimelineAlertsEntry:
       allOf:
@@ -17050,6 +17707,8 @@ components:
             - destination_joined
             - maintenance_started
             - maintenance_ended
+            - alert_group_attached
+            - alert_group_detached
           event:
             description: Set for lifecycle events of kind `system`.
             $ref: '#/components/schemas/LifecycleEvent'
@@ -17097,6 +17756,13 @@ components:
             oneOf:
             - $ref: '#/components/schemas/TeamRef'
             - type: 'null'
+          attached_alert_group:
+            description: The Alert Group attached to this one of `alert_group_attached`, or detached from it of
+              `alert_group_detached` (C-37.FR-15), with its title. Omitted after summary retention deletes it and
+              for other entries.
+            oneOf:
+            - $ref: '#/components/schemas/AlertGroupRef'
+            - type: 'null'
     MaintenanceEndedCause:
       type:
       - string
@@ -17106,8 +17772,11 @@ components:
         (`window_changed`) or was closed with its deleted object (`window_deleted`); it became Urgent and every window
         that kept it back lets Urgent Alert Groups through (`urgent`); a Team outside every window joined it
         (`team_joined`); an Alert of an Integration outside every window joined an Alert Group kept back by the
-        windows of its Integrations (`integration_joined`); or it moved to another Route (`moved`). Later versions add
-        causes; clients show an unknown one as it is.'
+        windows of its Integrations (`integration_joined`); it moved to another Route (`moved`); it was attached to a
+        main Alert Group that no window keeps back (`attached`, C-37.FR-7); or it was detached and no window of its
+        own Route, Integrations or Teams keeps it back (`detached`, C-37.FR-8). An attached Alert Group records the
+        cause of its main Alert Group''s release when it is released with it. Later versions add causes; clients show
+        an unknown one as it is.'
       enum:
       - window_ended
       - window_closed
@@ -17117,6 +17786,8 @@ components:
       - team_joined
       - integration_joined
       - moved
+      - attached
+      - detached
       - null
     PageNotDeliveredReason:
       type:
@@ -17131,7 +17802,12 @@ components:
         Root message (`no_root_message`), the person has no Account link in the Identity space of any of them
         (`no_account_link`), or every Thread reply that would mention them ended Not delivered, was withheld while
         its Destination was Broken, or was never sent because its Root message ended Not delivered
-        (`not_delivered`). Null for the other events of the kind. Later versions add reasons; clients show an unknown
+        (`not_delivered`). A direct message (C-43.FR-17) can lack a qualifying link (`no_account_link`),
+        lose its link (`account_link_deleted`) or Connection (`connection_deleted`), or be disabled by the
+        Organization (`direct_messages_disabled`). The person may block the bot (`bot_blocked`), the account may be
+        unavailable (`account_unavailable`), or the messenger may reject direct messages
+        (`direct_messages_not_accepted`). Other fatal errors give `direct_refused`, unknown answers
+        `direct_unknown` and exhausted retries `direct_budget_used`. Null for the other events of the kind. Later versions add reasons; clients show an unknown
         one as it is.'
       enum:
       - call_refused
@@ -17143,12 +17819,22 @@ components:
       - no_root_message
       - no_account_link
       - not_delivered
+      - account_link_deleted
+      - connection_deleted
+      - direct_messages_disabled
+      - bot_blocked
+      - account_unavailable
+      - direct_messages_not_accepted
+      - direct_refused
+      - direct_unknown
+      - direct_budget_used
       - null
     TimelineEscalationEntry:
       description: An event of Escalation chains and Pages (C-32), such as `paged` for a Page by Mention, with its
         people and `importance`, or the `team` or the word for `everyone` of a `page_team` step, `paged` for a call
         through a Notification gateway, Quiet, with its person and its `gateway` (C-30.FR-4), `page_not_delivered`
-        for a call through a Notification gateway or a Page by Mention that ended Not delivered,
+        for a Page of any kind that ended Not delivered, or a Quiet `paged` of a direct message with
+        `direct_connection` and its current `outcome` and `reason`,
         `escalation_step_skipped` for a step of a chain that was skipped, with the chain, the step and `skip_reason`,
         and the person in `paged_users` for a skip of a person, `escalation_webhook` for a step that sent to an
         outgoing webhook, with the chain, the step and `destination`, or `assignees_changed`, with the Assignees after
@@ -17179,8 +17865,25 @@ components:
             $ref: '#/components/schemas/PageEveryone'
           importance:
             $ref: '#/components/schemas/NullablePageImportance'
+          direct_connection:
+            description: The Connection of a direct message, deleted ones included. Null for every other kind.
+            oneOf:
+            - $ref: '#/components/schemas/ConnectionRef'
+            - type: 'null'
+          page_kind:
+            description: The kind of a direct message Page. Absent for earlier kinds.
+            type: string
+            enum:
+            - direct_message
+          outcome:
+            description: Current outcome of this exact direct message Page. A stop before sending has no reason.
+            type: string
+            enum:
+            - pending
+            - delivered
+            - not_delivered
           gateway:
-            description: The Notification gateway of a call; null for a Page by Mention.
+            description: The Notification gateway of a call; null for other Pages.
             oneOf:
             - $ref: '#/components/schemas/EntityRef'
             - type: 'null'
@@ -17316,6 +18019,14 @@ components:
           minLength: 1
           maxLength: 4000
           description: Optional Note recorded in the same request.
+    AttachRequest:
+      type: object
+      description: The main Alert Group to attach the Alert Group to (C-37.FR-2).
+      required:
+      - main_alert_group_id
+      properties:
+        main_alert_group_id:
+          $ref: '#/components/schemas/PublicId'
     SnoozeRequest:
       type: object
       description: Exactly one of `until`, `no_end` and `preset`; none or more than one is `422` `one_of_required`, and a
@@ -17475,6 +18186,7 @@ components:
           - resolve
           - snooze
           - unsnooze
+          - attach
         alert_group_ids:
           type: array
           minItems: 1
@@ -17489,8 +18201,14 @@ components:
         snooze:
           description: Required for `snooze`.
           $ref: '#/components/schemas/SnoozeRequest'
+        main_alert_group_id:
+          description: 'Required for `attach`: the main Alert Group to attach every Alert Group to (C-37.FR-13). Missing
+            with `attach` is `422` `required`, given with another command `422` `unsupported`, and one that names no Alert
+            Group of the Organization `422` `unknown_id`, each at `/main_alert_group_id`.'
+          $ref: '#/components/schemas/PublicId'
       description: 'A Command on up to `alert_group.bulk_max` Alert Groups. Arguments belong to their command: `snooze` for
-        `snooze`, `note` for `resolve`; others are ignored.'
+        `snooze`, `note` for `resolve`, `main_alert_group_id` for `attach`; `snooze` and `note` are ignored with the other
+        commands.'
     BulkOutcome:
       type: string
       enum:
@@ -17518,7 +18236,8 @@ components:
           - string
           - 'null'
           description: 'Stable code of a result other than `done` and `unchanged`: with `refused`, a `command-refused` code such
-            as `already_resolved` or `owner_must_be_user` (Acknowledge by a Service account); with `skipped`, `owned_by_other`
+            as `already_resolved`, `owner_must_be_user` (Acknowledge by a Service account), `alert_group_attached` (an
+            Alert Group attached to a main one) or a code of `attachAlertGroup` with `attach`; with `skipped`, `owned_by_other`
             for an Acknowledge skipped because another user owns the Alert Group; with `failed`, `not_found` for an id that
             names no Alert Group the caller may see.'
         message:
@@ -18372,6 +19091,9 @@ components:
             bot_can_start:
               type: boolean
               description: Whether the bot can write to a person who never wrote to it.
+            pages:
+              type: boolean
+              description: Accept Pages with layout, buttons if offered, presses and edits. Absent means false.
         private_answers:
           type: array
           description: 'How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain
@@ -18419,7 +19141,8 @@ components:
               minimum: 1
         deletion_events:
           type: boolean
-          description: The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.
+          description: The bridge reports `message_deleted` only for a message of the bot deleted in a channel.
+            Direct messages never produce this event.
     BridgeLimits:
       x-bridge-schema: Limits
       type: object
@@ -18510,7 +19233,12 @@ components:
             const: press
           message_id:
             type: string
-            description: The message the button belongs to, a Root message or a Thread reply.
+            description: The Root message, Thread reply or direct message the button belongs to.
+          direct_chat_id:
+            type: string
+            description: The chat_id returned by sendDirectMessage, present exactly for a press on a direct message.
+            minLength: 1
+            maxLength: 512
           user:
             $ref: '#/components/schemas/BridgePerson'
           data:
@@ -18567,8 +19295,10 @@ components:
       allOf:
       - $ref: '#/components/schemas/BridgeEventBase'
       - type: object
-        description: A message of the bot was deleted in the messenger; sent when `capabilities.deletion_events` is
-          declared.
+        description: A message of the bot was deleted in a channel. Send this event only with
+          `capabilities.deletion_events`. The event identifies a channel message by `message_id` alone.
+          Never report a deleted direct message here, even if it has the same id. Answer `gone` on a later
+          `editDirectMessage` for the deleted Page.
         required:
         - message_id
         properties:
@@ -20806,12 +21536,70 @@ components:
             detail of `error_code`, or of `error_class` without one.
         error_code:
           $ref: '#/components/schemas/NullableTestStepErrorCode'
+    TestRunRequest:
+      type: object
+      description: A request of a step of a step-by-step test, in the shape of `TestStep`.
+      required:
+      - name
+      - error_class
+      - duration_ms
+      properties:
+        name:
+          type: string
+          description: '`message` — the Root message posted by the step `created`, or posted again by a later step
+            once a Bridge Root message is past its bridge''s edit window; `update` — an edit of it, the "update" request
+            of an outgoing webhook; `reply_in_thread` — a Thread reply under it, the "reply in thread" request of an
+            outgoing webhook; `pointer_reply` — the reply under a Bridge Root message posted again, which links to the
+            new one; `event` — the event of an outgoing webhook in the events mode; `create` and `open_thread` — the
+            "create" and "open thread" requests of an outgoing webhook in the template mode; `press` — the bot''s
+            press of the first button of a Mattermost run''s Root message, after the step `created` posted it, which
+            fails no step: when it does not reach Muster, `error_code` says why and the run goes on.'
+          enum:
+          - message
+          - update
+          - reply_in_thread
+          - pointer_reply
+          - event
+          - create
+          - open_thread
+          - press
+        request:
+          $ref: '#/components/schemas/RenderedRequest'
+        response_status:
+          type:
+          - integer
+          - 'null'
+        response_body:
+          type:
+          - string
+          - 'null'
+          description: Truncated. Untrusted text; render as plain text. Secrets, the Signing secret and tokens are masked.
+        extracted:
+          type: object
+          description: The values the extraction rules of an outgoing webhook's "create" or "open thread" request found
+            in its answer, which the later steps of the run read as delivery's requests do; masked.
+          additionalProperties:
+            type: string
+        duration_ms:
+          type: integer
+        error_class:
+          $ref: '#/components/schemas/DeliveryErrorClass'
+        error:
+          type:
+          - string
+          - 'null'
+          description: What failed, in English, or, with `error_class` `none` and no `request`, why the request was
+            not sent, as the Thread reply of a Telegram Destination without a discussion group, which delivery sends no
+            Thread replies either. Secrets, the Signing secret and tokens are masked.
+        error_code:
+          $ref: '#/components/schemas/NullableTestStepErrorCode'
     NullableTestStepErrorCode:
       type:
       - string
       - 'null'
       description: 'What failed in a step where `error_class` does not tell it, for the `press` step of a Mattermost
-        Destination: `press_not_reached` — the bot pressed the button, but the press did not reach Muster''s callback;
+        Destination, and the `press` request of a Mattermost run''s first step: `press_not_reached` — the bot pressed
+        the button, but the press did not reach Muster''s callback;
         `error` names the host of `MUSTER_INGEST_URL` to add to `ServiceSettings.AllowedUntrustedInternalConnections` on
         the Mattermost server; `bot_unknown` — no Connection check has learned the bot yet, so it did not press; run the
         Connection check, then test again. Null otherwise.'
@@ -20840,6 +21628,570 @@ components:
           description: The check run of the requests this test made (`CR…`); `listRequestLog` with `run` and the
             Destination lists them.
           $ref: '#/components/schemas/PublicId'
+    DestinationTestRunRequest:
+      type: object
+      required:
+      - source
+      properties:
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          description: The Severity level of the Test message; the source's when it is left out.
+          $ref: '#/components/schemas/SeverityLevel'
+    TestRunStepName:
+      type: string
+      description: 'A step of a step-by-step test, in their order (C-42.FR-2): `created` — the Root message, Loud;
+        `new_alert` — a second Alert joins, Loud: an edit and a Thread reply; `acknowledge` — by the person who runs the
+        test as the Owner, or by "Example person" when a Service account runs it: an edit; `reminder` — a Thread reply
+        to the Owner with "Still on it" and "Unack", Loud; `takeover` — by "Example person" ("Second example person" for
+        a Service account), Loud: an edit and a Thread reply; `snooze` — for the first Snooze duration of the
+        Destination''s button set, or 1 hour: an edit; `resolve` — by the person who runs the test: an edit;
+        `unresolve` — Firing again without an Owner: an edit.'
+      enum:
+      - created
+      - new_alert
+      - acknowledge
+      - reminder
+      - takeover
+      - snooze
+      - resolve
+      - unresolve
+    WouldMentionKind:
+      type: string
+      description: 'Whom a Loud step would mention: everyone in the chat (`everyone`), a person (`user`), a messenger
+        group (`group`), a Team by its Team mention (`team`), the On-call of a Team (`on_call`), and the Owner of a
+        Reminder (`owner`) and the previous Owner of a Takeover (`previous_owner`), whom L1 mentions whatever the
+        Mention entries.'
+      enum:
+      - everyone
+      - user
+      - group
+      - team
+      - on_call
+      - owner
+      - previous_owner
+    WouldMentionReason:
+      type:
+      - string
+      - 'null'
+      description: 'Why the entry would mention nobody, null when it would mention `name`: `no_account_link` — the
+        person has no linked account in the Destination''s Identity space; `deleted` — the User or the Team was
+        deleted; `no_team_mention` — the Team has no Team mention for the Destination''s Connection; `no_on_call` — the
+        Team''s main Schedule has nobody on call now; `no_teams` — the source has no Teams for a target from the label;
+        `example_person` — the Owner is one of the example people a test made up; `mention_unavailable` — the
+        Destination''s Connection cannot mention the target now, for the `unavailable_reason` its Mention entry shows,
+        such as a Slack user group without `usergroups:read` (`usergroups_read_missing`) or a group in Telegram;
+        `not_in_discussion_group` — the last Destination check of a Telegram Destination saw the person outside the
+        discussion group of its channel, where the step''s Thread reply would mention them. The check asks only about
+        the active people of the Teams that name the Destination, other than Viewers, with a Telegram Account link: a
+        person whom a Mention entry names and who is in none of those Teams is never seen outside the group, so their
+        entry never has this reason.'
+      enum:
+      - no_account_link
+      - deleted
+      - no_team_mention
+      - no_on_call
+      - no_teams
+      - example_person
+      - mention_unavailable
+      - not_in_discussion_group
+      - null
+    WouldMentionEntry:
+      type: object
+      required:
+      - kind
+      - name
+      - team
+      - reason
+      properties:
+        kind:
+          $ref: '#/components/schemas/WouldMentionKind'
+        name:
+          type: string
+          description: The name it would mention — a username, a group, a Team mention or the word of everyone, without
+            `@` — or, when it would mention nobody, what the entry names.
+        team:
+          type:
+          - string
+          - 'null'
+          description: The Team an On-call or a target from the label is of, by name; null otherwise.
+        reason:
+          $ref: '#/components/schemas/WouldMentionReason'
+    WouldMention:
+      type: object
+      description: 'Whom a Loud step would mention (C-42.FR-4): for each Mention entry of the Destination for the step''s
+        event, in their order, each person, messenger group, Team and On-call it names, and each entry that would
+        mention nobody with its reason; for the Reminder the Owner, and for the Takeover the previous Owner. The Test
+        message mentions none of them: it writes the names after "Would mention:" as plain text.'
+      required:
+      - entries
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/WouldMentionEntry'
+    TestMessageButton:
+      type: object
+      description: A button the Test message shows after the step, from the Destination's button set (C-42.FR-5).
+      required:
+      - message
+      - command
+      - label
+      properties:
+        message:
+          type: string
+          description: '`root` — on the Root message; `reply` — on the Thread reply of the step, the Reminder''s.'
+          enum:
+          - root
+          - reply
+        command:
+          type: string
+        label:
+          type: string
+    DestinationTestStepResult:
+      type: object
+      required:
+      - name
+      - requests
+      - would_mention
+      - buttons
+      - made_at
+      properties:
+        name:
+          $ref: '#/components/schemas/TestRunStepName'
+        requests:
+          type: array
+          description: Each request of the step, in order, with Secrets, the Signing secret and tokens masked and the
+            answer truncated and masked. The step failed when one of them other than `press` has an `error_class` other
+            than `none`.
+          items:
+            $ref: '#/components/schemas/TestRunRequest'
+        would_mention:
+          description: Whom the step would mention; null for a Quiet step.
+          oneOf:
+          - $ref: '#/components/schemas/WouldMention'
+          - type: 'null'
+        buttons:
+          type: array
+          items:
+            $ref: '#/components/schemas/TestMessageButton'
+        made_at:
+          type: string
+          format: date-time
+          description: When the step was made or tried, on the business clock.
+    DestinationTestPress:
+      type: object
+      description: A press on a button of a Test message of the run that reached Muster, or a Text command in the
+        Thread of a Bridge run's Test message (C-42.FR-5). It changed nothing and was answered privately "This is a test
+        message; nothing was changed".
+      required:
+      - person
+      - user
+      - action
+      - step
+      - pressed_at
+      properties:
+        person:
+          type: string
+          description: Who pressed — the User's login when the account has an Account link, else the messenger's own
+            name of the person, such as a Mattermost username; for the press a Mattermost run makes itself, the bot's
+            username. Untrusted text; render as plain text.
+        user:
+          description: The User the account that pressed is linked to; null without an Account link.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
+        action:
+          type: string
+          description: The Command of the button pressed, or of the Text command.
+          enum:
+          - acknowledge
+          - unacknowledge
+          - resolve
+          - snooze
+          - unsnooze
+          - still_on_it
+        step:
+          description: The step whose message was pressed — the step the Root message showed, or the step whose Thread
+            reply carries the button, the Reminder's.
+          $ref: '#/components/schemas/TestRunStepName'
+        pressed_at:
+          type: string
+          format: date-time
+          description: When the press reached Muster, on the business clock.
+    DestinationTestRun:
+      type: object
+      required:
+      - id
+      - source
+      - severity_level
+      - steps
+      - next_step
+      - presses
+      - created_at
+      - expires_at
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          $ref: '#/components/schemas/SeverityLevel'
+        steps:
+          type: array
+          description: The steps made, in order, and the step last tried when it failed, which the next call of
+            `createDestinationTestRunStep` makes again.
+          items:
+            $ref: '#/components/schemas/DestinationTestStepResult'
+        next_step:
+          description: The step the next call of `createDestinationTestRunStep` makes; a run whose last step was made
+            has ended.
+          $ref: '#/components/schemas/TestRunStepName'
+        presses:
+          type: array
+          description: The presses on the run's Test messages that reached Muster, in order, while the run lives — by
+            anyone in the messenger, and the bot's own press of the first button of a Mattermost run's first step; the
+            proof that presses reach Muster, also for a Slack or a Bridge Destination, whose bot cannot press its own
+            button. A press whose run has ended is answered and recorded nowhere.
+          items:
+            $ref: '#/components/schemas/DestinationTestPress'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When the run ends unless it makes a step before, its last step or its start plus
+            `destination_test.idle_timeout`, on the business clock.
+    DestinationChainPlayRequest:
+      type: object
+      required:
+      - source
+      properties:
+        source:
+          $ref: '#/components/schemas/TestSource'
+        severity_level:
+          description: The Severity level of the Alert Group the chains are played on, which their steps' Severity
+            conditions are checked against; the source's when it is left out.
+          $ref: '#/components/schemas/SeverityLevel'
+        plays:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: The chains to play, each with the Route or the Team whose naming of it makes it run, which
+            decides the Destinations of its Pages (C-32.FR-8). A chain named by several plays — by the Route and a Team
+            — is played once with all of them, as an Alert Group runs it once (P-70); the same chain twice from one
+            origin, or from two Routes, is refused with `422` `duplicate`. Left out, every chain that
+            `listDestinationChainPlayOffers` offers for the same source and Severity level is played ("All chains"),
+            read in the same transaction as the play; a chain offered from several Routes is then played once, from
+            the source's Route where it is one of them, else from the first by name, since an Alert Group has one
+            Route. Each Team keeps the Destinations of its offer. More than 50 distinct chains to play are refused
+            with `422` `too_long` at `/plays`.
+          items:
+            $ref: '#/components/schemas/ChainPlayChoice'
+        start:
+          type: string
+          format: date-time
+          description: The moment the chains start, in the past or the future; the business clock's now when it is left
+            out. The moments of the timeline are this start plus the waits.
+    ChainPlayChoice:
+      type: object
+      description: 'A chain to play and its origin: one of `route_id` and `team_id`, the Route or the Team that names the
+        chain. Without either it is refused with `422` `required` at `route_id`, with both `unsupported` at `team_id`;
+        a chain that does not exist, or that the Route or the Team does not name, `unknown_id` at the field. A Team''s
+        chain Pages in the Team''s Destinations and, where the Severity level reaches none of them, in those of the
+        source''s Route — the Alert Group''s, or for the example the first Route by name that names this Destination.'
+      required:
+      - chain_id
+      properties:
+        chain_id:
+          $ref: '#/components/schemas/PublicId'
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        team_id:
+          $ref: '#/components/schemas/PublicId'
+    ChainPlayOffers:
+      type: object
+      description: The Escalation chains a Destination would Page in (C-42.FR-7), for a source and a Severity level,
+        computed and stored nowhere; complete and not paginated.
+      required:
+      - severity_level
+      - items
+      properties:
+        severity_level:
+          description: The Severity level the chains are offered for, the request's or else the source's.
+          $ref: '#/components/schemas/SeverityLevel'
+        items:
+          type: array
+          description: The offers by chain name, then the Routes before the Teams, each by name.
+          items:
+            $ref: '#/components/schemas/ChainPlayOffer'
+    ChainPlayOffer:
+      type: object
+      description: A chain that would run on the Alert Group and Page in the Destination, with its origin and every
+        Destination whose Threads its Pages would be made in, not only this one; played alone with `{chain_id,
+        route_id}` or `{chain_id, team_id}` by the kind of its origin.
+      required:
+      - chain
+      - origin
+      - destinations
+      properties:
+        chain:
+          $ref: '#/components/schemas/EntityRef'
+        origin:
+          $ref: '#/components/schemas/ChainPlayOrigin'
+        destinations:
+          type: array
+          description: The Destinations whose Threads the chain's Pages would be made in, as the play names them, by
+            name; this one among them.
+          items:
+            $ref: '#/components/schemas/ChainPlayDestination'
+    ChainPlayOrigin:
+      type: object
+      description: The Route or the Team whose naming of a chain makes it run (C-32.FR-4).
+      required:
+      - kind
+      - id
+      - name
+      properties:
+        kind:
+          type: string
+          enum:
+          - route
+          - team
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
+    ChainPlay:
+      type: object
+      description: The timeline of a play of Escalation chains (C-42.FR-8), computed and stored nowhere.
+      required:
+      - start
+      - moments
+      - unclaimed_at
+      - repeats_without_end
+      properties:
+        start:
+          type: string
+          format: date-time
+        moments:
+          type: array
+          description: The moments at which something happens, in order from the start.
+          items:
+            $ref: '#/components/schemas/ChainPlayMoment'
+        unclaimed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the Alert Group would become Unclaimed (C-32.FR-7) — once the last chain played ran out,
+            after its last step and the waits before it, or at the step limit of a run; null when no chain was played.
+            The actions of the people's Notification rules may come after it, as they do in a run.
+        repeats_without_end:
+          type: boolean
+          description: True when a chain repeats until the step limit of a run (`escalation.MaxStepsPerRun`, 4,020
+            steps) ends it, as a run ends there and its Alert Group becomes Unclaimed at `unclaimed_at`.
+    ChainPlayMoment:
+      type: object
+      required:
+      - offset_seconds
+      - at
+      - entries
+      properties:
+        offset_seconds:
+          type: integer
+          description: The time from the start, the waits that lead to it.
+        at:
+          type: string
+          format: date-time
+        entries:
+          type: array
+          description: What happens at this moment, by chain name, each chain's entries in the order it makes them.
+          items:
+            $ref: '#/components/schemas/ChainPlayEntry'
+    ChainPlayEntryKind:
+      type: string
+      description: 'What an entry of a play is: a step''s Page by Mention (`page`) — of the On-call, chosen people, a
+        Team or everyone in the chat —; a Mention of a person by their Notification rule (`rule_action`); a call
+        through a Notification gateway, of a call step or of a person''s rule (`call`), "would call @{login} through
+        {gateway}", without the contact; a direct message of a rule (`direct_message`); a step or a person skipped (`skipped`); a person a Mention would not reach
+        (`not_reached`); a step "Send to an outgoing webhook", "would send `escalation_webhook` to {Destination}"
+        (`webhook`); the passes of a repeat after its first, folded (`repeats`).'
+      enum:
+      - page
+      - rule_action
+      - call
+      - direct_message
+      - skipped
+      - not_reached
+      - webhook
+      - repeats
+    ChainPlayReason:
+      type:
+      - string
+      - 'null'
+      description: Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`,
+        C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page
+        by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the
+        Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them
+        by the plain name (`not_delivered`). A direct message through an unsupported link gives `no_account_link`. Null otherwise. Later versions add reasons; clients show an
+        unknown one as it is.
+      enum:
+      - outside_working_hours
+      - severity
+      - schedule_gap
+      - viewer
+      - disabled
+      - destination_deleted
+      - webhook_events_required
+      - no_mention_possible
+      - gateway_deleted
+      - no_confirmed_contact
+      - no_root_message
+      - no_account_link
+      - not_delivered
+      - account_link_deleted
+      - connection_deleted
+      - direct_messages_disabled
+      - null
+    ChainPlayTarget:
+      type: object
+      description: 'Whom a Page names: the On-call of `schedule` at its moment (`on_call`), with the person in `people`;
+        chosen people (`people`), those who may be Paged; a `team` by its Team mention (`team`); or everyone in the
+        chat by the word `everyone` (`everyone`), naming nobody.'
+      required:
+      - kind
+      - schedule
+      - people
+      - team
+      - everyone
+      properties:
+        kind:
+          type: string
+          enum:
+          - on_call
+          - people
+          - team
+          - everyone
+        schedule:
+          oneOf:
+          - $ref: '#/components/schemas/ScheduleRef'
+          - type: 'null'
+        people:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserRef'
+        team:
+          oneOf:
+          - $ref: '#/components/schemas/TeamRef'
+          - type: 'null'
+        everyone:
+          type:
+          - string
+          - 'null'
+          enum:
+          - channel
+          - here
+          - all
+          - everyone
+          - null
+    ChainPlayDestination:
+      type: object
+      description: A Destination in whose Thread a Page would be made, or that a webhook step would send to.
+      required:
+      - id
+      - name
+      - type
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
+        type:
+          $ref: '#/components/schemas/DestinationType'
+    ChainPlayEntry:
+      type: object
+      description: An entry of the timeline of a play, with the fields its kind has and null for the others.
+      required:
+      - kind
+      - chain
+      - step
+      - importance
+      - target
+      - destinations
+      - person
+      - action
+      - gateway
+      - messenger
+      - direct_unreachable_reason
+      - reason
+      - count
+      properties:
+        kind:
+          $ref: '#/components/schemas/ChainPlayEntryKind'
+        chain:
+          description: The chain of the step.
+          $ref: '#/components/schemas/EntityRef'
+        step:
+          type: integer
+          description: The number of the step, from 1; for `rule_action`, a `call` of a rule and `not_reached`, the step
+            whose Page started the rule; for `repeats`, the repeat step.
+        importance:
+          description: Normally or importantly, for a Page of people and the actions of their rules; null otherwise.
+          oneOf:
+          - $ref: '#/components/schemas/PageImportance'
+          - type: 'null'
+        target:
+          description: Whom a `page` names, and the On-call or the people of a step's `call`; null otherwise.
+          oneOf:
+          - $ref: '#/components/schemas/ChainPlayTarget'
+          - type: 'null'
+        destinations:
+          type: array
+          description: The Destinations whose Threads a `page` or a `rule_action` would be made in, every one of the
+            chain's and not only this one, by name; the Destination of a `webhook`; empty otherwise, and for a Page that
+            no Destination would carry.
+          items:
+            $ref: '#/components/schemas/ChainPlayDestination'
+        person:
+          description: The person of a `rule_action`, a `call`, a `not_reached`, or a `skipped` person.
+          oneOf:
+          - $ref: '#/components/schemas/UserRef'
+          - type: 'null'
+        action:
+          type:
+          - string
+          - 'null'
+          description: The action of a person's Notification rule, `mention`, `direct_message` or `call`; null for a step's own Page or
+            call.
+          enum:
+          - mention
+          - call
+          - direct_message
+          - null
+        messenger:
+          description: The messenger of a direct message, null if the link is gone and for other actions.
+          oneOf:
+          - $ref: '#/components/schemas/ConnectionType'
+          - type: 'null'
+        gateway:
+          description: The Notification gateway of a `call`, or of a call skipped; null when it no longer exists.
+          oneOf:
+          - $ref: '#/components/schemas/EntityRef'
+          - type: 'null'
+        reason:
+          $ref: '#/components/schemas/ChainPlayReason'
+        direct_unreachable_reason:
+          description: The refusal recorded on the Account link of a direct message the play would send, otherwise null.
+          oneOf:
+          - $ref: '#/components/schemas/DirectUnreachableReason'
+          - type: 'null'
+        count:
+          type:
+          - integer
+          - 'null'
+          description: The passes of a `repeats` after the first; null otherwise.
     DestinationPreviewRequest:
       type: object
       required:
@@ -21431,6 +22783,28 @@ components:
       - mattermost
       - bridge
       - slack
+    AccountLinkDirectMessagesReason:
+      type: string
+      enum: [bridge_no_direct_messages, connection_deleted, direct_messages_disabled, bot_blocked, account_unavailable, direct_messages_not_accepted]
+    AccountLinkDirectMessages:
+      type: object
+      description: Whether a direct message can Page the User through this Account link.
+      required: [state, reason, since]
+      properties:
+        state:
+          type: string
+          enum: [available, unsupported, unreachable]
+        reason:
+          description: Null when available. For unsupported, the Organization disabled direct messages, the
+            Connection was deleted, or the Bridge does not support Pages by direct message. For unreachable,
+            the reason the messenger could not deliver a Page. Muster still tries the next direct message.
+          oneOf:
+          - $ref: '#/components/schemas/AccountLinkDirectMessagesReason'
+          - type: 'null'
+        since:
+          description: When the link became unreachable, otherwise null.
+          type: [string, 'null']
+          format: date-time
     AccountLink:
       type: object
       required:
@@ -21438,7 +22812,10 @@ components:
       - messenger
       - external_id
       - created_at
+      - direct_messages
       properties:
+        direct_messages:
+          $ref: '#/components/schemas/AccountLinkDirectMessages'
         id:
           $ref: '#/components/schemas/PublicId'
         messenger:
@@ -22351,6 +23728,11 @@ components:
       - assignees_changed
       - maintenance_started
       - maintenance_ended
+      - attached
+      - alert_group_attached
+      - status_followed
+      - detached
+      - alert_group_detached
       - test
     WebhookMentionTarget:
       type: object
@@ -22468,6 +23850,16 @@ components:
         owner:
           description: Present while acknowledged.
           $ref: '#/components/schemas/WebhookUser'
+        attached_to:
+          description: 'The main Alert Group it is attached to after the change, by `id` and `number` (C-37.FR-15,
+            C-15.FR-2): set on `attached` and on a `status_followed` that keeps it attached, and on every other event
+            recorded while it is attached; null on `detached`, on the `status_followed` of a resolve that ends the
+            attachment, on `alert_group_attached` and `alert_group_detached`, which the main Alert Group records, and
+            whenever it lives on its own. Events queued by an earlier version can omit this field. Retries keep
+            the original body.'
+          oneOf:
+          - $ref: '#/components/schemas/AlertGroupRef'
+          - type: 'null'
         route:
           $ref: '#/components/schemas/EntityRef'
         urgent:
@@ -22557,8 +23949,15 @@ components:
           description: The people the Page names; empty for a step "Page the whole Team".
           items:
             $ref: '#/components/schemas/WebhookUser'
+        direct_connection:
+          description: The Connection of a direct message, deleted ones included. New events include this field
+            with an explicit null for Mentions and calls. Events queued by an earlier version can omit it.
+            Retries keep the original body and `webhook-id`.
+          oneOf:
+          - $ref: '#/components/schemas/ConnectionRef'
+          - type: 'null'
         gateway:
-          description: The Notification gateway of a call; null for a Page by Mention.
+          description: The Notification gateway of a call; null for other Pages.
           oneOf:
           - $ref: '#/components/schemas/EntityRef'
           - type: 'null'
@@ -22705,7 +24104,8 @@ components:
           minimum: 0
           description: The lifecycle event number of the Alert Group, kept across retries. It grows with every lifecycle event
             of the Alert Group but may have gaps, and for a Destination added to the Route later it does not start at 1;
-            receivers rely only on "greater means newer". 0 on the `test` event.
+            receivers rely only on "greater means newer". 0 on the `test` event; on an event of a step-by-step test,
+            the number of its step, 1 to 8.
         occurred_at:
           type: string
           format: date-time
@@ -22732,7 +24132,11 @@ components:
         test:
           type: boolean
           description: True only on the `test` event, which carries an example or recent Alert Group and belongs to no Alert
-            Group's order.
+            Group's order, and on the events of a step-by-step test of the Destination (C-42.FR-2), one per step, each
+            named as the lifecycle event its step stands for — `created`, `alerts_added`, `acknowledged`, `reminder`,
+            `takeover`, `snoozed`, `resolved`, `unresolved` — Quiet, without Mentions, about the test's Alert Group,
+            which belongs to no Alert Group's order either; the example people who acknowledge or take over in such a
+            test are no Users, so its Alert Group then has no `owner`.
 security:
 - sessionCookie: []
 - apiToken: []
