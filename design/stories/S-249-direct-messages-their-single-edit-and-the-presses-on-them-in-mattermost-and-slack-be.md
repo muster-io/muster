@@ -18,6 +18,8 @@ files_touched:
   - internal/delivery/directmessages.go
   - internal/delivery/directmessages_integration_test.go
   - internal/delivery/rounds_test.go
+  - internal/telegram/directmessages.go
+  - internal/telegram/directmessages_test.go
   - internal/connections/connections.go
   - internal/connections/slack.go
   - internal/runtime/runtime.go
@@ -76,6 +78,8 @@ acceptance:
   - "[C-43.FR-11, C-43.AC-7] A Root message already prepared by another replica when a private send gets a 429 waits for the shared deadline without calling the messenger, recording a start or spending an attempt. Check again before an edit, Thread reply and plain retry (TestIntegrationDirectNativePreparedHold and worker tests)."
   - "[C-43.FR-11, C-43.AC-7] While a Root message or Thread reply has a 429 awaiting settlement, a Page and its edit wait without spending a token or an attempt. A hold committed during a Mattermost lookup or channel creation stops the next request. Slow Request log writes never extend a hold or revive an expired one (rounds_test.go)."
   - "[C-43.FR-6, C-43.FR-8, C-24.FR-8] A Slack markup rejection gets one resend as plain text within 3,000 bytes, on send and edit. Both forms retain the complete Alert Group link and number, status and Route even with long escaped names. A plain Page offers no actions and cannot authorize a press (directmessages_test.go, rounds_test.go and integration)."
+  - "[C-43.FR-8, C-43.FR-11, C-43.FR-13, C-43.FR-24, C-43.AC-3, C-43.AC-7] A change during the Connection lookup or a Mattermost request prevents a stale send or edit. TestIntegrationDirectMattermostInFlight and TestIntegrationDirectNativeLookup pause at those boundaries. TestDirectNativeBeforeRequest checks loss of the lease, original Account link, permission and holds without charging a second token or attempt."
+  - "[C-43.FR-24, C-23.FR-3] A refused Slack press with conflicting or repeated channel fields retains the privacy of the original payload in each outbound answer and the slack_press log, including echoed addresses. TestDirectMessagePressPrivacy also checks that ordinary channel diagnostics remain available."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: 934
@@ -114,7 +118,14 @@ issue: 934
   Reuse its absolute deadline and release the lease without charging an attempt or marking a Publication started.
   A direct send or edit checks the round's Connection hold before taking a token, even if the preceding
   delivery has yet to record its answer. Respect the later of the local and persisted deadlines. Recheck
-  before each subsequent Mattermost request, including the optional bot lookup. Pass the business clock
+  after looking up the Connection and immediately before each HTTP request of a send or edit, including
+  the optional Mattermost bot lookup and Slack's plain retry. Share the final check of S-247 and S-248
+  across these adapters. Under the Alert Group, message and Connection bucket locks check the original
+  live lease, renew it, then read the original Account link, account and Connection again. Check the run,
+  Organization setting and eligibility on sends. Edits keep the first change even after a stop, but cannot
+  continue after an unlink or a move to another account. Check the latest hold without issuing another
+  receipt or spending a second token. Leave a lost or expired lease to its owner. Release all locks before
+  HTTP. Pass the business clock
   from the Connection to each native client as for Telegram. Date a delivery 429 at receipt through
   `OnRetryAfter`, before writing the Request log, including on the plain retry.
 - **Presses**. Bind the signed direct message id, Connection, chat and message independently of channel
@@ -172,7 +183,10 @@ issue: 934
   C-43.FR-24). Mask also the confirmation of a private Slack Socket Mode envelope, which is stored separately
   from its body. Mask Account link codes and confirmations on these same operations before recording them,
   including the Slack recipient the previous test checked in the record. Check the recipient on the wire instead.
-  Preserve the lengths before masking.
+  Preserve the lengths before masking. For a Slack press use the original payload, including every
+  occurrence of a channel field and the direct message action, to decide whether to mask outbound
+  answers and suppress errors that can echo personal data. The channel used to route the answer
+  cannot undo that decision.
 - **Log events**: `mattermost_press` and `slack_press` gain the outcome `other_user` and the attribute
   `direct_message`, the direct message's `public_id`, empty for a press on any other message; the events of S-247 and
   S-248 serve the sends and edits.
