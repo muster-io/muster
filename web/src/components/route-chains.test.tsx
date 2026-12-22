@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 const WARNING =
-  "Only a Notification gateway can reach anyone from this Escalation chain: the Route has no Destination.";
+  "Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no Destination.";
 
 function Harness({
   initial = [],
@@ -104,7 +104,7 @@ describe("the chains of a Route", () => {
     await hasText(section(), "Escalation chains");
     await hasText(
       section(),
-      "Pages only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
+      "These chains make Mentions only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
     );
     await expect
       .element(page.getByTestId(`route-chain-condition-${DEVOPS_CHAIN.id}`))
@@ -184,11 +184,11 @@ describe("the warning of a Route without a Destination", () => {
     );
     await hasText(
       page.getByTestId("route-chains-warning"),
-      "Только шлюз оповещений может до кого-то дозвониться из этой цепочки: у маршрута нет места доставки.",
+      "До кого-то из этой цепочки могут дойти только звонок через шлюз оповещений или личное сообщение: у маршрута нет места доставки.",
     );
     await hasText(
       section(),
-      "Зовёт только в тредах мест доставки маршрута. Команды из метки зовут своими цепочками.",
+      "Эти цепочки упоминают людей только в тредах мест доставки маршрута. Команды из метки зовут своими цепочками.",
     );
     await hasText(section(), "Цепочки эскалации");
   });

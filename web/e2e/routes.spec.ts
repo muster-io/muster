@@ -741,7 +741,7 @@ test("the Route form gives each Destination a Severity condition and delivers to
 
 const CHAINS_PREFIX = "rtc";
 const NO_DESTINATION =
-  "Only a Notification gateway can reach anyone from this Escalation chain: the Route has no Destination.";
+  "Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no Destination.";
 
 test("the Route form names Escalation chains with their conditions, warns of a Route without a Destination, and the list shows the chains", async ({
   page,
@@ -776,7 +776,7 @@ test("the Route form names Escalation chains with their conditions, warns of a R
     const section = page.getByTestId("route-chains");
     await expect(section).toContainText("Escalation chains");
     await expect(section).toContainText(
-      "Pages only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
+      "These chains make Mentions only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
     );
     await expect(
       section.getByRole("link", {
@@ -856,12 +856,12 @@ test("the Route form names Escalation chains with their conditions, warns of a R
     const ruSection = ru.getByTestId("route-chains");
     await expect(ruSection).toContainText("Цепочки эскалации");
     await expect(ruSection).toContainText(
-      "Зовёт только в тредах мест доставки маршрута. Команды из метки зовут своими цепочками.",
+      "Эти цепочки упоминают людей только в тредах мест доставки маршрута. Команды из метки зовут своими цепочками.",
     );
     // With both Destinations removed the warning reads in Russian too.
     await ru.getByRole("button", { name: `Убрать ${notice.name}`, exact: true }).click();
     await expect(ru.getByTestId("route-chains-warning")).toHaveText(
-      "Только шлюз оповещений может до кого-то дозвониться из этой цепочки: у маршрута нет места доставки.",
+      "До кого-то из этой цепочки могут дойти только звонок через шлюз оповещений или личное сообщение: у маршрута нет места доставки.",
     );
     await expectNoHorizontalScroll(ru);
     await shot(ru, "route-chains-ru-360");

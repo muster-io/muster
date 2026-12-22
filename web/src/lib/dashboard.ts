@@ -257,13 +257,14 @@ export const PAGED_COLUMNS = [
   "name",
   "paged",
   "calls",
+  "direct_messages",
   "outside_working_hours",
   "not_reached",
   "acknowledged_first",
 ] as const;
 export type PagedColumn = (typeof PAGED_COLUMNS)[number];
 
-/** A sorting of "Who was Paged" chosen by a header; none is the server's order, "Paged" plus "Calls", most first. */
+/** A sorting of "Who was Paged" chosen by a header; none is the server's order, total Pages, most first. */
 export interface PagedSort {
   column: PagedColumn;
   descending: boolean;
@@ -275,6 +276,8 @@ function pagedValue(item: PageStatisticsItem, column: Exclude<PagedColumn, "name
       return item.paged_count;
     case "calls":
       return item.calls_count;
+    case "direct_messages":
+      return item.direct_messages_count;
     case "outside_working_hours":
       return item.outside_working_hours_count;
     case "not_reached":
@@ -292,13 +295,16 @@ function byName(a: PageStatisticsItem, b: PageStatisticsItem): number {
   return a.user.id < b.user.id ? -1 : a.user.id > b.user.id ? 1 : 0;
 }
 
-/** The order of the server: "Paged" plus "Calls", most first, then by name regardless of case, then by public_id. */
-function byLoad(a: PageStatisticsItem, b: PageStatisticsItem): number {
-  const load = b.paged_count + b.calls_count - (a.paged_count + a.calls_count);
-  return load === 0 ? byName(a, b) : load;
+function totalPages(item: PageStatisticsItem): number {
+  return item.paged_count + item.calls_count + item.direct_messages_count;
 }
 
-/** The rows in the order of the sorting; ties of a column keep the order of "Paged" plus "Calls", then of the name. */
+/** Stable sorting preserves the API's order by lower-case name and public_id for equal totals. */
+function byLoad(a: PageStatisticsItem, b: PageStatisticsItem): number {
+  return totalPages(b) - totalPages(a);
+}
+
+/** The rows in the order of the sorting; ties of a column keep the order of total Pages, then of the name. */
 export function sortPaged(
   items: readonly PageStatisticsItem[],
   sort: PagedSort | undefined,

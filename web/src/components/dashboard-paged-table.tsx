@@ -2,8 +2,8 @@
 // Copyright The Muster Authors
 
 // "Who was Paged" of the dashboard of the Home page (C-40.FR-6, FR-9): the load of On-calls, a row for each User whom a
-// Page of an Escalation chain named on the Alert Groups of the period, with "Paged", "Calls", "Outside Working hours",
-// "Not reached" and "Acknowledged first". The rows go by "Paged" plus "Calls", most first, then by name, and every
+// Page of an Escalation chain named on the Alert Groups of the period, with "Paged", "Calls", "Direct messages", "Outside Working hours",
+// "Not reached" and "Acknowledged first". The rows go by total Pages, most first, then by name, and every
 // header sorts in the page's own state, with `aria-sort` on the sorted one. The notes under the table say from when
 // "Outside Working hours" counts, how "Acknowledged first" differs from By people, and why time On-call is not shown.
 // Nobody Paged says so, and while no Escalation chain exists says that too, with a link for those who may make one.
@@ -100,7 +100,7 @@ function SortHeader({
 
 export interface PagedTableProps {
   statistics: PageStatistics;
-  /** The sorting a header chose; none is the order of "Paged" plus "Calls". */
+  /** The sorting a header chose; none is the order of total Pages. */
   sort: PagedSort | undefined;
   onSort: (next: PagedSort) => void;
 }
@@ -146,6 +146,14 @@ export function PagedTable({ statistics, sort, onSort: setSort }: PagedTableProp
                 {t("dashboard.paged.calls")}
               </SortHeader>
               <SortHeader
+                column="direct_messages"
+                sort={sort}
+                onSort={setSort}
+                className="text-right"
+              >
+                {t("dashboard.paged.directMessages")}
+              </SortHeader>
+              <SortHeader
                 column="outside_working_hours"
                 sort={sort}
                 onSort={setSort}
@@ -183,6 +191,9 @@ export function PagedTable({ statistics, sort, onSort: setSort }: PagedTableProp
                 </td>
                 <td className={cell} data-testid="paged-calls">
                   {item.calls_count}
+                </td>
+                <td className={cell} data-testid="paged-direct-messages">
+                  {item.direct_messages_count}
                 </td>
                 <td className={cell} data-testid="paged-outside">
                   {item.outside_working_hours_count}

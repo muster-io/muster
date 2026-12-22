@@ -3,7 +3,7 @@
 
 // "Who was Paged" in a real browser, against a stubbed API (C-40.FR-6, FR-8, FR-9, C-40.AC-4, AC-7): with the data of
 // C-40.AC-4 Petr reads Paged 2, Calls 2, Outside Working hours 2, Not reached 1 and Acknowledged first 1; the rows go by
-// Paged plus Calls, then by name, and every header sorts both ways with aria-sort on it; the hint and the notes say what
+// total Pages, then by name, and every header sorts both ways with aria-sort on it; the hint and the notes say what
 // the table counts, from when Outside Working hours counts and why time On-call is not shown; nobody Paged says so, and
 // while no Escalation chain exists says that too, with the link to Escalation chains only for escalation-chains:write;
 // a read that answers 500 shows its error and "Try again"; and the Russian texts with their plurals.
@@ -15,7 +15,13 @@ import type { Permission } from "../api/gen/model";
 import i18n from "../i18n";
 import { pageStatisticsQuery } from "../lib/dashboard";
 import { formatDateTime } from "../lib/time";
-import { OUTSIDE_SINCE, acceptancePetr, pageItem, pageRead } from "../test/fixtures/dashboard";
+import {
+  ANNA_DIRECT,
+  OUTSIDE_SINCE,
+  acceptancePetr,
+  pageItem,
+  pageRead,
+} from "../test/fixtures/dashboard";
 import { renderWithApp } from "../test/fixtures/escalation-chains";
 import { hasText, reply } from "../test/fixtures/schedules";
 import { actor } from "../test/fixtures/statistics";
@@ -83,11 +89,23 @@ const header = (name: string) => part().getByRole("columnheader", { name });
 const reads = (path: string) => requests.filter((u) => u.pathname === `/api/v1/${path}`);
 
 describe("Who was Paged", () => {
-  test("shows Petr with the numbers of C-40.AC-4, the people by Paged plus Calls", async () => {
+  test("counts direct messages in the default order and sorts their column both ways", async () => {
+    answer = () => reply(200, pageRead([acceptancePetr(), ANNA_DIRECT]));
+    await renderWithApp(<Table />, ADMIN);
+    await expect.poll(names).toEqual(["Anna", "Petr"]);
+    await hasText(part().getByTestId("paged-direct-messages").first(), "5");
+    const button = part().getByRole("button", { name: "Direct messages" });
+    await button.click();
+    await expect.element(header("Direct messages")).toHaveAttribute("aria-sort", "descending");
+    await button.click();
+    await expect.element(header("Direct messages")).toHaveAttribute("aria-sort", "ascending");
+    expect(names()).toEqual(["Petr", "Anna"]);
+  });
+  test("shows Petr with the numbers of C-40.AC-4, the people by total Pages", async () => {
     await renderWithApp(<Table />, ADMIN);
     await expect.element(part().getByRole("heading", { name: "Who was Paged" })).toBeVisible();
     const table = part().getByRole("table", {
-      name: "Who was Paged: 2 people, by Paged plus Calls, most first, then by name",
+      name: "Who was Paged: 2 people, by total Pages, most first, then by name",
     });
     await expect.element(table).toBeVisible();
     expect(
@@ -99,6 +117,7 @@ describe("Who was Paged", () => {
       "Name",
       "Paged",
       "Calls",
+      "Direct messages",
       "Outside Working hours",
       "Not reached",
       "Acknowledged first",
@@ -110,7 +129,7 @@ describe("Who was Paged", () => {
     await expect.element(petr.getByTestId("paged-outside")).toHaveTextContent("2");
     await expect.element(petr.getByTestId("paged-not-reached")).toHaveTextContent("1");
     await expect.element(petr.getByTestId("paged-first")).toHaveTextContent("1");
-    // No header is sorted while the rows go by Paged plus Calls.
+    // No header is sorted while the rows go by total Pages.
     expect(
       table
         .getByRole("columnheader")
@@ -132,7 +151,7 @@ describe("Who was Paged", () => {
     await part().getByRole("button", { name: "Calls" }).click();
     await expect.element(header("Calls")).toHaveAttribute("aria-sort", "ascending");
     expect(names()).toEqual(["olga", "Petr"]);
-    // The caption no longer names the order of Paged plus Calls.
+    // The caption no longer names the order of total Pages.
     await expect
       .element(part().getByRole("table", { name: "Who was Paged: 2 people", exact: true }))
       .toBeVisible();
@@ -167,7 +186,7 @@ describe("Who was Paged", () => {
     await expect
       .element(part().getByTestId("dashboard-part-hint"))
       .toHaveTextContent(
-        "Pages of Escalation chains that named a person on the Alert Groups of the period, whenever they were made: Paged by a Mention, Calls through a Notification gateway, one per Page however many Alert Groups its call combined. Pages of a Team or of everyone in the chat name nobody and are not counted.",
+        "The table counts Pages of every kind that named a person on the Alert Groups of the period, whenever the Pages were made. Paged counts Mentions. Calls through a Notification gateway and direct messages have separate columns. A combined call counts once per Page. Pages of a Team or of everyone in the chat are excluded.",
       );
     const since = formatDateTime(OUTSIDE_SINCE, "Europe/Berlin", "en");
     const note = part().getByTestId("paged-outside-note");
@@ -276,7 +295,7 @@ describe("Who was Paged", () => {
     await expect
       .element(
         part().getByRole("table", {
-          name: "Кого звали: 2 человека, по сумме призывов и звонков, по убыванию, затем по имени",
+          name: "Кого звали: 2 человека, по сумме призывов всех видов, по убыванию, затем по имени",
         }),
       )
       .toBeVisible();
@@ -289,6 +308,7 @@ describe("Who was Paged", () => {
       "Имя",
       "Призывов",
       "Звонков",
+      "Личные сообщения",
       "Вне рабочего времени",
       "Не дошли",
       "Подтверждено первым",

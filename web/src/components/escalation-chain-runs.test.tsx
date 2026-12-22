@@ -14,6 +14,7 @@ import { page } from "vitest/browser";
 
 import type { EscalationRun, EscalationRunPagePerson } from "../api/gen/model";
 import i18n from "../i18n";
+import { messengersText } from "../lib/page-words";
 import {
   type ChainApi,
   installChainApi,
@@ -25,7 +26,7 @@ import {
   runStep,
 } from "../test/fixtures/escalation-chains";
 import { OLGA, PETR, SERGEY, hasText, reply } from "../test/fixtures/schedules";
-import { EscalationChainRuns, messengersText, personText } from "./escalation-chain-runs";
+import { EscalationChainRuns, personText } from "./escalation-chain-runs";
 
 let api: ChainApi;
 
@@ -114,6 +115,42 @@ function acknowledgedRun(): EscalationRun {
 }
 
 describe("the runs", () => {
+  test("shows a direct message, its failure and a stop without a failure", async () => {
+    const direct = {
+      kind: "direct_message",
+      direct_connection: { id: "CN0000000000TG", type: "telegram", name: "Example bot" },
+    } as const;
+    api.runs = [
+      run({
+        steps: [
+          runStep(1, {
+            pages: [
+              runPage({ ...direct, outcome: "pending" }),
+              runPage({ ...direct, outcome: "not_delivered", reason: "bot_blocked" }),
+              runPage({ ...direct, outcome: "not_delivered" }),
+              runPage(direct),
+            ],
+          }),
+        ],
+      }),
+    ];
+    await renderRuns();
+    const pages = page.getByTestId("run-page");
+    await hasText(pages.nth(0), "Direct message to petr in Telegram: pending");
+    await hasText(
+      pages.nth(1),
+      "Direct message to petr in Telegram: not delivered: the bot is blocked in Telegram",
+    );
+    await hasText(pages.nth(2), "Direct message to petr in Telegram: not made");
+    await hasText(pages.nth(3), "Direct message to petr in Telegram: delivered");
+    await i18n.changeLanguage("ru");
+    await hasText(
+      pages.nth(1),
+      "Личное сообщение petr в Telegram: не доставлено: бот заблокирован в Telegram",
+    );
+    await hasText(pages.nth(2), "Личное сообщение petr в Telegram: отправка отменена");
+  });
+
   test("list the Alert Group, the Pages, the undelivered Page, the skipped step and the acknowledgement", async () => {
     api.runs = [acknowledgedRun()];
     await renderRuns();

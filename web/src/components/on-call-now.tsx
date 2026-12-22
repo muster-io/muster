@@ -77,6 +77,11 @@ export function OnCallMarks({ item }: { item: TeamOnCall }) {
           {t("gatewayReaches.note")}
         </span>
       )}
+      {item.unreachable.some((reach) => reach.direct_message_reaches) && (
+        <span className="text-xs text-muted-foreground" data-testid="on-call-direct-reaches">
+          {t("directReaches.note")}
+        </span>
+      )}
       {gap && (
         <span
           className="rounded-full bg-destructive/10 px-2 py-px text-xs font-semibold text-destructive"

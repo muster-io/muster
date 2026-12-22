@@ -12,7 +12,7 @@ import type { ScheduleOnCall } from "../api/gen/model";
 import { DocsLink } from "./docs-link";
 import { stampNear } from "../lib/schedule-time";
 import { personLabel } from "./schedule-view";
-import { unreachableText } from "./schedule-warnings";
+import { distinctWarnings, ReachNotes, unreachableText, warningKey } from "./schedule-warnings";
 
 export function ScheduleOnCallNow({ data, zone }: { data: ScheduleOnCall; zone: string }) {
   const { t, i18n } = useTranslation();
@@ -22,13 +22,15 @@ export function ScheduleOnCallNow({ data, zone }: { data: ScheduleOnCall; zone: 
   const next =
     current === undefined ? undefined : data.segments[data.segments.indexOf(current) + 1];
   const lasts = current !== undefined && new Date(current.end) < new Date(data.to);
-  const marks = data.warnings.filter(
-    (w) =>
-      w.kind === "unreachable" &&
-      w.start !== null &&
-      w.end !== null &&
-      new Date(w.start) <= now &&
-      now < new Date(w.end),
+  const marks = distinctWarnings(
+    data.warnings.filter(
+      (w) =>
+        (w.kind === "unreachable" || w.kind === "direct_unreachable") &&
+        w.start !== null &&
+        w.end !== null &&
+        new Date(w.start) <= now &&
+        now < new Date(w.end),
+    ),
   );
   const via =
     current?.source?.kind === "override"
@@ -69,19 +71,12 @@ export function ScheduleOnCallNow({ data, zone }: { data: ScheduleOnCall; zone: 
           <ul className="flex flex-col gap-0.5" data-testid="schedule-unreachable">
             {marks.map((w) => (
               <li
-                key={`${w.destination?.id}-${w.reason}`}
+                key={warningKey(w)}
                 className="text-sm text-destructive"
-                data-reason={w.reason ?? undefined}
+                data-reason={w.reason ?? w.direct_reason ?? undefined}
               >
                 {unreachableText(t, w)}
-                {w.gateway_reaches === true && (
-                  <>
-                    {" "}
-                    <span className="text-foreground" data-testid="schedule-gateway-reaches">
-                      {t("gatewayReaches.note")}
-                    </span>
-                  </>
-                )}
+                <ReachNotes warning={w} />
               </li>
             ))}
           </ul>

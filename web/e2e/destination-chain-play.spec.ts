@@ -41,6 +41,7 @@ import {
   signIn,
   signInAdmin,
   watchCsp,
+  withDirectPages,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -724,4 +725,41 @@ test("the Escalation chains read in Russian, with the Russian plurals", async ({
     await adminLanguage(admin, "en");
     await admin.dispose();
   }
+});
+
+test("Play shows a direct message and its earlier refusal in English and Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withDirectPages(
+    page,
+    7754,
+    "telegram",
+    async ({ admin, seed, login, userId, telegram }, ru) => {
+      // The real Page has already failed. Only chains with a Mention in this Destination are offered (C-42.FR-7).
+      if (!ru) {
+        await admin.setUserNotificationRules(userId, {
+          state: "custom",
+          normal: [{ kind: "mention" }],
+          important: [{ kind: "mention" }, { kind: "direct_message", account_link_id: telegram }],
+        });
+      }
+      const section = await openChains(
+        page,
+        seed.destination("infra-notice").id,
+        ru ? "Тест" : "Test",
+      );
+      await expect(section.getByTestId("chain-play-offer-name")).toContainText(
+        seed.prefix + "-direct",
+      );
+      await play(page, section, ru ? "Проиграть" : "Play");
+      await expect(
+        section.getByTestId("chain-play-entry").filter({ hasText: "Telegram" }),
+      ).toContainText(
+        ru
+          ? `отправит личное сообщение @${login} в Telegram (предыдущий отказ: бот заблокирован)`
+          : `would send a direct message to @${login} in Telegram (earlier refusal: the bot is blocked)`,
+      );
+    },
+  );
 });

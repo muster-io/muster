@@ -432,8 +432,15 @@ describe("the timeline", () => {
       messenger: "telegram",
       action: "direct_message",
     } as const;
+    expect(
+      words("skipped", { ...direct, messenger: "bridge", reason: "no_account_link" }),
+    ).toContain("no account that can receive it");
+    expect(words("skipped", { ...direct, action: "mention", reason: "no_account_link" })).toContain(
+      "no linked account",
+    );
     const entries = () => [
       words("direct_message", direct),
+      words("direct_message", { ...direct, direct_unreachable_reason: "bot_blocked" }),
       ...(
         [
           "account_link_deleted",
@@ -445,18 +452,20 @@ describe("the timeline", () => {
     ];
     expect(entries()).toEqual([
       "devops · Step 1 · would send a direct message to @ivan in Telegram",
+      "devops · Step 1 · would send a direct message to @ivan in Telegram (earlier refusal: the bot is blocked)",
       "devops · Step 1 · skipped: @ivan: the Account link was removed",
       "devops · Step 1 · skipped: @ivan: the Connection was deleted",
       "devops · Step 1 · skipped: @ivan: the Organization turned off direct messages",
-      "devops · Step 1 · skipped: @ivan: no linked account",
+      "devops · Step 1 · skipped: @ivan: no account that can receive it",
     ]);
     await i18n.changeLanguage("ru");
     expect(entries()).toEqual([
       "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram",
+      "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram (предыдущий отказ: бот заблокирован)",
       "devops · Шаг 1 · пропущен: @ivan: привязка аккаунта удалена",
       "devops · Шаг 1 · пропущен: @ivan: подключение удалено",
       "devops · Шаг 1 · пропущен: @ivan: личные сообщения отключены в организации",
-      "devops · Шаг 1 · пропущен: @ivan: нет привязки",
+      "devops · Шаг 1 · пропущен: @ivan: нет аккаунта, который может его получить",
     ]);
   });
 

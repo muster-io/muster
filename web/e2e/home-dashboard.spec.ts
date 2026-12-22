@@ -53,6 +53,7 @@ import {
   signInAdmin,
   teamIdOf,
   watchCsp,
+  withDirectPages,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -730,6 +731,7 @@ interface PageRow {
   user: { id: string; name: string; login?: string };
   paged_count: number;
   calls_count: number;
+  direct_messages_count: number;
   outside_working_hours_count: number;
   not_reached_count: number;
   acknowledged_first_count: number;
@@ -755,9 +757,16 @@ const noisyPart = (page: Page) => dashboard(page).getByTestId("dashboard-noisy-p
 const pagedRow = (page: Page, login: string) =>
   pagedPart(page).getByTestId("paged-row").filter({ hasText: login });
 
-/** A row as the page shows it: Paged, Calls, Outside Working hours, Not reached and Acknowledged first. */
+/** A row as the page shows it: Paged, Calls, Direct messages, Outside Working hours, Not reached and Acknowledged first. */
 async function shownRow(row: Locator): Promise<string> {
-  const cells = ["paged-paged", "paged-calls", "paged-outside", "paged-not-reached", "paged-first"];
+  const cells = [
+    "paged-paged",
+    "paged-calls",
+    "paged-direct-messages",
+    "paged-outside",
+    "paged-not-reached",
+    "paged-first",
+  ];
   const values = await Promise.all(cells.map((id) => row.getByTestId(id).textContent()));
   return values.join("/");
 }
@@ -768,6 +777,7 @@ function numbers(row: PageRow | undefined): string {
     : [
         row.paged_count,
         row.calls_count,
+        row.direct_messages_count,
         row.outside_working_hours_count,
         row.not_reached_count,
         row.acknowledged_first_count,
@@ -1058,9 +1068,9 @@ test.describe("Who was Paged and Noisy alerts", () => {
     const morning = elevenAt(ahead);
     await advanceTo(morning);
     await fireAlert("w1", "a", `PayMorning${RUN}`, seed.slugs.pay, seed.category);
-    await waitRow(PETR, "1/0/0/0/0");
+    await waitRow(PETR, "1/0/0/0/0/0");
     await advance(300);
-    await waitRow(PETR, "1/1/0/0/0");
+    await waitRow(PETR, "1/1/0/0/0/0");
 
     // The Admin removes Petr's Account link; the same day, 21:00 in Berlin, outside the Working hours.
     const admin2 = await adminApi();
@@ -1086,10 +1096,10 @@ test.describe("Who was Paged and Noisy alerts", () => {
     );
     await advanceTo(evening);
     await fireAlert("w2", "a", `PayEvening${RUN}`, seed.slugs.sea, seed.category);
-    await waitRow(PETR, "2/1/1/1/0");
+    await waitRow(PETR, "2/1/0/1/1/0");
     await advance(300);
-    await waitRow(PETR, "2/2/2/1/0");
-    await waitRow(OLGA, "2/0/1/2/0");
+    await waitRow(PETR, "2/2/0/2/1/0");
+    await waitRow(OLGA, "2/0/0/1/2/0");
 
     // The titles of C-40.AC-5 on the Route of titles: KubePodCrashLooping 3, one reopened twice and two resolved
     // without an acknowledgement; NodeDown 2 with one Reopen; DiskFull 2; CertExpiring 1. Those of payments: two
@@ -1141,11 +1151,14 @@ test.describe("Who was Paged and Noisy alerts", () => {
     const csp = watchCsp(page);
     const api = await pageStats();
     const petrApi = api.items.find((i) => i.user.login === PETR);
-    expect(numbers(petrApi)).toBe("2/2/2/1/0");
+    expect(numbers(petrApi)).toBe("2/2/0/2/1/0");
     await signInAdmin(page);
     await page.goto(tables());
 
     // 1. After the chart: "Who was Paged", then "Noisy alerts".
+    await expect(
+      dashboard(page).getByRole("heading", { level: 3, name: "Volume and times per day" }),
+    ).toBeVisible();
     const headings = await dashboard(page).getByRole("heading", { level: 3 }).allTextContents();
     const chart = headings.indexOf("Volume and times per day");
     expect(chart).toBeGreaterThanOrEqual(0);
@@ -1157,19 +1170,20 @@ test.describe("Who was Paged and Noisy alerts", () => {
     const paged = pagedPart(page);
     await expect(
       paged.getByRole("table", {
-        name: "Who was Paged: 2 people, by Paged plus Calls, most first, then by name",
+        name: "Who was Paged: 2 people, by total Pages, most first, then by name",
       }),
     ).toBeVisible();
     await expect(paged.getByRole("columnheader")).toHaveText([
       "Name",
       "Paged",
       "Calls",
+      "Direct messages",
       "Outside Working hours",
       "Not reached",
       "Acknowledged first",
     ]);
     await expect(paged.getByTestId("paged-name")).toHaveText([PETR, OLGA]);
-    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/2/1/0");
+    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/0/2/1/0");
     expect(await shownRow(pagedRow(page, PETR))).toBe(numbers(petrApi));
     expect(await shownRow(pagedRow(page, OLGA))).toBe(
       numbers(api.items.find((i) => i.user.login === OLGA)),
@@ -1186,14 +1200,16 @@ test.describe("Who was Paged and Noisy alerts", () => {
     }
     await dashboard(page).getByRole("button", { name: "Refresh" }).click();
     await expect(pagedRow(page, PETR).getByTestId("paged-first")).toHaveText("1");
-    expect(numbers((await pageStats()).items.find((i) => i.user.login === PETR))).toBe("2/2/2/1/1");
+    expect(numbers((await pageStats()).items.find((i) => i.user.login === PETR))).toBe(
+      "2/2/0/2/1/1",
+    );
 
     // After the Team's Working hours change to 12:00 to 22:00, which would put the morning outside and the
     // evening inside, the counts stay: each Page keeps what was recorded when it was made.
     await workingHours("12:00", "22:00");
     await dashboard(page).getByRole("button", { name: "Refresh" }).click();
     await expect(pagedRow(page, PETR).getByTestId("paged-first")).toHaveText("1");
-    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/2/1/1");
+    expect(await shownRow(pagedRow(page, PETR))).toBe("2/2/0/2/1/1");
     await shot(page, "s226-tables-1280");
     await partShot(paged, "s226-paged-1280");
 
@@ -1215,7 +1231,7 @@ test.describe("Who was Paged and Noisy alerts", () => {
 
     // 2. The hint and the notes: from the moment of outside_working_hours_since on, Pages count outside Working hours.
     await expect(paged.getByTestId("dashboard-part-hint")).toHaveText(
-      "Pages of Escalation chains that named a person on the Alert Groups of the period, whenever they were made: Paged by a Mention, Calls through a Notification gateway, one per Page however many Alert Groups its call combined. Pages of a Team or of everyone in the chat name nobody and are not counted.",
+      "The table counts Pages of every kind that named a person on the Alert Groups of the period, whenever the Pages were made. Paged counts Mentions. Calls through a Notification gateway and direct messages have separate columns. A combined call counts once per Page. Pages of a Team or of everyone in the chat are excluded.",
     );
     expect(api.outside_working_hours_since).not.toBeNull();
     const since = await shown(page, api.outside_working_hours_since ?? "", "en");
@@ -1323,7 +1339,7 @@ test.describe("Who was Paged and Noisy alerts", () => {
     await expect.poll(() => new URL(page.url()).searchParams.get("team")).toBe(paymentsId);
     const api = await pageStats(`&team=${paymentsId}`);
     await expect(pagedRow(page, PETR).getByTestId("paged-paged")).toHaveText("1");
-    expect(await shownRow(pagedRow(page, PETR))).toBe("1/1/0/0/0");
+    expect(await shownRow(pagedRow(page, PETR))).toBe("1/1/0/0/0/0");
     expect(await shownRow(pagedRow(page, PETR))).toBe(
       numbers(api.items.find((i) => i.user.login === PETR)),
     );
@@ -1474,6 +1490,7 @@ test.describe("Who was Paged and Noisy alerts", () => {
           "Имя",
           "Призывов",
           "Звонков",
+          "Личные сообщения",
           "Вне рабочего времени",
           "Не дошли",
           "Подтверждено первым",
@@ -1488,7 +1505,7 @@ test.describe("Who was Paged and Noisy alerts", () => {
         ]);
         await expect(
           paged.getByRole("table", {
-            name: "Кого звали: 2 человека, по сумме призывов и звонков, по убыванию, затем по имени",
+            name: "Кого звали: 2 человека, по сумме призывов всех видов, по убыванию, затем по имени",
           }),
         ).toBeVisible();
         await expect(noisy.getByRole("table", { name: "Шумные алерты: 3 названия" })).toBeVisible();
@@ -1531,4 +1548,23 @@ test.describe("Who was Paged and Noisy alerts", () => {
       expect(csp).toEqual([]);
     });
   }
+});
+
+test("Who was Paged counts and sorts real direct messages in English and Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withDirectPages(page, 7755, "both", async ({ seed: direct }, ru) => {
+    await page.goto(`/?label=${encodeURIComponent(`category="${direct.category}"`)}`);
+    const row = pagedRow(page, "Anna");
+    await expect(row.getByTestId("paged-direct-messages")).toHaveText("2");
+    await expect(row.getByTestId("paged-not-reached")).toHaveText("1");
+    const heading = pagedPart(page).getByRole("columnheader", {
+      name: ru ? "Личные сообщения" : "Direct messages",
+    });
+    await heading.getByRole("button").click();
+    await expect(heading).toHaveAttribute("aria-sort", "descending");
+    await heading.getByRole("button").click();
+    await expect(heading).toHaveAttribute("aria-sort", "ascending");
+  });
 });

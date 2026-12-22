@@ -131,7 +131,7 @@ describe("the steps in words", () => {
     );
     await hasText(
       page.getByTestId("chain-importance"),
-      "Normal and important. What exactly happens is decided by each person's Notification rules. Muster sends no direct messages: a Page is a Mention in the Thread of the Root message.",
+      "Normal and important. Each person's Notification rules decide how to Page them.",
     );
   });
 

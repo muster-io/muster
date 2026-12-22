@@ -2,10 +2,9 @@
 // Copyright The Muster Authors
 
 // "Escalation chains" of the Route editor (C-32.FR-2, FR-17; C-08.FR-1): the chains the Route names, each with its
-// Severity condition, a native select that adds one, and the hint "Pages only in the Threads of the Route's
-// Destinations. The Teams from the label Page with their own chains." A Route with a chain, no Destination and "Also
-// to the Teams from the label" off shows "Only a Notification gateway can reach anyone from this Escalation chain: the
-// Route has no Destination.", which goes once a Destination is named. A refusal of a chain shows at its row.
+// Severity condition and a native select to add one. Only Mentions depend on the Route's Destinations. With a
+// chain, no Destination and "Also to the Teams from the label" off, the form warns that only a Notification gateway
+// or a direct message can reach anyone. A refusal of a chain shows at its row.
 
 import { Link } from "@tanstack/react-router";
 import { TriangleAlertIcon, XIcon } from "lucide-react";

@@ -1038,10 +1038,11 @@
     "openInStatistics": "Open in Statistics",
     "paged": {
       "calls": "Calls",
-      "captionDefault": "{{people}}, by Paged plus Calls, most first, then by name",
+      "captionDefault": "{{people}}, by total Pages, most first, then by name",
+      "directMessages": "Direct messages",
       "empty": "Nobody was Paged in this period.",
       "firstNote": "Acknowledged first: the Alert Groups whose first acknowledgement the person made. Only people who were Paged are listed here; By people on the statistics page lists everyone who acknowledged.",
-      "hint": "Pages of Escalation chains that named a person on the Alert Groups of the period, whenever they were made: Paged by a Mention, Calls through a Notification gateway, one per Page however many Alert Groups its call combined. Pages of a Team or of everyone in the chat name nobody and are not counted.",
+      "hint": "The table counts Pages of every kind that named a person on the Alert Groups of the period, whenever the Pages were made. Paged counts Mentions. Calls through a Notification gateway and direct messages have separate columns. A combined call counts once per Page. Pages of a Team or of everyone in the chat are excluded.",
       "noChains": "No Escalation chain Pages anyone yet.",
       "notes": "About the columns",
       "notReached": "Not reached",
@@ -1352,6 +1353,7 @@
         "inThreads": "in the Threads of {{destinations}}",
         "nobody": "skipped: nobody it names may be Paged",
         "normally": "normally",
+        "previousRefusal": "{{action}} (earlier refusal: {{reason}})",
         "repeats_one": "repeats: {{count}} more pass after the first, folded into this line",
         "repeats_other": "repeats: {{count}} more passes after the first, folded into this line",
         "skipped": "skipped: {{reason}}",
@@ -1611,6 +1613,9 @@
     "title": "Test and preview",
     "unsaved": "The test uses the saved settings: save your changes first."
   },
+  "directReaches": {
+    "note": "A direct message works."
+  },
   "docs": {
     "fields": {
       "alertGroupChains": "Escalation chains and Assignees of an Alert Group",
@@ -1814,6 +1819,27 @@
       "inUse": "A Route or a Team still names this chain. Remove it there first.",
       "title": "Delete the chain {{name}}?"
     },
+    "direct": {
+      "accountDeleted": "the account link was deleted",
+      "blocked": "the bot is blocked",
+      "blockedIn": "the bot is blocked in {{messenger}}",
+      "budgetUsed": "it kept failing",
+      "connectionDeleted": "the Connection was deleted",
+      "delivered": "{{page}}: delivered",
+      "disabled": "direct messages are turned off",
+      "failed": "{{page}}: not delivered: {{reason}}",
+      "noAccount": "no account that can receive it",
+      "notAccepted": "the messenger does not accept direct messages from the bot",
+      "notAcceptedIn": "{{messenger}} does not accept direct messages from the bot",
+      "notMade": "{{page}}: not made",
+      "pending": "{{page}}: pending",
+      "refused": "the messenger refused it",
+      "to": "Direct message to {{person}}",
+      "toIn": "Direct message to {{person}} in {{messenger}}",
+      "unavailable": "the account is unavailable",
+      "unavailableIn": "the account is unavailable in {{messenger}}",
+      "unknown": "the messenger's answer was not understood"
+    },
     "errors": {
       "disabled": "A disabled User cannot be Paged.",
       "gatewayRequired": "Choose the Notification gateway: there is more than one, or none.",
@@ -1969,7 +1995,7 @@
     "steps": {
       "add": "Add step",
       "empty": "No steps yet. Add the first one below.",
-      "importanceText": "What exactly happens is decided by each person's Notification rules. Muster sends no direct messages: a Page is a Mention in the Thread of the Root message.",
+      "importanceText": "Each person's Notification rules decide how to Page them.",
       "importanceTitle": "Normal and important",
       "limitsHint": "Any step may be limited to working hours and to a Severity condition. Steps through a Notification gateway do not depend on a messenger, but need the gateway.",
       "moveDown": "Move step {{number}} down",
@@ -3152,9 +3178,9 @@
       "choose": "Choose an Escalation chain…",
       "conditionFor": "Severity condition of the chain {{name}}",
       "duplicate": "This chain is already in the list.",
-      "hint": "Pages only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
+      "hint": "These chains make Mentions only in the Threads of the Route's Destinations. The Teams from the label Page with their own chains.",
       "list": "Escalation chains of the Route",
-      "noDestination": "Only a Notification gateway can reach anyone from this Escalation chain: the Route has no Destination.",
+      "noDestination": "Only a Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no Destination.",
       "none": "The Route names no Escalation chain.",
       "noneExist": "No Escalation chains yet",
       "remove": "Remove the chain {{name}}",
@@ -3747,6 +3773,7 @@
     },
     "warnings": {
       "bridgeNoMentions": "Unreachable in {{destination}}: the bridge cannot mention people.",
+      "direct": "Unreachable by direct message in {{messenger}}: {{reason}}.",
       "disabled": "Disabled: {{who}} in {{layer}}",
       "disabledInOverride": "Disabled: {{who}} in an Override",
       "gap": "Gap: {{from}} – {{to}}",
@@ -4365,6 +4392,8 @@
     "empty": "No entries.",
     "escalation": {
       "assigneesCleared": "No Assignees any more",
+      "directSkipped": "Direct message skipped: {{reason}}",
+      "directSkippedFor": "Direct message to {{person}} skipped: {{reason}}",
       "event": "{{event}}",
       "pagedEveryone": "Paged everyone in the chat ({{word}})",
       "pagedPeople": "Paged {{people}}",

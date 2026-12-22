@@ -90,6 +90,38 @@ afterEach(async () => {
 });
 
 describe("the timeline", () => {
+  test("distinguishes a direct message the chain would retry from a skipped one", async () => {
+    const direct = {
+      person: person("anna"),
+      action: "direct_message",
+      messenger: "telegram",
+    } as const;
+    await show(
+      chainPlay({
+        moments: [
+          playMoment(0, [
+            playEntry("direct_message", { ...direct, direct_unreachable_reason: "bot_blocked" }),
+            playEntry("skipped", { ...direct, reason: "connection_deleted" }),
+          ]),
+        ],
+      }),
+    );
+    const entries = page.getByTestId("chain-play-entry");
+    await expect
+      .element(entries.first())
+      .toHaveTextContent(
+        "devops · Step 1 · would send a direct message to @anna in Telegram (earlier refusal: the bot is blocked)",
+      );
+    await expect
+      .element(entries.nth(1))
+      .toHaveTextContent("devops · Step 1 · skipped: @anna: the Connection was deleted");
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(entries.first())
+      .toHaveTextContent(
+        "devops · Шаг 1 · отправит личное сообщение @anna в Telegram (предыдущий отказ: бот заблокирован)",
+      );
+  });
   test("shows C-42 scenario 5 from Saturday 03:00 as moments one under the other, ending Unclaimed", async () => {
     await show(scenarioPlay());
     await expect

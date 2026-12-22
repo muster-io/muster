@@ -154,7 +154,8 @@ export function runPage(overrides: Partial<EscalationRunPage> = {}): EscalationR
     people: [],
     team: null,
     everyone: null,
-    destination_types: overrides.kind === "call" ? [] : ["mattermost"],
+    destination_types:
+      overrides.kind === "call" || overrides.kind === "direct_message" ? [] : ["mattermost"],
     outcome: "delivered",
     reason: null,
     ...overrides,
