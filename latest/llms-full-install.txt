@@ -840,14 +840,14 @@ while the schema is still dirty.
     of the migration to validate them. If the old `pages_kind_check`, `pages_reason_v2_check` and
     `page_users_reason_v2_check` still exist, run the third transaction to remove them. Investigate any other
     combination before proceeding. Once all changes match the completed migration, clear the dirty flag for
-    version 83 as above. Run `muster migrate` and confirm version 85 is clean before restarting.
+    version 83 as above. Run `muster migrate` and confirm version 86 is clean before restarting.
 
     Migration 0084 adds `telegram_chat_holds` for Telegram rate limits in one transaction. A running replica on
     schema 83 can continue to write Pages while upgrading. It cannot observe these chat holds.
     If version 84 is dirty, stop the replicas and check the
     table and its indexes against `0084_telegram_chat_holds.up.sql`. If the transaction rolled back, correct the
     failure and use the rollback statement above for version 84. If it committed, clear the dirty flag for
-    version 84. Run `muster migrate` and confirm a clean version 85 before restarting.
+    version 84. Run `muster migrate` and confirm a clean version 86 before restarting.
 
     Migration 0085 adds `snooze_button_seconds` and `snooze_buttons_confirmed` to `direct_messages` in one
     transaction with a 5 second lock timeout and a 5 minute statement timeout. A running replica on schema 84
@@ -869,10 +869,21 @@ while the schema is still dirty.
     with `\d direct_messages` and the function with `\sf settle_earlier_direct_send` against
     `0085_direct_snooze_buttons.up.sql`. If all four objects are absent, correct the failure and use the
     rollback statement above for version 85. If all four match the migration, clear the dirty flag for version 85.
-    Investigate any other combination before proceeding. Run `muster migrate` and confirm version 85 is
+    Investigate any other combination before proceeding. Run `muster migrate` and confirm version 86 is
     clean before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 85 with `schema_too_new`, so going back to 0.2.3
+    Migration 0086 adds the nullable `bridge_bot_version` to `direct_messages` in one transaction with a
+    5 second lock timeout and a 5 minute statement timeout. Earlier replicas leave the column null.
+    Finish upgrading all replicas before enabling Pages through a Bridge. A replacement bot cannot
+    retry or edit a Page sent through the previous bot or accept its buttons.
+
+    If version 86 is dirty, stop the replicas and the migration process. Check `\d direct_messages`
+    against `0086_direct_bridge_bot.up.sql`. If the column is absent, correct the failure and use the
+    rollback statement above for version 86. If the column matches, clear the dirty flag for version 86.
+    Investigate any other result before proceeding. Run `muster migrate` and confirm version 86 is clean
+    before restarting.
+
+    A 0.2.3 replica that starts after these migrations refuses schema 86 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.3
