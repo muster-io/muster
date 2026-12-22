@@ -1245,7 +1245,7 @@ type statPage struct {
 
 // insertPage writes p with its people, as groups writes a Page and its outcomes: a Page that reached nobody ended
 // not_delivered.
-func (se *statEnv) insertPage(t *testing.T, p statPage, gateway int64) {
+func (se *statEnv) insertPage(t *testing.T, p statPage, connection int64) int64 {
 	t.Helper()
 	ctx := t.Context()
 	state, ended := "pending", any(nil)
@@ -1254,12 +1254,14 @@ func (se *statEnv) insertPage(t *testing.T, p statPage, gateway int64) {
 			state, ended = outcome, p.at.Add(time.Minute)
 		}
 	}
-	var importance, team, gw, call any
+	var importance, team, gw, call, direct any
 	switch {
 	case p.team != 0:
 		team = p.team
 	case p.kind == "call":
-		importance, gw = "important", gateway
+		importance, gw = "important", connection
+	case p.kind == groups.PageKindDirectMessage:
+		importance, direct = "important", connection
 	default:
 		importance = "important"
 	}
@@ -1273,8 +1275,9 @@ func (se *statEnv) insertPage(t *testing.T, p statPage, gateway int64) {
 	var page int64
 	if err := se.d.Pool.QueryRow(ctx, `INSERT INTO pages (org_id, alert_group_id, step_number, kind, team_id,
 		importance, state, reason, created_at, ended_at, gateway_connection_id, gateway_call_id, outside_working_hours,
-		destination_types) VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '{}') RETURNING id`, se.orgID,
-		p.group.id, p.kind, team, importance, state, reason, p.at, ended, gw, call, p.outside).Scan(&page); err != nil {
+		destination_types, direct_connection_id)
+		VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '{}', $13) RETURNING id`, se.orgID,
+		p.group.id, p.kind, team, importance, state, reason, p.at, ended, gw, call, p.outside, direct).Scan(&page); err != nil {
 		t.Fatal(err)
 	}
 	for user, outcome := range p.people {
@@ -1287,6 +1290,7 @@ func (se *statEnv) insertPage(t *testing.T, p statPage, gateway int64) {
 			t.Fatal(err)
 		}
 	}
+	return page
 }
 
 // pagedPeople is the statistics of the people Paged as login:paged:calls:outside:not reached:acknowledged first.
@@ -1348,6 +1352,34 @@ func TestIntegrationPageStatistics(t *testing.T) {
 			}
 		}
 		yes, no := true, false
+		// A direct message alone creates no row, even for the User who acknowledged first.
+		// A stop ends the Page and preserves its Working hours record for later statistics.
+		pending := se.insertPage(t, statPage{group: r3, kind: groups.PageKindDirectMessage, at: r3.created,
+			outside: &yes, people: map[int64]string{se.carol: groups.PagePending}}, gateway)
+		directOnly := func(state string) {
+			t.Helper()
+			st, err := e.groups.PageStatistics(ctx, groups.Filter{})
+			if err != nil || len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil {
+				t.Errorf("only direct messages (%s): %+v, %v", state, st, err)
+			}
+			var stored bool
+			if err := e.d.Pool.QueryRow(ctx, `SELECT outside_working_hours FROM pages
+				WHERE org_id=$1 AND id=$2 AND state=$3`, e.orgID, pending, state).Scan(&stored); err != nil || !stored {
+				t.Fatalf("direct message %s: outside Working hours %v, %v", state, stored, err)
+			}
+		}
+		directOnly(groups.PagePending)
+		if err := groups.EndDroppedDirectPages(ctx, e.d.Pool, e.orgID, r3.id, []int64{pending}, r3.created.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		directOnly(groups.PageNotDelivered)
+		// The first recorded Page is still a Mention. A direct Page that failed immediately
+		// also contributes neither a missed Page nor one outside Working hours to Petr's row.
+		se.insertPage(t, statPage{group: old, kind: groups.PageKindDirectMessage, at: old.created,
+			outside: &yes, people: map[int64]string{petr: groups.PagePending}}, gateway)
+		se.insertPage(t, statPage{group: r1, kind: groups.PageKindDirectMessage, at: r1.created,
+			outside: &yes, people: map[int64]string{petr: groups.PageNotDelivered}}, gateway)
+		directOnly(groups.PageNotDelivered)
 		first := old.created.Add(time.Minute)
 		for _, p := range []statPage{
 			{group: old, kind: "mention", at: first, outside: &no, people: map[int64]string{petr: "delivered"}},
@@ -1393,7 +1425,8 @@ func TestIntegrationPageStatistics(t *testing.T) {
 			t.Errorf("a month ago: %v", got)
 		}
 		// Nothing recorded yet: no moment.
-		if _, err := e.d.Pool.Exec(ctx, `UPDATE pages SET outside_working_hours = NULL`); err != nil {
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE pages SET outside_working_hours = NULL
+			WHERE kind IN ('mention','call')`); err != nil {
 			t.Fatal(err)
 		}
 		st, err = e.groups.PageStatistics(ctx, groups.Filter{})

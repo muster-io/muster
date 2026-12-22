@@ -11,7 +11,8 @@ import (
 )
 
 var allPrefixes = []Prefix{
-	AuditLogEntry, AlertGroup, AccountLink, AccountLinkRequest, Connection, CheckRun, DeliveryEvent, Destination,
+	AuditLogEntry, AlertGroup, AccountLink, AccountLinkRequest, Connection, CheckRun, DeliveryEvent, DirectMessage,
+	Destination,
 	DestinationTestRun, LinkRule, Note, IntegrationToken, Integration, PersonalToken, Organization, RequestRecord,
 	Route, ServiceAccount, Session, User, StoredSnapshot, ServiceToken, LookupTable, TimelineEntry, Team, Schedule,
 	RotationLayer, ScheduleOverride, MaintenanceWindow,

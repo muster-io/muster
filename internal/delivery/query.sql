@@ -3308,3 +3308,22 @@ WHERE p.org_id = @org_id AND p.state = 'pending' AND p.id > @after::bigint AND p
                   WHERE r.org_id = p.org_id AND r.page_id = p.id AND r.state IN ('collecting', 'pending'))
 ORDER BY p.id
 LIMIT @lim;
+
+-- Queue one direct message for a Page, without the person's messenger id or message text.
+-- name: InsertDirectMessage :exec
+INSERT INTO direct_messages (org_id, public_id, page_id, alert_group_id, user_id, account_link_id, connection_id,
+                             escalation_run_id, notification_rule_run_id, critical, state, created_at, next_attempt_at)
+VALUES (@org_id, @public_id, @page_id, @alert_group_id, @user_id, @link_id::bigint, @connection_id,
+        @run_id::bigint, @rule_run_id::bigint, @critical, 'waiting', @at, @at);
+
+-- Only an explicit stop or start-over calls this. A completed rule or chain alone leaves the Page pending.
+-- name: DropDirectMessages :many
+WITH waiting AS (
+    SELECT m.id FROM direct_messages m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND m.state = 'waiting' AND m.lease_until IS NULL
+    ORDER BY m.id FOR NO KEY UPDATE
+)
+UPDATE direct_messages d SET state = 'dropped', ended_at = @at::timestamptz
+FROM waiting w, connections c
+WHERE d.org_id = @org_id AND d.id = w.id AND c.org_id = @org_id AND c.id = d.connection_id
+RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id;

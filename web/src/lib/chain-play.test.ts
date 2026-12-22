@@ -426,9 +426,43 @@ describe("the timeline", () => {
     );
   });
 
+  test("renders direct messages and each reason for skipping one in English and Russian", async () => {
+    const direct = {
+      person: person("ivan"),
+      messenger: "telegram",
+      action: "direct_message",
+    } as const;
+    const entries = () => [
+      words("direct_message", direct),
+      ...(
+        [
+          "account_link_deleted",
+          "connection_deleted",
+          "direct_messages_disabled",
+          "no_account_link",
+        ] as const
+      ).map((reason) => words("skipped", { ...direct, reason })),
+    ];
+    expect(entries()).toEqual([
+      "devops · Step 1 · would send a direct message to @ivan in Telegram",
+      "devops · Step 1 · skipped: @ivan: the Account link was removed",
+      "devops · Step 1 · skipped: @ivan: the Connection was deleted",
+      "devops · Step 1 · skipped: @ivan: the Organization turned off direct messages",
+      "devops · Step 1 · skipped: @ivan: no linked account",
+    ]);
+    await i18n.changeLanguage("ru");
+    expect(entries()).toEqual([
+      "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram",
+      "devops · Шаг 1 · пропущен: @ivan: привязка аккаунта удалена",
+      "devops · Шаг 1 · пропущен: @ivan: подключение удалено",
+      "devops · Шаг 1 · пропущен: @ivan: личные сообщения отключены в организации",
+      "devops · Шаг 1 · пропущен: @ivan: нет привязки",
+    ]);
+  });
+
   test("has words for every reason, in English and Russian, and shows a reason a later version adds as it is", async () => {
     const reasons = Object.values(ChainPlayReason);
-    expect(reasons).toHaveLength(13);
+    expect(reasons).toHaveLength(16);
     for (const language of ["en", "ru"]) {
       await i18n.changeLanguage(language);
       const texts = reasons.map((r) => skipReasonText(t, r));

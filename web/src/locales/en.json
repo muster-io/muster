@@ -1357,6 +1357,7 @@
         "withNotReached": "{{page}}: {{notReached}}",
         "wouldCall": "would call {{person}} through {{gateway}}",
         "wouldCallGone": "would call {{person}} through a gateway that is gone",
+        "wouldDirectMessage": "would send a direct message to {{person}} in {{messenger}}",
         "wouldMention": "would mention {{person}}",
         "wouldPage": "would Page {{whom}}",
         "wouldSend": "would send escalation_webhook to {{destination}}"
@@ -1408,7 +1409,10 @@
       "played": "Played: {{source}} · Severity level: {{level}} · Start: {{start}}",
       "playing": "Playing…",
       "reasons": {
+        "accountLinkDeleted": "the Account link was removed",
+        "connectionDeleted": "the Connection was deleted",
         "destinationDeleted": "its Destination is deleted",
+        "directMessagesDisabled": "the Organization turned off direct messages",
         "disabled": "a person it names is disabled",
         "gatewayDeleted": "its Notification gateway is gone",
         "noAccountLink": "no linked account",

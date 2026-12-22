@@ -92,6 +92,7 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 | `CN` | Connection | `connections` |
 | `CR` | Check run: the requests of one check or test share it (from S-089) | — (no table of its own) |
 | `DE` | Delivery event (a Timeline entry of the kind `delivery`) | `delivery_events` |
+| `DM` | Direct message of a Page | `direct_messages` |
 | `DS` | Destination | `destinations` |
 | `DT` | Step-by-step test of a Destination (from S-231) | `destination_test_runs` |
 | `EC` | Escalation chain (from S-154) | `escalation_chains` |

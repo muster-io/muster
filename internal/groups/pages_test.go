@@ -823,3 +823,71 @@ func TestPageDestinationTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestDirectMessagePages(t *testing.T) {
+	h, g, targets, renders := pageHarness(t)
+	var queued, committed []int64
+	conn := PageConnection{ID: 33, PublicID: "CN000000000033", Type: "telegram", Name: "Support"}
+	page := StepPage{ChainEntry: paymentsStep, People: []int64{owner}, RuleRun: 81, Importance: "important",
+		OutsideWorkingHours: true, Direct: &StepDirect{Connection: conn, Queue: func(_ context.Context, _ DBTX, id int64) (func(context.Context), error) {
+			queued = append(queued, id)
+			return func(context.Context) { committed = append(committed, id) }, nil
+		}}}
+	unsupported := page
+	unsupported.Direct = &StepDirect{Connection: PageConnection{ID: 34, PublicID: "CN000000000034", Type: "bridge", Name: "Ops"}}
+	if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{page, page, unsupported}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.escalationEntries(g); !slices.Equal(got, []string{"paged//alice", "paged//alice", "page_not_delivered/no_account_link/alice"}) {
+		t.Fatalf("Timeline: %v", got)
+	}
+	pages := h.db.pages.list
+	if len(targets.reqs) != 0 || len(pages) != 3 || !slices.Equal(queued, []int64{pages[0].id, pages[1].id}) ||
+		!slices.Equal(queued, committed) {
+		t.Fatalf("Thread targets %+v, Pages %v, queued %v, committed %v", targets.reqs, pages, queued, committed)
+	}
+	for i, p := range pages {
+		state, reason, id := PagePending, "", conn.ID
+		if i == 2 {
+			state, reason, id = PageNotDelivered, PageNoAccountLink, unsupported.Direct.Connection.ID
+		}
+		if p.Kind != PageKindDirectMessage || p.State != state || p.Reason.String != reason || p.EndedAt.Valid != (i == 2) ||
+			!p.DirectConnectionID.Valid || p.DirectConnectionID.Int64 != id || p.NotificationRuleRunID.Int64 != 81 ||
+			!p.OutsideWorkingHours || len(p.users) != 1 || p.users[0].outcome != state || p.users[0].reason != reason {
+			t.Fatalf("direct Page %d: %+v, people %+v", i, p, p.users)
+		}
+	}
+	var ids []int64
+	for _, entry := range h.entriesOf(g) {
+		if entry.Kind != "escalation" {
+			continue
+		}
+		if entry.Loudness.String != "quiet" || len(entry.Mentions) > 0 || !entry.DirectPageID.Valid {
+			t.Errorf("Timeline %+v", entry)
+		}
+		ids = append(ids, entry.DirectPageID.Int64)
+	}
+	if !slices.Equal(ids, []int64{pages[0].id, pages[1].id, pages[2].id}) {
+		t.Errorf("direct Page ids %v", ids)
+	}
+	for _, r := range *renders {
+		for _, ev := range r.Events {
+			if ev.Page == nil || ev.Page.DirectConnection == nil || len(ev.Page.Targets) != 0 {
+				t.Errorf("rendering %+v", ev)
+			}
+		}
+	}
+}
+
+func TestDirectMessageFailures(t *testing.T) {
+	fail := errors.New("queue failed")
+	page := StepPage{ChainEntry: paymentsStep, People: []int64{owner}, RuleRun: 7, Direct: &StepDirect{Connection: PageConnection{ID: 12},
+		Queue: func(context.Context, DBTX, int64) (func(context.Context), error) { return nil, fail }}}
+	for _, name := range []string{"ListUserRefs", "InsertPage", "InsertPageUser", "queue"} {
+		h, g, _, _ := pageHarness(t)
+		h.db.fail[name] = fail
+		if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{page}}); !errors.Is(err, fail) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

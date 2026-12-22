@@ -522,6 +522,10 @@ func chainPlayEntryOf(x escalation.PlayEntry) gen.ChainPlayEntry {
 	if x.Action != "" {
 		e.Action.Set(gen.ChainPlayEntryAction(x.Action))
 	}
+	e.Messenger.SetNull()
+	if x.Messenger != "" {
+		e.Messenger.Set(gen.ConnectionType(x.Messenger))
+	}
 	e.Gateway.SetNull()
 	if x.Gateway != nil {
 		e.Gateway.Set(gen.EntityRef{Id: x.Gateway.PublicID, Name: x.Gateway.Name})

@@ -877,6 +877,15 @@ var GatewayContactCodeSent = newEvent("gateway_contact_code_sent", LevelInfo, "C
 		"the code are never logged.",
 	"user", "connection", "contact", "outcome")
 
+// DirectMessageQueued and DirectMessageDropped name only public ids, never a person's messenger account.
+var DirectMessageQueued = newEvent("direct_message_queued", LevelInfo, "C-43",
+	"A Page queued a direct message. The public ids identify the direct message, Connection and Alert Group.",
+	"public_id", "connection", "group")
+
+var DirectMessageDropped = newEvent("direct_message_dropped", LevelInfo, "C-43",
+	"The rule or chain stopped before the Page's direct message was sent.",
+	"public_id", "connection", "group")
+
 // GatewayCallQueued is logged for each Page queued as a call through a Notification gateway (C-30.FR-4, FR-10).
 var GatewayCallQueued = newEvent("gateway_call_queued", LevelInfo, "C-30",
 	"A Page through a Notification gateway joined the call that waits for its first attempt, or started one: call is "+

@@ -4,7 +4,7 @@
  */
 
 /**
- * The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+ * The action of a person's Notification rule, `mention`, `direct_message` or `call`; null for a step's own Page or call.
  * @nullable
  */
 export type ChainPlayEntryAction = typeof ChainPlayEntryAction[keyof typeof ChainPlayEntryAction] | null;
@@ -13,4 +13,5 @@ export type ChainPlayEntryAction = typeof ChainPlayEntryAction[keyof typeof Chai
 export const ChainPlayEntryAction = {
   mention: 'mention',
   call: 'call',
+  direct_message: 'direct_message',
 } as const;

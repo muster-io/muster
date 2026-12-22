@@ -1429,6 +1429,7 @@
         "withNotReached": "{{page}}: {{notReached}}",
         "wouldCall": "позвонил бы {{person}} через {{gateway}}",
         "wouldCallGone": "позвонил бы {{person}} через шлюз, которого больше нет",
+        "wouldDirectMessage": "отправит личное сообщение {{person}} в {{messenger}}",
         "wouldMention": "упомянул бы {{person}}",
         "wouldPage": "вызвал бы {{whom}}",
         "wouldSend": "отправил бы escalation_webhook в {{destination}}"
@@ -1482,7 +1483,10 @@
       "played": "Проиграно: {{source}} · уровень важности: {{level}} · начало: {{start}}",
       "playing": "Проигрываем…",
       "reasons": {
+        "accountLinkDeleted": "привязка аккаунта удалена",
+        "connectionDeleted": "подключение удалено",
         "destinationDeleted": "его место доставки удалено",
+        "directMessagesDisabled": "личные сообщения отключены в организации",
         "disabled": "один из названных отключён",
         "gatewayDeleted": "его шлюза оповещений больше нет",
         "noAccountLink": "нет привязки",

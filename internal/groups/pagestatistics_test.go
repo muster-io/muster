@@ -39,7 +39,7 @@ func (f *fakeDB) PageStatistics(_ context.Context, arg dbgen.PageStatisticsParam
 	}
 	byUser := map[int64]*dbgen.PageStatisticsRow{}
 	for _, p := range f.pages.list {
-		if p.OrgID != arg.OrgID || !selected[p.AlertGroupID] {
+		if p.OrgID != arg.OrgID || !selected[p.AlertGroupID] || (p.Kind != PageKindMention && p.Kind != PageKindCall) {
 			continue
 		}
 		for _, u := range p.users {
@@ -83,7 +83,8 @@ func (f *fakeDB) FirstRecordedPage(_ context.Context, org int64) (time.Time, err
 	}
 	var first *time.Time
 	for _, p := range f.pages.list {
-		if p.OrgID == org && !f.pages.unrecorded[p.id] && (first == nil || p.Now.Before(*first)) {
+		if p.OrgID == org && (p.Kind == PageKindMention || p.Kind == PageKindCall) &&
+			!f.pages.unrecorded[p.id] && (first == nil || p.Now.Before(*first)) {
 			at := p.Now
 			first = &at
 		}
@@ -256,5 +257,51 @@ func TestPageStatisticsErrors(t *testing.T) {
 	delete(h.db.users, owner)
 	if _, err := h.svc.PageStatistics(ctx, Filter{}); !errors.Is(err, errUnknownActor) {
 		t.Errorf("a person that cannot be read: %v", err)
+	}
+}
+
+// Direct messages record Working hours at dispatch. Until the statistics API includes them,
+// even a failed direct Page must leave the statistics of Mentions and calls unchanged.
+func TestPageStatisticsDirectMessages(t *testing.T) {
+	h, g, targets, _ := pageHarness(t)
+	page := StepPage{ChainEntry: paymentsStep, People: []int64{owner}, RuleRun: 70, Importance: "important",
+		OutsideWorkingHours: true, Direct: &StepDirect{Connection: PageConnection{ID: 33, Type: "telegram"},
+			Queue: func(context.Context, DBTX, int64) (func(context.Context), error) { return nil, nil }}}
+	makePage := func(p StepPage) {
+		t.Helper()
+		if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{p}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makePage(page)
+	direct := h.db.pages.list[0]
+	check := func() {
+		t.Helper()
+		st, err := h.svc.PageStatistics(t.Context(), Filter{})
+		if err != nil || len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil || !direct.OutsideWorkingHours {
+			t.Errorf("direct message %s: %+v, %v, outside %v", direct.State, st, err, direct.OutsideWorkingHours)
+		}
+	}
+	h.clock.Advance(time.Minute)
+	check()
+	// A stop ends only the Page, leaving its person pending.
+	direct.State, direct.EndedAt = PageNotDelivered, ts(h.clock.Now())
+	check()
+	page.Direct = &StepDirect{Connection: PageConnection{ID: 34, Type: "bridge"}}
+	makePage(page)
+	check()
+	h.clock.Advance(time.Minute)
+	first := h.clock.Now()
+	targets.targets = []PageTarget{{DestinationID: 11, Type: "mattermost", Linked: []int64{owner}}}
+	makePage(StepPage{ChainEntry: paymentsStep, People: []int64{owner}, Importance: "normal"})
+	q := &fakeQueue{call: 501}
+	makePage(StepPage{ChainEntry: paymentsStep, People: []int64{owner}, Importance: "important", OutsideWorkingHours: true,
+		Call: &StepCall{Gateway: PageGateway{ID: gatewayID}, Queue: q.queue}})
+	if got := paged(t, h, Filter{}); !slices.Equal(got, []string{"Alice:1:1:1:0:0"}) {
+		t.Errorf("mixed Page kinds: %v", got)
+	}
+	st, err := h.svc.PageStatistics(t.Context(), Filter{})
+	if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(first) {
+		t.Errorf("first recorded Mention: %+v, %v", st, err)
 	}
 }

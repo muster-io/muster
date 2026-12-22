@@ -124,3 +124,35 @@ func (s *Service) check(ctx context.Context, q Queries, u user) (Check, error) {
 	}
 	return check, nil
 }
+
+// DirectTarget describes a person's stored direct message action at its execution or play.
+type DirectTarget struct {
+	UserRole, UserStatus                          string
+	LinkID, ConnectionID                          int64
+	ConnectionPublicID, ConnectionName, Messenger string
+	Reason                                        string
+}
+
+// DirectTarget checks the link's ownership and current eligibility. A play uses its read-only
+// snapshot. A live run holds the link through insertion of the Page and its queue row.
+func (r *Runs) DirectTarget(ctx context.Context, tx DBTX, user int64, link string, lock bool) (DirectTarget, error) {
+	q := dbgen.New(tx)
+	p := dbgen.GetDirectTargetParams{OrgID: r.orgID, UserID: user, Link: link}
+	if lock {
+		if err := q.LockDirectLink(ctx, dbgen.LockDirectLinkParams(p)); err != nil {
+			return DirectTarget{}, fmt.Errorf("lock the account link of a direct message: %w", err)
+		}
+	}
+	row, err := q.GetDirectTarget(ctx, p)
+	if err != nil {
+		return DirectTarget{}, fmt.Errorf("read the account link of a direct message: %w", err)
+	}
+	var current *DirectLink
+	if row.LinkID.Valid {
+		current = &DirectLink{PublicID: link, Messenger: row.Messenger.String, ConnectionDeleted: row.Deleted,
+			ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String}
+	}
+	return DirectTarget{UserRole: row.UserRole, UserStatus: row.UserStatus, LinkID: row.LinkID.Int64, ConnectionID: row.ConnectionID.Int64,
+		ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String,
+		Messenger: row.Messenger.String, Reason: Qualify(current, row.DirectMessages)}, nil
+}

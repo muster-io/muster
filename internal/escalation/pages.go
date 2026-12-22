@@ -47,6 +47,8 @@ type Pages struct {
 	rules   RuleRuns
 	targets groups.PageTargets
 	calls   Calls
+	links   DirectTargets
+	directs DirectMessages
 	hours   RunWorkingHours
 	clock   clock.Clock
 }
@@ -60,6 +62,8 @@ type PagesConfig struct {
 	Rules    RuleRuns
 	Targets  groups.PageTargets
 	Calls    Calls
+	Links    DirectTargets
+	Directs  DirectMessages
 	Hours    RunWorkingHours
 	Business clock.Clock
 }
@@ -67,7 +71,7 @@ type PagesConfig struct {
 // NewPages returns the Pages of cfg.
 func NewPages(cfg PagesConfig) *Pages {
 	return &Pages{onCalls: cfg.OnCalls, rules: cfg.Rules, targets: cfg.Targets, calls: cfg.Calls, hours: cfg.Hours,
-		clock: cfg.Business}
+		clock: cfg.Business, links: cfg.Links, directs: cfg.Directs}
 }
 
 // markOutside records on the Pages made whether they are made outside the Working hours that hours reads at the
@@ -168,13 +172,12 @@ func (p *Pages) makeStep(ctx context.Context, tx groups.DBTX, g *groups.Group, r
 	}
 	page.Importance = step.Importance
 	var made StepMade
-	if len(started.Mentioned) > 0 {
-		mention := page
-		mention.People, mention.AgainSeconds = started.Mentioned, started.AgainSeconds
-		made.Pages = append(made.Pages, mention)
-	}
-	for _, c := range started.Calls {
-		if err := p.ruleCall(ctx, tx, g, page, c, &made); err != nil {
+	for _, action := range started.Actions {
+		pg := page
+		if action.Kind == notificationrules.KindMention {
+			pg.People, pg.AgainSeconds = started.Mentioned, started.AgainSeconds
+		}
+		if err := p.ruleAction(ctx, tx, g, pg, action, &made); err != nil {
 			return StepMade{}, err
 		}
 	}
@@ -252,12 +255,13 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 			page.Sources = append(page.Sources, groups.PageSource{Kind: s.Kind, TeamID: s.TeamID})
 		}
 		var made StepMade
-		if due.Mention {
-			made.Pages = append(made.Pages, page)
-		}
-		for _, gw := range due.Calls {
-			c := notificationrules.Call{User: due.User, RuleRun: due.RuleRun, Gateway: gw}
-			if err := p.ruleCall(ctx, tx, g, page, c, &made); err != nil {
+		for _, a := range due.Actions {
+			action := notificationrules.RunAction{Action: a, User: due.User, RuleRun: due.RuleRun}
+			pg := page
+			if a.Kind == notificationrules.KindDirectMessage {
+				pg.Again = true
+			}
+			if err := p.ruleAction(ctx, tx, g, pg, action, &made); err != nil {
 				return groups.ChainProgress{}, err
 			}
 		}
@@ -271,4 +275,20 @@ func (p *Pages) FireRule(ctx context.Context, d RuleDispatcher, tx groups.DBTX, 
 		}
 		return groups.ChainProgress{Pages: made.Pages, Skips: made.Skips, Changed: true}, nil
 	})
+}
+
+// ruleAction preserves the position of each Page among the skips of the same rule, both at
+// the start and after a wait. The engine adds the skips of preceding steps before dispatch.
+func (p *Pages) ruleAction(ctx context.Context, tx groups.DBTX, g *groups.Group, page groups.StepPage,
+	action notificationrules.RunAction, made *StepMade) error {
+	page.After = len(made.Skips)
+	switch action.Kind {
+	case notificationrules.KindMention:
+		made.Pages = append(made.Pages, page)
+	case notificationrules.KindDirectMessage:
+		return p.ruleDirect(ctx, tx, g, page, action, made)
+	case notificationrules.KindCall:
+		return p.ruleCall(ctx, tx, g, page, action, made)
+	}
+	return nil
 }

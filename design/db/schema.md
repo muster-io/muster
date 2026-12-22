@@ -225,9 +225,11 @@
   [`0080_route_webhook_reach`](../../internal/db/migrations/0080_route_webhook_reach.up.sql)
   (Route entry changes on existing webhook pairs, C-26.FR-6),
   [`0081_team_webhook_membership`](../../internal/db/migrations/0081_team_webhook_membership.up.sql)
-  (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6), and
+  (Team joins and delivery to Teams on existing webhook pairs, C-26.FR-4 and FR-6),
   [`0082_organization_direct_messages`](../../internal/db/migrations/0082_organization_direct_messages.up.sql)
-  (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23), in
+  (the Organization's direct messages setting and the bot of an inbound Bridge link, C-43.FR-2 and FR-23), and
+  [`0083_direct_messages`](../../internal/db/migrations/0083_direct_messages.up.sql)
+  (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -358,6 +360,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Open Alert Group updates | `open_group_updates` | routing, organization, destinations, teams, links, users, account links, tokens and maintenance insert, `groups` claims and deletes | deleted with the last batch of its run; the rows of a Maintenance window with the window |
 | Teams | `teams`, `team_users`, `team_matchers`, `team_idp_entries`, `team_mentions`, `team_escalation_chains` | teams, called by OIDC at a sign-in or a re-check for the membership through the identity provider; users takes a deleted user out of `team_users` through the Teams; connections deletes the `team_mentions` of a Connection it deletes and gives each Team they belonged to a new `version` | deleted Teams kept, marked deleted; `team_mentions` with their Team or Connection |
 | Notification gateways | `gateway_contacts`, `gateway_contact_codes`, `gateway_calls`, `gateway_call_items` | gateways; users erases a deleted user's rows through the gateways | codes pruned a day after they expired, with the Account link requests; contacts with their removal or their User's deletion; items with their Alert Group, ended calls once they have none |
+| Direct messages | `direct_messages` | delivery, in the dispatcher’s transaction when queued or stopped | with the Page and its Alert Group |
 | Paging | `notification_rules`, `escalation_chains`, `escalation_steps`, `escalation_step_users`, `escalation_runs`, `escalation_run_steps`, `notification_rule_runs`, `pages`, `page_users` | notificationrules, its rule runs in the dispatcher's transaction; users deletes a deleted user's row through the Notification rules; escalation, the runs in the dispatcher's transaction; `groups` deletes `escalation_run_steps` in the retention of the details, and writes `pages` and `page_users`, a Page as its dispatcher records it and its outcome as delivery reports it | `notification_rules` with "Reset to the Organization's rules" or the User's deletion; steps with their chain; run steps with the details (`retention.alert_details`, by the Leader task `alert_group_retention`); runs, rule runs and Pages with their Alert Group |
 | Schedules | `schedules`, `rotation_layers`, `rotation_layer_users`, `schedule_overrides`, `ical_feeds` | schedules; users deletes a deleted user's `ical_feeds` row through the Schedules | deleted with their Schedule; a feed with its revocation or its User's deletion |
 | Maintenance windows | `maintenance_windows` | maintenance | a planned window with its deletion or its object's; ended windows `retention.audit_log` after their end, by the Leader task `maintenance_window_retention` (C-34.FR-3) |
@@ -1672,6 +1675,9 @@ three transactions. It added `paged_user_ids` (`users.id` of the people a Page n
 `reason`. The dispatcher records `page_not_delivered` for a call that ended Not delivered ([4.17](#417-notification-gateways)),
 with the run, the chain and the step of its Page from 0051, and the Quiet `paged` of a call step or a call action of a
 rule, its person in `paged_user_ids` and its gateway in `gateway_connection_id`.
+Migration 0083 adds `direct_page_id` for `paged` and `page_not_delivered` of a direct message. The exact Page
+gives the Connection and current outcome even for simultaneous identical actions. Like the run id, this internal
+reference on the partitioned Timeline has no foreign key.
 Migration 0047 added `escalation_run_id`, `escalation_chain_id` and `step_number`, the run, the chain and the number of
 the step of an event of an Escalation chain such as `escalation_step_skipped`, whose reason is `reason` and whose
 person, for a skip of a person, is `paged_user_ids` ([4.18](#418-paging)); without foreign keys, as the chain may be
@@ -2533,6 +2539,19 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   ([4.9](#49-alert-groups-alerts-inside-them-and-the-timeline)); null for a rule run of an earlier binary.
   `notification_rule_runs_run_idx` on `(escalation_run_id)` finds the rule runs that the stop of a run stops and serves
   the cascade of its deletion; `notification_rule_runs_group_idx` the cascade of the Alert Group's.
+- **`direct_messages`** (migration 0083, C-43.FR-5, FR-8, FR-9, FR-17 and FR-24). One row per queued Page,
+  uniquely named by `page_id` and by `(org_id, public_id)` (prefix `DM`). The Page and Alert Group cascade on
+  deletion. A removed Account link, run or rule run sets its reference to null. Each has a partial index on the
+  non-null reference. The User and Connection remain, even when deleted. The row stores no message text.
+  `critical` records the Severity level at queue time. `waiting` and `sending` are open. `sent` records both
+  messenger ids and `sent_at`, `not_delivered` has a reason and `dropped` has none. Each end records `ended_at`.
+  Send and edit keep separate retry times, attempts and errors. The first status change during a send can record
+  the actor, status and time with `edit_state = none`. A Snooze without an end leaves `edit_until` null.
+  Only a sent message can have an edit due, edited or failed. Only a due edit has `edit_next_attempt_at` and only
+  a failed one has `edit_error`.
+  Migration 0083 also adds `direct_message` to `pages_kind_v2_check` and requires `direct_connection_id`
+  exactly for this kind. `pages_reason_v3_check` and `page_users_reason_v3_check` admit the reasons of C-43.FR-17.
+  A stopped, unleased waiting message ends its Page without a reason, with its person's outcome still pending.
 - **`pages`** (migration 0049, C-32.FR-9, FR-10, FR-19) — a Page by Mention of a step or of a later action of a rule
   (`kind` `mention`), or, from migration 0051, a call through a Notification gateway of a call step or of a call
   action of a rule (`kind` `call`, C-32.FR-3, C-31.FR-3), which names one person, its gateway in
@@ -3063,6 +3082,12 @@ WITH due AS MATERIALIZED (
 UPDATE gateway_calls c SET lease_owner = $owner, lease_until = $real_now + lease FROM due
  WHERE c.org_id = $1 AND c.id = due.id;
 ```
+
+For direct messages the dispatcher locks the Alert Group, then rule runs and then waiting messages by id
+(`direct_messages_group_idx`). Send and edit claims use `direct_messages_due_idx` and `direct_messages_edit_due_idx`.
+The partial unique `direct_messages_lease_key` allows one lease per Organization, Connection and User. Reclaim
+an expired lease with a fresh `lease_owner` and guard completion by the owner and the real-clock `lease_until`.
+The other times use the business clock. `direct_messages_person_idx` supports the spacing check by `sent_at`.
 
 A waiting call whose previous call is still being sent has no `next_attempt_at` and is never claimed; the end of that
 call sets its `not_before` and `next_attempt_at` to the end plus `gateway.combine_window`. Lock order: the Alert Groups

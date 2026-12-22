@@ -165,6 +165,12 @@ export function targetText(t: TFunction, language: string, target: ChainPlayTarg
 /** Why a step is skipped, or a person not reached, without naming the person: "only during Working hours"… */
 export function skipReasonText(t: TFunction, reason: ChainPlayReason): string {
   switch (reason) {
+    case "account_link_deleted":
+      return t("destinationTest.chains.reasons.accountLinkDeleted");
+    case "connection_deleted":
+      return t("destinationTest.chains.reasons.connectionDeleted");
+    case "direct_messages_disabled":
+      return t("destinationTest.chains.reasons.directMessagesDisabled");
     case "outside_working_hours":
       return t("destinationTest.chains.reasons.outsideWorkingHours");
     case "severity":
@@ -339,6 +345,11 @@ export function entryWords(
         ruleText(t, entry.importance),
         whereText(t, language, entry),
       ].join(" ");
+    case "direct_message":
+      return t("destinationTest.chains.entry.wouldDirectMessage", {
+        person: entry.person === null ? "" : personText(entry.person),
+        messenger: entry.messenger === null ? "" : messengerName(t, entry.messenger),
+      });
     case "call": {
       const person = calleeText(t, language, entry);
       const call =

@@ -703,6 +703,8 @@ export * from './timelineEntryBase';
 export * from './timelineEntryList';
 export * from './timelineEscalationEntry';
 export * from './timelineEscalationEntryKind';
+export * from './timelineEscalationEntryOutcome';
+export * from './timelineEscalationEntryPageKind';
 export * from './timelineKind';
 export * from './timelineLifecycleFields';
 export * from './timelineNoteEntry';

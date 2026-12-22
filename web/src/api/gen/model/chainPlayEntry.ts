@@ -7,6 +7,7 @@ import type { ChainPlayEntryAction } from './chainPlayEntryAction';
 import type { ChainPlayEntryKind } from './chainPlayEntryKind';
 import type { ChainPlayReason } from './chainPlayReason';
 import type { ChainPlayTarget } from './chainPlayTarget';
+import type { ConnectionType } from './connectionType';
 import type { EntityRef } from './entityRef';
 import type { PageImportance } from './pageImportance';
 import type { UserRef } from './userRef';
@@ -29,10 +30,12 @@ export interface ChainPlayEntry {
   /** The person of a `rule_action`, a `call`, a `not_reached`, or a `skipped` person. */
   person: UserRef | null;
   /**
-     * The action of a person's Notification rule, `mention` or `call`; null for a step's own Page or call.
+     * The action of a person's Notification rule, `mention`, `direct_message` or `call`; null for a step's own Page or call.
      * @nullable
      */
   action: ChainPlayEntryAction;
+  /** The messenger of a direct message, null if the link is gone and for other actions. */
+  messenger: ConnectionType | null;
   /** The Notification gateway of a `call`, or of a call skipped; null when it no longer exists. */
   gateway: EntityRef | null;
   reason: ChainPlayReason | null;

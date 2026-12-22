@@ -3,6 +3,7 @@
  * Do not edit manually.
  */
 import type { Assignee } from './assignee';
+import type { ConnectionRef } from './connectionRef';
 import type { DestinationRef } from './destinationRef';
 import type { EntityRef } from './entityRef';
 import type { EscalationChainRef } from './escalationChainRef';
@@ -15,11 +16,13 @@ import type { PageNotDeliveredReason } from './pageNotDeliveredReason';
 import type { TeamRef } from './teamRef';
 import type { TimelineEntryBase } from './timelineEntryBase';
 import type { TimelineEscalationEntryKind } from './timelineEscalationEntryKind';
+import type { TimelineEscalationEntryOutcome } from './timelineEscalationEntryOutcome';
+import type { TimelineEscalationEntryPageKind } from './timelineEscalationEntryPageKind';
 import type { TimelineLifecycleFields } from './timelineLifecycleFields';
 import type { UserRef } from './userRef';
 
 /**
- * An event of Escalation chains and Pages (C-32), such as `paged` for a Page by Mention, with its people and `importance`, or the `team` or the word for `everyone` of a `page_team` step, `paged` for a call through a Notification gateway, Quiet, with its person and its `gateway` (C-30.FR-4), `page_not_delivered` for a call through a Notification gateway or a Page by Mention that ended Not delivered, `escalation_step_skipped` for a step of a chain that was skipped, with the chain, the step and `skip_reason`, and the person in `paged_users` for a skip of a person, `escalation_webhook` for a step that sent to an outgoing webhook, with the chain, the step and `destination`, or `assignees_changed`, with the Assignees after the change in `assignees`.
+ * An event of Escalation chains and Pages (C-32), such as `paged` for a Page by Mention, with its people and `importance`, or the `team` or the word for `everyone` of a `page_team` step, `paged` for a call through a Notification gateway, Quiet, with its person and its `gateway` (C-30.FR-4), `page_not_delivered` for a Page of any kind that ended Not delivered, or a Quiet `paged` of a direct message with `direct_connection` and its current `outcome` and `reason`, `escalation_step_skipped` for a step of a chain that was skipped, with the chain, the step and `skip_reason`, and the person in `paged_users` for a skip of a person, `escalation_webhook` for a step that sent to an outgoing webhook, with the chain, the step and `destination`, or `assignees_changed`, with the Assignees after the change in `assignees`.
  */
 export type TimelineEscalationEntry = TimelineEntryBase & TimelineLifecycleFields & ({
   kind: TimelineEscalationEntryKind;
@@ -29,7 +32,13 @@ export type TimelineEscalationEntry = TimelineEntryBase & TimelineLifecycleField
   team?: TeamRef | null;
   everyone?: PageEveryone | null;
   importance?: NullablePageImportance | null;
-  /** The Notification gateway of a call; null for a Page by Mention. */
+  /** The Connection of a direct message, deleted ones included. Null for every other kind. */
+  direct_connection?: ConnectionRef | null;
+  /** The kind of a direct message Page. Absent for earlier kinds. */
+  page_kind?: TimelineEscalationEntryPageKind;
+  /** Current outcome of this exact direct message Page. A stop before sending has no reason. */
+  outcome?: TimelineEscalationEntryOutcome;
+  /** The Notification gateway of a call; null for other Pages. */
   gateway?: EntityRef | null;
   reason?: PageNotDeliveredReason | null;
   /** The Escalation chain of the event, null once it was deleted or for an event of no chain. */

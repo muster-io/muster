@@ -102,6 +102,7 @@ var Table = []Row{
 	{groups.EventUnknownTeamValue, groups.VariantAny, FormNothing},
 	{groups.EventPaged, groups.VariantAny, FormReply},
 	{groups.EventPaged, groups.VariantCall, FormNothing},
+	{groups.EventPaged, groups.VariantDirectMessage, FormNothing},
 	{groups.EventPageNotDelivered, groups.VariantAny, FormNothing},
 	{groups.EventEscalationStepSkipped, groups.VariantAny, FormNothing},
 	{groups.EventEscalationWebhook, groups.VariantAny, FormNothing},

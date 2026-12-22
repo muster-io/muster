@@ -960,6 +960,12 @@ func timelineEntryOf(e groups.TimelineEntry) (gen.TimelineEntry, error) {
 		} else {
 			v.Gateway.SetNull()
 		}
+		v.DirectConnection.SetNull()
+		if conn := e.DirectConnection; conn != nil {
+			v.DirectConnection.Set(gen.ConnectionRef{Id: conn.PublicID, Name: conn.Name, Type: gen.ConnectionType(conn.Type)})
+			kind, outcome := gen.TimelineEscalationEntryPageKindDirectMessage, gen.TimelineEscalationEntryOutcome(e.DirectOutcome)
+			v.PageKind, v.Outcome = &kind, &outcome
+		}
 		v.Team.SetNull()
 		if t := e.Team; t != nil {
 			v.Team.Set(gen.TeamRef{Id: t.PublicID, Name: t.Name, Slug: t.Slug, Deleted: t.Deleted})

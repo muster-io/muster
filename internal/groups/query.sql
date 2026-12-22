@@ -321,7 +321,7 @@ INSERT INTO timeline_entries (
     period_to, detail, notice_number, missed_count, team_id, team_rule, team_matcher, team_value, destination_id,
     paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, page_everyone,
     page_importance, assignees, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-    caused_by_service_account_id
+    caused_by_service_account_id, direct_page_id
 )
 VALUES (
     @org_id, @public_id, @alert_group_id, @at, @kind, sqlc.narg('event'), sqlc.narg('event_seq'),
@@ -336,7 +336,7 @@ VALUES (
     sqlc.narg('escalation_run_id'), sqlc.narg('escalation_chain_id'), sqlc.narg('step_number'),
     sqlc.narg('page_everyone'), sqlc.narg('page_importance'), sqlc.narg('assignees')::jsonb,
     sqlc.narg('maintenance_window_id')::bigint, sqlc.narg('cause')::text, sqlc.narg('other_alert_group_id')::bigint,
-    sqlc.narg('caused_by_user_id')::bigint, sqlc.narg('caused_by_service_account_id')::bigint
+    sqlc.narg('caused_by_user_id')::bigint, sqlc.narg('caused_by_service_account_id')::bigint, sqlc.narg('direct_page_id')::bigint
 );
 
 -- InsertNote records a Note with the event_seq of its note_added lifecycle event (C-10.FR-8).
@@ -586,36 +586,44 @@ ORDER BY p.alert_id, g.group_key;
 
 -- ListTimelineDesc reads the Timeline entries of an Alert Group, newest first, before a position.
 -- name: ListTimelineDesc :many
-SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentions, actor_kind, actor_user_id,
-       actor_service_account_id, token_name, transport, reason, from_status, to_status, owner_user_id,
-       previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
-       missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
-       paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-       caused_by_service_account_id
-FROM timeline_entries
-WHERE org_id = @org_id AND alert_group_id = @alert_group_id
-  AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
+SELECT t.id, t.public_id, t.at, t.kind, t.event, t.event_seq, t.system_event, t.loudness, t.mentions, t.actor_kind, t.actor_user_id,
+       t.actor_service_account_id, t.token_name, t.transport, t.reason, t.from_status, t.to_status, t.owner_user_id,
+       t.previous_owner_user_id, t.snooze_until, t.fingerprints, t.replaced_label, t.label_conflicts, t.notice_number,
+       t.missed_count, t.period_from, t.period_to, t.detail, t.team_id, t.team_rule, t.team_matcher, t.team_value, t.destination_id,
+       t.paged_user_ids, t.gateway_connection_id, t.escalation_run_id, t.escalation_chain_id, t.step_number, t.assignees,
+       t.page_everyone, t.page_importance, t.maintenance_window_id, t.cause, t.other_alert_group_id, t.caused_by_user_id,
+       t.caused_by_service_account_id,
+       dc.public_id AS direct_public_id, dc.name AS direct_name, dc.type AS direct_type,
+       p.state AS direct_outcome, p.reason AS direct_reason
+FROM timeline_entries t
+LEFT JOIN pages p ON p.org_id = t.org_id AND p.id = t.direct_page_id AND p.alert_group_id = t.alert_group_id
+LEFT JOIN connections dc ON dc.org_id = p.org_id AND dc.id = p.direct_connection_id
+WHERE t.org_id = @org_id AND t.alert_group_id = @alert_group_id
+  AND (cardinality(@kinds::text[]) = 0 OR t.kind = ANY(@kinds::text[]))
   AND (sqlc.narg('at')::timestamptz IS NULL
-       OR (at, 0, id) < (sqlc.narg('at')::timestamptz, @source::int, @id::bigint))
-ORDER BY at DESC, id DESC
+       OR (t.at, 0, t.id) < (sqlc.narg('at')::timestamptz, @source::int, @id::bigint))
+ORDER BY t.at DESC, t.id DESC
 LIMIT @lim;
 
 -- ListTimelineAsc reads the Timeline entries of an Alert Group, oldest first, after a position.
 -- name: ListTimelineAsc :many
-SELECT id, public_id, at, kind, event, event_seq, system_event, loudness, mentions, actor_kind, actor_user_id,
-       actor_service_account_id, token_name, transport, reason, from_status, to_status, owner_user_id,
-       previous_owner_user_id, snooze_until, fingerprints, replaced_label, label_conflicts, notice_number,
-       missed_count, period_from, period_to, detail, team_id, team_rule, team_matcher, team_value, destination_id,
-       paged_user_ids, gateway_connection_id, escalation_run_id, escalation_chain_id, step_number, assignees,
-       page_everyone, page_importance, maintenance_window_id, cause, other_alert_group_id, caused_by_user_id,
-       caused_by_service_account_id
-FROM timeline_entries
-WHERE org_id = @org_id AND alert_group_id = @alert_group_id
-  AND (cardinality(@kinds::text[]) = 0 OR kind = ANY(@kinds::text[]))
+SELECT t.id, t.public_id, t.at, t.kind, t.event, t.event_seq, t.system_event, t.loudness, t.mentions, t.actor_kind, t.actor_user_id,
+       t.actor_service_account_id, t.token_name, t.transport, t.reason, t.from_status, t.to_status, t.owner_user_id,
+       t.previous_owner_user_id, t.snooze_until, t.fingerprints, t.replaced_label, t.label_conflicts, t.notice_number,
+       t.missed_count, t.period_from, t.period_to, t.detail, t.team_id, t.team_rule, t.team_matcher, t.team_value, t.destination_id,
+       t.paged_user_ids, t.gateway_connection_id, t.escalation_run_id, t.escalation_chain_id, t.step_number, t.assignees,
+       t.page_everyone, t.page_importance, t.maintenance_window_id, t.cause, t.other_alert_group_id, t.caused_by_user_id,
+       t.caused_by_service_account_id,
+       dc.public_id AS direct_public_id, dc.name AS direct_name, dc.type AS direct_type,
+       p.state AS direct_outcome, p.reason AS direct_reason
+FROM timeline_entries t
+LEFT JOIN pages p ON p.org_id = t.org_id AND p.id = t.direct_page_id AND p.alert_group_id = t.alert_group_id
+LEFT JOIN connections dc ON dc.org_id = p.org_id AND dc.id = p.direct_connection_id
+WHERE t.org_id = @org_id AND t.alert_group_id = @alert_group_id
+  AND (cardinality(@kinds::text[]) = 0 OR t.kind = ANY(@kinds::text[]))
   AND (sqlc.narg('at')::timestamptz IS NULL
-       OR (at, 0, id) > (sqlc.narg('at')::timestamptz, @source::int, @id::bigint))
-ORDER BY at, id
+       OR (t.at, 0, t.id) > (sqlc.narg('at')::timestamptz, @source::int, @id::bigint))
+ORDER BY t.at, t.id
 LIMIT @lim;
 
 -- ListTimelineNotes reads the Notes of an Alert Group for the Timeline, newest first with @descending, after a
@@ -1368,7 +1376,7 @@ WITH selected AS (
            count(*) FILTER (WHERE coalesce(p.outside_working_hours, false))::bigint AS outside_working_hours_count,
            count(*) FILTER (WHERE pu.outcome = 'not_delivered')::bigint AS not_reached_count
     FROM selected s
-    JOIN pages p ON p.org_id = @org_id AND p.alert_group_id = s.id
+    JOIN pages p ON p.org_id = @org_id AND p.alert_group_id = s.id AND p.kind IN ('mention', 'call')
     JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
     GROUP BY pu.user_id
 ), acknowledged AS (
@@ -1382,12 +1390,12 @@ SELECT p.user_id, p.paged_count, p.calls_count, p.outside_working_hours_count, p
 FROM paged p
 LEFT JOIN acknowledged a ON a.user_id = p.user_id;
 
--- FirstRecordedPage is the time of the Organization's earliest Page that records whether it was made outside Working
--- hours (migration 0061), from which the statistics of the people Paged count them; no row while none does.
+-- FirstRecordedPage covers the same Page kinds as PageStatistics: the earliest Mention or call in the Organization
+-- that records whether it was made outside Working hours (migration 0061), no row while none does.
 -- name: FirstRecordedPage :one
 SELECT created_at
 FROM pages
-WHERE org_id = @org_id AND outside_working_hours IS NOT NULL
+WHERE org_id = @org_id AND kind IN ('mention', 'call') AND outside_working_hours IS NOT NULL
 ORDER BY created_at
 LIMIT 1;
 
@@ -2103,12 +2111,12 @@ WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 -- name: InsertPage :one
 INSERT INTO pages (org_id, alert_group_id, escalation_run_id, notification_rule_run_id, step_number, kind, team_id,
                    everyone, importance, schedule_id, chain_team_id, again_seconds, again, state, reason, created_at,
-                   ended_at, run_step_seq, gateway_connection_id, destination_types, outside_working_hours)
+                   ended_at, run_step_seq, gateway_connection_id, direct_connection_id, destination_types, outside_working_hours)
 VALUES (@org_id, @alert_group_id, sqlc.narg('escalation_run_id'), sqlc.narg('notification_rule_run_id'),
         @step_number, @kind, sqlc.narg('team_id'), sqlc.narg('everyone'), sqlc.narg('importance'),
         sqlc.narg('schedule_id'), sqlc.narg('chain_team_id'), sqlc.narg('again_seconds'), @again, @state,
         sqlc.narg('reason'), @now, sqlc.narg('ended_at'), sqlc.narg('run_step_seq'),
-        sqlc.narg('gateway_connection_id'), coalesce(@destination_types::text[], '{}'),
+        sqlc.narg('gateway_connection_id'), sqlc.narg('direct_connection_id'), coalesce(@destination_types::text[], '{}'),
         @outside_working_hours::boolean)
 RETURNING id;
 
@@ -2411,3 +2419,9 @@ WHERE org_id = @org_id AND id = @id;
 SELECT id, public_id, number, title
 FROM alert_groups
 WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
+
+-- A stopped direct message ends only the Page, leaving the person's outcome pending.
+-- name: EndDroppedDirectPages :execrows
+UPDATE pages SET state = 'not_delivered', ended_at = @at::timestamptz
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND id = ANY(@ids::bigint[])
+  AND kind = 'direct_message' AND state = 'pending';

@@ -4,7 +4,7 @@
  */
 
 /**
- * Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). Null for the other entries. Later versions add reasons; clients show an unknown one as it is.
+ * Why a step or a person is skipped, the reasons of `escalation_step_skipped` (`EscalationSkipReason`, C-32.FR-14), or why a Mention would not reach a person (`not_reached`), those of `page_not_delivered` for a Page by Mention (`PageNotDeliveredReason`, C-32.FR-10) — no Root message (`no_root_message`), no Account link in the Identity space of any of the chain's Destinations (`no_account_link`), or every reply withheld or naming them by the plain name (`not_delivered`). A direct message through an unsupported link gives `no_account_link`. Null otherwise. Later versions add reasons; clients show an unknown one as it is.
  * @nullable
  */
 export type ChainPlayReason = typeof ChainPlayReason[keyof typeof ChainPlayReason] | null;
@@ -24,4 +24,7 @@ export const ChainPlayReason = {
   no_root_message: 'no_root_message',
   no_account_link: 'no_account_link',
   not_delivered: 'not_delivered',
+  account_link_deleted: 'account_link_deleted',
+  connection_deleted: 'connection_deleted',
+  direct_messages_disabled: 'direct_messages_disabled',
 } as const;

@@ -366,19 +366,18 @@ func TestRuleRunCalls(t *testing.T) {
 	started, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: "normal",
 		Users: []int64{21}})
 	if err != nil || len(started.Mentioned) != 0 ||
-		!slices.Equal(started.Calls, []Call{{User: 21, RuleRun: 70, Gateway: "CN0000000000G1"}}) {
+		!slices.Equal(started.Actions, []RunAction{{User: 21, RuleRun: 70, Action: Action{Kind: KindCall, GatewayID: "CN0000000000G1"}}}) {
 		t.Fatalf("%+v %v", started, err)
 	}
 	c.Advance(time.Minute)
 	due, err := r.Advance(t.Context(), nil, 70, runsT0.Add(time.Minute), true)
-	if err != nil || due == nil || due.Mention || !slices.Equal(due.Calls, []string{"CN0000000000G1"}) ||
+	if err != nil || due == nil || !slices.Equal(due.Actions, []Action{{Kind: KindCall, GatewayID: "CN0000000000G1"}}) ||
 		due.RuleRun != 70 || due.User != 21 {
 		t.Errorf("%+v %v", due, err)
 	}
 	started, err = r.Start(t.Context(), nil, Start{Group: 9, Run: 502, Step: 3, Importance: ImportanceImportant,
 		Users: []int64{21}})
-	if err != nil || !slices.Equal(started.Mentioned, []int64{21}) || len(started.Calls) != 1 ||
-		started.Calls[0].RuleRun != 71 {
+	if err != nil || !slices.Equal(started.Mentioned, []int64{21}) || len(started.Actions) != 2 || started.Actions[0].Kind != KindCall || started.Actions[0].RuleRun != 71 || started.Actions[1].Kind != KindMention {
 		t.Errorf("important with a call: %+v %v", started, err)
 	}
 
@@ -395,8 +394,7 @@ func TestRuleRunCalls(t *testing.T) {
 	}
 	c.Advance(time.Hour)
 	due, err = r.Advance(t.Context(), nil, 70, runsT0.Add(time.Minute), true)
-	if err != nil || due == nil || !due.Mention ||
-		!slices.Equal(due.Calls, []string{"CN0000000000G1", "CN0000000000G2"}) {
+	if err != nil || due == nil || !slices.Equal(due.Actions, []Action{{Kind: KindCall, GatewayID: "CN0000000000G1"}, {Kind: KindMention}, {Kind: KindCall, GatewayID: "CN0000000000G2"}}) {
 		t.Errorf("overdue: %+v %v", due, err)
 	}
 }
@@ -487,14 +485,15 @@ func TestPlan(t *testing.T) {
 	important := []Action{{Kind: KindMention}, {Kind: KindWait, WaitSeconds: 300}, {Kind: KindCall, GatewayID: gw},
 		{Kind: KindWait, WaitSeconds: 600}, {Kind: KindMention}, {Kind: KindCall, GatewayID: gw}}
 	got := Plan(important, runsT0)
-	want := []Moment{{At: runsT0, Mentions: 1}, {At: runsT0.Add(5 * time.Minute), Calls: []string{gw}, Again: true},
-		{At: runsT0.Add(15 * time.Minute), Mentions: 1, Again: true, Calls: []string{gw}}}
+	want := []Moment{{At: runsT0, Mentions: 1, Actions: important[:1]},
+		{At: runsT0.Add(5 * time.Minute), Actions: important[2:3], Again: true},
+		{At: runsT0.Add(15 * time.Minute), Mentions: 1, Again: true, Actions: important[4:]}}
 	if len(got) != len(want) {
 		t.Fatalf("plan %+v", got)
 	}
 	for i := range want {
 		if !got[i].At.Equal(want[i].At) || got[i].Mentions != want[i].Mentions || got[i].Again != want[i].Again ||
-			!slices.Equal(got[i].Calls, want[i].Calls) {
+			!slices.Equal(got[i].Actions, want[i].Actions) {
 			t.Errorf("moment %d %+v, want %+v", i, got[i], want[i])
 		}
 	}
@@ -506,14 +505,13 @@ func TestPlan(t *testing.T) {
 	r := runsOver(q, c)
 	started, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: ImportanceImportant,
 		Users: []int64{21}})
-	if err != nil || !slices.Equal(started.Mentioned, []int64{21}) || len(started.Calls) != 0 {
+	if err != nil || !slices.Equal(started.Mentioned, []int64{21}) || len(started.Actions) != 1 || started.Actions[0].Kind != KindMention {
 		t.Fatalf("start %+v %v", started, err)
 	}
 	for _, m := range want[1:] {
 		c.Set(m.At)
 		due, err := r.Advance(t.Context(), nil, 70, m.At, true)
-		if err != nil || due == nil || due.Mention != (m.Mentions > 0) || due.Again != m.Again ||
-			!slices.Equal(due.Calls, m.Calls) {
+		if err != nil || due == nil || due.Again != m.Again || !slices.Equal(due.Actions, m.Actions) {
 			t.Errorf("advance at %v: %+v %v", m.At, due, err)
 		}
 	}
@@ -554,5 +552,68 @@ func TestEffectiveAt(t *testing.T) {
 	q.fail["GetRules"] = errRead
 	if _, err := r.EffectiveAt(t.Context(), nil, 21, "normal"); !errors.Is(err, errRead) {
 		t.Errorf("a failed read: %v", err)
+	}
+}
+
+func TestDirectMessageRuleRun(t *testing.T) {
+	const a, b = "AK0000000000A1", "AK0000000000B2"
+	first := Action{Kind: KindDirectMessage, AccountLinkID: a}
+	second := Action{Kind: KindDirectMessage, AccountLinkID: b}
+	wait := Action{Kind: KindWait, WaitSeconds: 60}
+	actions := []Action{first, first, wait, first, wait, first, second, wait, first, first}
+	plan := Plan(actions, runsT0)
+	if len(plan) != 4 || !slices.Equal(plan[2].Actions, []Action{first, second}) || !slices.Equal(plan[3].Actions, []Action{first, first}) {
+		t.Fatalf("play: %+v", plan)
+	}
+	for _, tc := range []struct {
+		advance time.Duration
+		want    []Action
+	}{
+		{time.Minute, []Action{first}},
+		{3 * time.Minute, []Action{first, second, first, first}},
+		{4 * time.Minute, []Action{first, second}},
+	} {
+		c := clock.NewManual(runsT0)
+		q := newFakeRunQueries()
+		q.rules[21] = dbgen.GetRulesRow{State: StateCustom, Important: ruleJSON(actions), Normal: ruleJSON([]Action{first})}
+		r := runsOver(q, c)
+		got, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: ImportanceImportant, Users: []int64{21}})
+		d := RunAction{User: 21, RuleRun: 70, Action: first}
+		if err != nil || len(got.Mentioned) != 0 || !slices.Equal(got.Actions, []RunAction{d, d}) {
+			t.Fatalf("start: %+v %v", got, err)
+		}
+		c.Advance(tc.advance)
+		due, err := r.Advance(t.Context(), nil, 70, runsT0.Add(time.Minute), true)
+		if err != nil || due == nil || !slices.Equal(due.Actions, tc.want) {
+			t.Fatalf("after %s: %+v %v", tc.advance, due, err)
+		}
+	}
+}
+
+// Calls and direct messages keep their place relative to a shared Mention. Overdue
+// Mentions and direct messages collapse at their first surviving position.
+func TestMixedDirectMessageOrder(t *testing.T) {
+	mention := Action{Kind: KindMention}
+	direct := Action{Kind: KindDirectMessage, AccountLinkID: "AK0000000000A1"}
+	other := Action{Kind: KindDirectMessage, AccountLinkID: "AK0000000000B2"}
+	call := Action{Kind: KindCall, GatewayID: "CN0000000000G1"}
+	wait := Action{Kind: KindWait, WaitSeconds: 60}
+	c := clock.NewManual(runsT0)
+	q := newFakeRunQueries()
+	q.rules[21] = dbgen.GetRulesRow{State: StateCustom, Normal: ruleJSON([]Action{mention}),
+		Important: ruleJSON([]Action{direct, mention, call, wait, direct, call, wait, direct, mention, other, call})}
+	q.rules[22] = dbgen.GetRulesRow{State: StateCustom, Normal: ruleJSON([]Action{mention}),
+		Important: ruleJSON([]Action{call, mention, other})}
+	r := runsOver(q, c)
+	start, err := r.Start(t.Context(), nil, Start{Group: 9, Run: 501, Step: 1, Importance: ImportanceImportant, Users: []int64{21, 22}})
+	want := []RunAction{{Action: direct, User: 21, RuleRun: 70}, {Action: call, User: 22, RuleRun: 71}, {Action: mention},
+		{Action: call, User: 21, RuleRun: 70}, {Action: other, User: 22, RuleRun: 71}}
+	if err != nil || !slices.Equal(start.Actions, want) || !slices.Equal(start.Mentioned, []int64{21, 22}) {
+		t.Fatalf("shared Mention: %+v, %v", start, err)
+	}
+	c.Advance(3 * time.Minute)
+	due, err := r.Advance(t.Context(), nil, 70, runsT0.Add(time.Minute), true)
+	if err != nil || due == nil || !slices.Equal(due.Actions, []Action{direct, call, mention, other, call}) || !due.Again {
+		t.Fatalf("after two waits: %+v, %v", due, err)
 	}
 }

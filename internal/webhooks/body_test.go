@@ -705,16 +705,24 @@ func TestBodyPageNotDelivered(t *testing.T) {
 		Gateway: &groups.PageGateway{ID: 7, PublicID: "CNAAAAAAAAAAG7", Name: "Example Gateway"},
 		Reason:  groups.PageCallRefused}
 	mention := &groups.Page{Users: call.Users, Reason: groups.PageCallUnknown}
+	direct := &groups.Page{Users: call.Users, DirectConnection: &groups.PageConnection{ID: 33, PublicID: "CN000000000033", Name: "Support", Type: "telegram"}}
+	unsupported := &groups.Page{Users: call.Users, DirectConnection: &groups.PageConnection{ID: 34, PublicID: "CN000000000034", Name: "Ops", Type: "bridge"}, Reason: groups.PageNoAccountLink}
 	for _, c := range []struct {
 		event groups.Event
 		page  *groups.Page
 		want  string
 	}{
 		{groups.EventPageNotDelivered, call, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
-			`"gateway":{"id":"CNAAAAAAAAAAG7","name":"Example Gateway"},"reason":"call_refused","chain":null,` +
+			`"gateway":{"id":"CNAAAAAAAAAAG7","name":"Example Gateway"},"direct_connection":null,"reason":"call_refused","chain":null,` +
 			`"step":null,"importance":null}`},
 		{groups.EventPageNotDelivered, mention, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
-			`"gateway":null,"reason":"call_unknown","chain":null,"step":null,"importance":null}`},
+			`"gateway":null,"direct_connection":null,"reason":"call_unknown","chain":null,"step":null,"importance":null}`},
+		{groups.EventPaged, direct, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
+			`"gateway":null,"direct_connection":{"id":"CN000000000033","name":"Support","type":"telegram"},` +
+			`"reason":null,"chain":null,"step":null,"importance":null}`},
+		{groups.EventPageNotDelivered, unsupported, `{"users":[{"id":"SRAAAAAAAAAAP4","name":"Petr","login":"petr"}],` +
+			`"gateway":null,"direct_connection":{"id":"CN000000000034","name":"Ops","type":"bridge"},` +
+			`"reason":"no_account_link","chain":null,"step":null,"importance":null}`},
 		{groups.EventAlertsAdded, call, ``},
 	} {
 		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 6, Event: c.event, Loudness: groups.Quiet,
@@ -768,22 +776,22 @@ func TestBodyPaged(t *testing.T) {
 		{"people", groups.EventPaged, true, chain, &groups.Page{ID: 9, Users: []groups.PagedUser{ivan},
 			Importance: "important"}, []mentions.Target{ivanTarget},
 			`[{"type":"user","id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}]`,
-			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"reason":null,` +
+			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"direct_connection":null,"reason":null,` +
 				`"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,"importance":"important"}`},
 		{"the whole Team", groups.EventPaged, true, &groups.ChainEntry{Run: 3, Step: 2},
 			&groups.Page{ID: 10, Team: &groups.PageTeam{ID: 5}},
 			[]mentions.Target{{Kind: mentions.TargetTeam, Team: &mentions.TeamTarget{Slug: "payments",
 				Name: "Payments"}}},
 			`[{"type":"team","name":"Payments","slug":"payments"}]`,
-			`{"users":[],"gateway":null,"reason":null,"chain":null,"step":2,"importance":null}`},
+			`{"users":[],"gateway":null,"direct_connection":null,"reason":null,"chain":null,"step":2,"importance":null}`},
 		{"everyone", groups.EventPaged, true, chain, &groups.Page{ID: 11, Everyone: "here"},
 			[]mentions.Target{{Kind: mentions.TargetEveryone, Everyone: "here"}},
 			`[{"type":"everyone","token":"here"}]`,
-			`{"users":[],"gateway":null,"reason":null,"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
+			`{"users":[],"gateway":null,"direct_connection":null,"reason":null,"chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
 				`"importance":null}`},
 		{"not delivered", groups.EventPageNotDelivered, false, chain, &groups.Page{ID: 9,
 			Users: []groups.PagedUser{ivan}, Reason: groups.PageRepliesFailed, Importance: "normal"}, nil, `[]`,
-			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,` +
+			`{"users":[{"id":"SRAAAAAAAAAAIV","name":"Ivan","login":"ivan"}],"gateway":null,"direct_connection":null,` +
 				`"reason":"not_delivered","chain":{"id":"ECAAAAAAAAAADV","name":"devops"},"step":1,` +
 				`"importance":"normal"}`},
 	} {
@@ -811,6 +819,54 @@ func TestBodyPaged(t *testing.T) {
 		if b.Event != string(c.event) || b.Notify != c.loud || string(b.Mentions) != c.wantMentions ||
 			string(b.Page) != c.wantPage {
 			t.Errorf("%s: %s", c.name, raw)
+		}
+	}
+}
+
+// Version 1 events already queued at upgrade have no direct_connection. The same schema
+// must also accept the explicit null in fresh events for Mentions and calls.
+func TestBodyPageBeforeDirectMessages(t *testing.T) {
+	schema := eventSchema(t)
+	s, f := newService(t)
+	render, err := s.eventBodies(t.Context(), f, bodyFixture(f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := &groups.PageGateway{ID: 7, PublicID: "CNAAAAAAAAAAG7", Name: "Example Gateway"}
+	for _, tc := range []struct {
+		event   groups.Event
+		gateway *groups.PageGateway
+		reason  string
+	}{
+		{groups.EventPaged, nil, ""},
+		{groups.EventPaged, gateway, ""},
+		{groups.EventPageNotDelivered, nil, groups.PageNoAccountLink},
+		{groups.EventPageNotDelivered, gateway, groups.PageCallRefused},
+	} {
+		p := &groups.Page{Users: []groups.PagedUser{{ID: 4, PublicID: "SRAAAAAAAAAAP4", Name: "Petr", Login: "petr"}},
+			Gateway: tc.gateway, Reason: tc.reason}
+		raw, err := render(delivery.EventBody{Event: groups.Recorded{Seq: 6, Event: tc.event, Page: p},
+			Notify: tc.event == groups.EventPaged && tc.gateway == nil, OccurredAt: t0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var current map[string]any
+		if err := json.Unmarshal(raw, &current); err != nil {
+			t.Fatal(err)
+		}
+		page, ok := current["page"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: missing Page in %s", tc.event, raw)
+		}
+		if conn, ok := page["direct_connection"]; !ok || conn != nil {
+			t.Fatalf("%s: expected an explicit null in %s", tc.event, raw)
+		}
+		if err := schema.VisitJSON(current); err != nil {
+			t.Fatalf("current %s: %v", tc.event, err)
+		}
+		delete(page, "direct_connection")
+		if err := schema.VisitJSON(current); err != nil {
+			t.Errorf("earlier %s: %v", tc.event, err)
 		}
 	}
 }

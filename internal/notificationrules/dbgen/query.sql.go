@@ -47,6 +47,51 @@ func (q *Queries) DeleteRules(ctx context.Context, arg DeleteRulesParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const getDirectTarget = `-- name: GetDirectTarget :one
+SELECT o.direct_messages, u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
+       c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
+FROM organizations o
+JOIN users u ON u.org_id = $1 AND u.id = $2
+LEFT JOIN account_links al ON al.org_id = $1 AND al.user_id = u.id AND al.public_id = $3
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = $1
+`
+
+type GetDirectTargetParams struct {
+	OrgID  int64
+	UserID int64
+	Link   string
+}
+
+type GetDirectTargetRow struct {
+	DirectMessages     bool
+	UserStatus         string
+	UserRole           string
+	LinkID             pgtype.Int8
+	Messenger          pgtype.Text
+	ConnectionID       pgtype.Int8
+	ConnectionPublicID pgtype.Text
+	ConnectionName     pgtype.Text
+	Deleted            bool
+}
+
+func (q *Queries) GetDirectTarget(ctx context.Context, arg GetDirectTargetParams) (GetDirectTargetRow, error) {
+	row := q.db.QueryRow(ctx, getDirectTarget, arg.OrgID, arg.UserID, arg.Link)
+	var i GetDirectTargetRow
+	err := row.Scan(
+		&i.DirectMessages,
+		&i.UserStatus,
+		&i.UserRole,
+		&i.LinkID,
+		&i.Messenger,
+		&i.ConnectionID,
+		&i.ConnectionPublicID,
+		&i.ConnectionName,
+		&i.Deleted,
+	)
+	return i, err
+}
+
 const getOrganizationRules = `-- name: GetOrganizationRules :one
 SELECT notification_rules, version
 FROM organizations
@@ -334,9 +379,29 @@ func (q *Queries) ListRuleGateways(ctx context.Context, arg ListRuleGatewaysPara
 	return items, nil
 }
 
+const lockDirectLink = `-- name: LockDirectLink :exec
+SELECT id FROM account_links
+WHERE org_id = $1 AND user_id = $2 AND public_id = $3
+FOR SHARE
+`
+
+type LockDirectLinkParams struct {
+	OrgID  int64
+	UserID int64
+	Link   string
+}
+
+// LockDirectLink prevents an unlink or a change of Connection between a decision and its Page's insert.
+// A play reads the same target in its read-only snapshot without this lock.
+func (q *Queries) LockDirectLink(ctx context.Context, arg LockDirectLinkParams) error {
+	_, err := q.db.Exec(ctx, lockDirectLink, arg.OrgID, arg.UserID, arg.Link)
+	return err
+}
+
 const lockRuleRun = `-- name: LockRuleRun :one
 SELECT n.id, n.alert_group_id, n.escalation_run_id, n.step_number, n.user_id, n.importance, n.actions, n.position,
-       n.state, r.state AS run_state, coalesce(r.chain_id, 0)::bigint AS chain_id, r.chain_name, r.sources,
+       n.state, (CASE WHEN r.generation = g.chain_generation THEN r.state ELSE 'stopped' END)::text AS run_state,
+       coalesce(r.chain_id, 0)::bigint AS chain_id, r.chain_name, r.sources,
        coalesce(r.owning_team_id, 0)::bigint AS owning_team_id, coalesce(c.public_id, '')::text AS chain_public_id,
        coalesce((SELECT s.id
                  FROM schedules s
@@ -349,6 +414,7 @@ SELECT n.id, n.alert_group_id, n.escalation_run_id, n.step_number, n.user_id, n.
                 '0001-01-01 00:00:00+00')::timestamptz AS deadline
 FROM notification_rule_runs n
 JOIN escalation_runs r ON r.org_id = n.org_id AND r.id = n.escalation_run_id
+JOIN alert_groups g ON g.org_id = n.org_id AND g.id = n.alert_group_id
 LEFT JOIN escalation_chains c ON c.org_id = r.org_id AND c.id = r.chain_id
 WHERE n.org_id = $1 AND n.id = $2
 FOR NO KEY UPDATE OF n

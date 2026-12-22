@@ -4,7 +4,7 @@
  */
 
 /**
- * `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. Later versions add kinds; clients show an unknown one as it is.
+ * `mention`, a Page by Mention in the Threads of the chain's Destinations; `call`, a call through a Notification gateway to the confirmed contact of its person (C-30.FR-4), from a step "Call through a Notification gateway" or a call action of a Notification rule. `direct_message` is a Page through the Account link of a person, pending until sent or ended. A stop before the send gives `not_delivered` without a reason (C-43.FR-5). Later versions add kinds; clients show an unknown one as it is.
  */
 export type EscalationRunPageKind = typeof EscalationRunPageKind[keyof typeof EscalationRunPageKind];
 
@@ -12,4 +12,5 @@ export type EscalationRunPageKind = typeof EscalationRunPageKind[keyof typeof Es
 export const EscalationRunPageKind = {
   mention: 'mention',
   call: 'call',
+  direct_message: 'direct_message',
 } as const;

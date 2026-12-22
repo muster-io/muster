@@ -499,6 +499,7 @@ SELECT p.id, p.escalation_run_id::bigint AS run_id, p.step_number, coalesce(rr.r
        p.kind, p.everyone, p.state, p.reason, p.created_at, t.public_id AS team_public_id, t.name AS team_name,
        t.slug AS team_slug, coalesce(t.deleted_at IS NOT NULL, false)::boolean AS team_deleted,
        c.public_id AS gateway_public_id, c.name AS gateway_name,
+       dc.public_id AS direct_public_id, dc.name AS direct_name, dc.type AS direct_type,
        coalesce(p.destination_types,
                 ARRAY(SELECT DISTINCT d.type
                       FROM thread_replies r
@@ -511,9 +512,10 @@ FROM pages p
 LEFT JOIN notification_rule_runs rr ON rr.org_id = p.org_id AND rr.id = p.notification_rule_run_id
 LEFT JOIN teams t ON t.org_id = p.org_id AND t.id = p.team_id
 LEFT JOIN connections c ON c.org_id = p.org_id AND c.id = p.gateway_connection_id
+LEFT JOIN connections dc ON dc.org_id = p.org_id AND dc.id = p.direct_connection_id
 LEFT JOIN page_users pu ON pu.org_id = p.org_id AND pu.page_id = p.id
 LEFT JOIN users u ON u.org_id = pu.org_id AND u.id = pu.user_id
-WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[]) AND p.kind IN ('mention', 'call')
+WHERE p.org_id = @org_id AND p.escalation_run_id = ANY(@run_ids::bigint[]) AND p.kind IN ('mention', 'call', 'direct_message')
 ORDER BY p.escalation_run_id, p.created_at, p.id, u.name, u.id;
 
 -- The play of Escalation chains (C-42.FR-8, play.go): reads only, in a read-only transaction.

@@ -130,7 +130,8 @@ WHERE org_id = @org_id AND id = @id;
 -- steps are a snapshot, which a deleted Schedule outlives.
 -- name: LockRuleRun :one
 SELECT n.id, n.alert_group_id, n.escalation_run_id, n.step_number, n.user_id, n.importance, n.actions, n.position,
-       n.state, r.state AS run_state, coalesce(r.chain_id, 0)::bigint AS chain_id, r.chain_name, r.sources,
+       n.state, (CASE WHEN r.generation = g.chain_generation THEN r.state ELSE 'stopped' END)::text AS run_state,
+       coalesce(r.chain_id, 0)::bigint AS chain_id, r.chain_name, r.sources,
        coalesce(r.owning_team_id, 0)::bigint AS owning_team_id, coalesce(c.public_id, '')::text AS chain_public_id,
        coalesce((SELECT s.id
                  FROM schedules s
@@ -143,6 +144,7 @@ SELECT n.id, n.alert_group_id, n.escalation_run_id, n.step_number, n.user_id, n.
                 '0001-01-01 00:00:00+00')::timestamptz AS deadline
 FROM notification_rule_runs n
 JOIN escalation_runs r ON r.org_id = n.org_id AND r.id = n.escalation_run_id
+JOIN alert_groups g ON g.org_id = n.org_id AND g.id = n.alert_group_id
 LEFT JOIN escalation_chains c ON c.org_id = r.org_id AND c.id = r.chain_id
 WHERE n.org_id = @org_id AND n.id = @id
 FOR NO KEY UPDATE OF n;
@@ -152,3 +154,19 @@ FOR NO KEY UPDATE OF n;
 UPDATE notification_rule_runs
 SET position = @position, state = @state, ended_at = sqlc.narg('ended_at')
 WHERE org_id = @org_id AND id = @id;
+
+-- LockDirectLink prevents an unlink or a change of Connection between a decision and its Page's insert.
+-- A play reads the same target in its read-only snapshot without this lock.
+-- name: LockDirectLink :exec
+SELECT id FROM account_links
+WHERE org_id = @org_id AND user_id = @user_id AND public_id = @link
+FOR SHARE;
+
+-- name: GetDirectTarget :one
+SELECT o.direct_messages, u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
+       c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
+FROM organizations o
+JOIN users u ON u.org_id = @org_id AND u.id = @user_id
+LEFT JOIN account_links al ON al.org_id = @org_id AND al.user_id = u.id AND al.public_id = @link
+LEFT JOIN connections c ON c.org_id = al.org_id AND c.id = al.connection_id
+WHERE o.id = @org_id;

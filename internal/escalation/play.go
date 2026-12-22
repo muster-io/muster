@@ -51,13 +51,14 @@ import (
 
 // The kinds of an entry of a play's timeline (ChainPlayEntry).
 const (
-	PlayPage       = "page"
-	PlayRuleAction = "rule_action"
-	PlayCall       = "call"
-	PlaySkipped    = "skipped"
-	PlayNotReached = "not_reached"
-	PlayWebhook    = "webhook"
-	PlayRepeats    = "repeats"
+	PlayPage          = "page"
+	PlayRuleAction    = "rule_action"
+	PlayCall          = "call"
+	PlayDirectMessage = "direct_message"
+	PlaySkipped       = "skipped"
+	PlayNotReached    = "not_reached"
+	PlayWebhook       = "webhook"
+	PlayRepeats       = "repeats"
 )
 
 // The kinds of whom a Page of a play names, and the actions of a Notification rule.
@@ -169,6 +170,7 @@ type PlayEntry struct {
 	Destinations []PlayDestination
 	Person       *UserRef
 	Action       string
+	Messenger    string
 	Gateway      *GatewayRef
 	Reason       string
 	Count        int
@@ -230,6 +232,7 @@ type Player struct {
 	calls   CallTargets
 	targets PlayTargets
 	rules   RuleSets
+	links   DirectTargets
 }
 
 // PlayerConfig is what a play reads: the main pool, in whose read-only transaction it reads everything, the On-call of
@@ -242,12 +245,13 @@ type PlayerConfig struct {
 	Calls   CallTargets
 	Targets PlayTargets
 	Rules   RuleSets
+	Links   DirectTargets
 }
 
 // Player returns the plays of the chains of s.
 func (s *Service) Player(cfg PlayerConfig) *Player {
 	return &Player{s: s, read: readOnlyOn(cfg.DB), onCalls: cfg.OnCalls, calls: cfg.Calls, targets: cfg.Targets,
-		rules: cfg.Rules}
+		rules: cfg.Rules, links: cfg.Links}
 }
 
 // readOnlyOn runs f in a transaction of b made read-only before its first read, so that a write fails it, and
@@ -1068,7 +1072,21 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 			return err
 		}
 	}
+	// Emit all actions preceding an immediate Mention before the shared Page, just as
+	// notificationrules.Start does across the people of the step.
 	if len(mentioned) > 0 {
+		for i, x := range people {
+			if len(plans[i]) == 0 || !plans[i][0].At.Equal(at) || plans[i][0].Mentions == 0 {
+				continue
+			}
+			m := &plans[i][0]
+			for len(m.Actions) > 0 && m.Actions[0].Kind != notificationrules.KindMention {
+				if err := c.ruleAction(ctx, st, x, m.Actions[0], at); err != nil {
+					return err
+				}
+				m.Actions = m.Actions[1:]
+			}
+		}
 		target.People = mentioned
 		e := c.entry(st, PlayPage)
 		e.Importance, e.Target, e.Destinations = st.Importance, target, dests
@@ -1077,7 +1095,13 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 	for i, x := range people {
 		var solo []groups.PageTarget
 		for _, m := range plans[i] {
-			if m.Mentions > 0 {
+			for _, a := range m.Actions {
+				if a.Kind != notificationrules.KindMention {
+					if err := c.ruleAction(ctx, st, x, a, m.At); err != nil {
+						return err
+					}
+					continue
+				}
 				// FireRule makes each later Mention a Page of its own, even when two rules fire together.
 				page := targets
 				if !m.At.Equal(at) {
@@ -1088,13 +1112,27 @@ func (c *chainPlay) page(ctx context.Context, st runStep, target *PlayTarget, pe
 				}
 				c.mention(st, x, dests, page, m.At)
 			}
-			for _, gw := range m.Calls {
-				if err := c.ruleCall(ctx, st, x, gw, m.At); err != nil {
-					return err
-				}
-			}
 		}
 	}
+	return nil
+}
+
+// ruleAction plays one of the actions that makes a Page of its own.
+func (c *chainPlay) ruleAction(ctx context.Context, st runStep, x person, a notificationrules.Action, at time.Time) error {
+	if a.Kind == notificationrules.KindCall {
+		return c.ruleCall(ctx, st, x, a.GatewayID, at)
+	}
+	t, err := directTarget(ctx, c.r.tx, c.r.p.links, x.id, a.AccountLinkID, false)
+	if err != nil {
+		return err
+	}
+	e := c.entry(st, PlayDirectMessage)
+	who := x.ref
+	e.Importance, e.Person, e.Action, e.Messenger = st.Importance, &who, notificationrules.KindDirectMessage, t.Messenger
+	if t.Reason != "" {
+		e.Kind, e.Reason = PlaySkipped, t.Reason
+	}
+	c.add(at, e)
 	return nil
 }
 

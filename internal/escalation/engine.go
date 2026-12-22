@@ -303,9 +303,12 @@ func (w *walk) page(ctx context.Context, st runStep, p *groups.ChainProgress) (h
 			p.Skips = append(p.Skips, made.Skips...)
 			return 0, w.record(ctx, st, OutcomeSkipped, made.Skip)
 		}
+		// Rule actions may put a skip between two Pages of this same step. Their After
+		// counts are relative to this step, after the skips already recorded for its people.
+		before := len(p.Skips)
 		p.Skips = append(p.Skips, made.Skips...)
 		for _, pg := range made.Pages {
-			pg.After, pg.Seq = len(p.Skips), w.seq
+			pg.After, pg.Seq = before+pg.After, w.seq
 			w.seq++
 			p.Pages = append(p.Pages, pg)
 		}
@@ -486,6 +489,18 @@ type personSkip struct {
 	user   *dbgen.ListPeopleStatesRow
 }
 
+// personSkipReason applies to the original step and each later direct-message action (C-32.FR-14).
+func personSkipReason(status, role string) string {
+	switch {
+	case status == statusDisabled || status == statusDeleted:
+		return groups.SkipDisabled
+	case role == roleViewer:
+		return groups.SkipViewer
+	default:
+		return ""
+	}
+}
+
 // pageable are the people ids a step names, in their order, who may still be Paged as rows read them, and a skip of
 // each who became a Viewer (viewer) or was disabled or deleted (disabled) since the step was saved (C-32.FR-14,
 // C-32.AC-15). The running engine (walk) and the play (play.go) both take it.
@@ -498,12 +513,9 @@ func pageable(ids []int64, rows []dbgen.ListPeopleStatesRow) ([]int64, []personS
 	var skips []personSkip
 	for _, id := range ids {
 		u, found := byID[id]
-		reason := ""
-		switch {
-		case !found || u.Status == statusDisabled || u.Status == statusDeleted:
+		reason := personSkipReason(u.Status, u.Role)
+		if !found {
 			reason = groups.SkipDisabled
-		case u.Role == roleViewer:
-			reason = groups.SkipViewer
 		}
 		if reason == "" {
 			ok = append(ok, id)

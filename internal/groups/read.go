@@ -661,8 +661,10 @@ type TimelineEntry struct {
 	// PagedUsers are the people a Page names and Gateway the Notification gateway of a call, for an event of the kind
 	// escalation (C-32.FR-19, C-30.FR-7), the reason being Reason, or of the call an acknowledgement through the
 	// Transport gateway came from (C-30.FR-6).
-	PagedUsers []*ActorRef
-	Gateway    *Ref
+	PagedUsers       []*ActorRef
+	Gateway          *Ref
+	DirectConnection *PageConnection
+	DirectOutcome    string
 	// Everyone is the word for everyone in the chat that a page_team step wrote, and Importance how a step Paged its
 	// people, normal or important, of a Page by Mention's paged and page_not_delivered (C-32.FR-19); the Team of a
 	// page_team step is Team.
@@ -939,6 +941,10 @@ func (s *Service) entries(ctx context.Context, gid int64, asc bool, kinds []stri
 			e.Mentions = orEmpty(r.Mentions)
 		}
 		if e.Kind == KindEscalation {
+			if r.DirectPublicID.Valid {
+				e.DirectConnection = &PageConnection{PublicID: r.DirectPublicID.String, Name: r.DirectName.String, Type: r.DirectType.String}
+				e.DirectOutcome, e.Reason = r.DirectOutcome.String, textOf(r.DirectReason)
+			}
 			e.PagedUsers = make([]*ActorRef, len(r.PagedUserIds))
 			for i, id := range r.PagedUserIds {
 				e.PagedUsers[i] = &ActorRef{Kind: "user", id: id}
@@ -1273,7 +1279,7 @@ func (s *Service) entryChains(ctx context.Context, entries []TimelineEntry) erro
 // pageEntry reports whether e is the paged or page_not_delivered of a Page by Mention of a step of a run.
 func pageEntry(e TimelineEntry) bool {
 	return e.Kind == KindEscalation && (e.Event == string(EventPaged) || e.Event == string(EventPageNotDelivered)) &&
-		e.gatewayID == 0 && e.runID != 0 && e.Step != nil
+		e.gatewayID == 0 && e.DirectConnection == nil && e.runID != 0 && e.Step != nil
 }
 
 // entryPages gives the paged and page_not_delivered entries of Pages by Mention the types of the Destinations their
