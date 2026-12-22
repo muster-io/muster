@@ -231,6 +231,10 @@ Go version (go.mod), Node version (`.node-version`) and pnpm version (`packageMa
   a `status` (`creator`, `administrator`, `member`, `restricted` with `is_member`, `left` or `kicked`, an admin with
   `is_anonymous`), or an `error_code` and a `description` to answer instead, which `/_fake/faults` cannot aim at one
   person.
+  The fake Mattermost server takes `PUT /_fake/config` with `{"delete_at":{"u-alice":123}}` to mark Alice
+  deactivated for `GET /api/v4/users/u-alice` (an empty map clears all). `GET /_fake/dms` shows direct posts
+  with their actions and edits. On the fake Slack server use `GET /_fake/dms?user=U0FAKEALICE&app=a`.
+  Both take `POST /_fake/press` on these messages just as on channel messages.
   For a private Telegram chat, `PUT /_fake/people/{user}` with `{"started":false}` or `{"blocked":true}`
   makes the bot answer that the person never started it or has blocked it. Use `{"started":true}` to undo
   either. An optional `bot` selects the bot by id. To press a direct message's button, send

@@ -147,7 +147,7 @@ func (h *callback) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		writeProblem(w, http.StatusInternalServerError, "internal", "Internal error", "The press could not be handled.")
 		h.cfg.Log.Log(ctx, logging.SlackPress, logging.F("connection", ""), logging.F("group", ""),
-			logging.F("command", ""), logging.F("outcome", outcomeFailed), logging.F("error", err.Error()))
+			logging.F("direct_message", ""), logging.F("command", ""), logging.F("outcome", outcomeFailed), logging.F("error", err.Error()))
 		return
 	case conn.Mode != EventModeHTTP || secret == "":
 		h.unauthorized(ctx, w, known, reasonWrongMode)

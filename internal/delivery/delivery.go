@@ -424,6 +424,7 @@ func metricOutcome(k OutcomeKind) string {
 
 // queries are the queries of the package.
 type queries interface {
+	NativeConnectionHold(context.Context, dbgen.NativeConnectionHoldParams) (time.Time, error)
 	ListRouteDestinations(ctx context.Context, arg dbgen.ListRouteDestinationsParams) (
 		[]dbgen.ListRouteDestinationsRow, error)
 	GetRouteDelivery(ctx context.Context, arg dbgen.GetRouteDeliveryParams) (dbgen.GetRouteDeliveryRow, error)
@@ -927,6 +928,10 @@ type DirectMessenger interface {
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
+	checkHold                   func(context.Context) (Outcome, error)
+	publicID, groupPublicID     string
+	plain                       bool
+	Messenger                   string
 	ConnectionPublicID, Account string
 	// ChatID and MessageID identify the sent message for its one edit.
 	ChatID, MessageID string
@@ -936,9 +941,23 @@ type DirectContent struct {
 	CheckTelegram func(context.Context) *DirectOutcome
 }
 
+// CheckHold rechecks the Connection before each further request of a
+// direct send. A non-nil answer ends the call without sending the Page.
+func (m DirectContent) CheckHold(ctx context.Context) *DirectOutcome {
+	if m.checkHold == nil {
+		return nil
+	}
+	hold, err := m.checkHold(ctx)
+	if err != nil || hold.NotSent {
+		return &DirectOutcome{Outcome: hold, holdErr: err}
+	}
+	return nil
+}
+
 // DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.
 type DirectOutcome struct {
 	Outcome
+	holdErr        error
 	ChatID, Reason string
 	abandoned      bool // The final lease check failed. Leave the row to its current or next owner.
 }

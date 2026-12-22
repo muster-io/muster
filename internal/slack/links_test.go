@@ -465,11 +465,14 @@ func TestSendCode(t *testing.T) {
 	}
 	recs := e.rec.got()
 	if len(recs) != 1 || recs[0].Operation != "chat.postMessage" ||
-		!strings.Contains(string(recs[0].RequestBody), `"channel":"`+fakeslack.UserAlice+`"`) {
+		!strings.Contains(e.requests("chat.postMessage")[0].Body, `"channel":"`+fakeslack.UserAlice+`"`) {
 		t.Fatalf("records %+v", recs)
 	}
+	if !strings.Contains(string(recs[0].RequestBody), "You requested a link to Muster.") {
+		t.Fatal("masked request cannot be identified as a code message")
+	}
 	for name, body := range map[string][]byte{"request": recs[0].RequestBody, "answer": recs[0].ResponseBody} {
-		if strings.Contains(string(body), code) || !strings.Contains(string(body), "[redacted]") {
+		if strings.Contains(string(body), code) || strings.Contains(string(body), fakeslack.UserAlice) || strings.Contains(string(body), dms[0].Channel) || !strings.Contains(string(body), "[redacted]") {
 			t.Errorf("the %s body %s", name, body)
 		}
 	}

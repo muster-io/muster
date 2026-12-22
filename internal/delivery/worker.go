@@ -1435,7 +1435,7 @@ func (w *Worker) deliveryTurn(ctx context.Context, org int64, a attempt, first b
 		}
 	}
 	if a.row.StormID.Valid || (!a.publication && !a.republish && !a.finalReply) {
-		return true, nil
+		return w.readyToSend(ctx, w.Store.q(), org, a)
 	}
 	if first && a.publication && !a.started {
 		// A release or Attach may commit while the UPDATE waits. Check the release on the
@@ -1473,11 +1473,42 @@ func (w *Worker) checkPublication(ctx context.Context, q queries, org int64, a a
 	current := !a.publication || a.row.DesiredRetire ||
 		(state.LateNote == a.late && state.PublicationLoud == a.row.PublicationLoud)
 	if err == nil && current && !state.KeptBack && state.AttachedToID == a.row.AttachedToID {
-		return true, nil
+		return w.readyToSend(ctx, q, org, a)
 	}
 	at := w.Lease.Clocks.Business.Now().UTC()
 	_, err = w.retry(ctx, q, org, a, at, Outcome{}, at)
 	return false, err
+}
+
+// A Connection hold can overtake an already reserved token on another
+// replica. Check after any wait for the lease or Publication row. A start
+// cancelled here is rolled back by retry in the same transaction.
+func (w *Worker) readyToSend(ctx context.Context, q queries, org int64, a attempt) (bool, error) {
+	held, err := w.nativeHold(ctx, q, org, a.destination)
+	if err != nil || !held.NotSent {
+		return err == nil, err
+	}
+	_, err = w.retry(ctx, q, org, a, held.heldUntil.Add(TokenMargin), held, w.Lease.Clocks.Business.Now().UTC())
+	return false, err
+}
+
+// Telegram checks the chat and Connection together in its adapter.
+func (w *Worker) nativeHold(ctx context.Context, q queries, org int64, d Destination) (Outcome, error) {
+	if d.Connection == nil || (d.Type != TypeMattermost && d.Type != TypeSlack) {
+		return Outcome{}, nil
+	}
+	return w.connectionHold(ctx, q, org, *d.Connection)
+}
+
+func (w *Worker) connectionHold(ctx context.Context, q queries, org, connection int64) (Outcome, error) {
+	until, err := q.NativeConnectionHold(ctx, dbgen.NativeConnectionHoldParams{OrgID: org, ConnectionID: connection})
+	if err != nil {
+		return Outcome{}, fmt.Errorf("read the Connection hold at the turn of a call: %w", err)
+	}
+	if wait := until.Sub(w.Lease.Clocks.Business.Now()); wait > 0 {
+		return Outcome{Kind: OutcomeRetryAfter, Scope: ScopeConnection, RetryAfter: wait, NotSent: true, heldUntil: until}, nil
+	}
+	return Outcome{}, nil
 }
 
 func (w *Worker) publicationState(ctx context.Context, q queries, org, id int64) (dbgen.GetPublicationStateRow, error) {

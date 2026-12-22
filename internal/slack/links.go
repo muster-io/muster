@@ -15,6 +15,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The paging of users.list (C-24.FR-12, F-095): 200 accounts a page, as Slack advises, and a bound on the pages that
@@ -217,6 +218,7 @@ func (b *linkBot) SendLinked(ctx context.Context, userID, text string) error {
 // accountlinks.ErrDirectMessageRefused and messagesTabDisabled accountlinks.ErrMessagesTabDisabled; both leave the
 // Connection as it is.
 func (b *linkBot) direct(ctx context.Context, call, userID, text string) error {
+	ctx = requestlog.WithDirect(ctx, logging.Secret(userID))
 	r := b.conn.Client.Call(ctx, b.class, "chat.postMessage", Args{"channel": userID,
 		"text": answerText.Replace(text), "unfurl_links": false, "unfurl_media": false})
 	if slices.Contains(refusedDirect, r.ErrorCode) {

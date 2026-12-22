@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -2955,4 +2956,354 @@ func (r twoPeople) EditDirect(_ context.Context, c delivery.Call, m delivery.Dir
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
 	return r.edit(m)
+}
+
+// A nativePageRecorder returns the same message id in every private chat.
+// Only the correct chat on the correct Connection can bind a press.
+type nativePageRecorder struct {
+	*deliverytest.Recorder
+	messenger    string
+	sends, edits atomic.Int32
+}
+
+func (r *nativePageRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger != r.messenger || c.Class != outbound.ClassDelivery || c.Destination.ID != 0 {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	if r.sends.Add(1) == 1 {
+		return delivery.DirectOutcome{Outcome: deliverytest.RetryAfter(9*time.Second, delivery.ScopeConnection).Outcome}
+	}
+	return delivery.DirectOutcome{ChatID: "D" + m.Account, Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "1"}}
+}
+
+func (r *nativePageRecorder) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger != r.messenger || c.Class != outbound.ClassDelivery || c.Destination.ID != 0 || m.MessageID != "1" || m.ChatID != "D"+m.Account || len(m.Message.Buttons) > 0 {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	if r.edits.Add(1) == 1 {
+		return delivery.DirectOutcome{Outcome: deliverytest.RetryAfter(9*time.Second, delivery.ScopeConnection).Outcome}
+	}
+	return acceptedDirect(m)
+}
+
+func (l *directLive) nativeConnection(t *testing.T, messenger string) {
+	t.Helper()
+	// Start with no Destination on this Connection.
+	if messenger == delivery.TypeSlack {
+		l.tg = l.count(t, `INSERT INTO connections(org_id,public_id,type,name,slack_event_mode,bot_token_ciphertext,bot_token_key_id,
+                        bot_token_updated_at,slack_app_token_ciphertext,slack_app_token_key_id,slack_app_token_updated_at,limiter_limit,
+                        limiter_per_seconds,created_at,updated_at) VALUES($1,'CNAAAAAAAAAAS1','slack','sl','socket','\x00','k1',$2,'\x00','k1',$2,1000,1,$2,$2) RETURNING id`, l.orgID, t0)
+	} else {
+		l.tg = l.count(t, `INSERT INTO connections(org_id,public_id,type,name,mattermost_server_url,bot_token_ciphertext,bot_token_key_id,
+                        bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at) VALUES($1,'CNAAAAAAAAAAM1','mattermost','mm',
+                        'https://mm.example.org','\x00','k1',$2,1000,1,$2,$2) RETURNING id`, l.orgID, t0)
+	}
+}
+
+func (l *directLive) nativeDestination(t *testing.T, messenger string) int64 {
+	t.Helper()
+	conn := l.tg
+	dest := l.dests[0]
+	if messenger == delivery.TypeSlack {
+		dest = l.count(t, `INSERT INTO destinations(org_id,public_id,type,name,connection_id,slack_channel_id,mentions,limiter_limit,
+                        limiter_per_seconds,health,created_at,updated_at) VALUES($1,'DSAAAAAAAAAAS1','slack','sl',$2,'C0FAKEALERTS','{}',1000,1,'healthy',$3,$3) RETURNING id`, l.orgID, conn, t0)
+	} else {
+		l.exec(t, `UPDATE destinations SET connection_id=$1 WHERE id=$2`, conn, dest)
+	}
+
+	return dest
+}
+
+func TestIntegrationDirectNativeConnections(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+			t.Run(messenger, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				r := &nativePageRecorder{Recorder: l.rec, messenger: messenger}
+				other, otherLink := l.tg, l.link
+				for _, w := range []*delivery.Worker{l.a, l.b} {
+					w.Adapters[messenger] = r
+				}
+				l.nativeConnection(t, messenger)
+				limit := 101
+				if messenger == delivery.TypeSlack {
+					limit = 100
+				}
+				link := func(public, account string) int64 {
+					return l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+                       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`, l.orgID, public, l.user, messenger, l.tg, account, t0)
+				}
+				l.link = link("AKAAAAAAAAAAA2", "U1")
+				first := l.queue(t, "One", true)
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds=ARRAY(SELECT i*60 FROM generate_series(1,101) i) WHERE id=$1`, l.routeID)
+				if next, err := l.a.Round(ctx); err != nil || next != 9*time.Second {
+					t.Fatalf("wake after send = %v, %v", next, err)
+				}
+				l.want(t, first.Page, "waiting", "")
+				// Another Connection can send, but another person and a Root
+				// message on this Connection both observe the first replica's hold.
+				conn := l.tg
+				l.tg, l.link = other, otherLink
+				separate := l.queue(t, "Separate", false)
+				l.tg = conn
+				l.user = l.count(t, `INSERT INTO users(org_id,public_id,login,name,role,source,status,created_at,updated_at)
+                    VALUES($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+				l.link = link("AKAAAAAAAAAAA3", "U2")
+				second := l.queue(t, "Two", false)
+				dest := l.nativeDestination(t, messenger)
+				l.attach(t, dest)
+				l.fire(t, "Root", "Root")
+				l.attach(t)
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("1", ""))
+				l.round(t, l.b)
+				l.want(t, separate.Page, "sent", "")
+				l.want(t, second.Page, "waiting", "")
+				if r.sends.Load() != 1 || len(l.rec.Calls()) != 0 || l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 0 {
+					t.Fatal("hold did not stay on the Connection")
+				}
+				l.business.Advance(10 * time.Second)
+				l.round(t, l.a)
+				l.business.Advance(time.Second)
+				l.round(t, l.b)
+				l.want(t, first.Page, "sent", "")
+				l.want(t, second.Page, "sent", "")
+				if l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != 1 ||
+					l.count(t, `SELECT count(*) FROM direct_messages WHERE connection_id=$1 AND snooze_buttons_confirmed
+                        AND cardinality(snooze_button_seconds)=$2`, conn, limit) != 2 {
+					t.Fatal("Root message or menu choices missing")
+				}
+				var id string
+				if err := l.d.Pool.QueryRow(ctx, `SELECT public_id FROM direct_messages WHERE page_id=$1`, first.Page).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := l.svc.DirectBinding(ctx, conn, id, "DU2", "1"); !errors.Is(err, delivery.ErrNotBound) {
+					t.Fatal("bound to another chat")
+				}
+				if _, err := l.svc.DirectBinding(ctx, conn, id, "DU1", "1"); err != nil {
+					t.Fatal(err)
+				}
+				l.ack(t, first.GroupPublicID)
+				if next, err := l.b.Round(ctx); err != nil || next != 9*time.Second {
+					t.Fatalf("wake after edit = %v, %v", next, err)
+				}
+				l.ack(t, second.GroupPublicID)
+				l.round(t, l.a)
+				if r.edits.Load() != 1 {
+					t.Fatal("the second edit bypassed the hold")
+				}
+				for range 3 {
+					l.business.Advance(10 * time.Second)
+					l.round(t, l.a)
+				}
+				if r.edits.Load() != 3 || l.count(t, `SELECT count(*) FROM direct_messages WHERE connection_id=$1 AND edit_state='edited'`, conn) != 2 ||
+					l.count(t, `SELECT count(*) FROM destinations WHERE health<>'healthy'`) != 0 {
+					t.Fatal("the edits did not settle independently")
+				}
+			})
+		}
+	})
+}
+
+// Replica A holds a prepared Publication and its token. Replica B receives
+// the 429 from a private send after that preparation, before the call.
+func TestIntegrationDirectNativePreparedHold(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+			t.Run(messenger, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.nativeConnection(t, messenger)
+				l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+                    VALUES($1,'AKAAAAAAAAAAA2',$2,$3,$4,'U1',$5) RETURNING id`, l.orgID, l.user, messenger, l.tg, t0)
+				r := &nativePageRecorder{Recorder: l.rec, messenger: messenger}
+				l.a.Adapters[messenger], l.b.Adapters[messenger] = r, r
+				dest := l.nativeDestination(t, messenger)
+				l.attach(t, dest)
+				l.fire(t, "Prepared", "Prepared")
+				l.attach(t)
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("1", ""))
+				started, release := make(chan struct{}), make(chan struct{})
+				resume := sync.OnceFunc(func() { close(release) })
+				signal := sync.OnceFunc(func() { close(started) })
+				defer resume()
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+					if event == delivery.RoundRuns {
+						signal()
+						<-release
+					}
+				})
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(ctx); done <- err }()
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("missing prepared delivery: %v", err)
+				}
+				if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=999`, l.orgID, l.tg) != 1 {
+					t.Fatal("replica A did not reserve a token")
+				}
+				page := l.queue(t, "Private", true)
+				l.round(t, l.b)
+				l.want(t, page.Page, "waiting", "")
+				until := l.business.Now().Add(9 * time.Second)
+				l.business.Advance(2 * time.Second)
+				resume()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if r.sends.Load() != 1 || len(l.rec.Calls()) != 0 || len(attemptLines(t, l.log.String())) != 0 ||
+					l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND state='pending' AND attempts=0 AND lease_owner IS NULL
+                        AND publication_started_at IS NULL AND next_attempt_at=$2`, dest, until.Add(delivery.TokenMargin)) != 1 ||
+					l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1 AND refilled_at=$2`, l.tg, until) != 1 {
+					t.Fatal("prepared Publication sent, charged or extended the shared hold")
+				}
+				l.business.Set(until.Add(-time.Millisecond))
+				l.round(t, l.b)
+				if len(l.rec.Calls()) != 0 {
+					t.Fatal("early Publication")
+				}
+				l.business.Set(until.Add(delivery.TokenMargin))
+				l.round(t, l.a)
+				l.business.Advance(time.Second)
+				l.round(t, l.b)
+				l.want(t, page.Page, "sent", "")
+				if l.rec.Count(deliverytest.MethodPublish) != 1 || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != 1 {
+					t.Fatal("expected exactly one Publication after hold")
+				}
+			})
+		}
+	})
+}
+
+type plainPageRecorder struct {
+	*deliverytest.Recorder
+	calls atomic.Int32
+}
+
+func (r *plainPageRecorder) SendDirect(_ context.Context, c delivery.Call, _ delivery.DirectContent) delivery.DirectOutcome {
+	r.calls.Add(1)
+	if !c.Plain {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeMarkupRejected}}
+	}
+	return delivery.DirectOutcome{ChatID: "DPRIVATE", Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "9.1"}}
+}
+
+func (r *plainPageRecorder) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.ChatID != "DPRIVATE" || m.MessageID != "9.1" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return r.SendDirect(ctx, c, m)
+}
+
+// The first Slack request offered signed buttons, but only its plain
+// retry reached the chat. Neither action from that request can bind.
+func TestIntegrationDirectSlackPlainRetry(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.nativeConnection(t, delivery.TypeSlack)
+		l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+            VALUES($1,'AKAAAAAAAAAAA2',$2,'slack',$3,'U1',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+		r := &plainPageRecorder{Recorder: l.rec}
+		l.a.Adapters[delivery.TypeSlack], l.b.Adapters[delivery.TypeSlack] = r, r
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
+		page := l.queue(t, "Plain", true)
+		l.round(t, l.a)
+		l.want(t, page.Page, "sent", "")
+		var id string
+		if err := l.d.Pool.QueryRow(t.Context(), `SELECT public_id FROM direct_messages WHERE page_id=$1 AND attempts=1 AND
+            NOT snooze_buttons_confirmed AND chat_id='DPRIVATE' AND message_id='9.1'`, page.Page).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.svc.DirectBinding(t.Context(), l.tg, id, "DPRIVATE", "9.1"); !errors.Is(err, delivery.ErrNotBound) {
+			t.Fatal("accepted a button from rejected markup")
+		}
+		l.ack(t, page.GroupPublicID)
+		l.round(t, l.b)
+		if r.calls.Load() != 4 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=1 AND edit_attempts=1 AND edit_state='edited'`, page.Page) != 1 ||
+			l.count(t, `SELECT count(*) FROM delivery_events`) != 0 {
+			t.Fatal("plain edit did not settle once and independently of Destinations")
+		}
+	})
+}
+
+// A second worker receives and commits a 429 while one of the requests
+// leading up to a direct post is still in flight on the first replica.
+func TestIntegrationDirectMattermostInFlight(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, step := range []string{"users/U1", "users/me", "channels/direct"} {
+			t.Run(step, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.nativeConnection(t, delivery.TypeMattermost)
+				l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+                    VALUES($1,'AKAAAAAAAAAAA2',$2,'mattermost',$3,'U1',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+				page := l.queue(t, "Private", true)
+				dest := l.nativeDestination(t, delivery.TypeMattermost)
+				l.attach(t, dest)
+				started, release := make(chan struct{}), make(chan struct{})
+				var calls atomic.Int32
+				resume := sync.OnceFunc(func() { close(release) })
+				defer resume()
+				barrier := sync.OnceFunc(func() {
+					close(started)
+					<-release
+				})
+				directMattermostServer(t, l.a, l.tg, nil, func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if r.URL.Path == "/api/v4/"+step {
+						barrier()
+					}
+					mattermostStep(w, r)
+				})
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(t.Context()); done <- err }()
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("never reached %s: %v", step, err)
+				}
+				n := calls.Load()
+				l.fire(t, "Concurrent", "Concurrent")
+				concurrent := l.count(t, `SELECT id FROM alert_groups WHERE public_id=$1`, l.group(t, "Concurrent"))
+				// The Page's settlement re-renders its own Alert Group. Only
+				// Concurrent should have a Root message on this Destination.
+				l.attach(t)
+				l.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(9*time.Second, delivery.ScopeConnection), publishedAs("41", ""))
+				l.round(t, l.b)
+				until := l.business.Now().Add(9 * time.Second)
+				l.business.Advance(2 * time.Second)
+				resume()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, page.Page, "waiting", "")
+				if calls.Load() != n || l.rec.Count(deliverytest.MethodPublish) != 1 ||
+					l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=0 AND next_attempt_at=$2`, page.Page, until.Add(delivery.TokenMargin)) != 1 ||
+					l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1 AND refilled_at=$2`, l.tg, until) != 1 {
+					t.Fatalf("crossed the hold after %s or charged the unsent Page", step)
+				}
+				// Keep both attempts of the Root message on the same recorder.
+				l.a.Adapters[delivery.TypeMattermost] = struct {
+					delivery.Adapter
+					delivery.DirectMessenger
+				}{l.rec, l.a.Adapters[delivery.TypeMattermost].(delivery.DirectMessenger)}
+				l.business.Set(until.Add(delivery.TokenMargin))
+				l.round(t, l.a)
+				l.want(t, page.Page, "sent", "")
+				first := l.rec.Count(deliverytest.MethodPublish)
+				l.business.Advance(time.Second)
+				l.round(t, l.b)
+				publications := l.rec.Calls()
+				if calls.Load() != n+4 || len(publications) != 2 || first < 1 ||
+					l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND alert_group_id=$2 AND published_at IS NOT NULL AND message_id='41'`, dest, concurrent) != 1 {
+					t.Fatalf("after %s, %d new requests, %d calls at first refill and %d finally, want 4 new requests and 2 publications", step, calls.Load()-n, first, len(publications))
+				}
+				for i, call := range publications {
+					if call.Method != deliverytest.MethodPublish || call.Links.AlertGroup != concurrent || call.Destination.ID != dest ||
+						call.Answered.Kind != []delivery.OutcomeKind{delivery.OutcomeRetryAfter, delivery.OutcomeOK}[i] {
+						t.Fatalf("publication %d: %s on group %d, Destination %d, outcome %s", i, call.Method, call.Links.AlertGroup, call.Destination.ID, call.Answered.Kind)
+					}
+				}
+			})
+		}
+	})
 }

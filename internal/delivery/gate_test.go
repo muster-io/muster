@@ -240,6 +240,14 @@ type heldStore struct {
 	replyRetries []dbgen.RecordReplyRetryParams
 	eventRetries []dbgen.RecordWebhookEventRetryParams
 	holds        []dbgen.HoldBucketParams
+	nativeTarget dbgen.NativeConnectionHoldParams
+	nativeUntil  time.Time
+	nativeErr    error
+}
+
+func (s *heldStore) NativeConnectionHold(_ context.Context, p dbgen.NativeConnectionHoldParams) (time.Time, error) {
+	s.nativeTarget = p
+	return s.nativeUntil, s.nativeErr
 }
 
 func (s *heldStore) RecordDeliveryRetry(_ context.Context, arg dbgen.RecordDeliveryRetryParams) (
@@ -604,6 +612,10 @@ type leaseStore struct {
 	replies    []dbgen.RenewHeldReplyLeaseParams
 }
 
+func (s *leaseStore) NativeConnectionHold(context.Context, dbgen.NativeConnectionHoldParams) (time.Time, error) {
+	return time.Time{}, nil
+}
+
 func (s *leaseStore) RenewHeldDeliveryLease(_ context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error) {
 	s.deliveries = append(s.deliveries, arg)
 	return s.rows, nil
@@ -647,7 +659,7 @@ type noDatabase struct{}
 func (noDatabase) Begin(context.Context) (pgx.Tx, error) { return nil, errors.New("no database") }
 
 // TestLateTurnRenewsTheLease: an edit whose turn comes with at least turnBudget of its lease left — its three requests
-// within outbound.CallTimeout and one more, 40 s of the 60 s Lease — is made without a statement; one whose turn comes
+// within outbound.CallTimeout and one more, 40 s of the 60 s Lease — checks the Connection without renewing the lease. One whose turn comes
 // later, though more than half the lease is left, renews its lease first, guarded by it, and is made under the renewed
 // lease; and one whose lease ran out while it waited is neither made nor recorded, as another replica may hold the row
 // and send a newer state — a delivery and a Thread reply alike. Without the renewal, the call whose lease ran out would
@@ -738,6 +750,76 @@ func TestGateTelegramDeadlines(t *testing.T) {
 		if held := g.held(third, gate0.Add(3*time.Second)); (held != nil) != (tc.connection > 3*time.Second) ||
 			held != nil && !held.heldUntil.Equal(o.connectionUntil) {
 			t.Fatalf("third chat hold %+v, want deadline %v", held, o.connectionUntil)
+		}
+	}
+}
+
+// An earlier answer on the line can still be awaiting settlement while
+// another replica has already recorded a different Connection deadline.
+func TestGateNativePreparedRows(t *testing.T) {
+	for _, messenger := range []string{TypeMattermost, TypeSlack} {
+		for _, tc := range []struct {
+			name          string
+			scope         Scope
+			local, shared int
+		}{
+			{"longer persisted Connection", ScopeConnection, 7, 11},
+			{"longer local Connection", ScopeConnection, 11, 7},
+			{"longer local Destination", ScopeDestination, 11, 7},
+			{"shorter local Destination", ScopeDestination, 7, 11},
+		} {
+			t.Run(messenger+"/"+tc.name, func(t *testing.T) {
+				clk, conn := clock.NewManual(gate0), int64(5)
+				d := Destination{ID: 11, PublicID: "DSAAAAAAAAAAG1", Type: messenger, Connection: &conn}
+				s := &heldStore{nativeUntil: gate0.Add(time.Duration(tc.shared) * time.Second)}
+				var log bytes.Buffer
+				w := &Worker{Store: &Store{begin: heldBeginner{func() { clk.Advance(time.Second) }}, queries: func(dbgen.DBTX) queries { return s }},
+					Lease:    db.Lease{Owner: "r1", Duration: Lease, Clocks: clock.Clocks{Business: clk, Real: clk}},
+					Adapters: Adapters{messenger: noCalls{t}}, Log: logging.New(&log, logging.LevelInfo)}
+				g := newGate()
+				g.answered(d, Outcome{Kind: OutcomeRetryAfter, Scope: tc.scope, RetryAfter: time.Duration(tc.local) * time.Second}, gate0)
+				ctx := withGate(t.Context(), g)
+				clk.Advance(time.Second)
+				a := attempt{row: dbgen.GetLeasedDeliveryRow{ID: 1}, destination: d, publication: true}
+				reply := replyAttempt{row: dbgen.GetLeasedReplyRow{ID: 9, DeliveryID: 1}, destination: d}
+				if err := w.call(ctx, 1, a); err != nil {
+					t.Fatal(err)
+				}
+				if ended, err := w.sendReply(ctx, 1, reply); ended || err != nil {
+					t.Fatalf("reply ended %v, %v", ended, err)
+				}
+				if s.nativeTarget != (dbgen.NativeConnectionHoldParams{OrgID: 1, ConnectionID: conn}) ||
+					len(s.retries) != 1 || len(s.replyRetries) != 1 || len(s.holds) != 2 {
+					t.Fatalf("lookup %+v, deliveries %+v, replies %+v, holds %+v", s.nativeTarget, s.retries, s.replyRetries, s.holds)
+				}
+				until := gate0.Add(11 * time.Second)
+				due := until.Add(TokenMargin)
+				if r := s.retries[0]; !r.At.Equal(due) || r.Counted || r.KeepStarted {
+					t.Errorf("delivery retry %+v", r)
+				}
+				if r := s.replyRetries[0]; !r.At.Equal(due) || r.Counted {
+					t.Errorf("reply retry %+v", r)
+				}
+				scope, id := ScopeConnection, conn
+				if tc.scope == ScopeDestination && tc.local > tc.shared {
+					scope, id = ScopeDestination, d.ID
+				}
+				for _, h := range s.holds {
+					if !h.Until.Equal(until) || h.SubjectKind != string(scope) || h.SubjectID != id {
+						t.Errorf("hold %+v", h)
+					}
+				}
+				s.nativeErr = errors.New("read failed")
+				if err := w.call(ctx, 1, a); !errors.Is(err, s.nativeErr) {
+					t.Errorf("delivery: %v", err)
+				}
+				if _, err := w.sendReply(ctx, 1, reply); !errors.Is(err, s.nativeErr) {
+					t.Errorf("reply: %v", err)
+				}
+				if len(s.retries) != 1 || len(s.replyRetries) != 1 || len(s.holds) != 2 || strings.Contains(log.String(), logging.DeliveryAttempt.Name()) {
+					t.Fatal("recorded a failed check or logged a held attempt")
+				}
+			})
 		}
 	}
 }

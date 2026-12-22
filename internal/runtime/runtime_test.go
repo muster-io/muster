@@ -2233,3 +2233,12 @@ type fakeSchedulesStore struct{ schedules.Store }
 func (fakeSchedulesStore) ListScheduleInfo(context.Context, int64) ([]schedulesdb.ListScheduleInfoRow, error) {
 	return nil, nil
 }
+
+func TestDirectMessageConnections(t *testing.T) {
+	public, _ := url.Parse("https://muster.example.org")
+	p := &process{cfg: config.Config{PublicURL: public, IngestURL: public}, connections: &connections.Service{}}
+	p.messengerAdapters()
+	if p.mattermost.Conns != p.connections || p.slack.Conns != p.connections || p.telegram.Conns != p.connections {
+		t.Fatal("the messenger cannot look up its Connection without a Destination")
+	}
+}

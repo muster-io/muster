@@ -26,6 +26,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The timeouts of a call and the largest answer read.
@@ -76,6 +77,8 @@ type Settings struct {
 	Proxy     *outbound.Proxy
 	Owner     outbound.Owner
 	Route     Route
+	// Business dates delivery holds alongside Network.Real on a running installation.
+	Business clock.Clock
 }
 
 // Client calls the REST API of one Mattermost Connection, in the interactive and the delivery client classes and, for
@@ -362,9 +365,19 @@ func (c *Client) send(ctx context.Context, class outbound.Class, op, method, pat
 		}
 		header.Set("Content-Type", "application/json")
 	}
-	res, err := oc.Do(ctx, outbound.Request{Method: method, URL: path, Header: header, Body: data, Mapping: mapping,
-		Operation: op})
+	req := outbound.Request{Method: method, URL: path, Header: header, Body: data, Mapping: mapping,
+		Operation: op, MaskRecord: requestlog.DirectMask(ctx)}
+	var received, business time.Time
+	if class == outbound.ClassDelivery && c.settings.Business != nil {
+		req.OnRetryAfter = func(at time.Time) {
+			received, business = at, c.settings.Business.Now()
+		}
+	}
+	res, err := oc.Do(ctx, req)
 	r := resultOf(res, err)
+	if !received.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
+		r.Outcome.DateRetryAfter(received, business)
+	}
 	r.Body = res.Body
 	if !r.OK() || out == nil {
 		return r
@@ -478,13 +491,18 @@ func (c *Client) ephemeralPost(ctx context.Context, class outbound.Class, userID
 // opens with POST /api/v4/channels/direct knowing only the user's id (F-028). Only the Account link bots call it,
 // inside a DirectOp of the interactive path.
 func (c *Client) directPost(ctx context.Context, class outbound.Class, botUserID, userID, message string) Result {
-	var ch Channel
-	if r := c.send(ctx, class, "createDirectChannel", http.MethodPost, "/api/v4/channels/direct",
-		[]string{botUserID, userID}, &ch); !r.OK() {
+	ctx = requestlog.WithDirect(ctx, logging.Secret(userID))
+	ch, r := c.createDirectChannel(ctx, class, botUserID, userID)
+	if !r.OK() {
 		return r
 	}
-	_, r := c.createPost(ctx, class, post{ChannelID: ch.ID, Message: message})
+	_, r = c.createPost(ctx, class, post{ChannelID: ch.ID, Message: message})
 	return r
+}
+
+func (c *Client) createDirectChannel(ctx context.Context, class outbound.Class, botUserID, userID string) (Channel, Result) {
+	var ch Channel
+	return ch, c.send(ctx, class, "createDirectChannel", http.MethodPost, "/api/v4/channels/direct", []string{botUserID, userID}, &ch)
 }
 
 // doAction presses the button actionID of the post postID as the bot (F-054): the server calls the button's

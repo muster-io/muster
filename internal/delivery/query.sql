@@ -1061,6 +1061,13 @@ FROM want w
 JOIN rate_limit_buckets b ON b.org_id = @org_id AND b.subject_kind = w.kind AND b.subject_id = w.id
 CROSS JOIN clock k;
 
+-- A token may have been reserved before another replica recorded a 429.
+-- Read the absolute deadline at the call's turn without taking another token.
+-- name: NativeConnectionHold :one
+SELECT coalesce(max(refilled_at), '0001-01-01 00:00:00+00')::timestamptz AS held_until
+FROM rate_limit_buckets
+WHERE org_id = @org_id AND subject_kind = 'connection' AND subject_id = @connection_id AND tokens = 1;
+
 -- HoldBucket empties a bucket until @until after a RetryAfter: no token before then, and one token at that time; a
 -- longer hold already in place stays.
 -- name: HoldBucket :exec
@@ -1164,7 +1171,7 @@ WITH edits AS MATERIALIZED (
     FROM direct_messages m
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     WHERE m.org_id = @org_id AND m.edit_state = 'due' AND m.edit_next_attempt_at <= @due
       AND (m.lease_until IS NULL OR m.lease_until <= @now)
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
@@ -1391,7 +1398,7 @@ WITH due AS (
     SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
            m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     WHERE m.org_id = @org_id AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
@@ -3461,7 +3468,7 @@ RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id;
 -- A short claim of heads can still expose other due Pages for the same people.
 -- name: CountDueDirectMessages :one
 SELECT count(*) FROM direct_messages m
-JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
 WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
   AND m.next_attempt_at <= @due::timestamptz;
 
@@ -3473,7 +3480,7 @@ WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
 WITH heads AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
@@ -3584,7 +3591,7 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     ended_at = CASE WHEN @state = 'waiting' THEN NULL ELSE @at::timestamptz END,
     next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
     sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
-    snooze_buttons_confirmed = (@state = 'sent'),
+    snooze_buttons_confirmed = (@state = 'sent' AND NOT @plain::boolean),
     edit_state = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN @at::timestamptz END,
     edit_status = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -3716,7 +3723,8 @@ FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
-WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.state = 'sent' AND m.connection_id = @connection_id
+WHERE m.org_id = @org_id AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
+  AND m.public_id = @public_id AND m.state = 'sent' AND m.connection_id = @connection_id
   AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text;
 
 -- Recheck the exact sent message and the original Account link in the
@@ -3730,7 +3738,8 @@ JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.u
     AND a.connection_id = m.connection_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN routes r ON r.org_id = m.org_id AND r.id = @route_id
-WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.alert_group_id = @alert_group_id
+WHERE m.org_id = @org_id AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
+  AND m.public_id = @public_id AND m.alert_group_id = @alert_group_id
   AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
   AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text
   AND a.identity_space = @identity_space AND a.external_id = @external_id

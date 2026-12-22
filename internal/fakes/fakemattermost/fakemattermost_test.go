@@ -536,7 +536,9 @@ func TestFacts(t *testing.T) {
 		if r := fx.api(http.MethodGet, "/api/v4/channels/"+c.ID, ""); r.status != http.StatusOK {
 			t.Errorf("GET the direct channel = %s", r)
 		}
-		for _, body := range []string{`["u-alice","u-nobody"]`, `["u-alice"]`, `{}`} {
+		wantAppError(t, fx.api(http.MethodPost, "/api/v4/channels/direct", `["u-alice","u-nobody"]`),
+			http.StatusBadRequest, "api.channel.create_direct_channel.invalid_user.app_error")
+		for _, body := range []string{`["u-alice"]`, `{}`} {
 			wantAppError(t, fx.api(http.MethodPost, "/api/v4/channels/direct", body),
 				http.StatusBadRequest, "api.context.invalid_body_param.app_error")
 		}
@@ -1404,5 +1406,33 @@ func TestGroups(t *testing.T) {
 	fx.control(http.MethodPost, "/_fake/reset", "")
 	if fx.fake.Config().GroupsForbidden {
 		t.Fatal("a reset keeps groups_forbidden")
+	}
+}
+
+func TestDirectMessagePost(t *testing.T) {
+	fx := start(t)
+	fx.setConfig(`{"delete_at":{"u-alice":123},"allowed_untrusted_internal_connections":"127.0.0.1"}`)
+	if u := decode[fakemattermost.User](t, fx.api(http.MethodGet, "/api/v4/users/u-alice", "")); u.DeleteAt != 123 {
+		t.Fatal("missing deactivation time")
+	}
+	if r := fx.api(http.MethodGet, "/api/v4/users/unknown", ""); r.status != http.StatusNotFound {
+		t.Fatal(r)
+	}
+	c := decode[fakemattermost.Channel](t, fx.api(http.MethodPost, "/api/v4/channels/direct",
+		`["u-alice","musterdevbotuserfake000000"]`))
+	rc := newReceiver(t, http.StatusOK, `{}`)
+	p := fx.post(c.ID, "", "", buttons(rc.srv.URL))
+	if res := fx.press(p.ID, fakemattermost.AliceUserID); res.PersonStatus != http.StatusOK {
+		t.Fatal(res)
+	}
+	before := fx.fake.DMs()
+	if len(before) != 1 || before[0].ChannelID != c.ID || !strings.Contains(string(before[0].Props), "ack") {
+		t.Fatal("missing direct action")
+	}
+	if r := fx.api(http.MethodPut, "/api/v4/posts/"+p.ID+"/patch", `{"props":{}}`); r.status != http.StatusOK {
+		t.Fatal(r)
+	}
+	if got := fx.fake.DMs()[0]; len(got.Edits) != 1 || string(got.Props) != "{}" {
+		t.Fatal("missing edit")
 	}
 }

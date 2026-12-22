@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,7 +25,11 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/slack"
 )
 
 // The fixtures of the round tests: the Mattermost Destination 13 of Connection 6, alone on Route 2, and the outgoing
@@ -1880,6 +1887,7 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 // Connection to a single-attempt worker. PostgreSQL tests exercise the selection
 // of their heads. The real Round here decides their rank against every other one.
 type directQueue struct {
+	plain []bool
 	delivery.Adapter
 	remaining, next      int64
 	behindLease          int64
@@ -2044,6 +2052,9 @@ func (q *directQueue) TelegramSendHold(context.Context, dbgen.TelegramSendHoldPa
 }
 
 func (q *directQueue) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger == delivery.TypeSlack {
+		q.plain = append(q.plain, c.Plain)
+	}
 	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || outbound.LinksOf(ctx).AlertGroup == 0 ||
 		m.Account != q.row.Account || !strings.HasPrefix(m.Message.Lines[1], "Step 1 of the chain payments") {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
@@ -2590,6 +2601,9 @@ func (q *directQueue) RecordDirectEdit(_ context.Context, p dbgen.RecordDirectEd
 }
 
 func (q *directQueue) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger == delivery.TypeSlack {
+		q.plain = append(q.plain, c.Plain)
+	}
 	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || outbound.LinksOf(ctx).AlertGroup == 0 ||
 		m.ChatID != "85296374" || m.MessageID != "41" || len(m.Message.Buttons) > 0 || !strings.HasPrefix(m.Message.Lines[1], "Resolved at ") {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
@@ -3372,5 +3386,528 @@ func TestDirectMessageEditResumesPages(t *testing.T) {
 	e.round(t)
 	if q.sends != 2 || q.edits != 0 || reads != 2 {
 		t.Fatalf("sends %d, edits %d, reads %d", q.sends, q.edits, reads)
+	}
+}
+
+// A direct message uses the adapter of the Connection even with no
+// Destination. Only Telegram identifies its chat by the person's account.
+func TestDirectMessageNativeConnections(t *testing.T) {
+	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, edit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/edit=%t", messenger, edit), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				delete(e.w.Adapters, delivery.TypeTelegram)
+				e.w.Adapters[messenger] = q
+				q.row.Messenger, q.row.Account = messenger, "person"
+				q.fail = "held" // the Telegram chat must not be read
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+				e.round(t)
+				want := e.business.Now().Add(7 * time.Second)
+				if q.sends+q.edits != 1 || !q.holdUntil.IsZero() || !e.db.buckets[bucketKey{"connection", 33}].refilled.Equal(want) {
+					t.Fatal("RetryAfter did not hold just the Connection")
+				}
+				if edit {
+					if len(q.edited) != 1 || q.edited[0].Counted || !q.edited[0].Due.Equal(want) {
+						t.Fatal(q.edited)
+					}
+				} else if len(q.recorded) != 1 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) {
+					t.Fatal(q.recorded)
+				}
+			})
+		}
+	}
+}
+
+// A link-like title comes from the Alert, while the link on the next
+// line is Muster's. The edit inserts its status above both lines.
+func TestDirectMessageMarkup(t *testing.T) {
+	input := messages.DirectInput{Title: "#1 https://example.org/alert_data", Number: 2, Link: "https://example.org/my_muster/alert-groups/AG"}
+	msg, err := messages.DirectMessage(input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := delivery.DirectContent{Message: msg}
+	check := func() {
+		t.Helper()
+		for _, escape := range []func(string) string{messages.EscapeMarkdown, messages.EscapeMrkdwn} {
+			if text := content.Message.DirectText(escape, nil); !strings.Contains(text, escape(input.Title)+"\n#2 "+input.Link+"\n") {
+				t.Fatalf("title or link escaped incorrectly: %q", text)
+			}
+		}
+	}
+	check()
+	content.MessageID = "sent"
+	content.Message = messages.EditedDirectMessage(input, messages.DirectEdit{Status: "resolved", TimeZone: "UTC"})
+	check()
+}
+
+// A rejection and one plain resend belong to one attempt. Only the
+// second result settles the Page or schedules another visit.
+func TestDirectMessagePlainRetry(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, kind := range []delivery.OutcomeKind{delivery.OutcomeOK, delivery.OutcomeRetryAfter, delivery.OutcomeFatal, delivery.OutcomeMarkupRejected, delivery.OutcomeTransient} {
+			t.Run(fmt.Sprintf("edit=%t/%s", edit, kind), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				q.row.Messenger = delivery.TypeSlack
+				e.w.Adapters[delivery.TypeSlack] = q
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeMarkupRejected}}
+				q.onSend = func() {
+					if q.sends+q.edits == 2 {
+						q.answer = delivery.DirectOutcome{ChatID: "DCHAT", Outcome: delivery.Outcome{Kind: kind, MessageID: "1", RetryAfter: 12 * time.Second}}
+					}
+				}
+				at := e.business.Now()
+				e.round(t)
+				if !slices.Equal(q.plain, []bool{false, true}) || e.db.calls["TakeTokens"] != 1 || !strings.Contains(e.log.String(), `"error_class":"markup_rejected"`) {
+					t.Fatalf("resend %v, tokens %d, log %s", q.plain, e.db.calls["TakeTokens"], e.log.String())
+				}
+				counted := kind != delivery.OutcomeRetryAfter
+				waiting := kind == delivery.OutcomeRetryAfter || kind == delivery.OutcomeTransient
+				if edit {
+					if len(q.edited) != 1 || len(q.ended) != 0 || q.edited[0].Counted != counted || (q.edited[0].State == "due") != waiting || (q.edited[0].State == "edited") != (kind == delivery.OutcomeOK) {
+						t.Fatalf("edit: %+v", q.edited)
+					}
+				} else {
+					if len(q.recorded) != 1 || q.recorded[0].Counted != counted || (len(q.ended) == 0) != waiting || (q.recorded[0].State == "sent") != (kind == delivery.OutcomeOK) {
+						t.Fatalf("settlement: %+v", q.recorded)
+					}
+					if kind == delivery.OutcomeMarkupRejected && q.recorded[0].Reason.String != groups.PageDirectUnknown {
+						t.Fatal("second rejection must be unknown")
+					}
+				}
+				if !counted && !e.db.buckets[bucketKey{"connection", 33}].refilled.Equal(at.Add(12*time.Second)) {
+					t.Fatal("lost second 429")
+				}
+			})
+		}
+	}
+}
+
+// A markup rejection does not permit the worker to use a stale lease,
+// a removed Account link, or a token overtaken by another replica's hold.
+func TestDirectMessageBeforePlainRetry(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, change := range []string{"hold", "read failed", "unlink", "lease"} {
+			t.Run(fmt.Sprintf("edit=%t/%s", edit, change), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				q.row.Messenger = delivery.TypeSlack
+				e.w.Adapters[delivery.TypeSlack] = q
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeMarkupRejected}}
+				until := e.business.Now().Add(time.Minute)
+				q.onSend = func() {
+					switch change {
+					case "hold":
+						e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: until}
+					case "read failed":
+						e.db.fail["NativeConnectionHold"] = errBoom
+					case "unlink":
+						q.row.Account, q.row.Unlinked = "", true
+					case "lease":
+						q.fail = "owner"
+					}
+				}
+				e.round(t)
+				if !slices.Equal(q.plain, []bool{false}) {
+					t.Fatalf("sent a plain retry: %v", q.plain)
+				}
+				switch change {
+				case "hold":
+					want := until.Add(delivery.TokenMargin)
+					if e.db.calls["HoldBucket"] > 0 || len(q.ended) != 0 || strings.Contains(e.log.String(), `"error_class":"retry_after"`) {
+						t.Fatal("counted a phantom 429")
+					}
+					if edit {
+						if len(q.edited) != 1 || q.edited[0].Counted || !q.edited[0].Due.Equal(want) {
+							t.Fatalf("edit: %+v", q.edited)
+						}
+					} else if len(q.recorded) != 1 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) {
+						t.Fatalf("send: %+v", q.recorded)
+					}
+				case "unlink":
+					if edit {
+						if len(q.edited) != 1 || q.edited[0].State != "none" {
+							t.Fatalf("edit: %+v", q.edited)
+						}
+					} else if len(q.ended) != 1 || q.ended[0].Reason != groups.PageAccountLinkDeleted {
+						t.Fatalf("Page: %+v", q.ended)
+					}
+				default:
+					if len(q.recorded)+len(q.edited) != 0 {
+						t.Fatal("settled without eligibility or lease")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Pause the Root message's record after it has released the Connection line.
+// A Page can now take its turn before the hold is visible in the database.
+type blockedRootHold struct {
+	*fakeDB
+	blocked, release chan struct{}
+}
+
+func (b *blockedRootHold) CountDueDirectMessages(ctx context.Context, p dbgen.CountDueDirectMessagesParams) (int64, error) {
+	<-b.blocked
+	return b.fakeDB.CountDueDirectMessages(ctx, p)
+}
+
+func (b *blockedRootHold) HoldBucket(ctx context.Context, p dbgen.HoldBucketParams) error {
+	close(b.blocked)
+	<-b.release
+	return b.fakeDB.HoldBucket(ctx, p)
+}
+
+// Release the Root message only after the Page or edit has recorded its
+// deadline, or after the simulated storage failure preventing that record.
+func (b *blockedRootHold) RecordDirectAttempt(ctx context.Context, p dbgen.RecordDirectAttemptParams) (int64, error) {
+	defer close(b.release)
+	return b.fakeDB.RecordDirectAttempt(ctx, p)
+}
+
+func (b *blockedRootHold) RecordDirectEdit(ctx context.Context, p dbgen.RecordDirectEditParams) (int64, error) {
+	defer close(b.release)
+	return b.fakeDB.RecordDirectEdit(ctx, p)
+}
+
+func (b *blockedRootHold) NativeConnectionHold(ctx context.Context, p dbgen.NativeConnectionHoldParams) (time.Time, error) {
+	until, err := b.fakeDB.NativeConnectionHold(ctx, p)
+	if err != nil {
+		close(b.release)
+	}
+	return until, err
+}
+
+func TestDirectMessageBeforeRootSettlement(t *testing.T) {
+	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, edit := range []bool{false, true} {
+			for _, other := range []string{"none", "longer", "read failed"} {
+				t.Run(fmt.Sprintf("%s/edit=%t/%s", messenger, edit, other), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						e := roundEnv(t, 0)
+						e.w.Concurrency = 4
+						db := &blockedRootHold{fakeDB: e.db, blocked: make(chan struct{}), release: make(chan struct{})}
+						e.w.Store = delivery.NewTestStore(concurrentBeginner{}, db)
+						var q *directQueue
+						if edit {
+							q = addDirectEdit(e)
+						} else {
+							q = addDirectQueue(e, 1)
+						}
+						q.row.Messenger, q.row.ConnectionID = messenger, connID
+						q.Adapter, e.w.Adapters[messenger] = e.rec, q
+						e.db.dests[destMM].typ = messenger
+						e.enqueue(t, newGroupOf(e.env, 0, "urgent", true), groups.System, created())
+						const delay = 7 * time.Second
+						const longer = 11 * time.Second
+						e.rec.Script(deliverytest.MethodPublish, deliverytest.RetryAfter(delay, delivery.ScopeConnection))
+						now := e.business.Now()
+						q.onLock = func() {
+							e.business.Advance(time.Second)
+							switch other {
+							case "longer":
+								b := e.db.buckets[bucketKey{"connection", connID}]
+								b.tokens, b.refilled = 1, now.Add(longer)
+							case "read failed":
+								e.db.fail["NativeConnectionHold"] = errBoom
+							}
+						}
+						e.round(t)
+						records := len(q.recorded) + len(q.edited)
+						if q.sends+q.edits != 0 || e.rec.Count(deliverytest.MethodPublish) != 1 || e.db.calls["TakeTokens"] != 1 {
+							t.Fatalf("before settlement %d records, sends %d, edits %d, calls %d, token checks %d", records, q.sends, q.edits, len(e.rec.Calls()), e.db.calls["TakeTokens"])
+						}
+						if other == "read failed" {
+							if records != 0 || !strings.Contains(e.log.String(), "could not process a direct message") {
+								t.Fatalf("records %d, log %s", records, e.log.String())
+							}
+							return
+						}
+						if records != 1 {
+							t.Fatalf("%d records before settlement", records)
+						}
+						want := now.Add(delay + delivery.TokenMargin)
+						if other == "longer" {
+							want = now.Add(longer + delivery.TokenMargin)
+						}
+						if edit {
+							if p := q.edited[0]; p.State != "due" || p.Counted || p.Error.Valid || !p.Due.Equal(want) {
+								t.Fatalf("edit %+v, want due at %v", p, want)
+							}
+						} else if p := q.recorded[0]; p.State != "waiting" || p.Counted || p.ErrorClass.Valid || !p.Due.Equal(want) {
+							t.Fatalf("Page %+v, want due at %v", p, want)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+type directMattermost struct{ target mattermost.Target }
+
+func (c directMattermost) Connection(context.Context, string) (mattermost.Connection, error) {
+	return mattermost.Connection{ID: c.target.ConnectionID, PublicID: c.target.ConnectionPublicID, Client: c.target.Client}, nil
+}
+
+func (c directMattermost) Target(context.Context, int64) (mattermost.Target, error) {
+	return c.target, nil
+}
+
+func nativeNetwork(t *testing.T, w *delivery.Worker, recorder outbound.Recorder) mattermost.Network {
+	t.Helper()
+	p, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mattermost.Network{Policy: outbound.StaticPolicy(p), Log: w.Log, Real: w.Lease.Clocks.Real, Recorder: recorder}
+}
+
+func directMattermostServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) {
+	t.Helper()
+	s := httptest.NewServer(handler)
+	t.Cleanup(s.Close)
+	c, err := mattermost.NewClient(nativeNetwork(t, w, recorder), mattermost.Settings{ServerURL: s.URL, Business: w.Lease.Clocks.Business, Token: logging.Secret("bot-token"),
+		Owner: outbound.Owner{Connection: id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := directMattermost{mattermost.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAM1", ChannelID: "C1"}}
+	w.Adapters[delivery.TypeMattermost] = &mattermost.Adapter{Conns: source, Targets: source, IngestURL: "https://example.org"}
+}
+
+func mattermostStep(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/v4/users/U1":
+		_, _ = w.Write([]byte(`{"id":"U1"}`))
+	case "/api/v4/users/me":
+		_, _ = w.Write([]byte(`{"id":"bot"}`))
+	case "/api/v4/channels/direct":
+		_, _ = w.Write([]byte(`{"id":"D1","type":"D"}`))
+	case "/api/v4/posts":
+		_, _ = w.Write([]byte(`{"id":"P1","channel_id":"D1"}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func TestDirectMessageMattermostHoldReadFailure(t *testing.T) {
+	for stop := 1; stop <= 3; stop++ {
+		t.Run(fmt.Sprint(stop), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.Messenger, q.row.Account = delivery.TypeMattermost, "U1"
+			calls := 0
+			directMattermostServer(t, e.w, q.row.ConnectionID, delayedRecord(func() {
+				calls++
+				if calls == stop {
+					e.db.fail["NativeConnectionHold"] = errBoom
+				}
+			}), mattermostStep)
+			e.round(t)
+			if calls != stop || len(q.recorded)+len(q.ended) != 0 || !strings.Contains(e.log.String(), "could not process a direct message") {
+				t.Fatalf("calls %d, records %d, log %s", calls, len(q.recorded), e.log.String())
+			}
+		})
+	}
+}
+
+type directSlack struct{ slack.Target }
+
+func (c directSlack) SlackLinkConnection(context.Context, string) (slack.Conn, error) {
+	return slack.Conn{ID: c.ConnectionID, PublicID: c.ConnectionPublicID, Client: c.Client}, nil
+}
+
+func (c directSlack) SlackTarget(context.Context, int64) (slack.Target, error) {
+	return c.Target, nil
+}
+
+func directSlackServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) {
+	t.Helper()
+	s := httptest.NewServer(handler)
+	t.Cleanup(s.Close)
+	c, err := slack.NewClient(slack.Network(nativeNetwork(t, w, recorder)), slack.Settings{
+		BotToken: "bot-token", Business: w.Lease.Clocks.Business, Owner: outbound.Owner{Connection: id}, Route: func(logging.Secret) string { return s.URL }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := directSlack{slack.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAS1", ChannelID: "C1"}}
+	w.Adapters[delivery.TypeSlack] = &slack.Adapter{Conns: source, Targets: source}
+}
+
+// Each synchronous write takes two seconds, including each request before
+// the 429. Its deadline belongs to that response, even when already past.
+func TestDirectNativeReceiptBeforeRecorder(t *testing.T) {
+	for _, tc := range []struct {
+		messenger, kind, path string
+		requests              int
+	}{
+		{delivery.TypeMattermost, "Page", "/api/v4/users/U1", 1},
+		{delivery.TypeMattermost, "Page", "/api/v4/users/me", 2},
+		{delivery.TypeMattermost, "Page", "/api/v4/channels/direct", 3},
+		{delivery.TypeMattermost, "Page", "/api/v4/posts", 4},
+		{delivery.TypeMattermost, "Edit", "/api/v4/posts/41/patch", 1},
+		{delivery.TypeMattermost, "Root", "/api/v4/posts", 1},
+		{delivery.TypeSlack, "Page", "/chat.postMessage", 1},
+		{delivery.TypeSlack, "Edit", "/chat.update", 1},
+		{delivery.TypeSlack, "PlainPage", "/chat.postMessage", 2},
+		{delivery.TypeSlack, "PlainEdit", "/chat.update", 2},
+		{delivery.TypeSlack, "Root", "/chat.postMessage", 1},
+	} {
+		for _, delay := range []int{1, 7} {
+			t.Run(fmt.Sprintf("%s%s/%ds", tc.kind, tc.path, delay), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				switch tc.kind {
+				case "Root":
+					q = addDirectQueue(e, 0)
+					e.db.dests[destMM].typ = tc.messenger
+					e.enqueue(t, e.group(groups.StatusFiring, "disk full"), groups.System, created())
+				case "Edit", "PlainEdit":
+					q = addDirectEdit(e)
+					q.row.ChatID.String = "D1"
+				default:
+					q = addDirectQueue(e, 1)
+				}
+				q.row.Messenger, q.row.ConnectionID, q.row.Account = tc.messenger, connID, "U1"
+				if tc.messenger == delivery.TypeSlack {
+					q.row.Account = "U123"
+				}
+				var rejected atomic.Bool
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != tc.path {
+						mattermostStep(w, r)
+						return
+					}
+					if strings.HasPrefix(tc.kind, "Plain") && !rejected.Swap(true) {
+						_, _ = w.Write([]byte(`{"ok":false,"error":"invalid_blocks"}`))
+						return
+					}
+					w.Header().Set("Retry-After", fmt.Sprint(delay))
+					w.WriteHeader(http.StatusTooManyRequests)
+				}
+				records := 0
+				record := delayedRecord(func() {
+					e.real.Advance(time.Second)
+					e.business.Advance(2 * time.Second)
+					records++
+				})
+				if tc.messenger == delivery.TypeSlack {
+					directSlackServer(t, e.w, connID, record, handler)
+				} else {
+					directMattermostServer(t, e.w, connID, record, handler)
+				}
+				until := e.business.Now().Add(time.Duration(2*(tc.requests-1)+delay) * time.Second)
+				e.round(t)
+				if b := e.db.buckets[bucketKey{"connection", connID}]; records != tc.requests || b == nil || !b.refilled.Equal(until) {
+					t.Fatalf("records %d, bucket %+v, want %d records and hold until %v", records, b, tc.requests, until)
+				}
+				switch tc.kind {
+				case "Root":
+					if next := e.only(t).next; !next.Equal(until.Add(delivery.TokenMargin)) {
+						t.Fatalf("Root rescheduled for %v", next)
+					}
+				case "Edit", "PlainEdit":
+					if len(q.edited) != 1 || q.edited[0].Counted || !q.edited[0].Due.Equal(until) {
+						t.Fatalf("edit retry %+v", q.edited)
+					}
+				default:
+					if len(q.recorded) != 1 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(until) {
+						t.Fatalf("Page retry %+v", q.recorded)
+					}
+				}
+			})
+		}
+	}
+}
+
+// While the first Page is recording its 429, a second replica may have
+// persisted another deadline or the write may fail. The next person on
+// the same Connection must still observe the latest unexpired deadline.
+func TestDirectMessageOverlappingHolds(t *testing.T) {
+	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, change := range []string{"longer", "shorter", "expired", "write failed", "read failed"} {
+			t.Run(messenger+"/"+change, func(t *testing.T) {
+				e := roundEnv(t, 0)
+				q := addDirectQueue(e, 2)
+				q.row.Messenger = messenger
+				e.w.Adapters[messenger] = q
+				at := e.business.Now()
+				until := at.Add(7 * time.Second)
+				q.onSend = func() {
+					if q.sends != 1 {
+						q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "42"}, ChatID: "D2"}
+						return
+					}
+					q.answer = delivery.DirectOutcome{Outcome: deliverytest.RetryAfter(7*time.Second, delivery.ScopeConnection).Outcome}
+					q.answer.DateRetryAfter(e.real.Now(), at)
+					e.business.Advance(2 * time.Second)
+					switch change {
+					case "longer", "shorter":
+						other := at.Add(5 * time.Second)
+						if change == "longer" {
+							until = at.Add(11 * time.Second)
+							other = until
+						}
+						e.db.buckets[bucketKey{"connection", q.row.ConnectionID}] = &fakeBucket{tokens: 1, refilled: other}
+					case "expired":
+						e.business.Advance(6 * time.Second)
+					case "write failed":
+						e.db.fail["HoldBucket"] = errBoom
+					case "read failed":
+						e.db.fail["NativeConnectionHold"] = errBoom
+					}
+				}
+				e.round(t)
+				if change == "expired" {
+					if q.sends != 2 || len(q.recorded) != 2 || !q.recorded[0].Due.Equal(until) || q.recorded[1].State != "sent" {
+						t.Fatalf("revived an expired hold: %+v", q.recorded)
+					}
+					return
+				}
+				if q.sends != 1 || len(q.ended) != 0 || e.db.calls["TakeTokens"] != 1 {
+					t.Fatalf("sends %d, settled %d, token checks %d", q.sends, len(q.ended), e.db.calls["TakeTokens"])
+				}
+				if change == "read failed" || change == "write failed" {
+					if !strings.Contains(e.log.String(), "could not process a direct message") || len(q.recorded) > 0 && q.recorded[0].ID == 1 {
+						t.Fatal("a storage error must leave the first Page to lease recovery")
+					}
+					if change == "read failed" {
+						if len(q.recorded) != 0 {
+							t.Fatal(q.recorded)
+						}
+						return
+					}
+				} else if len(q.recorded) != 2 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(until) || !e.db.buckets[bucketKey{"connection", q.row.ConnectionID}].refilled.Equal(until) {
+					t.Fatalf("first Page %+v, want hold until %v", q.recorded, until)
+				}
+				if len(q.recorded) == 0 {
+					t.Fatal("missing hold for second Page")
+				}
+				if p := q.recorded[len(q.recorded)-1]; p.Counted || p.ErrorClass.Valid || !p.Due.Equal(until.Add(delivery.TokenMargin)) {
+					t.Fatalf("second Page %+v, want hold until %v", p, until)
+				}
+			})
+		}
 	}
 }

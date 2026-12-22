@@ -611,7 +611,7 @@ func userOf(c caller) string {
 // channelOf is the channel id of the caller's app, answered channel_not_found when it is unknown — a #name, a direct
 // chat and a user included — or private without the bot (F-098); false when it answered. chat.postMessage sends a
 // user id and a person's D… to postDirect instead (people.go), so the rule holds for its other ids and for
-// chat.update, chat.delete and chat.postEphemeral.
+// chat.postEphemeral. Edits and deletes also accept a known direct chat.
 func channelOf(w http.ResponseWriter, c caller, cfg Config, id string) (Channel, bool) {
 	ch, ok := cfg.Channels[c.app.Key][id]
 	if !ok || ch.Private && !ch.Member {
@@ -714,9 +714,12 @@ func deref(p *string) string {
 // not_in_channel when the caller can no longer write to the channel; and cant_update_message or cant_delete_message,
 // as refused, for someone else's message. It runs under f.mu, and answers when it returns nil.
 func (f *Fake) editable(w http.ResponseWriter, c caller, cfg Config, id, ts, refused string) (*stored, *stored) {
-	ch, ok := channelOf(w, c, cfg, id)
-	if !ok {
-		return nil, nil
+	ch := Channel{Member: true}
+	if _, direct := dmPerson(c.app, id); !direct {
+		var ok bool
+		if ch, ok = channelOf(w, c, cfg, id); !ok {
+			return nil, nil
+		}
 	}
 	m, root := f.find(chatKey{c.app.Key, id}, ts)
 	switch {

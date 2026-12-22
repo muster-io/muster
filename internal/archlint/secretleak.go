@@ -1886,6 +1886,10 @@ var probeSecretMember = regexp.MustCompile(`secret\\*"\s*:\s*\\*"[A-Za-z0-9_-]{4
 // probeBindings bind every press to Destination 1 in the channel c.
 type probeBindings struct{}
 
+func (probeBindings) DirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{}, delivery.ErrNotBound
+}
+
 func (probeBindings) PressBinding(context.Context, int64, string, string) (delivery.Binding, error) {
 	conn := int64(1)
 	return delivery.Binding{Destination: delivery.Destination{ID: 1, PublicID: "DSAAAAAAAAAAA1",
@@ -5925,6 +5929,13 @@ func (s *probeRotationStore) Reencrypt(_ context.Context, _ string, _ int64, row
 	return 1, nil
 }
 
+const (
+	probeMMUser    = "u-private-13123"
+	probeMMChat    = "private-channel-12112"
+	probeSlackUser = "U0100PRIVATE"
+	probeSlackChat = "D0110PRIVATE"
+)
+
 const privateTelegramAccount = "817123999991"
 
 // probeRequestLog pushes the secrets through the Request log (C-23.FR-3, AC-3). Clients of every type record their
@@ -6043,6 +6054,31 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 	if out.Kind != delivery.OutcomeFatal || out.Error != "" || out.ChatID != "" || out.MessageID != "" {
 		return &probeIncomplete{"a refused Telegram edit did not hide the private chat"}
 	}
+	// Each server echoes the account, chat and button on a successful
+	// private post and refuses the edit with more echoes.
+	sl, err := slack.NewClient(slack.Network(network), slack.Settings{BotToken: logging.Secret(secrets[0]),
+		Route: func(logging.Secret) string { return base + "/api/" }, Owner: outbound.Owner{Connection: 4, PublicID: "CNAAAAAAAAAAA4"}})
+	if err != nil {
+		return err
+	}
+	for _, tc := range []struct {
+		a                   delivery.DirectMessenger
+		conn, account, chat string
+	}{
+		{&mattermost.Adapter{Conns: targets, Keys: k, IngestURL: base}, "CNAAAAAAAAAAA2", probeMMUser, probeMMChat},
+		{&slack.Adapter{Conns: probeSlackLinkConn{slack.Conn{ID: 4, PublicID: "CNAAAAAAAAAAA4", Client: sl}}}, "CNAAAAAAAAAAA4", probeSlackUser, probeSlackChat},
+	} {
+		d := delivery.DirectContent{ConnectionPublicID: tc.conn, Account: tc.account, Message: delivery.Message{Lines: []string{"Page probe"},
+			Buttons: []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Acknowledge", ActionID: direct, KeyID: keyID}}}}
+		sent := delivery.ProbeDirect(ctx, tc.a, d)
+		if sent.Kind != delivery.OutcomeOK || sent.ChatID != tc.chat || sent.MessageID != "page" || sent.Error != "" {
+			return &probeIncomplete{"the private message probe did not send"}
+		}
+		d.ChatID, d.MessageID, d.Message.Buttons = sent.ChatID, sent.MessageID, nil
+		if failed := delivery.ProbeDirect(ctx, tc.a, d); failed.Kind != delivery.OutcomeFatal || failed.Error != "" || failed.Reason != groups.PageDirectRefused {
+			return &probeIncomplete{"the direct message edit exposed a provider error"}
+		}
+	}
 	// Mattermost: an answer that redirects below the server URL's path prefix and echoes it in its body.
 	_, _ = mm.Team(ctx, outbound.ClassInteractive, "t")
 	// Bridge: a batch with the token of an account_link event and a press.
@@ -6071,7 +6107,10 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 	}
 	draftCtx, _ := outbound.StartCheck(ctx, outbound.CheckDraft, 0)
 	_, _ = draft.GetMe(draftCtx, outbound.ClassInteractive)
-	return rows.verdict(stand, signed, probeRLValue{"the Telegram account", privateTelegramAccount},
+	return rows.verdict(stand, signed,
+		probeRLValue{"the Mattermost recipient", probeMMUser}, probeRLValue{"the private Mattermost channel", probeMMChat},
+		probeRLValue{"the Slack recipient", probeSlackUser}, probeRLValue{"the Slack direct chat", probeSlackChat},
+		probeRLValue{"the Telegram account", privateTelegramAccount},
 		probeRLValue{"a direct message button", direct}, probeRLValue{"the key id of a Mattermost button", keyID},
 		probeRLValue{"the callback secret of a Mattermost button", mmSecret})
 }
@@ -6200,13 +6239,29 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer(http.StatusOK, map[string]any{"ok": true, "result": map[string]any{"message_id": 5, "date": 0,
 				"chat": map[string]any{"id": -100, "type": "channel"}, "text": echo}})
 		}
+	case rest == "/api/chat.postMessage":
+		w.Header().Set("X-Echo", probeSlackChat)
+		answer(http.StatusOK, map[string]any{"ok": true, "channel": probeSlackChat, "ts": "page", "echo": echo})
+	case rest == "/api/chat.update":
+		w.Header().Set("X-Echo", probeSlackUser)
+		answer(http.StatusOK, map[string]any{"ok": false, "error": "missing_scope", "needed": probeSlackUser + " " + echo})
 	case strings.HasPrefix(rest, "/"+p.mm+"/api/v4/"):
 		switch strings.TrimPrefix(rest, "/"+p.mm+"/api/v4/") {
+		case "users/" + probeMMUser:
+			w.Header().Set("X-Echo", probeMMUser)
+			answer(http.StatusOK, map[string]any{"id": probeMMUser, "echo": echo})
+		case "posts/page/patch":
+			w.Header().Set("X-Echo", probeMMChat)
+			answer(http.StatusUnauthorized, map[string]any{"id": probeMMUser, "message": echo + probeMMChat})
 		case "users/username/bob":
 			answer(http.StatusOK, map[string]any{"id": "u-bob", "username": "bob"})
 		case "users/me":
 			answer(http.StatusOK, map[string]any{"id": "bot", "username": "probe", "is_bot": true})
 		case "channels/direct":
+			if bytes.Contains(body, []byte(probeMMUser)) {
+				answer(http.StatusCreated, map[string]any{"id": probeMMChat, "type": "D", "echo": echo})
+				return
+			}
 			answer(http.StatusCreated, map[string]any{"id": "dm", "type": "D"})
 		case "teams/t":
 			w.Header().Set("Location", "/"+p.mm+"/api/v4/teams/moved")
@@ -6217,6 +6272,10 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Message   string `json:"message"`
 			}
 			_ = json.Unmarshal(body, &post)
+			if post.ChannelID == probeMMChat {
+				answer(http.StatusCreated, map[string]any{"id": "page", "channel_id": post.ChannelID, "echo": echo})
+				return
+			}
 			if post.ChannelID == "dm" {
 				p.mmCodes = append(p.mmCodes, probeCodeRe.FindString(post.Message))
 			}
@@ -6328,7 +6387,7 @@ func (p *probeRLRows) verdict(stand *probeRLServer, signed string, extra ...prob
 	}
 	var missing []string
 	for _, op := range []string{"getMe", "setWebhook", "getUpdates", "sendMessage", "editMessageText", "getInfo", "postMessage",
-		"pollEvents", "getUserByUsername", "createDirectChannel", "getTeam", "findUsers", "sendDirectMessage", "event"} {
+		"pollEvents", "getUserByUsername", "getUser", "patchPost", "chat.postMessage", "chat.update", "createDirectChannel", "getTeam", "findUsers", "sendDirectMessage", "event"} {
 		if ops[op] == 0 {
 			missing = append(missing, op)
 		}
@@ -6519,7 +6578,18 @@ func probeRequestLogInbound(ctx context.Context, secrets []string, log io.Writer
 	post(slackPath, slackBody, http.StatusUnauthorized, slack.HeaderTimestamp, ts, slack.HeaderSignature, forgedSig,
 		"Cookie", "session="+cookie)
 
-	return rows.inboundVerdict(errs, []probeRLValue{{"a signed action id", signed}, {"the token of a /start", start},
+	direct, _, err := buttons.Sign(k, buttons.Action{Subject: buttons.SubjectDirect, PublicID: "DMAAAAAAAAAAA1", Command: buttons.CommandAcknowledge})
+	if err != nil {
+		return err
+	}
+	directPress := strings.NewReplacer("u-bob", probeMMUser, `"channel_id":"c"`, `"channel_id":"`+probeMMChat+`"`, signed, direct).Replace(string(press))
+	post(mattermost.CallbackPath+"CNAAAAAAAAAAA2", directPress, http.StatusOK, "X-Echo", probeMMUser)
+	private := strings.NewReplacer("U0PROBE", probeSlackUser, "C0PROBE", probeSlackChat, signed, direct).Replace(slackBody)
+	post(slackPath, private, http.StatusOK, slack.HeaderTimestamp, ts, slack.HeaderSignature, fakeslack.Sign(secrets[2], ts, []byte(private)), "X-Echo", probeSlackChat)
+	return rows.inboundVerdict(errs, []probeRLValue{
+		{"the Mattermost recipient", probeMMUser}, {"the private Mattermost channel", probeMMChat},
+		{"the Slack recipient", probeSlackUser}, {"the Slack direct chat", probeSlackChat},
+		{"a direct message button", direct}, {"a signed action id", signed}, {"the token of a /start", start},
 		{"the token of an account_link event", link}, {"a wrong secret token", wrong}, {"the value of Authorization", auth},
 		{"the value of Cookie", cookie}, {"the value of webhook-signature", sigA},
 		{"the value of webhook-signature", sigB}, {"the response_url of a Slack press", hooks},
@@ -6543,9 +6613,9 @@ func (p *probeRLRows) inboundVerdict(errs []error, values []probeRLValue) error 
 	}
 	press, update, push, interactive := ops[requestlog.OperationPress], ops[requestlog.OperationUpdate],
 		ops[requestlog.OperationPush], ops[requestlog.OperationInteractive]
-	if press != 1 || update != 3 || push != 2 || interactive != 2 || len(rows) != 8 {
+	if press != 2 || update != 3 || push != 2 || interactive != 3 || len(rows) != 10 {
 		errs = append(errs, &probeIncomplete{fmt.Sprintf("records of %d presses, %d updates, %d pushes and %d "+
-			"interactions among %d, want 1, 3, 2 and 2", press, update, push, interactive, len(rows))})
+			"interactions among %d, want 2, 3, 2 and 3", press, update, push, interactive, len(rows))})
 	}
 	return errors.Join(append(errs, probeRLLeaks(rows, values),
 		fmt.Errorf("request_log rows: %s", strings.Join(stored, "\n")))...)
@@ -6569,6 +6639,10 @@ func (probeInbound) Go(context.Context, slack.Conn, []byte) {}
 
 func (probeInbound) Connection(context.Context, string) (mattermost.Connection, error) {
 	return mattermost.Connection{ID: 2, PublicID: "CNAAAAAAAAAAA2"}, nil
+}
+
+func (probeInbound) DirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{}, delivery.ErrNotBound
 }
 
 func (probeInbound) PressBinding(context.Context, int64, string, string) (delivery.Binding, error) {
@@ -7104,6 +7178,10 @@ func (p probeSlackConn) SlackPressConnection(_ context.Context, publicID string)
 
 // probeSlackBindings bind every press to the Root message of the Alert Group AGAAAAAAAAAAA1 on the Slack Destination 3.
 type probeSlackBindings struct{}
+
+func (probeSlackBindings) DirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{}, delivery.ErrNotBound
+}
 
 func (probeSlackBindings) SlackPressBinding(_ context.Context, conn int64, _, _ string) (delivery.SlackBinding, error) {
 	return delivery.SlackBinding{Kind: buttons.SubjectRoot, GroupPublicID: "AGAAAAAAAAAAA1", AlertGroup: 1,

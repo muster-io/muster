@@ -862,7 +862,7 @@ func (p *process) serve(ctx context.Context) error {
 // share them.
 func (p *process) messengerAdapters() {
 	if p.mattermost == nil {
-		p.mattermost = &mattermost.Adapter{Targets: p.connections, PublicURL: p.cfg.PublicURL.String(),
+		p.mattermost = &mattermost.Adapter{Targets: p.connections, Conns: p.connections, PublicURL: p.cfg.PublicURL.String(),
 			IngestURL: p.cfg.IngestURL.String(), Version: buildinfo.Version, Keys: p.keyring}
 	}
 	if p.telegram == nil {
@@ -872,7 +872,7 @@ func (p *process) messengerAdapters() {
 		p.bridge = &bridge.Adapter{Targets: p.connections, Log: p.log}
 	}
 	if p.slack == nil {
-		p.slack = &slack.Adapter{Targets: p.connections, Version: buildinfo.Version}
+		p.slack = &slack.Adapter{Targets: p.connections, Conns: p.connections, Version: buildinfo.Version}
 	}
 }
 

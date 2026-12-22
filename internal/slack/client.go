@@ -35,6 +35,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // BaseURL is the only address of Slack's Web API (C-24.FR-1): a Connection has no address of its own.
@@ -103,6 +104,8 @@ type Settings struct {
 	Proxy         *outbound.Proxy
 	Owner         outbound.Owner
 	Route         Route
+	// Business dates delivery holds alongside Network.Real on a running installation.
+	Business clock.Clock
 }
 
 // Client calls Slack's Web API for one Connection, in the interactive, delivery and background client classes; the
@@ -245,19 +248,20 @@ type Args map[string]any
 // Network is what failed when the call got no answer (outbound.Network*), Detail its masked text, and Blocked whether
 // the outbound address policy refused the address.
 type Result struct {
-	Status         int
-	Classification Classification
-	Error          outbound.Untrusted
-	ErrorCode      string
-	Needed         []string
-	Warning        outbound.Untrusted
-	NextCursor     string
-	Scopes         []string
-	AcceptedScopes []string
-	Body           []byte
-	Network        string
-	Detail         string
-	Blocked        bool
+	limitedAt, businessAt time.Time
+	Status                int
+	Classification        Classification
+	Error                 outbound.Untrusted
+	ErrorCode             string
+	Needed                []string
+	Warning               outbound.Untrusted
+	NextCursor            string
+	Scopes                []string
+	AcceptedScopes        []string
+	Body                  []byte
+	Network               string
+	Detail                string
+	Blocked               bool
 }
 
 // OK reports whether the call succeeded.
@@ -277,6 +281,9 @@ func (r Result) Outcome() delivery.Outcome {
 	case ClassRetryAfter:
 		o.Kind, o.RetryAfter, o.Scope = delivery.OutcomeRetryAfter, r.Classification.RetryAfter,
 			delivery.ScopeConnection
+		if !r.limitedAt.IsZero() {
+			o.DateRetryAfter(r.limitedAt, r.businessAt)
+		}
 	case ClassTransient:
 		o.Kind = delivery.OutcomeTransient
 	case ClassFatal:
@@ -473,9 +480,18 @@ func (c *Client) call(ctx context.Context, class outbound.Class, token logging.S
 		h.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	a := &answerClass{}
-	res, err := oc.Do(ctx, outbound.Request{Method: http.MethodPost, URL: c.path + method, Header: h, Body: body,
-		Mapping: a.mapping, ClassifyBody: a.body, Operation: method})
-	return c.resultOf(method, res, err)
+	req := outbound.Request{Method: http.MethodPost, URL: c.path + method, Header: h, Body: body,
+		Mapping: a.mapping, ClassifyBody: a.body, Operation: method, MaskRecord: requestlog.DirectMask(ctx)}
+	var received, business time.Time
+	if class == outbound.ClassDelivery && c.settings.Business != nil {
+		req.OnRetryAfter = func(at time.Time) {
+			received, business = at, c.settings.Business.Now()
+		}
+	}
+	res, err := oc.Do(ctx, req)
+	r := c.resultOf(method, res, err)
+	r.limitedAt, r.businessAt = received, business
+	return r
 }
 
 // unknown is the Result of a call that was not made.
@@ -508,6 +524,7 @@ func formOf(args Args) (url.Values, error) {
 // posted is what chat.postMessage and chat.update answer of the message: its `ts`, and its `thread_ts` when it went
 // into a Thread (F-089); a reply to a deleted root without replies is answered without one (F-091).
 type posted struct {
+	Channel string `json:"channel"`
 	TS      string `json:"ts"`
 	Message struct {
 		TS       string `json:"ts"`
@@ -829,7 +846,7 @@ func (c *Client) respond(ctx context.Context, class outbound.Class, responseURL,
 	}
 	res, err := oc.Do(ctx, outbound.Request{Method: http.MethodPost, URL: target,
 		Header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}, Body: body, Mapping: mapping,
-		ClassifyBody: refused, Operation: "response_url"})
+		ClassifyBody: refused, Operation: "response_url", MaskRecord: requestlog.DirectMask(ctx)})
 	return responded(res, err, code)
 }
 

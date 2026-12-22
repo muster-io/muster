@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/requestlog"
 )
 
@@ -48,6 +49,7 @@ type Connections interface {
 
 // Bindings are delivery's reads of what a press is bound to; *delivery.Service implements it.
 type Bindings interface {
+	DirectBinding(ctx context.Context, connectionID int64, publicID, chatID, messageID string) (delivery.Binding, error)
 	PressBinding(ctx context.Context, connectionID int64, groupPublicID, postID string) (delivery.Binding, error)
 	ReplyBinding(ctx context.Context, connectionID int64, groupPublicID, postID string) (delivery.Binding, error)
 	PostDestination(ctx context.Context, connectionID int64, postID, channelID string) (delivery.Destination, bool,
@@ -128,6 +130,7 @@ const errorPermissions = "api.context.permissions.app_error"
 
 // The outcomes of a press, as mattermost_press logs them.
 const (
+	outcomeOtherUser         = "other_user"
 	outcomeRefused           = "refused"
 	outcomeForbidden         = "forbidden"
 	outcomeNotLinked         = "not_linked"
@@ -192,8 +195,8 @@ type pressRequest struct {
 // press is what a request led to, as mattermost_press logs it: answer is how the person was answered, and text the
 // ephemeral_text of the callback's answer when the ephemeral post was not made.
 type press struct {
-	connection, group, command, outcome, err string
-	answer, text                             string
+	connection, group, direct, command, outcome, err string
+	answer, text                                     string
 }
 
 // pressAnswer is the answer to a press, MattermostActionAnswer: never update, which only the delivery worker makes
@@ -207,7 +210,7 @@ func (h *pressHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := h.recovered(ctx, w, r)
 	fields := []logging.Field{logging.F("connection", p.connection), logging.F("group", p.group),
-		logging.F("command", p.command), logging.F("outcome", p.outcome)}
+		logging.F("direct_message", p.direct), logging.F("command", p.command), logging.F("outcome", p.outcome)}
 	if p.answer != "" {
 		fields = append(fields, logging.F("answer", p.answer))
 	}
@@ -274,6 +277,23 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 		// changes nothing and is at most answered that the button has expired.
 		return h.expired(ctx, p, conn, req, a)
 	}
+	if err == nil && a.Subject == buttons.SubjectDirect {
+		if !genuine || !onSubject(a) {
+			return press{connection: conn.PublicID, outcome: outcomeNotVerified}
+		}
+		p.direct, p.command = a.PublicID, a.Command
+		b, err := h.cfg.Bindings.DirectBinding(ctx, conn.ID, a.PublicID, req.ChannelID, req.PostID)
+		switch {
+		case errors.Is(err, delivery.ErrNotBound), err == nil && b.Direct == nil:
+			p.outcome = outcomeNotVerified
+			return p
+		case err != nil:
+			p.outcome, p.err = outcomeFailed, "could not read the direct message"
+			return p
+		}
+		p.group, a.PublicID = b.Direct.GroupPublicID, b.Direct.GroupPublicID
+		return h.run(ctx, p, conn, req, a, b)
+	}
 	if err == nil && !genuine {
 		return h.withoutSecret(ctx, p, conn, req, a)
 	}
@@ -296,7 +316,14 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 		p.outcome, p.err = outcomeFailed, err.Error()
 		return p
 	}
+	return h.run(ctx, p, conn, req, a, b)
+}
+
+func (h *pressHandler) run(ctx context.Context, p press, conn Connection, req pressRequest, a buttons.Action, b delivery.Binding) press {
 	requestlog.Annotate(ctx, requestlog.Links{Destination: b.Destination.ID, AlertGroup: b.AlertGroup})
+	if b.Direct != nil {
+		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: b.AlertGroup})
+	}
 	answer := func(outcome, text string, cause error) press {
 		p.outcome = outcome
 		return h.answer(ctx, p, conn, b.Destination, req, b.RootMessageID, text, cause)
@@ -308,11 +335,20 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 			messages.Args{"link": h.cfg.PublicURL + "/profile"}), nil)
 	case err != nil:
 		return answer(outcomeFailed, messages.T(b.Language, "press.failed", nil), err)
+	case b.Direct != nil && u.ID != b.Direct.UserID:
+		return answer(outcomeOtherUser, messages.T(b.Language, "press.otherUser", nil), nil)
 	case u.Status == accountlinks.StatusDisabled:
 		return answer(outcomeDisabled, messages.T(b.Language, "press.disabled", nil), nil)
 	}
 	c := groups.Caller{Actor: audit.User(u.ID, u.PublicID), Transport: audit.TransportMattermost,
 		Permissions: h.cfg.Roles.Permissions(u.Role)}
+	if b.Direct != nil {
+		if b.Direct.LinkID == 0 {
+			return answer(outcomeNotVerified, messages.T(b.Language, "press.notVerified", nil), nil)
+		}
+		c.NoTakeover = true
+		c.CheckPress = b.CheckDirect(accountlinks.SpaceMattermost(conn.ID), req.UserID, u.ID, h.cfg.Roles, a.Argument)
+	}
 	res, err := h.dispatch(ctx, c, a, b)
 	var forbidden *groups.ForbiddenError
 	var refused *groups.RefusedError
@@ -327,7 +363,9 @@ func (h *pressHandler) handle(ctx context.Context, w http.ResponseWriter, r *htt
 	case err == nil:
 		p.outcome = string(res.Outcome)
 		return p
-	case errors.Is(err, errUnverifiable):
+	case errors.Is(err, delivery.ErrDirectDisabled):
+		return answer(outcomeDisabled, messages.T(b.Language, "press.disabled", nil), nil)
+	case errors.Is(err, delivery.ErrNotBound), errors.Is(err, errUnverifiable):
 		return answer(outcomeNotVerified, messages.T(b.Language, "press.notVerified", nil), nil)
 	case errors.As(err, &forbidden):
 		return answer(outcomeForbidden, messages.T(b.Language, "press.forbidden", nil), nil)
@@ -373,6 +411,9 @@ func (h *pressHandler) dispatch(ctx context.Context, c groups.Caller, a buttons.
 // onSubject is whether the Command of a is one its subject carries: "Still on it" and Unacknowledge on a Reminder,
 // any other on a Root message.
 func onSubject(a buttons.Action) bool {
+	if a.Subject == buttons.SubjectDirect {
+		return a.Command == buttons.CommandAcknowledge && a.Argument == 0 || a.Command == buttons.CommandSnooze && a.Argument >= 0 && a.Argument < buttons.MaxSnoozeDurations
+	}
 	if a.Subject == buttons.SubjectReply {
 		return a.Command == buttons.CommandStillOnIt || a.Command == buttons.CommandUnacknowledge
 	}
@@ -509,7 +550,12 @@ func (h *pressHandler) answer(ctx context.Context, p press, conn Connection, d d
 	ctx, cancel := context.WithTimeout(ctx, h.cfg.Budget)
 	defer cancel()
 	var r Result
-	out, err := h.cfg.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.AnswerOp(
+	subject := delivery.Subject{Destination: &d}
+	if p.direct != "" {
+		subject = delivery.Subject{Connection: &conn.ID}
+		ctx = requestlog.WithDirect(ctx, logging.Secret(req.UserID), logging.Secret(req.ChannelID))
+	}
+	out, err := h.cfg.Path.Do(ctx, subject, delivery.AnswerOp(
 		func(ctx context.Context, c delivery.Call) delivery.Outcome {
 			r = conn.Client.ephemeralPost(ctx, c.Class, req.UserID, req.ChannelID, rootID, text)
 			return r.Outcome
@@ -527,6 +573,9 @@ func (h *pressHandler) answer(ctx context.Context, p press, conn Connection, d d
 	}
 	if cause != nil {
 		p.err = cause.Error()
+		if p.direct != "" {
+			p.err = "could not handle the direct message press"
+		}
 	}
 	return p
 }

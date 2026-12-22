@@ -11,7 +11,9 @@ import (
 	"strings"
 
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // How the person who pressed was answered, as slack_press logs it.
@@ -62,9 +64,19 @@ func (p *Presses) answer(ctx context.Context, c Conn, a private) (string, error)
 		}
 		return nil
 	}
-	first := ephemeral()
-	if first == nil {
-		return answeredEphemeral, nil
+	// A private press carries a response_url into that same chat (F-151).
+	// Keep the channel path for ordinary presses and as a fallback when
+	// Slack sent no response_url.
+	direct := strings.HasPrefix(a.channel, "D")
+	if direct {
+		ctx = requestlog.WithDirect(ctx, logging.Secret(a.channel), logging.Secret(a.user))
+	}
+	var first error
+	if !direct || a.responseURL == "" {
+		first = ephemeral()
+		if first == nil {
+			return answeredEphemeral, nil
+		}
 	}
 	if a.responseURL == "" {
 		return "", errors.Join(first, errors.New("the press has no response_url"))

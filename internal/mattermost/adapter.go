@@ -52,6 +52,7 @@ type Targets interface {
 // Version the version that the attachment's footer names. Keys, the Keyring, derive the callback secret of each
 // button; without them a button carries none, and its presses are not verified.
 type Adapter struct {
+	Conns     Connections
 	Targets   Targets
 	PublicURL string
 	IngestURL string

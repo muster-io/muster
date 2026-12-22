@@ -135,6 +135,10 @@ func newWriter(cfg Config, q Queries) *Writer {
 // business time, under a context that does not end with the caller's and ends after the timeout. A record that cannot
 // be written is logged without its content and counted, never returned: the request it records is unchanged.
 func (w *Writer) Record(ctx context.Context, r outbound.Record) {
+	if DirectMask(ctx) != nil {
+		// Outbound fills the display URL after masking the bodies.
+		r.URL = directURL(r)
+	}
 	w.write(ctx, DirectionOutbound, r)
 }
 
@@ -188,6 +192,9 @@ func (w *Writer) RecordInbound(ctx context.Context, r InboundRecord) {
 
 // paramsOf is the row of r: masked, cut, and linked to its owner, its Destination, its Alert Group and its check run.
 func (w *Writer) paramsOf(direction string, r outbound.Record) dbgen.InsertRecordParams {
+	if privateRecord(direction, r) {
+		maskDirect(&r)
+	}
 	notify := notification(r.Operation, r.URL)
 	account := telegramAccount(r.Operation, r.RequestBody)
 	body, size, cut := recordTextOf(r.RequestBody, notify, account, r.RequestBodyBytes)

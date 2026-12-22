@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -119,4 +121,26 @@ func errorText(e, needed string) string {
 		return e
 	}
 	return e + " (needed: " + needed + ")"
+}
+
+// directFailure keeps only a closed reason. Slack's untrusted error can
+// contain the recipient. account_inactive concerns the token (C-24.FR-8),
+// while user_deactivated is the fake's pending answer for a recipient.
+func directFailure(r Result) delivery.DirectOutcome {
+	o := delivery.DirectOutcome{Outcome: r.Outcome()}
+	o.Error = ""
+	if o.Kind == delivery.OutcomeRetryAfter || o.Kind == delivery.OutcomeTransient {
+		return o
+	}
+	switch r.ErrorCode {
+	case "messages_tab_disabled", "cannot_dm_bot":
+		o.Kind, o.Reason = delivery.OutcomeFatal, groups.PageDirectMessagesNotAccepted
+	case "user_not_found", "channel_not_found", "user_deactivated":
+		o.Kind, o.Reason = delivery.OutcomeFatal, groups.PageAccountUnavailable
+	default:
+		if o.Kind == delivery.OutcomeFatal {
+			o.Reason = groups.PageDirectRefused
+		}
+	}
+	return o
 }
