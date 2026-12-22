@@ -170,7 +170,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 			// to lease recovery without spending the Page's retry budget.
 			return
 		}
-		if answer.Kind == OutcomeRetryAfter && answer.limitedAt.IsZero() {
+		if answer.Kind == OutcomeRetryAfter && !answer.NotSent && answer.limitedAt.IsZero() {
 			answer.DateRetryAfter(w.Lease.Clocks.Real.Now(), w.Lease.Clocks.Business.Now())
 		}
 		// Telegram answered. Give only settlement time to finish on shutdown,
@@ -236,7 +236,12 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 				}
 			}
 		} else {
-			if answer.Kind == OutcomeRetryAfter {
+			switch {
+			case answer.NotSent:
+				// The Page waits for the later deadline. Only the Connection's
+				// own hold applies to other chats. There is no new receipt.
+				wideUntil = answer.connectionUntil
+			case answer.Kind == OutcomeRetryAfter:
 				deadlines, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
 				if err != nil {
 					return err
@@ -397,8 +402,10 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 }
 
 func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, out DirectOutcome, p *dbgen.RecordDirectAttemptParams) {
-	p.Counted = out.Kind != OutcomeRetryAfter
-	p.ErrorClass = nonEmpty(errorClass(out.Kind))
+	if !out.NotSent {
+		p.Counted = out.Kind != OutcomeRetryAfter
+		p.ErrorClass = nonEmpty(errorClass(out.Kind))
+	}
 	p.State = "not_delivered"
 	switch {
 	case out.Kind == OutcomeOK && out.ChatID != "" && out.MessageID != "":

@@ -579,6 +579,27 @@ func TestIntegrationDirectHolds(t *testing.T) {
 	})
 }
 
+// A rejected token makes the bot reply without replacing a Page's link.
+func (l *directLive) accountLinkReply(t *testing.T, a *telegram.Adapter) func(int64) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := a.Conns.TelegramConn(ctx, "CN0000000000TG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := accountlinks.New(accountlinks.Config{OrgID: l.orgID, Store: accountlinks.NewStore(l.d.Pool),
+		Audit: audit.NewWriter(l.logger, l.business), Business: l.business, Log: l.logger})
+	start := telegram.Start{Links: links, Path: l.interactive(), Holds: a.Holds}
+	return func(chat int64) {
+		t.Helper()
+		if err := start.Handle(ctx, conn, telegram.Update{Message: &telegram.Message{
+			Chat: telegram.Chat{ID: chat, Type: "private"}, From: &telegram.User{ID: chat}, Text: "/start invalid",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A one-second hold on the reply has expired by the time a Page gets a
 // seven-second hold. Only two different chats should also stop a third.
 func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
@@ -599,22 +620,7 @@ func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
 				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
 				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, nil, 1)
 				l.a.Adapters[delivery.TypeTelegram], l.b.Adapters[delivery.TypeTelegram] = a, a
-				conn, err := a.Conns.TelegramConn(ctx, "CN0000000000TG")
-				if err != nil {
-					t.Fatal(err)
-				}
-				links := accountlinks.New(accountlinks.Config{OrgID: l.orgID, Store: accountlinks.NewStore(l.d.Pool),
-					Audit: audit.NewWriter(l.logger, l.business), Business: l.business, Log: l.logger})
-				start := telegram.Start{Links: links, Path: l.interactive(), Holds: holds}
-				// A rejected token makes the bot reply without replacing a Page's link.
-				reply := func(chat int64) {
-					t.Helper()
-					if err := start.Handle(ctx, conn, telegram.Update{Message: &telegram.Message{
-						Chat: telegram.Chat{ID: chat, Type: "private"}, From: &telegram.User{ID: chat}, Text: "/start invalid",
-					}}); err != nil {
-						t.Fatal(err)
-					}
-				}
+				reply := l.accountLinkReply(t, a)
 				reply(tc.reply)
 				f.ResetFaults()
 				if out, err := holds.TelegramHold(ctx, l.tg, fmt.Sprint(tc.reply)); err != nil ||
@@ -660,6 +666,74 @@ func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
 				l.business.Advance(7*time.Second + delivery.TokenMargin)
 				l.round(t, l.b)
 				l.want(t, next.Page, "sent", "")
+			})
+		}
+	})
+}
+
+func TestIntegrationTelegramPreparedPage(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			name  string
+			chats []int64
+		}{{"private chat", []int64{85296374}}, {"Connection", []int64{85296375, 85296376}}} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, nil, 7)
+				reply := l.accountLinkReply(t, a)
+				if _, _, err := f.SendPrivate(ctx, faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				l.a.Adapters[delivery.TypeTelegram] = a
+				page := l.queue(t, "PreparedPage", true)
+				ready, resume := make(chan struct{}), make(chan struct{})
+				a.Conns = duringTelegramLookup{a.Conns, sync.OnceFunc(func() {
+					close(ready)
+					<-resume
+				})}
+				done := make(chan error, 1)
+				go func() {
+					_, err := l.a.Round(ctx)
+					done <- err
+				}()
+				select {
+				case <-ready:
+				case err := <-done:
+					t.Fatalf("Page did not look up the bot: %v", err)
+				}
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+					AND subject_id=$1 AND tokens=14`, l.tg) != 1 {
+					t.Fatal("Page had not taken a token")
+				}
+				for _, chat := range tc.chats {
+					reply(chat)
+				}
+				f.ResetFaults()
+				until := l.business.Now().Add(7 * time.Second)
+				l.real.Advance(2 * time.Second)
+				l.business.Advance(2 * time.Second)
+				release()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, page.Page, "waiting", "")
+				if len(f.Requests()) != len(tc.chats) || strings.Contains(l.log.String(), "direct_message_attempt_failed") ||
+					l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != int64(len(tc.chats)) ||
+					l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2
+						AND attempts=0 AND last_error_class IS NULL`, page.Page, until) != 1 {
+					t.Fatal("a prepared Page sent, recorded another receipt or lost the original deadline")
+				}
+				l.business.Set(until)
+				l.round(t, l.a)
+				l.want(t, page.Page, "sent", "")
+				if len(f.Requests()) != len(tc.chats)+1 {
+					t.Fatal("expected one Page after expiry")
+				}
 			})
 		}
 	})

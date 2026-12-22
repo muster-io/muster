@@ -4049,6 +4049,58 @@ func (h delayedTelegramHold) TelegramHold(ctx context.Context, id int64, chat st
 	return out, err
 }
 
+// Pause between the Page taking its token and the bot becoming available.
+type duringTelegramLookup struct {
+	telegram.ConnLookup
+	pause func()
+}
+
+func (d duringTelegramLookup) TelegramConn(ctx context.Context, id string) (telegram.Conn, error) {
+	d.pause()
+	return d.ConnLookup.TelegramConn(ctx, id)
+}
+
+func TestTelegramPreparedPage(t *testing.T) {
+	for _, tc := range []struct{ chat, connection int }{{7, 0}, {0, 7}, {9, 7}, {7, 9}} {
+		t.Run(fmt.Sprintf("chat %d Connection %d", tc.chat, tc.connection), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.ConnectionID = connID
+			now := e.business.Now()
+			chat := now.Add(time.Duration(tc.chat) * time.Second)
+			connection := now.Add(time.Duration(tc.connection) * time.Second)
+			a, f := telegram429(t, connID, delayedTelegramHold{e.svc, func() { e.business.Advance(2 * time.Second) }})
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil, q.connectionUntil = chat, connection
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			e.round(t)
+			if len(f.Requests()) != 0 || len(q.recorded) != 1 || len(q.ended) != 0 ||
+				!q.limitedAt.IsZero() || !q.holdUntil.Equal(chat) || strings.Contains(e.log.String(), "direct_message_attempt_failed") {
+				t.Fatalf("prepared Page: %d requests, receipt %v, records %+v", len(f.Requests()), q.limitedAt, q.recorded)
+			}
+			due := now.Add(time.Duration(max(tc.chat, tc.connection)) * time.Second)
+			if r := q.recorded[0]; r.State != "waiting" || !r.Due.Equal(due) || r.Counted || r.ErrorClass.Valid {
+				t.Fatalf("Page should wait until %v without an attempt: %+v", due, r)
+			}
+			f.ResetFaults()
+			if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+				From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+				t.Fatal(err)
+			}
+			// Return the same Page to the queue at its recorded deadline.
+			q.next, q.remaining, q.due = 0, 1, q.recorded[0].Due
+			a.Holds = e.svc
+			e.business.Set(due)
+			e.round(t)
+			if len(f.Requests()) != 1 || len(q.recorded) != 2 || !q.recorded[1].Counted ||
+				len(q.ended) != 1 || !q.ended[0].Delivered {
+				t.Fatal("expected one delivered Page at expiry")
+			}
+		})
+	}
+}
+
 func TestTelegramSharedDeadlineAfterRead(t *testing.T) {
 	e := newEnv(t)
 	until := e.business.Now().Add(7 * time.Second)

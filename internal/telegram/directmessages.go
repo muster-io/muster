@@ -33,6 +33,12 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	if len(m.Message.Buttons) > 0 {
 		out.ReplyMarkup = keyboard(m.Message.Buttons)
 	}
+	// Another replica can hold this chat or the Connection while the
+	// worker looks up the bot, after the Page already took its token.
+	if held := heldChat(ctx, a.Holds, conn.ID, m.Account); held != nil {
+		held.Error = ""
+		return delivery.DirectOutcome{Outcome: *held}
+	}
 	sent, result := conn.Client.sendMessage(ctx, c.Class, out)
 	if !result.OK() {
 		return directFailure(result)
