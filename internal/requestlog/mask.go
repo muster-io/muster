@@ -568,7 +568,7 @@ func maskIncompleteCallback(s string) string {
 // id to it. In particular a Mattermost patch carries no channel or buttons.
 type directKey struct{}
 
-// WithDirect marks the requests of a Mattermost or Slack direct message,
+// WithDirect marks the requests of a Mattermost, Slack or Bridge direct message,
 // including a private answer. The extra secrets also cover outbound's URL,
 // built after the per-request mask.
 func WithDirect(ctx context.Context, ids ...logging.Secret) context.Context {
@@ -618,6 +618,16 @@ func maskDirect(r *outbound.Record) {
 
 func directURL(r outbound.Record) string {
 	switch r.Operation {
+	case "sendDirectMessage":
+		return "/v1/direct-messages"
+	case "editDirectMessage":
+		return "/v1/direct-messages/" + redacted
+	case "answerEvent":
+		return "/v1/answers"
+	case "pollEvents":
+		return "/v1/events"
+	case OperationPush:
+		return "/api/v1/callbacks/bridge/" + redacted
 	case "getUser":
 		return "/api/v4/users/" + redacted
 	case "getMe":
@@ -681,7 +691,8 @@ func directFields(key string, value any, depth int) any {
 	case map[string]any:
 		for k, field := range v {
 			switch k {
-			case "ok", "error", "status_code", "type", "channel", "channel_id", "user", "user_id", "delete_at", "id", "ts", "message_ts",
+			case "chat_id", "direct_chat_id", "message_id", "user_external_id", "body", "layout", "buttons", "data", "external_id", "events", "replayed",
+				"ok", "error", "status_code", "type", "channel", "channel_id", "user", "user_id", "delete_at", "id", "ts", "message_ts",
 				"text", "message", "post", "post_id", "props", "attachments", "actions", "action", "action_id", "integration", "context", "key_id", "secret",
 				"blocks", "elements", "options", "selected_option", "value", "response_type", "replace_original", "response_url", "ephemeral_text",
 				"payload", "envelope_id", "container", "token", "is_bot", "unfurl_links", "unfurl_media", "url", "fallback":
@@ -741,6 +752,8 @@ func directFields(key string, value any, depth int) any {
 func privateRecord(direction string, r outbound.Record) bool {
 	if direction == DirectionInbound {
 		switch r.Operation {
+		case OperationPush:
+			return PrivateBridgeEvent(r.RequestBody)
 		case OperationPress:
 			return privateAction(r.RequestBody, false)
 		case OperationInteractive:
@@ -760,7 +773,7 @@ func privateRecord(direction string, r outbound.Record) bool {
 		return false
 	}
 	switch r.Operation {
-	case "getUser", "createDirectChannel":
+	case "getUser", "createDirectChannel", "sendDirectMessage", "editDirectMessage":
 		return true
 	case "createPost", "patchPost", "createPostEphemeral", "response_url":
 		return string(r.RequestBody) == privateBody || r.Operation == "createPost" && r.RequestBodyBytes == 0 && bytes.Contains(r.RequestBody, []byte("action")) && privateAction(r.RequestBody, false)
@@ -800,5 +813,125 @@ func privateAction(body []byte, slack bool) bool {
 			return true
 		}
 		previous = s
+	}
+}
+
+// MaskBridgePoll keeps the ordinary events of a batch. Even their cursors
+// and headers may repeat a private identifier from a previous batch.
+func MaskBridgePoll(r *outbound.Record) {
+	if r.Status != http.StatusOK || r.Error != "" || r.Outcome != "" && r.Outcome != outbound.OutcomeOK {
+		maskDirect(r)
+		return
+	}
+	events := bridgePollEvents(r.ResponseBody, r.ResponseBodyBytes != 0)
+	if events == nil {
+		maskDirect(r)
+		return
+	}
+	ordinary := events[:0]
+	for _, event := range events {
+		if len(event) == 0 || event[0] != '{' {
+			maskDirect(r)
+			return
+		}
+		if !privateBridgePollEvent(event) {
+			ordinary = append(ordinary, event)
+		}
+	}
+	if r.ResponseBodyBytes == 0 {
+		r.ResponseBodyBytes = int64(len(r.ResponseBody))
+	}
+	r.URL, _, _ = strings.Cut(r.URL, "?")
+	r.RequestHeader, r.ResponseHeader = directHeaders(r.RequestHeader), directHeaders(r.ResponseHeader)
+	r.ResponseBody, _ = json.Marshal(struct {
+		Events []json.RawMessage `json:"events"`
+	}{ordinary})
+}
+
+// Read each envelope member once so that a duplicate cannot hide a malformed
+// batch. At the writer a client mask has already removed next_cursor and
+// supplied the original size.
+func bridgePollEvents(body []byte, masked bool) []json.RawMessage {
+	if !utf8.Valid(body) || !json.Valid(body) {
+		return nil
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	if token, _ := d.Token(); token != json.Delim('{') {
+		return nil
+	}
+	var events []json.RawMessage
+	var cursor *string
+	for d.More() {
+		key, _ := d.Token()
+		switch key {
+		case "events":
+			if events != nil || d.Decode(&events) != nil || events == nil {
+				return nil
+			}
+		case "next_cursor":
+			if cursor != nil || d.Decode(&cursor) != nil || cursor == nil || utf8.RuneCountInString(*cursor) > 1024 {
+				return nil
+			}
+		default:
+			// Discard extensions. Keep the full mask for case variants
+			// of known names, even though the client ignores them.
+			name, _ := key.(string)
+			var ignored json.RawMessage
+			if strings.EqualFold(name, "events") || strings.EqualFold(name, "next_cursor") || d.Decode(&ignored) != nil {
+				return nil
+			}
+		}
+	}
+	if !masked && cursor == nil {
+		return nil
+	}
+	return events
+}
+
+// In a complete poll event the name of a private field can also occur in
+// ordinary Thread text. Inspect every member, including repeated names.
+func privateBridgePollEvent(body []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		key, ok := token.(string)
+		if !ok || !bytes.HasPrefix(bytes.TrimLeft(body[d.InputOffset():], " \t\r\n"), []byte(":")) {
+			continue
+		}
+		if strings.EqualFold(key, "direct_chat_id") {
+			return true
+		}
+		if strings.EqualFold(key, "data") {
+			value, _ := d.Token()
+			if data, ok := value.(string); !ok || buttons.LooksDirect(data) {
+				return true
+			}
+		}
+	}
+}
+
+// PrivateBridgeEvent checks every occurrence, including duplicate keys and escaped field names.
+// A rejected or cut-off payload cannot safely be ruled out.
+func PrivateBridgeEvent(body []byte) bool {
+	if !json.Valid(body) {
+		return true
+	}
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	previous := ""
+	for {
+		token, err := d.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		value, _ := token.(string)
+		if strings.Contains(strings.ToLower(value), "direct_chat_id") || strings.EqualFold(previous, "data") && buttons.LooksDirect(value) {
+			return true
+		}
+		previous = value
 	}
 }

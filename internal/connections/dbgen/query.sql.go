@@ -1660,18 +1660,22 @@ const setBridgeInfo = `-- name: SetBridgeInfo :execrows
 UPDATE connections
 SET bridge_info = $1::jsonb, bridge_info_read_at = $2::timestamptz
 WHERE org_id = $3 AND id = $4 AND type = 'bridge' AND version = $5 AND deleted_at IS NULL
+  AND bridge_info IS NOT DISTINCT FROM $6::jsonb
+  AND bridge_info_read_at IS NOT DISTINCT FROM $7::timestamptz
 `
 
 type SetBridgeInfoParams struct {
-	Info    []byte
-	ReadAt  time.Time
-	OrgID   int64
-	ID      int64
-	Version int64
+	Info           []byte
+	ReadAt         time.Time
+	OrgID          int64
+	ID             int64
+	Version        int64
+	PreviousInfo   []byte
+	PreviousReadAt pgtype.Timestamptz
 }
 
-// SetBridgeInfo records the info that a check of a Bridge Connection read, as the bridge sent it, at read_at on the
-// business clock, unless the Connection changed since the check read it; it is not a change of the configuration.
+// A peer may have checked the same Connection version during getInfo. Compare
+// the whole previous answer too, since the business clock can stand still.
 func (q *Queries) SetBridgeInfo(ctx context.Context, arg SetBridgeInfoParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setBridgeInfo,
 		arg.Info,
@@ -1679,6 +1683,8 @@ func (q *Queries) SetBridgeInfo(ctx context.Context, arg SetBridgeInfoParams) (i
 		arg.OrgID,
 		arg.ID,
 		arg.Version,
+		arg.PreviousInfo,
+		arg.PreviousReadAt,
 	)
 	if err != nil {
 		return 0, err

@@ -23,7 +23,7 @@ import (
 const bridgeUsage = `Usage: muster bridge check <url> --token-file <file> [--channel <id>] [--contact <contact>] [flags]
 
 Runs the Bridge protocol against the bridge at <url> (C-22.FR-21): the steps info, channel_check, post, replayed_key,
-buttons, edit, thread_reply, thread_ref, forbidden_channel, user_lookup, direct_message, delete, poll, press, push,
+buttons, edit, thread_reply, thread_ref, forbidden_channel, user_lookup, direct_message, direct_message_page, delete, poll, press, push,
 answer, notification and notification_acknowledged, in this order, each printed as one line PASS <step>,
 FAIL <step>: <reason> or SKIP <step>: <why> as soon as it ends. A failed info ends the run; once it passed, the run
 prints ROLES <role>..., the roles of the bridge, and skips the steps of a role it lacks: from channel_check to delete,
@@ -38,7 +38,7 @@ Flags, before or after <url>:
   --token-file <file>        the bridge's token, alone in the file (required)
   --channel <id>             a channel the bot can post to (required for a bridge in the role messenger)
   --forbidden-channel <id>   a channel the bot cannot use; without it forbidden_channel is skipped
-  --handle <handle>          a person to look up and write to; without it user_lookup and direct_message are skipped
+  --handle <handle>          a person to look up and write to; without it user_lookup, direct_message and direct_message_page are skipped
   --contact <contact>        where a gateway reaches the person who checks it, such as a phone number; without it
                              notification and notification_acknowledged are skipped
   --push-listen <addr>       where the push listener listens (default 127.0.0.1:0)

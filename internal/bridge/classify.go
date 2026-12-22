@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/muster-io/muster/internal/bridge/gen"
+	"github.com/muster-io/muster/internal/outbound"
 )
 
 // Class is the error class of a failed call (ADR-0017 Errors): what the bridge says in the problem's class, or what
@@ -81,4 +82,25 @@ func classOf(status int, hasRetryAfter bool) Class {
 		return ClassTransient
 	}
 	return ClassInvalid
+}
+
+// Distinguish an explicit invalid refusal from an unclassified response,
+// without retaining any provider detail from a direct chat.
+func directFailure(res outbound.Result, r Result) Result {
+	r.Error = "the direct message request failed"
+	// Only a problem classified by resultOf can supply a reason. A proxy's
+	// 407, for instance, has no Bridge status even if it carries a problem.
+	if r.Status != res.Status || r.Status < http.StatusMultipleChoices || res.Outcome == outbound.OutcomeRedirect {
+		return r
+	}
+	p := problemOf(res)
+	if p != nil && p.Class != nil && Class(*p.Class) == r.Classification.Class {
+		switch {
+		case *p.Class == gen.ErrorClassInvalid:
+			r.Classification.Reason = string(ClassInvalid)
+		case *p.Class == gen.ErrorClassForbidden && p.Reason != nil && (*p.Reason == "bot_blocked" || *p.Reason == "account_unavailable"):
+			r.Classification.Reason = string(*p.Reason)
+		}
+	}
+	return r
 }

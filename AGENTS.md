@@ -248,7 +248,11 @@ Go version (go.mod), Node version (`.node-version`) and pnpm version (`packageMa
   uses in poll mode under the path prefix `/gateway`, checked at start; `/_fake/config` changes what its `info` says,
   the roles of each bot included, and its `capabilities` `group_mentions` and `everyone_mentions`, which it declares
   neither of by default, `/_fake/messages` lists every message and edit with the `layout` Muster sent, from
-  which the fake renders nothing, and the `kind` of each Mention, none for a person, `/_fake/notifications` lists the
+  which the fake renders nothing, and the `kind` of each Mention, none for a person. With
+  `capabilities.direct_messages.pages` (off by default), `/_fake/direct-messages` lists a Page's `id`, `key`,
+  `chat_id`, `layout`, buttons and edits. Use its `id` as the `message_id` at `POST /_fake/press`. Script a 403
+  `application/problem+json` with class `forbidden` and reason `bot_blocked` or `account_unavailable` at
+  `/_fake/faults`. `/_fake/notifications` lists the
   notifications the bots sent, and `POST /_fake/acknowledge` acknowledges one. The fake Slack server serves two Slack
   apps, each a workspace with a bot: the bot token `xoxb-muster-dev-slack-token` with the app-level token
   `xapp-muster-dev-slack-token`, which the demo Connection "Example Slack" uses in `socket` mode, and

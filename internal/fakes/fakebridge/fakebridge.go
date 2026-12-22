@@ -256,6 +256,7 @@ func New() *Fake {
 	f.api.HandleFunc("POST /v1/answers", f.answerEvent)
 	f.api.HandleFunc("GET /v1/users", f.findUsers)
 	f.api.HandleFunc("POST /v1/direct-messages", f.sendDirectMessage)
+	f.api.HandleFunc("PUT /v1/direct-messages/{message_id}", f.editDirectMessage)
 	f.api.HandleFunc("POST /v1/notifications", f.sendNotification)
 	f.api.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusNotImplemented, gen.ErrorClassInvalid,

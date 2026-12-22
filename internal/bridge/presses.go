@@ -24,6 +24,7 @@ import (
 // the reads of what a press or a Thread message is bound to, and the deleted Root message flow of a message_deleted
 // event; *delivery.Service implements them.
 type Bindings interface {
+	BridgeDirectBinding(ctx context.Context, connectionID int64, chatID, messageID, signedID string) (delivery.Binding, error)
 	BridgePressBinding(ctx context.Context, connectionID int64, messageID string) (delivery.BridgeBinding, error)
 	BridgeThreadBinding(ctx context.Context, connectionID int64, messageID string) (delivery.BridgeBinding, error)
 	RootDeleted(ctx context.Context, connectionID int64, messageID string) error
@@ -85,6 +86,7 @@ type snooze struct {
 // answered with, empty for none.
 type pressed struct {
 	group, command, outcome string
+	direct                  string
 	answer                  string
 	err                     error
 }
@@ -92,9 +94,13 @@ type pressed struct {
 // handled is what the press or the Text command ev of the Connection c led to as Handle logs and answers it: the line,
 // bridge_press or bridge_text_command, with the Connection, the Alert Group, the Command, the outcome and the account.
 func (r pressed) handled(line logging.Event, c Conn, ev Event) handled {
-	return handled{line: line, fields: []logging.Field{logging.F("connection", c.PublicID),
+	fields := []logging.Field{logging.F("connection", c.PublicID),
 		logging.F("group", r.group), logging.F("command", r.command), logging.F("outcome", r.outcome),
-		logging.F("external_id", ev.User.ExternalId)}, answer: r.answer, err: r.err}
+		logging.F("external_id", ev.logAccount())}
+	if ev.Type == TypePress {
+		fields = append(fields, logging.F("direct_message", r.direct))
+	}
+	return handled{line: line, fields: fields, answer: r.answer, err: r.err}
 }
 
 // press handles a press that is recent enough (C-22.FR-12): it returns the bridge_press line and the answer, which
@@ -123,6 +129,9 @@ func (e *Events) press(ctx context.Context, c Conn, ev Event) (handled, error) {
 // a link and a disabled User are.
 func (e *Events) pressOf(ctx context.Context, c Conn, ev Event) (pressed, error) {
 	a, v := e.verify(ev.Data)
+	if ev.privatePress() || a.Subject == buttons.SubjectDirect {
+		return e.directPress(ctx, c, ev, a, v)
+	}
 	if v == verified && a.Subject == buttons.SubjectTest {
 		u, linked, err := e.lookup(ctx, c, ev)
 		if err != nil {
@@ -353,4 +362,77 @@ func (e *Events) answer(ctx context.Context, c Conn, eventID, text string) error
 		return errors.New("the event was not answered: " + cmp.Or(string(out.Error), string(out.Kind)))
 	}
 	return nil
+}
+
+// A direct press never falls through to a Destination, even when a Root
+// message has the same id. Bind to the sent chat, then check the same
+// link, Route duration and recipient again under the dispatcher locks.
+func (e *Events) directPress(ctx context.Context, c Conn, ev Event, a buttons.Action, v verdict) (pressed, error) {
+	if ev.DirectChatID == "" {
+		return pressed{outcome: outcomeUnknownMessage}, nil
+	}
+	// Only a verified direct action can defer this event while the Page
+	// awaits settlement. Every Command still requires both external ids.
+	var signedID string
+	if v == verified && a.Subject == buttons.SubjectDirect {
+		signedID = a.PublicID
+	}
+	b, err := e.Bindings.BridgeDirectBinding(ctx, c.ID, ev.DirectChatID, ev.MessageID, signedID)
+	switch {
+	case errors.Is(err, delivery.ErrNotBound), err == nil && b.Direct == nil:
+		return pressed{outcome: outcomeUnknownMessage}, nil
+	case err != nil:
+		return pressed{}, err
+	}
+	u, linked, err := e.lookup(ctx, c, ev)
+	if err != nil {
+		return pressed{}, err
+	}
+	lang := language(u, linked)
+	var r pressed
+	answer := func(outcome, key string) (pressed, error) {
+		r.outcome, r.answer = outcome, messages.T(lang, key, nil)
+		return r, nil
+	}
+	r.direct = b.Direct.PublicID
+	if v != verified || a.Subject != buttons.SubjectDirect || a.PublicID != r.direct {
+		return answer(outcomeNotVerified, "press.notVerified")
+	}
+	r.group, r.command = b.Direct.GroupPublicID, a.Command
+	switch {
+	case !linked:
+		r.outcome, r.answer = outcomeNotLinked, e.notLinked()
+		return r, nil
+	case u.ID != b.Direct.UserID:
+		return answer("other_user", "press.otherUser")
+	case u.Status == accountlinks.StatusDisabled:
+		return answer(outcomeDisabled, "press.disabled")
+	case b.Direct.LinkID == 0:
+		return answer(outcomeNotVerified, "press.notVerified")
+	}
+	caller := e.caller(u)
+	caller.NoTakeover = true
+	caller.CheckPress = b.CheckDirect(accountlinks.SpaceBridge(c.ID), ev.User.ExternalId, u.ID, e.Roles, a.Argument)
+	var end snooze
+	switch {
+	case a.Command == buttons.CommandAcknowledge && a.Argument == 0:
+	case a.Command == buttons.CommandSnooze && a.Argument >= 0 && a.Argument < min(len(b.SnoozeSeconds), buttons.MaxSnoozeDurations) && b.SnoozeSeconds[a.Argument] > 0:
+		end.duration = time.Duration(b.SnoozeSeconds[a.Argument]) * time.Second
+	default:
+		return answer(outcomeNotVerified, "press.notVerified")
+	}
+	result, err := e.run(ctx, caller, a.Command, r.group, end)
+	switch {
+	case err == nil:
+		r.outcome = string(result.Outcome)
+	case ctx.Err() != nil:
+		return pressed{}, err
+	case errors.Is(err, delivery.ErrDirectDisabled):
+		return answer(outcomeDisabled, "press.disabled")
+	case errors.Is(err, delivery.ErrNotBound):
+		return answer(outcomeNotVerified, "press.notVerified")
+	default:
+		r.outcome, r.answer, r.err = refusal(lang, err)
+	}
+	return r, nil
 }

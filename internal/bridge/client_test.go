@@ -587,8 +587,8 @@ func TestRequestLog(t *testing.T) {
 		t.Fatalf("operations %v", ops)
 	}
 	if got := rec.got(); got[0].Status != http.StatusOK || got[1].Status != http.StatusForbidden ||
-		got[1].Outcome != outbound.OutcomeFatal || string(got[11].RequestBody) != `{"body":"code [redacted]",`+
-		`"user_external_id":"u1"}` {
+		got[1].Outcome != outbound.OutcomeFatal || string(got[11].RequestBody) != `{"body":"[redacted]",`+
+		`"user_external_id":"[redacted]"}` {
 		t.Errorf("records %+v %+v %s", got[0], got[1], got[11].RequestBody)
 	}
 	quiet := newClient(t, n, Settings{BaseURL: b.srv.URL, Token: testToken})
@@ -596,9 +596,55 @@ func TestRequestLog(t *testing.T) {
 		t.Fatalf("a client without an Owner recorded: %+v %d", r, len(rec.got()))
 	}
 	for body, want := range map[string]bool{`{"events":[],"next_cursor":""}`: true, `{"events":[{}]}`: false,
+		`{"EVENTS":[]}`: false, `{"events":[{}],"EVENTS":[]}`: false, `{"events":[],"EVENTS":[{}]}`: true,
 		`{"events":null}`: false, `{}`: false, `[]`: false} {
 		if noEvents(200, []byte(body)) != want {
 			t.Errorf("noEvents(%s) = %v", body, !want)
+		}
+	}
+}
+
+func TestPrivatePollCursor(t *testing.T) {
+	const cursor = "private-chat/direct_chat_id +&"
+	const mixed = `{"events":[{"id":"private-id","type":"press","direct_chat_id":"private-chat","user":{"external_id":"private-user"},"data":"private-data"},{"id":"channel-event"}],"next_cursor":"` + cursor + `"}`
+	const ordinary = `{"events":[{"id":"ordinary-event"}],"next_\u0063ursor":"` + cursor + `"}`
+	b := startStandIn(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Echo", cursor)
+		switch {
+		case !r.URL.Query().Has("cursor"):
+			answerJSON(200, "application/json", mixed)(w, r)
+		case r.URL.Query().Get("cursor") != cursor:
+			t.Error("lost the cursor on the wire")
+		case r.URL.Query().Get("wait") == "1":
+			answerJSON(200, "application/json", ordinary)(w, r)
+		default:
+			answerJSON(400, problemType, `{"class":"invalid","detail":"refused `+cursor+`"}`)(w, r)
+		}
+	})
+	rec := &records{}
+	n := network(t, nil)
+	n.Recorder = rec
+	c := newClient(t, n, Settings{BaseURL: b.srv.URL, Token: testToken, Owner: outbound.Owner{Connection: 11, PublicID: "CN0000000000AB"}})
+	first, r := c.PollEvents(t.Context(), nil, time.Second)
+	if !r.OK() || first.NextCursor != cursor || len(first.Events) != 2 || !bytes.Contains(first.Events[0], []byte("private-data")) {
+		t.Fatal("first poll failed or masking changed the delivered events")
+	}
+	second, r := c.PollEvents(t.Context(), &first.NextCursor, time.Second)
+	if !r.OK() || second.NextCursor != cursor {
+		t.Fatal("second poll failed")
+	}
+	_, r = c.PollEvents(t.Context(), &second.NextCursor, 0)
+	if !refusedCursor(r) || strings.Contains(string(r.Error), "private-chat") {
+		t.Fatal("poll error lost its classification or exposed the cursor")
+	}
+	got := rec.got()
+	if len(got) != 3 || !bytes.Contains(got[0].ResponseBody, []byte("channel-event")) || !bytes.Contains(got[1].ResponseBody, []byte("ordinary-event")) ||
+		got[0].ResponseBodyBytes != int64(len(mixed)) || got[1].ResponseBodyBytes != int64(len(ordinary)) {
+		t.Fatal("lost ordinary event diagnostics or original response size")
+	}
+	for _, row := range got {
+		if strings.Contains(fmt.Sprint(row.URL, row.Error, row.ResponseHeader, string(row.ResponseBody)), "private-") {
+			t.Fatal("poll record exposed the cursor or a private event")
 		}
 	}
 }
@@ -684,5 +730,17 @@ func TestSendNotification(t *testing.T) {
 	if _, r := c.SendNotification(t.Context(), outbound.ClassDelivery, "k-1", in); r.Classification.Class !=
 		ClassForbidden || r.Outcome().Kind != delivery.OutcomeFatal {
 		t.Errorf("forbidden: %+v", r)
+	}
+}
+
+func TestPrivateBridgeErrors(t *testing.T) {
+	b := startStandIn(t, answerJSON(http.StatusForbidden, problemType, `{"class":"forbidden","detail":"private-account","direct_chat_id":"private-chat"}`))
+	c := newClient(t, network(t, nil), Settings{BaseURL: b.srv.URL, Token: testToken})
+	_, code := c.SendDirectMessage(t.Context(), outbound.ClassInteractive, "k", "private-account", "text")
+	_, poll := c.PollEvents(t.Context(), nil, 0)
+	for _, result := range []Result{code, poll} {
+		if result.Classification.Class != ClassForbidden || strings.Contains(string(result.Error), "private-account") {
+			t.Fatalf("returned provider text or lost classification: %+v", result)
+		}
 	}
 }

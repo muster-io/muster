@@ -231,9 +231,11 @@
   [`0083_direct_messages`](../../internal/db/migrations/0083_direct_messages.up.sql)
   (Pages by direct message, C-43.FR-5, FR-9, FR-17 and FR-24),
   [`0084_telegram_chat_holds`](../../internal/db/migrations/0084_telegram_chat_holds.up.sql)
-  (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11), and
+  (Telegram RetryAfter across replicas, C-14.FR-7 and C-43.FR-11),
   [`0085_direct_snooze_buttons`](../../internal/db/migrations/0085_direct_snooze_buttons.up.sql)
-  (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14), in
+  (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14), and
+  [`0086_direct_bridge_bot`](../../internal/db/migrations/0086_direct_bridge_bot.up.sql)
+  (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2573,6 +2575,10 @@ Serves C-31 (from 0.2.0, migration 0037), C-32 (migration 0046) and C-40.FR-6 (m
   the original link remains, the first change becomes due at `sent_at`. Failure, dropping the Page, a
   retry or unlinking clears the provisional change. The current sender records these outcomes itself.
   Both paths notify `muster_delivery` when the change becomes due.
+  Migration 0086 records `connections.bridge_bot_version` in `direct_messages.bridge_bot_version` before
+  the first Bridge send, including a send whose answer is lost. Only the same bot may retry the send,
+  edit the message or accept a press. Changing the token or URL and then changing it back still advances
+  the version (0082). Other messengers and Bridge Pages awaiting their first send leave the column null.
   Migration 0083 also adds `direct_message` to `pages_kind_v2_check` and requires `direct_connection_id`
   exactly for this kind. `pages_reason_v3_check` and `page_users_reason_v3_check` admit the reasons of C-43.FR-17.
   A stopped, unleased waiting message ends its Page without a reason, with its person's outcome still pending.

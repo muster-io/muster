@@ -193,7 +193,8 @@ export const ListConnectionsResponse = zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -204,7 +205,7 @@ export const ListConnectionsResponse = zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(listConnectionsResponseItemsItemThreeTwoInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),
@@ -589,7 +590,8 @@ export const CreateConnectionResponse = zod.union([zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -600,7 +602,7 @@ export const CreateConnectionResponse = zod.union([zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(createConnectionResponseThreeTwoInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),
@@ -824,7 +826,8 @@ export const CheckConnectionDraftResponse = zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -835,7 +838,7 @@ export const CheckConnectionDraftResponse = zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(checkConnectionDraftResponseInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),
@@ -1039,7 +1042,8 @@ export const GetConnectionResponse = zod.union([zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -1050,7 +1054,7 @@ export const GetConnectionResponse = zod.union([zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(getConnectionResponseThreeTwoInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),
@@ -1444,7 +1448,8 @@ export const UpdateConnectionResponse = zod.union([zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -1455,7 +1460,7 @@ export const UpdateConnectionResponse = zod.union([zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(updateConnectionResponseThreeTwoInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),
@@ -1648,7 +1653,8 @@ export const CheckConnectionResponse = zod.object({
 }).optional().describe('The bridge shows buttons and reports presses on them.'),
   "thread_messages": zod.enum(['all', 'mentions_only']).optional().describe('The bridge reports people\'s messages in Threads of the bot\'s messages — every one, or only those that mention the bot. Text commands need it.'),
   "direct_messages": zod.object({
-  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.')
+  "bot_can_start": zod.boolean().describe('Whether the bot can write to a person who never wrote to it.'),
+  "pages": zod.boolean().optional().describe('Accept Pages with layout, buttons if offered, presses and edits. Absent means false.')
 }).optional().describe('The bot can send direct messages, which Account links by code need.'),
   "private_answers": zod.array(zod.enum(['ephemeral', 'popup'])).optional().describe('How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain text), or both.'),
   "native_mentions": zod.boolean().optional().describe('Mention markers become the messenger\'s own mentions, which notify the person.'),
@@ -1659,7 +1665,7 @@ export const CheckConnectionResponse = zod.object({
   "delete": zod.object({
   "max_age_seconds": zod.int().min(1).nullable()
 }).optional().describe('The bot can delete its own messages (unused by Muster L1).'),
-  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.')
+  "deletion_events": zod.boolean().optional().describe('The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.')
 }).describe('The optional features of the bridge. A missing member means the feature is not offered.'),
   "limits": zod.object({
   "max_body_length": zod.int().min(checkConnectionResponseInfoOneLimitsMaxBodyLengthMin).describe('The longest `body`, in Unicode code points of the CommonMark Muster sends, that the bridge always accepts for a post and for an edit alike, after its own rendering.'),

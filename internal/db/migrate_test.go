@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (85)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (86)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":85`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":86`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":85`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":86`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (85)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (86)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":85`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":86`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7683,6 +7683,16 @@ func TestIntegrationDirectMessagePages(t *testing.T) {
             chat_id = 'chat', message_id = 'other' WHERE state = 'waiting'`)
 		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent' AND NOT snooze_buttons_confirmed`) != 2 {
 			t.Fatal("an earlier send confirmed a keyboard")
+		}
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE bridge_bot_version IS NULL`) != 2 {
+			t.Fatal("assigned an earlier message to the current bot")
+		}
+		e.exec(t, `UPDATE direct_messages SET bridge_bot_version = 1 WHERE message_id = 'other'`)
+		e.step(t, -1)
+		if e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+			AND table_name = 'direct_messages' AND column_name = 'bridge_bot_version'`) != 0 {
+			t.Fatal("rollback left the Bridge bot version")
 		}
 		e.step(t, -2)
 		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent'`) != 2 {

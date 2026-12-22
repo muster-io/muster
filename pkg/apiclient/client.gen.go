@@ -6355,13 +6355,16 @@ type BridgeCapabilities struct {
 		MaxAgeSeconds nullable.Nullable[int] `json:"max_age_seconds"`
 	} `json:"delete,omitempty"`
 
-	// DeletionEvents The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.
+	// DeletionEvents The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event.
 	DeletionEvents *bool `json:"deletion_events,omitempty"`
 
 	// DirectMessages The bot can send direct messages, which Account links by code need.
 	DirectMessages *struct {
 		// BotCanStart Whether the bot can write to a person who never wrote to it.
 		BotCanStart bool `json:"bot_can_start"`
+
+		// Pages Accept Pages with layout, buttons if offered, presses and edits. Absent means false.
+		Pages *bool `json:"pages,omitempty"`
 	} `json:"direct_messages,omitempty"`
 
 	// EveryoneMentions The mentions of everyone in the chat that the bridge's messenger has, by their symbolic names.
@@ -6776,10 +6779,13 @@ type BridgePressEvent struct {
 	// Data The button's `data`, unchanged.
 	Data string `json:"data"`
 
+	// DirectChatId The chat_id returned by sendDirectMessage, present exactly for a press on a direct message.
+	DirectChatId *string `json:"direct_chat_id,omitempty"`
+
 	// Id Stable across retries and polls; Muster handles each id of a Connection once. Printable ASCII without spaces, so that it can travel as the `webhook-id` header.
 	Id string `json:"id"`
 
-	// MessageId The message the button belongs to, a Root message or a Thread reply.
+	// MessageId The Root message, Thread reply or direct message the button belongs to.
 	MessageId string `json:"message_id"`
 
 	// OccurredAt When it happened in the messenger, or when the bridge learned of it.

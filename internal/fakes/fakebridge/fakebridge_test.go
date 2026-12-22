@@ -2098,7 +2098,7 @@ func TestDirectMessages(t *testing.T) {
 		{Bot: 1, ID: "dm1", UserExternalID: fakebridge.BobID, Body: body, Key: "dm-AR1"},
 		{Bot: 2, ID: "dm2", UserExternalID: fakebridge.BobID, Body: body, Key: "dm-AR2"},
 	}
-	if !slices.Equal(listed, want) || !slices.Equal(s.fake.DirectMessages(), want) {
+	if !reflect.DeepEqual(listed, want) || !reflect.DeepEqual(s.fake.DirectMessages(), want) {
 		t.Errorf("direct messages %+v", listed)
 	}
 	if fakebridge.Email(fakebridge.VeraID) != "vera@example.org" || fakebridge.Email("u-nobody") != "" {
@@ -2442,4 +2442,50 @@ func TestGatewayServesNoMessenger(t *testing.T) {
 	}
 	s.configure(t, `{"token":"`+fakebridge.SecondToken+`","roles":["messenger","gateway"]}`)
 	s.post(t, fakebridge.SecondToken, "k9", envelope(fakebridge.ChannelAlerts)).posted(t)
+}
+
+func TestDirectPage(t *testing.T) {
+	s := start(t)
+	layout := layoutOf(gen.LayoutStatusKeyFiring)
+	order := []gen.LayoutBlock{"fields", "text", "labels", "alerts"}
+	layout.Order = &order
+	bs := []gen.Button{{Style: "primary", Label: "Acknowledge", Data: strings.Repeat("a", 64)}}
+	in := gen.DirectMessageInput{UserExternalId: fakebridge.AliceID, Body: "Page", Layout: layout, Buttons: &bs}
+	send := func(key string) answer { return s.dm(t, fakebridge.Token, key, in, false) }
+	send("off").refused(t, 400, gen.ErrorClassInvalid)
+	s.configure(t, `{"capabilities":{"direct_messages":{"bot_can_start":false,"pages":true},"buttons":{"max_per_message":1,"max_per_row":1,"data_max_bytes":64,"styles":["primary"]}}}`)
+	a := send("a").dmSent(t)
+	replay := send("a").dmSent(t)
+	b := send("b").dmSent(t)
+	if a.ChatId == nil || replay.ChatId == nil || !replay.Replayed || *a.ChatId != *replay.ChatId || a.MessageId != replay.MessageId || a.MessageId == b.MessageId {
+		t.Fatal("wrong replay")
+	}
+	press := fakebridge.Press{MessageID: b.MessageId, UserID: fakebridge.BobID, Button: "Acknowledge"}
+	ev, err := s.fake.Press(t.Context(), press)
+	if err != nil || !bytes.Contains(ev.Event, []byte(`"direct_chat_id":"`+*a.ChatId+`"`)) {
+		t.Fatalf("press %s %v", ev.Event, err)
+	}
+	if a := s.answerOf(t, fakebridge.Token, "answer-e1", gen.AnswerInput{EventId: "e1", Text: "Not linked"}, false).shown(t); a.ShownAs != gen.AnswerShownShownAsDirect {
+		t.Fatalf("direct press fallback: %+v", a)
+	}
+	if answers := s.fake.Answers(); len(answers) != 1 || answers[0].UserID != fakebridge.BobID {
+		t.Fatal("wrong recipient for the direct answer")
+	}
+	edit := func(id, chat string) answer {
+		return s.exchange(t, request{method: http.MethodPut, path: "/v1/direct-messages/" + id, token: fakebridge.Token, body: gen.EditDirectMessageInput{Body: "Done", Layout: *layout, ChatId: chat}})
+	}
+	edit(a.MessageId, "other").refused(t, 404, gen.ErrorClassGone)
+	for _, id := range []string{b.MessageId, a.MessageId} {
+		if r := edit(id, *a.ChatId); r.status != 204 || r.invalid != nil {
+			t.Fatalf("edit %d %v", r.status, r.invalid)
+		}
+	}
+	for _, m := range s.fake.DirectMessages() {
+		if len(m.Edits) != 1 || m.Edits[0].Body != "Done" {
+			t.Fatalf("edits %v", m.Edits)
+		}
+	}
+	if _, err := s.fake.Press(t.Context(), press); err == nil {
+		t.Fatal("old buttons remain")
+	}
 }

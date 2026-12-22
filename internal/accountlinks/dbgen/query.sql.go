@@ -17,27 +17,41 @@ UPDATE account_link_requests r
 SET consumed_at = $1::timestamptz
 FROM connections c
 JOIN organizations o ON o.id = c.org_id
+JOIN account_links al ON al.org_id = c.org_id AND al.connection_id = c.id AND al.public_id = $4
 WHERE r.org_id = $2 AND c.org_id = $2 AND c.id = r.connection_id
   AND r.id = $3 AND r.consumed_at IS NULL AND r.voided_at IS NULL
-RETURNING o.direct_messages, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
+RETURNING o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 `
 
 type ConsumeLinkRequestParams struct {
 	Now   time.Time
 	OrgID int64
 	ID    int64
+	Link  string
 }
 
 type ConsumeLinkRequestRow struct {
 	DirectMessages    bool
+	BridgeInfo        []byte
+	BridgeInbound     bool
 	ConnectionDeleted bool
 }
 
 // Read both parts of the confirmation's availability after the link was written.
 func (q *Queries) ConsumeLinkRequest(ctx context.Context, arg ConsumeLinkRequestParams) (ConsumeLinkRequestRow, error) {
-	row := q.db.QueryRow(ctx, consumeLinkRequest, arg.Now, arg.OrgID, arg.ID)
+	row := q.db.QueryRow(ctx, consumeLinkRequest,
+		arg.Now,
+		arg.OrgID,
+		arg.ID,
+		arg.Link,
+	)
 	var i ConsumeLinkRequestRow
-	err := row.Scan(&i.DirectMessages, &i.ConnectionDeleted)
+	err := row.Scan(
+		&i.DirectMessages,
+		&i.BridgeInfo,
+		&i.BridgeInbound,
+		&i.ConnectionDeleted,
+	)
 	return i, err
 }
 
@@ -734,6 +748,7 @@ func (q *Queries) InsertLinkRequest(ctx context.Context, arg InsertLinkRequestPa
 const listAccountLinksOfUser = `-- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
        c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
+       c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM account_links al
 JOIN organizations o ON o.id = al.org_id
@@ -758,6 +773,8 @@ type ListAccountLinksOfUserRow struct {
 	ConnectionPublicID string
 	ConnectionName     string
 	DirectMessages     bool
+	BridgeInfo         []byte
+	BridgeInbound      bool
 	ConnectionDeleted  bool
 }
 
@@ -782,6 +799,8 @@ func (q *Queries) ListAccountLinksOfUser(ctx context.Context, arg ListAccountLin
 			&i.ConnectionPublicID,
 			&i.ConnectionName,
 			&i.DirectMessages,
+			&i.BridgeInfo,
+			&i.BridgeInbound,
 			&i.ConnectionDeleted,
 		); err != nil {
 			return nil, err

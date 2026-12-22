@@ -5,7 +5,13 @@ package notificationrules
 
 import (
 	"context"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"slices"
+
 	"fmt"
+
+	bridgegen "github.com/muster-io/muster/internal/bridge/gen"
 
 	"github.com/muster-io/muster/internal/notificationrules/dbgen"
 	"github.com/muster-io/muster/internal/publicid"
@@ -30,6 +36,33 @@ type DirectLink struct {
 	ConnectionPublicID string
 	ConnectionName     string
 	ConnectionDeleted  bool
+	BridgePages        bool
+}
+
+// BridgePages checks the same stored info and evidence in the Account link,
+// the rule, a play and each delivery attempt. A code, an older link or a
+// token sent to an earlier bot cannot prove the person wrote to this bot.
+func BridgePages(raw []byte, inbound bool) bool {
+	return BridgePageInfo(raw, inbound) != nil
+}
+
+// BridgePageInfo returns the same stored capabilities that qualified
+// the link so the worker can apply their limits to the entire Page.
+func BridgePageInfo(raw []byte, inbound bool) *bridgegen.Info {
+	var info bridgegen.Info
+	// Match names exactly as bridge.DecodeInfo does when refreshing the Connection.
+	if len(raw) == 0 || jsonv2.Unmarshal(raw, &info, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false)) != nil ||
+		!OffersPages(info, inbound) {
+		return nil
+	}
+	return &info
+}
+
+// OffersPages also checks freshly read info before a Bridge delivery.
+func OffersPages(info bridgegen.Info, inbound bool) bool {
+	dm := info.Capabilities.DirectMessages
+	return (info.Roles == nil || slices.Contains(*info.Roles, bridgegen.Messenger)) &&
+		dm != nil && dm.Pages != nil && *dm.Pages && (dm.BotCanStart || inbound)
 }
 
 // Qualify returns the reason a link cannot receive a Page by direct message, empty if it can.
@@ -42,6 +75,8 @@ func Qualify(link *DirectLink, enabled bool) string {
 		return ReasonAccountLinkDeleted
 	case link.ConnectionDeleted:
 		return ReasonConnectionDeleted
+	case link.Messenger == "bridge" && link.BridgePages:
+		return ""
 	case link.Messenger == "telegram" || link.Messenger == "mattermost" || link.Messenger == "slack":
 		return ""
 	default:
@@ -119,7 +154,7 @@ func (s *Service) check(ctx context.Context, q Queries, u user) (Check, error) {
 		check.DirectMessages = row.DirectMessages
 		if row.PublicID != "" {
 			check.DirectLinks = append(check.DirectLinks, DirectLink{PublicID: row.PublicID, Messenger: row.Messenger,
-				ConnectionPublicID: row.ConnectionPublicID, ConnectionName: row.ConnectionName, ConnectionDeleted: row.ConnectionDeleted})
+				ConnectionPublicID: row.ConnectionPublicID, ConnectionName: row.ConnectionName, ConnectionDeleted: row.ConnectionDeleted, BridgePages: BridgePages(row.BridgeInfo, row.BridgeInbound)})
 		}
 	}
 	return check, nil
@@ -149,7 +184,7 @@ func (r *Runs) DirectTarget(ctx context.Context, tx DBTX, user int64, link strin
 	}
 	var current *DirectLink
 	if row.LinkID.Valid {
-		current = &DirectLink{PublicID: link, Messenger: row.Messenger.String, ConnectionDeleted: row.Deleted,
+		current = &DirectLink{PublicID: link, Messenger: row.Messenger.String, ConnectionDeleted: row.Deleted, BridgePages: BridgePages(row.BridgeInfo, row.BridgeInbound),
 			ConnectionPublicID: row.ConnectionPublicID.String, ConnectionName: row.ConnectionName.String}
 	}
 	return DirectTarget{UserRole: row.UserRole, UserStatus: row.UserStatus, LinkID: row.LinkID.Int64, ConnectionID: row.ConnectionID.Int64,

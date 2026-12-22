@@ -1321,6 +1321,7 @@ func (a attempt) publicationLoudness() (groups.Loudness, []groups.Mention) {
 func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	ctx = outbound.WithLinks(ctx, linksOf(a.destination, a.group()))
 	c := Call{Class: outbound.ClassDelivery, Destination: a.destination, Loudness: groups.Quiet}
+	w.guardBridge(org, &c)
 	kind := a.kind()
 	if a.publication && !a.row.DesiredRetire {
 		c.Loudness, c.Mentions = a.publicationLoudness()
@@ -1352,7 +1353,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 	if held == nil {
 		if send, err := w.deliveryTurn(ctx, org, a, true); !send || err != nil {
 			leave()
-			return err
+			return w.cancelBridgeCall(ctx, org, a, err)
 		}
 	}
 	start := w.Lease.Clocks.Real.Now()
@@ -1362,7 +1363,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 		out, err = w.heldCall(ctx, org, a.destination, a.finalReply, *held)
 		if err != nil {
 			leave()
-			return err
+			return w.cancelBridgeCall(ctx, org, a, err)
 		}
 	} else {
 		out = w.send(ctx, a, c)
@@ -1377,6 +1378,10 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 				return errors.Join(err, w.recordMarkup(ctx, w.Store.q(), org, a, rejected))
 			}
 			out = plain(w.send(ctx, a, c))
+		}
+		if out.holdErr != nil {
+			leave()
+			return errors.Join(w.cancelBridgeCall(ctx, org, a, out.holdErr), w.recordMarkup(ctx, w.Store.q(), org, a, rejected))
 		}
 		out.heldUntil = g.answered(a.destination, out, w.Lease.Clocks.Business.Now())
 	}
@@ -1407,6 +1412,18 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 			max(a.at.Sub(a.row.DesiredReceivedAt.Time).Seconds(), 0))
 	}
 	return err
+}
+
+// A Bridge check can fail after the start of a Publication was committed,
+// including a Storm summary or a republication started in preparation.
+// Cancel only this unsent call under its owner, keeping any unanswered start.
+func (w *Worker) cancelBridgeCall(ctx context.Context, org int64, a attempt, cause error) error {
+	if cause == nil || a.destination.Type != TypeBridge {
+		return cause
+	}
+	now := w.Lease.Clocks.Business.Now().UTC()
+	_, err := w.retry(ctx, w.Store.q(), org, a, now, Outcome{}, now)
+	return errors.Join(cause, err)
 }
 
 // The budget of a call at its turn: each request of an adapter's client takes at most outbound.CallTimeout, and an
@@ -1492,9 +1509,28 @@ func (w *Worker) readyToSend(ctx context.Context, q queries, org int64, a attemp
 	return false, err
 }
 
+// A Bridge may first need to refresh info. A hold imposed during
+// that call by another replica takes precedence over the reserved token.
+func (w *Worker) guardBridge(org int64, c *Call) {
+	if c.Destination.Type != TypeBridge {
+		return
+	}
+	d := c.Destination
+	c.CheckConnectionHold = func(ctx context.Context) *Outcome {
+		hold, err := w.nativeHold(ctx, w.Store.q(), org, d)
+		if err != nil {
+			return &Outcome{Kind: OutcomeTransient, NotSent: true, Error: "could not read the Connection hold", holdErr: err}
+		}
+		if hold.NotSent {
+			return &hold
+		}
+		return nil
+	}
+}
+
 // Telegram checks the chat and Connection together in its adapter.
 func (w *Worker) nativeHold(ctx context.Context, q queries, org int64, d Destination) (Outcome, error) {
-	if d.Connection == nil || (d.Type != TypeMattermost && d.Type != TypeSlack) {
+	if d.Connection == nil || (d.Type != TypeMattermost && d.Type != TypeSlack && d.Type != TypeBridge) {
 		return Outcome{}, nil
 	}
 	return w.connectionHold(ctx, q, org, *d.Connection)
@@ -1556,6 +1592,7 @@ func (w *Worker) pointer(ctx context.Context, org int64, a attempt, out Outcome)
 	}
 	c := Call{Class: outbound.ClassDelivery, Destination: a.destination, Loudness: groups.Quiet,
 		Key: e.PointerKey(a.destination, a.row.ID, a.row.Publications)}
+	w.guardBridge(org, &c)
 	start := w.Lease.Clocks.Real.Now()
 	p := w.Adapters[a.destination.Type].Reply(ctx, c, rootOfRow(a.row), pointerMessage(a.message, link))
 	w.attempted(ctx, a.destination, a.row.Number, kindReply, p, 1, w.Lease.Clocks.Real.Now().Sub(start))

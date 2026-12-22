@@ -486,13 +486,29 @@ func TestPollerCallDeadline(t *testing.T) {
 	}
 }
 
+func TestPollDirectPressExtensions(t *testing.T) {
+	e := newPollEnv(t)
+	p := e.poller()
+	checkDirectPressExtensions(t, e.eventsEnv, func(id string, raw []byte) {
+		e.bridge.set(func(b *eventsBridge) {
+			b.raw = `{"events":[` + string(raw) + `],"next_cursor":"n","EVENTS":[],"NEXT_CURSOR":"wrong"}`
+		})
+		batch, r := e.conn.Client.PollEvents(t.Context(), nil, 0)
+		if !r.OK() || batch.NextCursor != "n" || !p.handle(t.Context(), e.conn, batch) {
+			t.Errorf("%s: poll did not handle the batch", id)
+		}
+	})
+}
+
 // TestPollEventsAnswers: pollEvents decodes a batch as api/bridge.yaml's EventBatch has it, each event as sent, and an
 // answer without an array of events or without a next_cursor of at most 1,024 characters is invalid, like an answer
 // that is not JSON; a refusal keeps the bridge's class, masked of the token, and its status.
 func TestPollEventsAnswers(t *testing.T) {
 	e := newPollEnv(t)
 	cursor := "a b&c"
-	e.bridge.set(func(b *eventsBridge) { b.raw = `{"events":[{"id":"x"},7],"next_cursor":"n1","more":true}` })
+	e.bridge.set(func(b *eventsBridge) {
+		b.raw = `{"EVENTS":[],"NEXT_CURSOR":"other","events":[{"id":"x"},7],"next_cursor":"n1","more":true}`
+	})
 	batch, r := e.conn.Client.PollEvents(t.Context(), &cursor, 7*time.Second)
 	if !r.OK() || len(batch.Events) != 2 || string(batch.Events[0]) != `{"id":"x"}` || string(batch.Events[1]) != "7" ||
 		batch.NextCursor != "n1" {
@@ -502,6 +518,7 @@ func TestPollEventsAnswers(t *testing.T) {
 		t.Errorf("query %v", q)
 	}
 	for _, raw := range []string{`{"events":null,"next_cursor":"1"}`, `{"next_cursor":"1"}`, `{"events":[]}`,
+		`{"EVENTS":[],"next_cursor":"1"}`, `{"events":[],"NEXT_CURSOR":"1"}`,
 		`{"events":[],"next_cursor":null}`, `{"events":{},"next_cursor":"1"}`, `[]`, `not json`,
 		`{"events":[],"next_cursor":"` + strings.Repeat("c", maxCursor+1) + `"}`} {
 		e.bridge.set(func(b *eventsBridge) { b.raw = raw })
@@ -629,7 +646,7 @@ func TestPollerBacksOffPerCall(t *testing.T) {
 		if json.Unmarshal([]byte(line), &m) != nil || m["event"] != "bridge_poll_failed" {
 			continue
 		}
-		if m["level"] != "WARN" || m["connection"] != "CN0000000000B3" || m["error"] != "refused [redacted]" {
+		if m["level"] != "WARN" || m["connection"] != "CN0000000000B3" || m["error"] != "the poll failed" {
 			t.Errorf("line %v", m)
 		}
 		failures = append(failures, m["failures"].(float64))
@@ -846,15 +863,18 @@ func TestPollerBatchFailureKeepsTheCursor(t *testing.T) {
 func TestPollerSkipsANonEvent(t *testing.T) {
 	e := newPollEnv(t)
 	e.bridge.add([]byte(`{"id":"ev-0","type":"reaction","occurred_at":"2026-10-14T12:00:00Z"}`),
+		eventJSON(t, eventFixture(TypePress, member("id", "bad-message"), member("direct_chat_id", "chat"), member("message_id", "m\x00"))),
+		eventJSON(t, eventFixture(TypePress, member("id", "bad-account"), member("direct_chat_id", "chat"), userMember("external_id", "u\x00"))),
 		e.press(t, "ev-1", "u-bob"))
 	stop := runPoller(t, e.poller())
 	eventually(t, "the second poll", func() bool { return len(e.bridge.calls()) == 2 })
 	_ = stop()
 	want := `"level":"INFO","event":"bridge_event_rejected","connection":"CN0000000000B3","reason":"not_an_event"`
-	if log := e.log.String(); strings.Count(log, want) != 1 || e.dropped("u-bob") != 1 {
+	if log := e.log.String(); strings.Count(log, want) != 3 || e.dropped("u-bob") != 1 ||
+		e.store.recorded(e.conn.ID, "bad-message") || e.store.recorded(e.conn.ID, "bad-account") {
 		t.Errorf("logged %s", log)
 	}
-	if got := e.source.stored(); !slices.Equal(got, []string{"2"}) {
+	if got := e.source.stored(); !slices.Equal(got, []string{"4"}) {
 		t.Errorf("stored cursors %v", got)
 	}
 }

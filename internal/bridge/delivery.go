@@ -305,6 +305,11 @@ func (a *Adapter) prepare(ctx context.Context, c delivery.Call) (Target, Info, *
 	if fail != nil {
 		return Target{}, Info{}, fail
 	}
+	if c.CheckConnectionHold != nil {
+		if held := c.CheckConnectionHold(ctx); held != nil {
+			return Target{}, Info{}, held
+		}
+	}
 	return t, i, nil
 }
 

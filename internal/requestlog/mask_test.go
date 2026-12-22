@@ -617,6 +617,66 @@ func TestPrivateTelegramAnswerSize(t *testing.T) {
 	}
 }
 
+func TestBridgePollCursor(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
+	const ordinary = `{"id":"ordinary-event"}`
+	const text = "How does direct_chat_id work?"
+	const thread = `{"id":"ordinary-event","type":"thread_message","occurred_at":"2026-02-03T11:22:33Z",` +
+		`"message_id":"root","thread_ref":null,"user":{"external_id":"someone"},"text":"` + text + `"}`
+	const batch = `{"events":[` + ordinary + `],"next_cursor":"private-chat/direct_chat_id"}`
+	private := `{"id":"private-event","user":{"external_id":"private-user"},"message_id":"private-message","padding":"` +
+		strings.Repeat("x", BodyMax) + `","direct_\u0063hat_id":"private-chat"}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		visible    bool
+	}{
+		{"ordinary", batch, 200, true},
+		{"extension", `{"has_more":false,"events":[` + ordinary + `],"extra":{"events":[{"direct_chat_id":"private-extension"}]},"next_cursor":"x"}`, 200, true},
+		{"thread", `{"events":[` + thread + `],"next_cursor":"x"}`, 200, true},
+		{"field name as text", `{"events":[` + strings.Replace(thread, text, "direct_chat_id", 1) + `],"next_cursor":"x"}`, 200, true},
+		{"mixed with extensions", `{"has_more":false,"events":[{"id":"private-id","DIRECT_\u0043HAT_ID" :null},` + thread +
+			`,{"id":"private-press","d\u0061ta":"` + action + `","data":"other"},{"id":"private-malformed","data":{}}],"next_cursor":"x","extra":"private-extension"}`, 200, true},
+		{"mixed", `{"events":[` + private + `,` + ordinary + `,{"id":"private-press","DATA":"` + action + `"}],"next_cursor":"private-chat"}`, 200, true},
+		{"private", `{"events":[` + private + `],"next_cursor":"private-chat"}`, 200, false},
+		{"failed", batch, 400, false},
+		{"problem", `{"class":"invalid","detail":"refused private-chat"}`, 400, false},
+		{"cut off", `{"events":[` + ordinary + `,{"id":"private-press"`, 200, false},
+		{"ambiguous events", `{"events":[],"e\u0076ents":[` + ordinary + `],"next_cursor":"private-chat"}`, 200, false},
+		{"ambiguous alias", `{"events":[` + ordinary + `],"EVENTS":[],"next_cursor":"x"}`, 200, false},
+		{"ambiguous cursor", `{"next_cursor":"private-chat","NEXT_CURSOR":"x","events":[` + ordinary + `]}`, 200, false},
+		{"invalid event", `{"events":[` + ordinary + `,"private-event"],"next_cursor":"private-chat"}`, 200, false},
+		{"missing cursor", `{"events":[` + ordinary + `]}`, 200, false},
+		{"invalid cursor", `{"events":[` + ordinary + `],"next_cursor":null}`, 200, false},
+	} {
+		r := outbound.Record{Operation: "pollEvents", URL: "https://example.org/v1/events?cursor=private-chat&wait=25",
+			Status: tc.status, ResponseHeader: http.Header{"X-Echo": {"private-chat"}}, ResponseBody: []byte(tc.body)}
+		if tc.status == 400 {
+			r.Error = "invalid cursor private-chat"
+		}
+		p := w.paramsOf(DirectionOutbound, r)
+		MaskBridgePoll(&r)
+		again := w.paramsOf(DirectionOutbound, r)
+		for _, row := range []string{strings.Join(texts(p), " "), strings.Join(texts(again), " "), string(r.ResponseBody)} {
+			if strings.Contains(row, "private-") || strings.Contains(row, action) || strings.Contains(row, "padding") ||
+				strings.Contains(row, `"has_more"`) || strings.Contains(row, `"extra"`) ||
+				strings.Contains(row, text) != strings.Contains(tc.body, text) ||
+				strings.Contains(row, "ordinary-event") != tc.visible {
+				t.Errorf("%s lost ordinary diagnostics or exposed a private value", tc.name)
+				break
+			}
+		}
+		if p.ResponseBody != again.ResponseBody || p.ResponseBodyBytes != int64(len(tc.body)) || again.ResponseBodyBytes != p.ResponseBodyBytes ||
+			p.ResponseBodyTruncated != (len(tc.body) > BodyMax) || again.ResponseBodyTruncated != p.ResponseBodyTruncated {
+			t.Errorf("%s changed the masked body, original response size or truncation flag", tc.name)
+		}
+	}
+	if !PrivateBridgeEvent([]byte(thread)) {
+		t.Fatal("pushes and errors must still mask possible private echoes")
+	}
+}
+
 func TestDirectMessageRecords(t *testing.T) {
 	w, _, _ := newTestWriter(nil, 0)
 	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
@@ -624,6 +684,13 @@ func TestDirectMessageRecords(t *testing.T) {
 	const chat = "D0PRIVATECHAT"
 	payload := `{"type":"block_actions","user":{"id":"` + user + `"},"container":{"channel_id":"` + chat + `"},"actions":[{"value":"` + action + `"}]}`
 	for _, tc := range []struct{ direction, op, body string }{
+		{DirectionOutbound, "sendDirectMessage", `{"user_external_id":"` + user + `"}`},
+		{DirectionOutbound, "editDirectMessage", `{"chat_id":"` + chat + `"}`},
+		{DirectionOutbound, "pollEvents", ""},
+		{DirectionInbound, OperationPush, `{"user":{"external_id":"` + user + `"}`},
+		{DirectionInbound, OperationPush, `{"direct_chat_id":"` + chat + `","DIRECT_CHAT_ID":null}`},
+		{DirectionInbound, OperationPush, `{"user":{"external_id":"` + user + `"},"direct_\u0063hat_id":"` + chat + `"}`},
+		{DirectionInbound, OperationPush, `{"user":{"external_id":"` + user + `"},"data":"` + action + `"}`},
 		{DirectionOutbound, "getUser", ""},
 		{DirectionOutbound, "createDirectChannel", `["bot","` + user + `"]`},
 		{DirectionOutbound, "createPost", `{"channel_id":"` + chat + `","props":{"attachments":[{"actions":[{"integration":{"context":{"action":"` + action + `"}}}]}]}}`},
@@ -637,6 +704,9 @@ func TestDirectMessageRecords(t *testing.T) {
 		echo := strings.Repeat("x", BodyMax-5) + chat + user
 		r := outbound.Record{Operation: tc.op, URL: "https://example.org/api/v4/users/" + user + "?echo=" + chat, RequestHeader: http.Header{user: {chat}}, RequestBody: []byte(tc.body), Status: 429,
 			ResponseHeader: http.Header{"X-Echo": {echo}, "Retry-After": {"8"}}, ResponseBody: []byte(`{"ok":false,"error":"ratelimited","echo":"` + echo + `"}`), Error: "echo " + chat + user}
+		if tc.op == "pollEvents" {
+			r.ResponseBody = append([]byte(`{"events":[{"direct_chat_id":"`+chat+`"}],"error":"ratelimited","other":`), append(r.ResponseBody, '}')...)
+		}
 		p := w.paramsOf(tc.direction, r)
 		all := strings.Join(texts(p), " ")
 		if strings.Contains(all, user) || strings.Contains(all, chat) || strings.Contains(all, action) || !strings.Contains(all, "ratelimited") ||

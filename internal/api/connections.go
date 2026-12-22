@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 	"slices"
 	"time"
@@ -625,7 +626,7 @@ func gatewayStateOf(g *connections.GatewayState) nullable.Nullable[gen.GatewaySt
 func bridgeInfoOf(raw json.RawMessage) nullable.Nullable[gen.BridgeInfo] {
 	var out nullable.Nullable[gen.BridgeInfo]
 	var i gen.BridgeInfo
-	if len(raw) == 0 || json.Unmarshal(raw, &i) != nil {
+	if len(raw) == 0 || jsonv2.Unmarshal(raw, &i, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false)) != nil {
 		out.SetNull()
 		return out
 	}

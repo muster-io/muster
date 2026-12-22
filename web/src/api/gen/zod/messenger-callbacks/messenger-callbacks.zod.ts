@@ -78,6 +78,8 @@ export const BridgeEventHeader = zod.object({
 })
 
 export const bridgeEventBodyOneOneIdRegExp = new RegExp('^[!-~]{1,200}$');
+export const bridgeEventBodyOneTwoDirectChatIdMax = 512;
+
 export const bridgeEventBodyOneTwoUserExternalIdMax = 512;
 
 export const bridgeEventBodyOneTwoUserDisplayNameMax = 200;
@@ -114,7 +116,8 @@ export const BridgeEventBody = zod.union([zod.object({
   "occurred_at": zod.iso.datetime({"offset":true}).describe('When it happened in the messenger, or when the bridge learned of it.')
 }).describe('The members of every Bridge event, a copy of the schema `EventBase` of the Bridge protocol.').and(zod.object({
   "type": zod.literal("press"),
-  "message_id": zod.string().describe('The message the button belongs to, a Root message or a Thread reply.'),
+  "message_id": zod.string().describe('The Root message, Thread reply or direct message the button belongs to.'),
+  "direct_chat_id": zod.string().min(1).max(bridgeEventBodyOneTwoDirectChatIdMax).optional().describe('The chat_id returned by sendDirectMessage, present exactly for a press on a direct message.'),
   "user": zod.object({
   "external_id": zod.string().min(1).max(bridgeEventBodyOneTwoUserExternalIdMax).describe('The account\'s stable id in the messenger.'),
   "display_name": zod.string().min(1).max(bridgeEventBodyOneTwoUserDisplayNameMax),
@@ -160,7 +163,7 @@ export const BridgeEventBody = zod.union([zod.object({
 }).describe('The members of every Bridge event, a copy of the schema `EventBase` of the Bridge protocol.').and(zod.object({
   "type": zod.literal("message_deleted"),
   "message_id": zod.string()
-}).describe('A message of the bot was deleted in the messenger; sent when `capabilities.deletion_events` is declared.')).and(zod.object({
+}).describe('A message of the bot was deleted in a channel. Send this event only with `capabilities.deletion_events`. The event identifies a channel message by `message_id` alone. Never report a deleted direct message here, even if it has the same id. Answer `gone` on a later `editDirectMessage` for the deleted Page.')).and(zod.object({
   "type": zod.enum(['message_deleted'])
 })),zod.object({
   "id": zod.string().regex(bridgeEventBodyFiveOneIdRegExp).describe('Stable across retries and polls; Muster handles each id of a Connection once. Printable ASCII without spaces, so that it can travel as the `webhook-id` header.'),

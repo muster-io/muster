@@ -126,6 +126,7 @@ var (
 // with deleteErr.
 type pressBindings struct {
 	mu        sync.Mutex
+	sending   bool
 	bound     map[string]delivery.BridgeBinding
 	err       error
 	reads     int
@@ -402,7 +403,7 @@ func (e *eventsEnv) handle(t *testing.T, ev Event) {
 // pressLine is the start of the bridge_press line of a press.
 func pressLine(group, command, outcome, externalID string) string {
 	return fmt.Sprintf(`"event":"bridge_press","connection":"CN0000000000B3","group":%q,"command":%q,"outcome":%q,`+
-		`"external_id":%q`, group, command, outcome, externalID)
+		`"external_id":%q,"direct_message":""`, group, command, outcome, externalID)
 }
 
 // The answers of presses, in English.
@@ -1094,4 +1095,111 @@ func TestAnswerCutTo500(t *testing.T) {
 func newTestPath(now time.Time) *answerPath {
 	return &answerPath{path: deliverytest.Unlimited(1, clock.Clocks{Business: clock.NewManual(now),
 		Real: clock.NewManual(now)})}
+}
+
+const directID = "DM0000000000D1"
+
+func (b *pressBindings) BridgeDirectBinding(_ context.Context, conn int64, chat, message, signedID string) (delivery.Binding, error) {
+	if b.sending && signedID == directID && conn == pressConnID {
+		return delivery.Binding{}, delivery.ErrDirectPending
+	}
+	if conn != pressConnID || chat != "private-chat" || message != "m1" {
+		return delivery.Binding{}, delivery.ErrNotBound
+	}
+	return delivery.Binding{Direct: &delivery.DirectPress{PublicID: directID, GroupPublicID: otherGroup, UserID: 7, LinkID: 17}, SnoozeSeconds: []int64{0, 3600}}, b.err
+}
+
+func TestDirectPressBeforeSettlement(t *testing.T) {
+	e := newPressEnv(t)
+	e.bindings.sending = true
+	data := e.sign(t, buttons.SubjectDirect, directID, buttons.CommandAcknowledge, 0)
+	ev := e.press(t, "early-event", "m1", "u-bob", data)
+	ev.DirectChatID = "private-chat"
+	if err := e.events.Handle(t.Context(), e.conn, ev); err == nil || e.store.recorded(e.conn.ID, ev.ID) ||
+		len(e.commands.ran()) != 0 || len(e.links.spaces) != 0 || len(e.answers(t)) != 0 {
+		t.Fatal("handled an early press before the send settled")
+	}
+	foreign := ev
+	foreign.ID, foreign.MessageID, foreign.Data = "foreign-event", "other", "bad signature"
+	e.handle(t, foreign)
+	if !e.store.recorded(e.conn.ID, foreign.ID) || len(e.answers(t)) != 0 || len(e.links.spaces) != 0 {
+		t.Fatal("deferred or answered an unverified foreign press")
+	}
+	e.bindings.sending = false
+	e.handle(t, ev)
+	e.handle(t, ev)
+	if !e.store.recorded(e.conn.ID, ev.ID) || len(e.commands.ran()) != 1 || len(e.answers(t)) != 0 {
+		t.Fatal("redelivery did not run the settled press exactly once")
+	}
+}
+
+func TestDirectPress(t *testing.T) {
+	for _, tc := range []struct {
+		name, user, chat, command, outcome string
+		arg                                int
+		run                                bool
+		refusal                            error
+	}{
+		{"ack", "u-bob", "private-chat", "acknowledge", "done", 0, true, nil},
+		{"snooze", "u-bob", "private-chat", "snooze", "done", 1, true, nil},
+		{"omitted duration", "u-bob", "private-chat", "snooze", "not_verified", 0, false, nil},
+		{"changed Route", "u-bob", "private-chat", "snooze", "not_verified", 1, true, delivery.ErrNotBound},
+		{"disabled", "u-bob", "private-chat", "acknowledge", "disabled", 0, true, delivery.ErrDirectDisabled},
+		{"other user", "u-vera", "private-chat", "acknowledge", "other_user", 0, false, nil},
+		{"unlinked", "u-alice", "private-chat", "acknowledge", "not_linked", 0, false, nil},
+		{"wrong chat", "u-bob", "different", "acknowledge", "unknown_message", 0, false, nil},
+		{"missing chat", "u-bob", "", "acknowledge", "unknown_message", 0, false, nil},
+		{"wrong id", "u-bob", "private-chat", "acknowledge", "unknown_message", 0, false, nil},
+		{"other connection", "u-bob", "private-chat", "acknowledge", "unknown_message", 0, false, nil},
+		{"wrong subject id", "u-bob", "private-chat", "acknowledge", "not_verified", 0, false, nil},
+		{"root", "u-bob", "private-chat", "acknowledge", "not_verified", 0, false, nil},
+		{"bad signature", "u-bob", "private-chat", "acknowledge", "not_verified", 0, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPressEnv(t)
+			data := e.sign(t, buttons.SubjectDirect, directID, tc.command, tc.arg)
+			if tc.name == "root" {
+				data = e.sign(t, buttons.SubjectRoot, pressGroup, tc.command, 0)
+			}
+			if tc.name == "bad signature" {
+				data = "invalid"
+			}
+			if tc.name == "wrong subject id" {
+				data = e.sign(t, buttons.SubjectDirect, "DM0000000000A2", tc.command, tc.arg)
+			}
+			ev := e.press(t, "private-event", "m1", tc.user, data)
+			ev.DirectChatID = tc.chat
+			if tc.name == "wrong id" {
+				ev.MessageID = "other"
+			}
+			if tc.name == "other connection" {
+				e.conn.ID++
+			}
+			e.commands.err = tc.refusal
+			e.handle(t, ev)
+			calls := e.commands.ran()
+			if tc.run != (len(calls) == 1) || e.bindings.count() != 0 {
+				t.Fatalf("commands %v", calls)
+			}
+			if tc.run && (calls[0].group != otherGroup || calls[0].caller.CheckPress == nil || !calls[0].caller.NoTakeover || calls[0].caller.Transport != audit.TransportBridge) {
+				t.Fatal("unsafe command")
+			}
+			if got := e.log.String(); strings.Contains(got, tc.user) || strings.Contains(got, "private-") || !strings.Contains(got, `"outcome":"`+tc.outcome+`"`) {
+				t.Errorf("log %s", got)
+			}
+			answers := e.answers(t)
+			if tc.outcome == "unknown_message" {
+				if len(answers) != 0 || len(e.links.spaces) != 0 || e.path.calls() != 0 {
+					t.Fatal("looked up or answered a foreign press")
+				}
+				return
+			}
+			if tc.outcome == "done" && len(answers) != 0 || tc.outcome != "done" && len(answers) != 1 {
+				t.Fatalf("answers %v", answers)
+			}
+			if tc.name == "other user" && (!strings.Contains(answers[0].text, "not sent to you") || !strings.Contains(e.log.String(), directID)) {
+				t.Fatal("other user refusal")
+			}
+		})
+	}
 }

@@ -437,21 +437,25 @@ func (s *memStore) StoredInfo(_ context.Context, conn Conn) (Stored, bool, error
 	return st, ok, nil
 }
 
-func (s *memStore) StoreInfo(_ context.Context, conn Conn, i Info, at time.Time) error {
+func (s *memStore) StoreInfo(_ context.Context, conn Conn, observed, next Stored) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.storeErrs != nil {
-		return s.storeErrs
+		return false, s.storeErrs
 	}
 	if v, ok := s.versions[conn.ID]; ok && v != conn.Version {
-		return nil
+		return false, nil
+	}
+	cur := s.copies[conn.ID]
+	if !cur.ReadAt.Equal(observed.ReadAt) || !bytes.Equal(cur.Info.Raw, observed.Info.Raw) {
+		return false, nil
 	}
 	if s.copies == nil {
 		s.copies = map[int64]Stored{}
 	}
-	s.copies[conn.ID] = Stored{Info: i, ReadAt: at}
-	s.stores = append(s.stores, at)
-	return nil
+	s.copies[conn.ID] = next
+	s.stores = append(s.stores, next.ReadAt)
+	return true, nil
 }
 
 // infoBridge is a stand-in bridge that answers info, or 500 once failing is set, and counts the reads.
@@ -741,5 +745,128 @@ func TestGroupAndEveryoneMentions(t *testing.T) {
 	off, err := ParseInfo(validInfo(t, set("capabilities", "group_mentions", false)))
 	if err != nil || off.GroupMentions() {
 		t.Fatalf("group_mentions false: %v, %v", off.GroupMentions(), err)
+	}
+}
+
+func TestInfoPages(t *testing.T) {
+	raw := validInfo(t, set("capabilities", "direct_messages", map[string]any{"bot_can_start": false, "pages": true}))
+	i, err := ParseInfo(raw)
+	if err != nil || i.Capabilities.DirectMessages == nil || i.Capabilities.DirectMessages.Pages == nil || !*i.Capabilities.DirectMessages.Pages {
+		t.Fatalf("pages missing: %v", err)
+	}
+	for _, bad := range []any{"yes", nil} {
+		raw = validInfo(t, set("capabilities", "direct_messages", map[string]any{"bot_can_start": true, "pages": bad}))
+		if _, err := ParseInfo(raw); err == nil {
+			t.Errorf("accepted pages = %v", bad)
+		}
+	}
+}
+
+func TestInfoPageExtensions(t *testing.T) {
+	base := string(validInfo(t, minimal))
+	for _, tc := range []struct {
+		members          string
+		pages            *bool
+		start, messenger bool
+	}{
+		{`"capabilities":{"direct_messages":{"bot_can_start":true,"Pages":true}}`, nil, true, true},
+		{`"capabilities":{"direct_messages":{"Pages":"extension","bot_can_start":true}},"Roles":["gateway"]`, nil, true, true},
+		{`"capabilities":{"direct_messages":{"pages":false,"Pages":true,"bot_can_start":false,"BOT_CAN_START":true}},` +
+			`"roles":["gateway"],"Roles":["messenger"]`, new(false), false, false},
+		{`"Roles":["gateway"],"roles":["messenger"],"capabilities":{"direct_messages":{"Pages":false,"pages":true,` +
+			`"Bot_can_start":false,"bot_can_start":true}}`, new(true), true, true},
+		{`"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true},"Direct_messages":null},"Capabilities":null`, new(true), true, true},
+	} {
+		raw := []byte(strings.Replace(base, `"capabilities":{}`, tc.members, 1))
+		for _, decode := range []func([]byte) (Info, error){ParseInfo, DecodeInfo} {
+			i, err := decode(raw)
+			dm := i.Capabilities.DirectMessages
+			if err != nil || !bytes.Equal(i.Raw, raw) || i.HasRole(RoleMessenger) != tc.messenger || dm == nil ||
+				dm.BotCanStart != tc.start || (dm.Pages == nil) != (tc.pages == nil) || dm.Pages != nil && *dm.Pages != *tc.pages {
+				t.Errorf("extensions changed the info for %s: roles %v, direct messages %+v, %v", tc.members, i.Roles(), dm, err)
+			}
+		}
+	}
+}
+
+func TestPageInfoFromAnotherReplica(t *testing.T) {
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	ctx := t.Context()
+	store := &memStore{copies: map[int64]Stored{7: {ReadAt: at}}}
+	ic := NewInfoCache(store, clock.NewManual(at), 0, nil)
+	conn := Conn{ID: 7, Version: 1}
+	if _, r := ic.Info(ctx, conn, outbound.ClassDelivery); !r.OK() {
+		t.Fatal(r)
+	}
+	i, err := ParseInfo(validInfo(t, set("capabilities", "direct_messages", map[string]any{"pages": true, "bot_can_start": false})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.StoreInfo(ctx, conn, store.copies[7], Stored{Info: i, ReadAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	conn.page = true
+	got, r := ic.Info(ctx, conn, outbound.ClassDelivery)
+	if !r.OK() || got.Capabilities.DirectMessages == nil || got.Capabilities.DirectMessages.Pages == nil || !*got.Capabilities.DirectMessages.Pages {
+		t.Fatal("used the stale local copy")
+	}
+	store.versions = map[int64]int64{7: 2}
+	if _, r := ic.Info(ctx, conn, outbound.ClassDelivery); r.Classification.Class != ClassTransient || !directOutcome(r, false).NotSent {
+		t.Fatal(r)
+	}
+}
+
+func TestPageInfoOverlappingRefresh(t *testing.T) {
+	ctx := t.Context()
+	at := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	pages := func(on bool) []byte {
+		return validInfo(t, set("capabilities", "direct_messages", map[string]any{"pages": on, "bot_can_start": true}))
+	}
+	old, withdrawn := pages(true), pages(false)
+	started, release := make(chan struct{}), make(chan struct{})
+	slow := startStandIn(t, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		answerJSON(http.StatusOK, "application/json", string(old))(w, r)
+	})
+	peer := startStandIn(t, answerJSON(http.StatusOK, "application/json", string(withdrawn)))
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	n := network(t, nil)
+	conn := Conn{ID: 7, Version: 1, page: true, Client: newClient(t, n, Settings{BaseURL: slow.srv.URL, Token: testToken})}
+	check := conn
+	check.page, check.Client = false, newClient(t, n, Settings{BaseURL: peer.srv.URL, Token: testToken})
+	info, err := ParseInfo(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &memStore{copies: map[int64]Stored{7: {Info: info, ReadAt: at}}}
+	business := clock.NewManual(at.Add(DefaultInfoMaxAge))
+	cache := NewInfoCache(store, business, 0, n.Log)
+	other := NewInfoCache(store, business, 0, n.Log)
+	done := make(chan struct{})
+	var got Info
+	var result Result
+	go func() {
+		defer close(done)
+		got, result = cache.Info(ctx, conn, outbound.ClassDelivery)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("refresh did not start: %+v", result)
+	}
+	// Both writes and the observed copy have the same timestamp.
+	business.Set(at)
+	if _, r, err := other.Refresh(ctx, check, outbound.ClassInteractive); err != nil || !r.OK() {
+		t.Fatalf("peer check: %+v, %v", r, err)
+	}
+	resume()
+	<-done
+	if !result.OK() || !bytes.Equal(got.Raw, withdrawn) || !bytes.Equal(store.copies[7].Info.Raw, withdrawn) || len(store.stores) != 1 {
+		t.Fatalf("delayed read replaced the withdrawal: %+v, stores %v", result, store.stores)
+	}
+	if cached, r := cache.Info(ctx, check, outbound.ClassDelivery); !r.OK() || !bytes.Equal(cached.Raw, withdrawn) || len(peer.seen()) != 1 {
+		t.Fatal("the local cache kept the delayed answer")
 	}
 }

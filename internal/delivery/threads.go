@@ -494,6 +494,7 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	}
 	start := w.Lease.Clocks.Real.Now()
 	c := a.call
+	w.guardBridge(org, &c)
 	var out Outcome
 	var rejected, lost *Outcome
 	if held != nil {
@@ -527,6 +528,10 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 				break send
 			}
 			out = w.sendReplyCall(ctx, a, c)
+			if out.holdErr != nil {
+				leave()
+				return false, errors.Join(out.holdErr, w.recordRefusals(ctx, org, a, rejected, lost))
+			}
 			if c.Plain {
 				out = plain(out)
 			}

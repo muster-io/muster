@@ -54,11 +54,15 @@ func Email(externalID string) string { return emails[externalID] }
 // DirectMessage is a direct message a bot sent, as GET /_fake/direct-messages lists it: the bot, 1 for Token and 2 for
 // SecondToken, its id dm<N>, the person it was sent to, its body and its Idempotency-Key.
 type DirectMessage struct {
-	Bot            int    `json:"bot"`
-	ID             string `json:"id"`
-	UserExternalID string `json:"user_external_id"`
-	Body           string `json:"body"`
-	Key            string `json:"key"`
+	Bot            int                          `json:"bot"`
+	ID             string                       `json:"id"`
+	UserExternalID string                       `json:"user_external_id"`
+	Body           string                       `json:"body"`
+	Key            string                       `json:"key"`
+	ChatID         string                       `json:"chat_id,omitempty"`
+	Layout         *gen.Layout                  `json:"layout,omitempty"`
+	Buttons        []gen.Button                 `json:"buttons,omitempty"`
+	Edits          []gen.EditDirectMessageInput `json:"edits,omitempty"`
 }
 
 // Link is a person sending an Account link token to a bot, as POST /_fake/link takes it: the person, the token, the
@@ -82,7 +86,11 @@ type accountLinkEvent struct {
 func (f *Fake) DirectMessages() []DirectMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.directMessages)
+	out := slices.Clone(f.directMessages)
+	for i := range out {
+		out[i].Edits = slices.Clone(out[i].Edits)
+	}
+	return out
 }
 
 // withHandle is p with its handle of the kind: the email address, the login for a login or a username, the user id,
@@ -156,6 +164,15 @@ func (f *Fake) sendDirectMessage(w http.ResponseWriter, r *http.Request) {
 	case f.config.Capabilities.DirectMessages == nil:
 		invalid(w, errors.New("the bot sends no direct messages"))
 		return
+	case in.Layout != nil && !f.pages():
+		invalid(w, errors.New("the bot does not support Pages"))
+		return
+	case in.Layout == nil && !f.config.Capabilities.DirectMessages.BotCanStart:
+		invalid(w, errors.New("the bot cannot start a chat"))
+		return
+	case in.Buttons != nil && (!f.acceptButtons(*in.Buttons) || in.Layout == nil):
+		invalid(w, errors.New("invalid direct message buttons"))
+		return
 	case !known:
 		invalid(w, fmt.Errorf("unknown user %q", in.UserExternalId))
 		return
@@ -165,14 +182,71 @@ func (f *Fake) sendDirectMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	m := DirectMessage{Bot: b.n, ID: "dm" + strconv.Itoa(len(f.directMessages)+1), UserExternalID: in.UserExternalId,
 		Body: in.Body, Key: key}
+	out := gen.DirectMessageSent{MessageId: m.ID}
+	if in.Layout != nil {
+		m.Layout = in.Layout
+		m.ChatID = fmt.Sprintf("direct-%d-%s", b.n, in.UserExternalId)
+		if in.Buttons != nil {
+			m.Buttons = *in.Buttons
+		}
+		out.ChatId = &m.ChatID
+	}
 	f.directMessages = append(f.directMessages, m)
-	f.answer(w, b, key, http.StatusCreated, gen.DirectMessageSent{MessageId: m.ID})
+	f.answer(w, b, key, http.StatusCreated, out)
+}
+
+func (f *Fake) pages() bool {
+	d := f.config.Capabilities.DirectMessages
+	return d != nil && d.Pages != nil && *d.Pages
+}
+
+func (f *Fake) acceptButtons(bs []gen.Button) bool {
+	caps := f.config.Capabilities.Buttons
+	if caps == nil || len(bs) > caps.MaxPerMessage {
+		return false
+	}
+	for _, b := range bs {
+		if !b.Style.Valid() || b.Label == "" || utf8.RuneCountInString(b.Label) > 64 || b.Data == "" || len(b.Data) > 64 ||
+			strings.IndexFunc(b.Data, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *Fake) editDirectMessage(w http.ResponseWriter, r *http.Request) {
+	var in gen.EditDirectMessageInput
+	if err := fakeserver.DecodeJSON(w, r, &in); err != nil {
+		invalid(w, err)
+		return
+	}
+	if err := checkDirectMessage(gen.DirectMessageInput{UserExternalId: in.ChatId, Body: in.Body, Layout: &in.Layout}); err != nil {
+		invalid(w, err)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.pages() {
+		invalid(w, errors.New("the bot does not support Pages"))
+		return
+	}
+	for i := range f.directMessages {
+		m := &f.directMessages[i]
+		if m.ID == r.PathValue("message_id") && m.Bot == botFrom(r).n && m.ChatID == in.ChatId {
+			m.Edits = append(m.Edits, in)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	writeProblem(w, http.StatusNotFound, gen.ErrorClassGone, MessageGone)
 }
 
 func checkDirectMessage(in gen.DirectMessageInput) error {
 	switch n := utf8.RuneCountInString(in.Body); {
 	case in.UserExternalId == "" || utf8.RuneCountInString(in.UserExternalId) > maxUserID:
 		return fmt.Errorf("user_external_id is 1 to %d characters", maxUserID)
+	case in.Layout != nil && (!in.Layout.Status.Key.Valid() || in.Layout.Order == nil || checkOrder(*in.Layout.Order) != nil):
+		return errors.New("invalid direct message layout")
 	case n == 0 || n > MaxDirectMessage:
 		return fmt.Errorf("body is 1 to %d characters", MaxDirectMessage)
 	}

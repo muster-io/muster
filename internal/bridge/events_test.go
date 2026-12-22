@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/logging"
 )
@@ -144,6 +145,7 @@ func TestDecodeEventRefuses(t *testing.T) {
 		{name: "a string", raw: `"` + secret + `"`},
 		{name: "an unknown type", m: eventFixture(TypePress, member("type", "reaction"))},
 		{name: "no type", m: eventFixture(TypePress, without("type"))},
+		{name: "only a type extension", m: eventFixture(TypePress, without("type"), member("TYPE", TypePress))},
 		{name: "a type that is no string", m: eventFixture(TypePress, member("type", 1))},
 		{name: "no id", m: eventFixture(TypePress, without("id"))},
 		{name: "an id with a space", m: eventFixture(TypePress, member("id", "ev 1"))},
@@ -156,6 +158,11 @@ func TestDecodeEventRefuses(t *testing.T) {
 		{name: "an occurred_at that is no date-time", m: eventFixture(TypePress, member("occurred_at", secret))},
 		{name: "a press without message_id", m: eventFixture(TypePress, without("message_id"))},
 		{name: "a press with a null message_id", m: eventFixture(TypePress, member("message_id", nil))},
+		{name: "empty direct message id", m: eventFixture(TypePress, member("direct_chat_id", "chat"), member("message_id", ""))},
+		{name: "long direct message id", m: eventFixture(TypePress, member("direct_chat_id", "chat"), member("message_id", strings.Repeat("m", maxID+1)))},
+		{name: "NUL direct chat", m: eventFixture(TypePress, member("direct_chat_id", secret+"\x00"))},
+		{name: "NUL direct message", m: eventFixture(TypePress, member("direct_chat_id", "chat"), member("message_id", secret+"\x00"))},
+		{name: "NUL direct account", m: eventFixture(TypePress, member("direct_chat_id", "chat"), userMember("external_id", secret+"\x00"))},
 		{name: "a press without data", m: eventFixture(TypePress, without("data"))},
 		{name: "a press with null data", m: eventFixture(TypePress, member("data", nil))},
 		{name: "a press with data that is no string", m: eventFixture(TypePress, member("data", 5))},
@@ -562,6 +569,65 @@ func TestParallelEventsBound(t *testing.T) {
 	close(e.store.hold)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDirectPressIdentifiers(t *testing.T) {
+	fields := string(eventJSON(t, eventFixture(TypePress, member("direct_chat_id", "private-chat"))))
+	for _, id := range []string{`"private-chat"`, `"m1"`, `"u-bob"`} {
+		for _, invalid := range []string{`null`, `"\u0000"`, `"\ud800"`, `"\udc00"`, `"` + "\xff" + `"`} {
+			raw := strings.Replace(fields, id, invalid, 1)
+			if _, err := DecodeEvent([]byte(raw)); !errors.Is(err, ErrNotAnEvent) {
+				t.Errorf("accepted %q in place of %s", invalid, id)
+			}
+		}
+	}
+}
+
+// Both transports must bind only the protocol members, whatever order the
+// bridge uses for its extensions. An uppercase chat name alone is foreign.
+func checkDirectPressExtensions(t *testing.T, e *eventsEnv, send func(string, []byte)) {
+	t.Helper()
+	e.real.Set(eventTime)
+	data := e.sign(t, buttons.SubjectDirect, directID, buttons.CommandAcknowledge, 0)
+	fields := `"id":"%s","type":"press","occurred_at":"` + eventTime.Format(time.RFC3339) + `","message_id":"m1","data":"` + data +
+		`","user":{"external_id":"u-bob","display_name":"Bob"}`
+	const chat = `"direct_chat_id":"private-chat"`
+	const aliases = `"DIRECT_CHAT_ID":"foreign","MESSAGE_ID":"other","USER":{},"DATA":"unknown","TYPE":"message_deleted","ID":"other","OCCURRED_AT":false`
+	for _, tc := range []struct {
+		id, members string
+		run         bool
+	}{
+		{"before", aliases + "," + fields + "," + chat, true},
+		{"after", fields + "," + chat + "," + aliases, true},
+		{"person", strings.Replace(fields, `"u-bob"`, `"u-bob","EXTERNAL_ID":"other"`, 1) + "," + chat, true},
+		{"metadata", strings.Replace(fields, `"u-bob"`, `"u-bob","extra":"\u0000"`, 1) + "," + chat + `,"metadata":"\u0000"`, true},
+		{"wrong-chat", fields + `,"direct_chat_id":"foreign","DIRECT_CHAT_ID":"private-chat"`, false},
+		{"missing-chat", fields + `,"DIRECT_CHAT_ID":"private-chat"`, false},
+	} {
+		before := len(e.commands.ran())
+		send(tc.id, []byte("{"+fmt.Sprintf(tc.members, tc.id)+"}"))
+		calls := e.commands.ran()[before:]
+		if !e.store.recorded(e.conn.ID, tc.id) || tc.run && (len(calls) != 1 || calls[0].group != otherGroup) ||
+			!tc.run && len(calls) != 0 {
+			t.Errorf("%s: extensions changed direct press handling", tc.id)
+		}
+	}
+}
+
+// The Root message of one Alert Group and a Page of another share m1.
+func TestDirectPressAfterChannelDeletion(t *testing.T) {
+	e := newPressEnv(t)
+	e.handle(t, e.event(t, TypeMessageDeleted))
+	data := e.sign(t, buttons.SubjectDirect, directID, buttons.CommandAcknowledge, 0)
+	press := e.press(t, "ev-2", "m1", "u-bob", data)
+	press.DirectChatID = "private-chat"
+	e.handle(t, press)
+	if !slices.Equal(e.bindings.deletions(), []string{"3/m1"}) {
+		t.Fatal("the channel deletion did not reach the Root message")
+	}
+	if calls := e.commands.ran(); len(calls) != 1 || calls[0].group != otherGroup || len(e.answers(t)) != 0 {
+		t.Fatal("the channel deletion affected the direct Page")
 	}
 }
 

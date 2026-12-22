@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -22,8 +23,10 @@ import (
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/connections"
 	connectiondb "github.com/muster-io/muster/internal/connections/dbgen"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
@@ -2966,7 +2969,12 @@ type nativePageRecorder struct {
 	sends, edits atomic.Int32
 }
 
-func (r *nativePageRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+func (r *nativePageRecorder) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger == delivery.TypeBridge {
+		if _, stop := m.RecheckBridge(ctx); stop != nil {
+			return *stop
+		}
+	}
 	if m.Messenger != r.messenger || c.Class != outbound.ClassDelivery || c.Destination.ID != 0 {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
@@ -2976,7 +2984,12 @@ func (r *nativePageRecorder) SendDirect(_ context.Context, c delivery.Call, m de
 	return delivery.DirectOutcome{ChatID: "D" + m.Account, Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "1"}}
 }
 
-func (r *nativePageRecorder) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+func (r *nativePageRecorder) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if m.Messenger == delivery.TypeBridge {
+		if _, stop := m.RecheckBridge(ctx); stop != nil {
+			return *stop
+		}
+	}
 	if m.Messenger != r.messenger || c.Class != outbound.ClassDelivery || c.Destination.ID != 0 || m.MessageID != "1" || m.ChatID != "D"+m.Account || len(m.Message.Buttons) > 0 {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
@@ -2989,11 +3002,16 @@ func (r *nativePageRecorder) EditDirect(_ context.Context, c delivery.Call, m de
 func (l *directLive) nativeConnection(t *testing.T, messenger string) {
 	t.Helper()
 	// Start with no Destination on this Connection.
-	if messenger == delivery.TypeSlack {
+	switch messenger {
+	case delivery.TypeBridge:
+		l.tg = l.count(t, `INSERT INTO connections(org_id,public_id,type,name,bridge_base_url,bridge_event_delivery,bot_token_ciphertext,bot_token_key_id,
+ bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at,bridge_info) VALUES($1,'CNAAAAAAAAAAB1','bridge','br','https://bridge.example.org','poll','\x00','k1',$2,1000,1,$2,$2,
+ '{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true},"buttons":{"max_per_message":102}}}') RETURNING id`, l.orgID, t0)
+	case delivery.TypeSlack:
 		l.tg = l.count(t, `INSERT INTO connections(org_id,public_id,type,name,slack_event_mode,bot_token_ciphertext,bot_token_key_id,
                         bot_token_updated_at,slack_app_token_ciphertext,slack_app_token_key_id,slack_app_token_updated_at,limiter_limit,
                         limiter_per_seconds,created_at,updated_at) VALUES($1,'CNAAAAAAAAAAS1','slack','sl','socket','\x00','k1',$2,'\x00','k1',$2,1000,1,$2,$2) RETURNING id`, l.orgID, t0)
-	} else {
+	default:
 		l.tg = l.count(t, `INSERT INTO connections(org_id,public_id,type,name,mattermost_server_url,bot_token_ciphertext,bot_token_key_id,
                         bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at) VALUES($1,'CNAAAAAAAAAAM1','mattermost','mm',
                         'https://mm.example.org','\x00','k1',$2,1000,1,$2,$2) RETURNING id`, l.orgID, t0)
@@ -3004,10 +3022,14 @@ func (l *directLive) nativeDestination(t *testing.T, messenger string) int64 {
 	t.Helper()
 	conn := l.tg
 	dest := l.dests[0]
-	if messenger == delivery.TypeSlack {
+	switch messenger {
+	case delivery.TypeBridge:
+		dest = l.count(t, `INSERT INTO destinations(org_id,public_id,type,name,connection_id,bridge_channel_id,mentions,limiter_limit,
+ limiter_per_seconds,health,created_at,updated_at) VALUES($1,'DSAAAAAAAAAAB1','bridge','alerts',$2,'c-1','{}',1000,1,'healthy',$3,$3) RETURNING id`, l.orgID, conn, t0)
+	case delivery.TypeSlack:
 		dest = l.count(t, `INSERT INTO destinations(org_id,public_id,type,name,connection_id,slack_channel_id,mentions,limiter_limit,
                         limiter_per_seconds,health,created_at,updated_at) VALUES($1,'DSAAAAAAAAAAS1','slack','sl',$2,'C0FAKEALERTS','{}',1000,1,'healthy',$3,$3) RETURNING id`, l.orgID, conn, t0)
-	} else {
+	default:
 		l.exec(t, `UPDATE destinations SET connection_id=$1 WHERE id=$2`, conn, dest)
 	}
 
@@ -3016,7 +3038,7 @@ func (l *directLive) nativeDestination(t *testing.T, messenger string) int64 {
 
 func TestIntegrationDirectNativeConnections(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack, delivery.TypeBridge} {
 			t.Run(messenger, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				ctx := t.Context()
@@ -3109,7 +3131,7 @@ func TestIntegrationDirectNativeConnections(t *testing.T) {
 // the 429 from a private send after that preparation, before the call.
 func TestIntegrationDirectNativePreparedHold(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack, delivery.TypeBridge} {
 			t.Run(messenger, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				l.nativeConnection(t, messenger)
@@ -3426,6 +3448,582 @@ func TestIntegrationDirectNativeLookup(t *testing.T) {
 					})
 				}
 			}
+		}
+	})
+}
+
+// The first response is lost. A changed Route and a bridge dropping its
+// buttons must not change the meaning of the signed original keyboard.
+type bridgeReplay struct {
+	*deliverytest.Recorder
+	key   string
+	calls int
+}
+
+func (r *bridgeReplay) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	r.calls++
+	if _, stop := m.RecheckBridge(ctx); stop != nil {
+		return *stop
+	}
+	if m.ConnectionID == 0 || c.Destination.ID != 0 || !strings.HasPrefix(c.Key, "direct/DM") {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	if r.calls == 1 {
+		if len(m.Message.Buttons) != 2 || m.Message.Buttons[1].Argument != 1 {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+		}
+		r.key = c.Key
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient, Unanswered: true}}
+	}
+	if c.Key != r.key || len(m.Message.Buttons) > 0 || len(m.Message.Lines) != 6 {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, Replayed: true, MessageID: "1"}, ChatID: "private"}
+}
+func (*bridgeReplay) EditDirect(context.Context, delivery.Call, delivery.DirectContent) delivery.DirectOutcome {
+	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+}
+
+func TestIntegrationBridgeDirectRetry(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"support lost", "bot replaced", "buttons lost"} {
+			l := newDirectLive(t, s)
+			l.nativeConnection(t, delivery.TypeBridge)
+			l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at,bridge_inbound_bot_version)
+ VALUES($1,'AKAAAAAAAAAAA2',$2,'bridge',$3,'U1',$4,1) RETURNING id`, l.orgID, l.user, l.tg, t0)
+			r := &bridgeReplay{Recorder: l.rec}
+			l.a.Adapters[delivery.TypeBridge], l.b.Adapters[delivery.TypeBridge] = r, r
+			l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":false},"buttons":{"max_per_message":2}}}' WHERE id=$1`, l.tg)
+			first := l.queue(t, "Replay", true)
+			l.exec(t, `UPDATE routes SET snooze_durations_seconds='{14400,3600,7200}' WHERE id=$1`, l.routeID)
+			l.round(t, l.a)
+			l.want(t, first.Page, "waiting", "")
+			l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600,14400,7200}' WHERE id=$1`, l.routeID)
+			l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":false}}}' WHERE id=$1`, l.tg)
+			switch change {
+			case "support lost":
+				l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"bot_can_start":true}}}' WHERE id=$1`, l.tg)
+			case "bot replaced":
+				l.exec(t, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x01',
+					bridge_info='{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true}}}' WHERE id=$1`, l.tg)
+			}
+			l.business.Advance(time.Minute)
+			l.round(t, l.b)
+			if change != "buttons lost" {
+				l.want(t, first.Page, "not_delivered", groups.PageNoAccountLink)
+				if r.calls != 1 {
+					t.Fatalf("retried after %s", change)
+				}
+				continue
+			}
+			l.want(t, first.Page, "sent", "")
+			b, err := l.svc.DirectBinding(t.Context(), l.tg, strings.TrimPrefix(r.key, "direct/"), "private", "1")
+			if err != nil || !slices.Equal(b.SnoozeSeconds, []int64{0, 3600, 0}) {
+				t.Fatalf("original buttons: %+v, %v", b, err)
+			}
+		}
+	})
+}
+
+// Both replicas go through the real Bridge adapter and client. The barrier
+// can pause exactly one refresh or the recorder after a rate limit.
+type bridgeWait struct {
+	*directLive
+	conn                         bridge.Conn
+	cache                        *bridge.InfoCache
+	withdrawn                    atomic.Bool
+	pageGone                     atomic.Bool
+	connect, info, write, record atomic.Bool
+	limited                      atomic.Int32
+	started, release             chan struct{}
+	writes                       atomic.Int32
+}
+
+func newBridgeWait(t *testing.T, s dbtest.Server) *bridgeWait {
+	t.Helper()
+	l := newDirectLive(t, s)
+	l.nativeConnection(t, delivery.TypeBridge)
+	l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at,bridge_inbound_bot_version)
+		VALUES($1,'AKAAAAAAAAAAA2',$2,'bridge',$3,'U1',$4,1) RETURNING id`, l.orgID, l.user, l.tg, t0)
+	b := &bridgeWait{directLive: l, started: make(chan struct{}), release: make(chan struct{})}
+	server := httptest.NewServer(b)
+	t.Cleanup(server.Close)
+	policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := outbound.Owner{Connection: l.tg, PublicID: "CNAAAAAAAAAAB1"}
+	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Log: l.logger, Real: l.real, Recorder: b},
+		bridge.Settings{BaseURL: server.URL, Token: "test-bridge", Business: l.business, Owner: owner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.conn = bridge.Conn{ID: l.tg, PublicID: owner.PublicID, Version: l.count(t, `SELECT version FROM connections WHERE id=$1`, l.tg), Client: client}
+	adapter := &bridge.Adapter{Targets: b, Log: l.logger}
+	l.a.Adapters[delivery.TypeBridge], l.b.Adapters[delivery.TypeBridge] = adapter, adapter
+	return b
+}
+
+func (b *bridgeWait) BridgeConnection(context.Context, int64) (bridge.Conn, error) {
+	if b.connect.Swap(false) {
+		close(b.started)
+		<-b.release
+	}
+	return b.conn, nil
+}
+
+func (b *bridgeWait) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: b.conn, ChannelID: "c-1"}, nil
+}
+
+func (b *bridgeWait) BridgeInfo(ctx context.Context, c bridge.Conn, class outbound.Class) (bridge.Info, bridge.Result) {
+	if b.cache != nil {
+		return b.cache.Info(ctx, c, class)
+	}
+	return c.Client.GetInfo(ctx, class)
+}
+
+func (b *bridgeWait) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/v1/info" {
+		pages := !b.withdrawn.Load()
+		if b.info.Swap(false) {
+			close(b.started)
+			<-b.release
+		}
+		_, _ = fmt.Fprintf(w, `{"protocol_version":"1","bridge":{"name":"Probe","version":"1"},"messenger":{"name":"chat"},
+			"capabilities":{"direct_messages":{"pages":%t,"bot_can_start":true},
+			"buttons":{"max_per_message":102,"max_per_row":4,"data_max_bytes":64,"styles":["primary"]}},
+			"limits":{"max_body_length":4000,"edit_max_age_seconds":null},"event_delivery":["poll"],"user_lookup":"none"}`, pages)
+		return
+	}
+	b.writes.Add(1)
+	if b.write.Swap(false) {
+		close(b.started)
+		<-b.release
+	}
+	status := b.limited.Swap(0)
+	switch {
+	case r.Method == http.MethodPut && r.URL.Path == "/v1/direct-messages/a" && b.pageGone.Load():
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"class":"gone"}`))
+	case status != 0:
+		w.Header().Set("Retry-After", "9")
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(int(status))
+		_, _ = w.Write([]byte(`{"class":"rate_limited","scope":"channel"}`))
+	case r.Method == http.MethodPut:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"message_id":"a","chat_id":"dm","replayed":false}`))
+	}
+}
+
+func (b *bridgeWait) Record(_ context.Context, r outbound.Record) {
+	if (r.Status == http.StatusTooManyRequests || r.Status == http.StatusInternalServerError) && b.record.Swap(false) {
+		close(b.started)
+		<-b.release
+	}
+}
+
+func (b *bridgeWait) during(t *testing.T, pause *atomic.Bool, change func()) {
+	t.Helper()
+	pause.Store(true)
+	resume := sync.OnceFunc(func() { close(b.release) })
+	defer resume()
+	done := make(chan error, 1)
+	go func() { _, err := b.a.Round(t.Context()); done <- err }()
+	select {
+	case <-b.started:
+		change()
+		resume()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	case err := <-done:
+		t.Fatalf("worker finished before the barrier: %v", err)
+	}
+}
+
+// A replacement can also send Pages and can reuse the same external ids.
+// Keep the original bot even when it changes before the POST returns.
+func TestIntegrationBridgeDirectOriginalBot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"during send", "after send", "between edits", "rename"} {
+			t.Run(change, func(t *testing.T) {
+				b := newBridgeWait(t, s)
+				m := b.queue(t, "Private", true)
+				replace := func() {
+					b.exec(t, `UPDATE connections SET version=version+1,bridge_base_url='https://other.example.org' WHERE id=$1`, b.tg)
+				}
+				if change == "during send" {
+					b.during(t, &b.write, replace)
+				} else {
+					b.round(t, b.a)
+				}
+				b.want(t, m.Page, "sent", "")
+				if b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND bridge_bot_version=1`, m.Page) != 1 {
+					t.Fatal("settlement lost the bot of the original POST")
+				}
+				b.ack(t, m.GroupPublicID)
+				switch change {
+				case "between edits":
+					b.limited.Store(http.StatusTooManyRequests)
+					b.round(t, b.a)
+					if b.writes.Load() != 2 {
+						t.Fatal("first edit missing")
+					}
+					b.business.Advance(time.Minute)
+					replace()
+					b.exec(t, `UPDATE connections SET version=version+1,bridge_base_url='https://bridge.example.org' WHERE id=$1`, b.tg)
+				case "after send":
+					b.exec(t, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x01' WHERE id=$1`, b.tg)
+				case "rename":
+					b.exec(t, `UPDATE connections SET version=version+1,name='renamed' WHERE id=$1`, b.tg)
+				}
+				before := b.writes.Load()
+				b.conn.Version = b.count(t, `SELECT version FROM connections WHERE id=$1`, b.tg)
+				b.round(t, b.b)
+				if change == "rename" {
+					if b.writes.Load() != before+1 || b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited'`, m.Page) != 1 {
+						t.Fatal("an unrelated Connection change prevented the edit")
+					}
+					return
+				}
+				if b.writes.Load() != before || b.count(t, `SELECT count(*) FROM direct_messages
+					WHERE page_id=$1 AND edit_state='failed' AND edit_error='no_account_link'`, m.Page) != 1 {
+					t.Fatal("the worker must refuse the edit before sending to a different bot")
+				}
+			})
+		}
+	})
+}
+
+// The stand-in reuses the same chat and message ids. A signed press for
+// the second Page must not resolve to the first, even before settlement.
+func TestIntegrationBridgeDirectEarlyPress(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		b := newBridgeWait(t, s)
+		first := b.queue(t, "Earlier", true)
+		b.round(t, b.a)
+		b.want(t, first.Page, "sent", "")
+		b.business.Advance(2 * time.Second)
+		second := b.queue(t, "Later", true)
+		var id string
+		if err := b.d.Pool.QueryRow(ctx, `SELECT public_id FROM direct_messages WHERE page_id=$1`, second.Page).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		check := func(conn int64, chat, signedID string, want error) {
+			t.Helper()
+			got, err := b.svc.BridgeDirectBinding(ctx, conn, chat, "a", signedID)
+			if !errors.Is(err, want) || got.Direct != nil {
+				t.Fatalf("unexpected binding, error %v, want %v", err, want)
+			}
+		}
+		check(b.tg, "other", id, delivery.ErrNotBound)
+		b.during(t, &b.write, func() {
+			check(b.tg, "dm", id, delivery.ErrDirectPending)
+			check(b.tg, "other", "", delivery.ErrNotBound)
+			check(b.tg+1, "dm", id, delivery.ErrNotBound)
+		})
+		b.want(t, second.Page, "sent", "")
+		check(b.tg, "other", id, delivery.ErrNotBound)
+		got, err := b.svc.BridgeDirectBinding(ctx, b.tg, "dm", "a", id)
+		if err != nil || got.Direct == nil || got.Direct.PublicID != id || got.AlertGroup != second.Group {
+			t.Fatalf("redelivery bound the wrong Page: %v", err)
+		}
+	})
+}
+
+func TestIntegrationBridgeDirectBindingBot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		b := newBridgeWait(t, s)
+		m := b.queue(t, "Press", true)
+		b.round(t, b.a)
+		b.want(t, m.Page, "sent", "")
+		b.exec(t, `UPDATE connections SET version=version+1,name='renamed' WHERE id=$1`, b.tg)
+		binding, err := b.svc.BridgeDirectBinding(ctx, b.tg, "dm", "a", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		who := b.presser(binding)
+		who.Transport = audit.TransportBridge
+		roles := auth.Roles{"responder": {groups.PermissionAcknowledge}}
+		who.CheckPress = binding.CheckDirect(accountlinks.SpaceBridge(b.tg), "U1", b.user, roles, 0)
+		b.exec(t, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x01' WHERE id=$1`, b.tg)
+		b.exec(t, `UPDATE connections SET version=version+1,bot_token_ciphertext='\x00' WHERE id=$1`, b.tg)
+		if _, err := b.svc.BridgeDirectBinding(ctx, b.tg, "dm", "a", binding.Direct.PublicID); !errors.Is(err, delivery.ErrNotBound) {
+			t.Fatalf("bound to an earlier bot: %v", err)
+		}
+		if _, err := b.groups.Acknowledge(ctx, who, m.GroupPublicID); !errors.Is(err, delivery.ErrNotBound) {
+			t.Fatalf("dispatch accepted the earlier binding: %v", err)
+		}
+	})
+}
+
+func TestIntegrationBridgeDirectOverlappingInfo(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		b := newBridgeWait(t, s)
+		ctx := t.Context()
+		store := connections.New(connections.Config{OrgID: b.orgID, Store: connections.NewStore(b.d.Pool),
+			Clocks: clock.Clocks{Real: b.real, Business: b.business}, Log: b.logger})
+		b.cache = bridge.NewInfoCache(store, b.business, 0, b.logger)
+		peer := bridge.NewInfoCache(store, b.business, 0, b.logger)
+		check := func() {
+			t.Helper()
+			if _, r, err := peer.Refresh(ctx, b.conn, outbound.ClassInteractive); !r.OK() || err != nil {
+				t.Fatalf("peer check: %+v, %v", r, err)
+			}
+		}
+		check()
+		b.business.Advance(bridge.DefaultInfoMaxAge)
+		m := b.queue(t, "Private", true)
+		b.during(t, &b.info, func() {
+			b.withdrawn.Store(true)
+			check()
+		})
+		b.want(t, m.Page, "not_delivered", groups.PageNoAccountLink)
+		if b.writes.Load() != 0 || b.count(t, `SELECT count(*) FROM connections WHERE id=$1
+			AND bridge_info->'capabilities'->'direct_messages'->>'pages'='false'`, b.tg) != 1 {
+			t.Fatal("delayed getInfo overrode a peer's withdrawal of Page support")
+		}
+	})
+}
+
+// A rename can first be seen when loading the client, storing a refresh
+// or checking the Connection again under the Alert Group lock.
+func TestIntegrationBridgeDirectRename(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, edit := range []bool{false, true} {
+			for _, when := range []string{"client", "cache", "recheck"} {
+				t.Run(fmt.Sprintf("%s/edit=%t", when, edit), func(t *testing.T) {
+					b := newBridgeWait(t, s)
+					m := b.queue(t, "Private", true)
+					const attempts = delivery.TransientBudgetAttempts - 1
+					if edit {
+						b.round(t, b.a)
+						b.ack(t, m.GroupPublicID)
+						b.exec(t, `UPDATE direct_messages SET edit_attempts=$2,edit_first_failed_at=$3 WHERE page_id=$1`, m.Page, attempts, t0)
+					} else {
+						b.exec(t, `UPDATE direct_messages SET attempts=$2,first_failed_at=$3,last_error_class='transient',
+							bridge_bot_version=1,snooze_button_seconds='{3600}' WHERE page_id=$1`, m.Page, attempts, t0)
+					}
+					pause := &b.info
+					switch when {
+					case "client":
+						pause = &b.connect
+					case "cache":
+						store := connections.New(connections.Config{OrgID: b.orgID, Store: connections.NewStore(b.d.Pool),
+							Clocks: clock.Clocks{Real: b.real, Business: b.business}, Log: b.logger})
+						b.cache = bridge.NewInfoCache(store, b.business, 0, b.logger)
+						if _, r, err := b.cache.Refresh(t.Context(), b.conn, outbound.ClassInteractive); err != nil || !r.OK() {
+							t.Fatalf("prepare refresh: %+v, %v", r, err)
+						}
+						b.business.Advance(bridge.DefaultInfoMaxAge)
+					}
+					before := b.writes.Load()
+					b.during(t, pause, func() {
+						b.exec(t, `UPDATE connections SET version=version+1,name='renamed' WHERE id=$1`, b.tg)
+						if when == "client" {
+							b.conn.Version++
+						}
+					})
+					if b.writes.Load() != before {
+						t.Fatal("sent through an obsolete client")
+					}
+					if edit {
+						if b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due'
+							AND edit_attempts=$2 AND edit_first_failed_at=$3 AND lease_owner IS NULL`, m.Page, attempts, t0) != 1 {
+							t.Fatal("the rename spent the last edit attempt or changed its retry history")
+						}
+					} else {
+						b.want(t, m.Page, "waiting", "")
+						if b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=$2 AND first_failed_at=$3
+							AND last_error_class='transient' AND bridge_bot_version=1 AND snooze_button_seconds='{3600}'`, m.Page, attempts, t0) != 1 {
+							t.Fatal("the rename changed the original offer or retry history")
+						}
+					}
+					b.conn.Version = b.count(t, `SELECT version FROM connections WHERE id=$1`, b.tg)
+					b.business.Advance(delivery.FailureBackoff)
+					b.round(t, b.b)
+					b.want(t, m.Page, "sent", "")
+					if b.writes.Load() != before+1 || edit && b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited'`, m.Page) != 1 {
+						t.Fatal("a fresh attempt failed after a rename")
+					}
+				})
+			}
+		}
+	})
+}
+
+func TestIntegrationBridgeDirectAfterInfo(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, edit := range []bool{false, true} {
+			for _, tc := range []struct{ name, sql string }{
+				{"bot", `UPDATE connections SET version=version+1,bridge_base_url='https://new.example.org' WHERE type='bridge'`},
+				{"deleted", `UPDATE connections SET deleted_at=created_at WHERE type='bridge'`},
+				{"unlink", `DELETE FROM account_links WHERE messenger='bridge'`},
+				{"relink", `UPDATE account_links SET external_id='other',connection_id=connection_id WHERE messenger='bridge'`},
+				{"proof", `UPDATE account_links SET bridge_inbound_bot_version=NULL WHERE messenger='bridge'`},
+				{"role", `UPDATE users SET role='viewer' WHERE login='alice'`},
+				{"disabled", `UPDATE organizations SET direct_messages=false`},
+				{"expired", `UPDATE direct_messages SET lease_until=created_at - interval '1 year'`},
+				{"stopped", ""},
+			} {
+				if edit && tc.name == "stopped" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s/edit=%t", tc.name, edit), func(t *testing.T) {
+					b := newBridgeWait(t, s)
+					m := b.queue(t, "Private", true)
+					if edit {
+						b.round(t, b.a)
+						b.want(t, m.Page, "sent", "")
+						b.ack(t, m.GroupPublicID)
+					}
+					before := b.writes.Load()
+					b.during(t, &b.info, func() {
+						if tc.name == "stopped" {
+							b.ack(t, m.GroupPublicID)
+						} else {
+							b.exec(t, tc.sql)
+						}
+					})
+					if edit && (tc.name == "role" || tc.name == "disabled") {
+						b.want(t, m.Page, "sent", "")
+						if b.writes.Load() != before+1 || b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+							AND edit_state='edited' AND edit_attempts=1 AND edit_status='acknowledged'`, m.Page) != 1 {
+							t.Fatal("a change to who may receive a new Page prevented the one edit")
+						}
+						return
+					}
+					if b.writes.Load() != before {
+						t.Fatal("sent through a stale lease, Connection or Account link")
+					}
+				})
+			}
+		}
+	})
+}
+
+func (b *bridgeWait) root(t *testing.T) int64 {
+	t.Helper()
+	dest := b.nativeDestination(t, delivery.TypeBridge)
+	b.attach(t, dest)
+	b.fire(t, "Root", "Root")
+	b.attach(t)
+	return dest
+}
+
+func (b *bridgeWait) held(t *testing.T, until time.Time) {
+	t.Helper()
+	if b.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1 AND refilled_at=$2`, b.tg, until) != 1 || b.writes.Load() != 1 {
+		t.Fatalf("missing or shifted hold for %v, writes %d", until, b.writes.Load())
+	}
+}
+
+// The same bot returns "a" for both the Root message and the direct Page.
+func TestIntegrationBridgeDirectDeletion(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		b := newBridgeWait(t, s)
+		m := b.queue(t, "Private", true)
+		dest := b.root(t)
+		b.round(t, b.a)
+		b.want(t, m.Page, "sent", "")
+		b.pageGone.Store(true)
+		b.ack(t, m.GroupPublicID)
+		b.round(t, b.b)
+		if b.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND message_id='a'
+			AND state='delivered' AND NOT republished_after_delete`, dest) != 1 {
+			t.Fatal("a deleted Page affected the Root message")
+		}
+		if err := b.svc.RootDeleted(t.Context(), b.tg, "a"); err != nil {
+			t.Fatal(err)
+		}
+		if b.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND message_id IS NULL
+			AND state='pending' AND republished_after_delete`, dest) != 1 {
+			t.Fatal("the channel deletion did not schedule republication")
+		}
+		if b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND message_id='a' AND chat_id='dm'
+			AND state='sent' AND attempts=1 AND edit_state='failed' AND edit_attempts=1`, m.Page) != 1 {
+			t.Fatal("only the Page edit should have failed")
+		}
+	})
+}
+
+func TestIntegrationBridgeDirectHeldOffer(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		b := newBridgeWait(t, s)
+		m := b.queue(t, "Held", true)
+		b.exec(t, `UPDATE routes SET snooze_durations_seconds='{14400,3600,7200}' WHERE id=$1`, b.routeID)
+		b.exec(t, `UPDATE connections SET bridge_info=bridge_info #- '{capabilities,buttons}' WHERE id=$1`, b.tg)
+		b.during(t, &b.info, func() {
+			b.exec(t, `UPDATE rate_limit_buckets SET tokens=1, refilled_at=$2
+				WHERE subject_kind='connection' AND subject_id=$1`, b.tg, b.business.Now().Add(9*time.Second))
+		})
+		b.want(t, m.Page, "waiting", "")
+		if b.writes.Load() != 0 || b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+			AND attempts=0 AND bridge_bot_version IS NULL AND snooze_button_seconds IS NULL`, m.Page) != 1 {
+			t.Fatal("the hold consumed the first offer")
+		}
+		b.exec(t, `UPDATE connections SET bridge_info=jsonb_set(bridge_info, '{capabilities,buttons}', '{"max_per_message":2}') WHERE id=$1`, b.tg)
+		b.business.Advance(10 * time.Second)
+		b.round(t, b.b)
+		b.want(t, m.Page, "sent", "")
+		if b.writes.Load() != 1 || b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+			AND attempts=1 AND bridge_bot_version=1 AND snooze_buttons_confirmed AND snooze_button_seconds='{0,3600,0}'`, m.Page) != 1 {
+			t.Fatal("first POST after the hold lost the newly available buttons")
+		}
+	})
+}
+
+func TestIntegrationBridgeDirectHoldBeforeLog(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, status := range []int32{http.StatusTooManyRequests, http.StatusInternalServerError} {
+			t.Run(fmt.Sprint(status), func(t *testing.T) {
+				b := newBridgeWait(t, s)
+				m := b.queue(t, "Private", true)
+				b.limited.Store(status)
+				until := b.business.Now().Add(9 * time.Second)
+				b.during(t, &b.record, func() {
+					b.held(t, until)
+					b.user = b.count(t, `INSERT INTO users(org_id,public_id,login,name,role,source,status,created_at,updated_at)
+				VALUES($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, b.orgID, t0)
+					b.link = b.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+				VALUES($1,'AKAAAAAAAAAAA3',$2,'bridge',$3,'U2',$4) RETURNING id`, b.orgID, b.user, b.tg, t0)
+					second := b.queue(t, "Second", false)
+					b.root(t)
+					b.round(t, b.b)
+					b.want(t, second.Page, "waiting", "")
+					b.business.Advance(2 * time.Second)
+				})
+				b.held(t, until)
+				b.want(t, m.Page, "waiting", "")
+			})
+		}
+	})
+}
+
+func TestIntegrationBridgeHoldDuringRootInfo(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		b := newBridgeWait(t, s)
+		dest := b.root(t)
+		until := b.business.Now().Add(9 * time.Second)
+		b.during(t, &b.info, func() {
+			m := b.queue(t, "Private", true)
+			b.limited.Store(http.StatusTooManyRequests)
+			b.round(t, b.b)
+			b.want(t, m.Page, "waiting", "")
+			b.business.Advance(2 * time.Second)
+		})
+		b.held(t, until)
+		if b.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND state='pending' AND attempts=0 AND lease_owner IS NULL
+			AND publication_started_at IS NULL AND next_attempt_at=$2`, dest, until.Add(delivery.TokenMargin)) != 1 {
+			t.Fatal("Publication crossed the shared hold, was charged or moved the deadline")
 		}
 	})
 }

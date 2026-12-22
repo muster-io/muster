@@ -20,11 +20,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/bridge"
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakebridge"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messages"
@@ -1903,6 +1907,7 @@ type directQueue struct {
 	holdUntil, limitedAt time.Time
 	connectionUntil      time.Time
 	wide                 bool
+	started              []dbgen.StartDirectSendParams
 	recorded             []dbgen.RecordDirectAttemptParams
 	ended                []groups.DirectOutcome
 	sends                int
@@ -1910,11 +1915,13 @@ type directQueue struct {
 	recordBounded        bool
 	answer               delivery.DirectOutcome
 	onSend               func()
+	beforeBridge         func(context.Context, *delivery.DirectContent) *delivery.DirectOutcome
 	hasBucket            func() bool
 	onLock               func()
 	onHoldRead           func()
 	onStart              func()
 	onRenew              func()
+	onGroup              func(*groups.Group)
 	fail                 string
 }
 
@@ -1958,7 +1965,11 @@ func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDue
 }
 
 func (q *directQueue) LockDirectGroup(_ context.Context, _ groups.DBTX, id int64) (*groups.Group, error) {
-	return &groups.Group{ID: id, PublicID: "AG000000000001", Status: groups.StatusFiring}, q.failure("group")
+	g := &groups.Group{ID: id, PublicID: "AG000000000001", Status: groups.StatusFiring}
+	if q.onGroup != nil {
+		q.onGroup(g)
+	}
+	return g, q.failure("group")
 }
 
 func (q *directQueue) LockDirectMessage(_ context.Context, p dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error) {
@@ -1985,6 +1996,7 @@ func (q *directQueue) StartDirectSend(_ context.Context, p dbgen.StartDirectSend
 		q.onStart()
 	}
 	q.claimed.Until = p.Until
+	q.started = append(q.started, p)
 	return 1, q.failure("start")
 }
 
@@ -2052,6 +2064,11 @@ func (q *directQueue) TelegramSendHold(context.Context, dbgen.TelegramSendHoldPa
 }
 
 func (q *directQueue) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if q.beforeBridge != nil {
+		if stop := q.beforeBridge(ctx, &m); stop != nil {
+			return *stop
+		}
+	}
 	if m.Messenger == delivery.TypeSlack {
 		q.plain = append(q.plain, c.Plain)
 	}
@@ -2601,6 +2618,11 @@ func (q *directQueue) RecordDirectEdit(_ context.Context, p dbgen.RecordDirectEd
 }
 
 func (q *directQueue) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if q.beforeBridge != nil {
+		if stop := q.beforeBridge(ctx, &m); stop != nil {
+			return *stop
+		}
+	}
 	if m.Messenger == delivery.TypeSlack {
 		q.plain = append(q.plain, c.Plain)
 	}
@@ -3389,10 +3411,495 @@ func TestDirectMessageEditResumesPages(t *testing.T) {
 	}
 }
 
+const bridgePageInfo = `{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true}}}`
+
+// The worker holds an old copy of info. The adapter refreshes it from the
+// fake bridge before sending a Page through its real client.
+type pageTargets struct {
+	bridge.Targets
+	conn   bridge.Conn
+	onInfo func(bridge.Info)
+}
+
+func (p pageTargets) BridgeConnection(context.Context, int64) (bridge.Conn, error) {
+	return p.conn, nil
+}
+
+func (p pageTargets) BridgeInfo(ctx context.Context, c bridge.Conn, class outbound.Class) (bridge.Info, bridge.Result) {
+	info, result := c.Client.GetInfo(ctx, class)
+	if result.OK() {
+		p.onInfo(info)
+	}
+	return info, result
+}
+
+type pageKeys struct{ buttons.Keys }
+
+func (pageKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
+	return make([]byte, 32), "k-0123456789abcdef", nil
+}
+
+type holdReadTargets struct {
+	bridge.Targets
+	db   *fakeDB
+	lost *fakeDelivery
+}
+
+func (holdReadTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: bridge.Conn{ID: connID}}, nil
+}
+
+func (h holdReadTargets) BridgeInfo(context.Context, bridge.Conn, outbound.Class) (bridge.Info, bridge.Result) {
+	h.db.mu.Lock()
+	defer h.db.mu.Unlock()
+	if h.db.calls["NativeConnectionHold"] > 0 {
+		h.db.fail["NativeConnectionHold"] = errBoom
+		if h.lost != nil {
+			h.lost.owner = "another worker"
+		}
+	}
+	return bridge.Info{}, bridge.Result{}
+}
+
+func TestBridgeHoldReadAfterInfo(t *testing.T) {
+	t.Run("lost lease", func(t *testing.T) {
+		e, d, _ := pendingBridge(t)
+		e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: holdReadTargets{db: e.db, lost: d}}
+		e.round(t)
+		if d.owner != "another worker" || d.started == nil {
+			t.Fatal("cancelled the new owner's Publication")
+		}
+	})
+	for _, method := range []string{deliverytest.MethodPublish, deliverytest.MethodUpdate, deliverytest.MethodReply, "removed", "unanswered"} {
+		t.Run(method, func(t *testing.T) {
+			e, d, idem := pendingBridge(t)
+			var started *time.Time
+			switch method {
+			case "unanswered":
+				e.rec.Script(deliverytest.MethodPublish, timedOut())
+				e.round(t)
+				started = at(*d.started)
+				e.business.Set(d.next)
+			case deliverytest.MethodUpdate, deliverytest.MethodReply:
+				e.round(t)
+				if method == deliverytest.MethodUpdate {
+					e.acknowledged(t, 2)
+				} else {
+					e.takeover(t, 2)
+				}
+			}
+			e.db.calls["NativeConnectionHold"] = 0
+			e.log.Reset()
+			e.rec.Reset()
+			e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: holdReadTargets{db: e.db}}
+			attempts := &d.attempts
+			if method == deliverytest.MethodReply {
+				attempts = &e.db.replies[0].attempts
+			}
+			*attempts = delivery.TransientBudgetAttempts - 1
+			e.round(t)
+			if e.db.calls["NativeConnectionHold"] != 2 || *attempts != delivery.TransientBudgetAttempts-1 ||
+				e.db.dests[destMM].health != "healthy" || len(attemptLines(t, e.log.String())) != 0 {
+				t.Fatal("a failed hold read spent the final provider attempt")
+			}
+			delete(e.db.fail, "NativeConnectionHold")
+			e.w.Adapters[delivery.TypeBridge] = idem
+			if method == "removed" {
+				e.db.routeDests[routeID] = nil
+				e.changed(t, routeID, nil, []int64{destMM})
+				e.round(t)
+				if d.state != "withheld" || d.desiredRetire || len(e.rec.Calls()) != 0 {
+					t.Fatal("a cancelled Publication prompted a final message after removal")
+				}
+				return
+			}
+			want := method
+			if method == "unanswered" {
+				want = deliverytest.MethodPublish
+				if d.started == nil || !d.started.Equal(*started) || d.lastError == nil || *d.lastError != "timeout" {
+					t.Fatal("lost an earlier unanswered Publication or its failure")
+				}
+			} else if method == deliverytest.MethodPublish && d.started != nil {
+				t.Fatal("kept a start for a Publication never sent")
+			}
+			if method == deliverytest.MethodReply {
+				e.real.Advance(e.w.Lease.Duration)
+			} else if d.owner != "" {
+				t.Fatal("did not release the cancelled call")
+			}
+			e.round(t)
+			if e.rec.Count(want) != 1 || e.db.dests[destMM].health != "healthy" || d.possibleDuplicate != (started != nil) {
+				t.Fatal("unexpected recovery after a failed hold check")
+			}
+		})
+	}
+}
+
+func TestBridgeDirectFirstButtons(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous string
+		frozen         bool
+		seconds        []int64
+		limit          int
+	}{
+		{"new buttons", bridgePageInfo, false, []int64{14400, 3600, 7200}, 2},
+		{"lower limit", `{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true},"buttons":{"max_per_message":8}}}`, false, []int64{14400, 3600, 7200}, 2},
+		{"peer change under lock", bridgePageInfo, false, []int64{14400, 3600, 7200}, 8},
+		{"held before first attempt", bridgePageInfo, false, []int64{14400, 3600, 7200}, 2},
+		{"higher limit on retry", bridgePageInfo, true, []int64{0, 3600, 0}, 8},
+		{"plain retry", bridgePageInfo, true, []int64{}, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.Messenger, q.row.Account, q.row.BridgeInfo = delivery.TypeBridge, fakebridge.AliceID, []byte(tc.previous)
+			q.row.ButtonsFrozen, q.row.SnoozeDurationsSeconds = tc.frozen, tc.seconds
+			q.row.CurrentBotVersion = 3
+			if tc.frozen {
+				q.row.OriginalBotVersion = pgtype.Int8{Int64: 3, Valid: true}
+			}
+			f := fakebridge.New()
+			config := f.Config()
+			config.Capabilities.DirectMessages.Pages = new(true)
+			config.Capabilities.Buttons.MaxPerMessage = tc.limit
+			config.Limits.MaxBodyLength = 2000
+			held := tc.name == "held before first attempt"
+			enabled := config.Capabilities.Buttons
+			if held {
+				config.Capabilities.Buttons = nil
+			}
+			if err := f.SetConfig(config); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close(context.WithoutCancel(t.Context())) })
+			policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: e.real, Log: e.w.Log},
+				bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: e.business})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.w.PublicURL = "https://muster.example.org"
+			e.w.DirectKeys = pageKeys{}
+			targets := pageTargets{conn: bridge.Conn{ID: q.row.ConnectionID, Client: client}}
+			targets.onInfo = func(info bridge.Info) {
+				q.row.BridgeInfo = info.Raw
+				if held && info.Capabilities.Buttons == nil {
+					if err := e.db.HoldBucket(t.Context(), dbgen.HoldBucketParams{OrgID: orgID, SubjectKind: "connection",
+						SubjectID: q.row.ConnectionID, Until: e.business.Now().Add(9 * time.Second)}); err != nil {
+						t.Error(err)
+					}
+				}
+				if tc.name == "peer change under lock" {
+					// A peer stores smaller limits after this replica's getInfo.
+					q.onGroup = func(g *groups.Group) {
+						g.Title = strings.Repeat("x", 1400)
+						q.row.BridgeInfo = []byte(`{"capabilities":{"direct_messages":{"pages":true,"bot_can_start":true},
+							"buttons":{"max_per_message":2}},"limits":{"max_body_length":500}}`)
+					}
+				}
+			}
+			e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
+			e.round(t)
+			if held {
+				if len(f.Requests()) != 1 || len(f.DirectMessages()) != 0 || len(q.started) != 0 ||
+					len(q.recorded) != 1 || q.recorded[0].State != "waiting" || q.recorded[0].Counted ||
+					!q.recorded[0].Due.Equal(e.business.Now().Add(9*time.Second+delivery.TokenMargin)) {
+					t.Fatal("held Page saved its bot or buttons before any POST")
+				}
+				config.Capabilities.Buttons = enabled
+				if err := f.SetConfig(config); err != nil {
+					t.Fatal(err)
+				}
+				e.business.Advance(10 * time.Second)
+				q.remaining, q.next, q.recorded = 1, 0, nil
+				e.round(t)
+			}
+			requests, sent := f.Requests(), f.DirectMessages()
+			turns := 1
+			if held {
+				turns++
+			}
+			if len(requests) != turns+1 || requests[turns-1].Path != "/v1/info" || requests[turns].Method != http.MethodPost ||
+				len(sent) != 1 || sent[0].Key != "direct/"+q.row.PublicID || e.db.calls["TakeTokens"] != turns {
+				t.Fatalf("expected a refresh and one Page, got %d requests and %d Pages", len(requests), len(sent))
+			}
+			if len(q.started) != 1 || q.started[0].BotVersion != (pgtype.Int8{Int64: 3, Valid: true}) {
+				t.Fatal("the first send and retries must use the same bot")
+			}
+			if tc.name == "peer change under lock" && (len([]rune(sent[0].Body)) > 500 || sent[0].Layout == nil ||
+				!strings.Contains(sent[0].Layout.Title, "xxx") || !strings.Contains(sent[0].Body, sent[0].Layout.Title)) {
+				t.Fatal("layout and body did not follow the stored limit of 500 characters")
+			}
+			if len(tc.seconds) == 0 {
+				if len(sent[0].Buttons) != 0 || !strings.Contains(sent[0].Body, "Open the Alert Group in Muster") ||
+					len(q.recorded) != 1 || !q.recorded[0].Plain {
+					t.Fatal("the first offer was plain and the retry must stay plain")
+				}
+				return
+			}
+			if len(sent[0].Buttons) != 2 || sent[0].Buttons[0].Label != "Acknowledge" || sent[0].Buttons[1].Label != "Snooze 1h" {
+				t.Fatal("expected Acknowledge and the shortest Snooze")
+			}
+			signed, _, err := buttons.Sign(e.w.DirectKeys, buttons.Action{Subject: buttons.SubjectDirect, PublicID: q.row.PublicID,
+				Command: buttons.CommandSnooze, Argument: 1})
+			if err != nil || sent[0].Buttons[1].Data != signed {
+				t.Fatal("the first POST lost the original Route index")
+			}
+			want := []int64{0, 3600, 0}
+			if len(q.started) != 1 || !slices.Equal(q.started[0].ButtonSeconds, want) ||
+				len(q.recorded) != 1 || q.recorded[0].State != "sent" || !slices.Equal(q.recorded[0].OfferedSeconds, want) {
+				t.Fatal("the saved buttons and settlement must match the first POST")
+			}
+		})
+	}
+}
+
+func TestBridgeDirectSendEligibility(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, when := range []string{"before", "during info", "stale client"} {
+			for _, tc := range []struct{ change, reason string }{
+				{"disabled", groups.PageDirectMessagesDisabled},
+				{"demoted", groups.PageNoAccountLink},
+			} {
+				t.Run(fmt.Sprintf("%s/%s/edit=%t", tc.change, when, edit), func(t *testing.T) {
+					e := roundEnv(t, 0)
+					var q *directQueue
+					if edit {
+						q = addDirectEdit(e)
+						q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: true}
+					} else {
+						q = addDirectQueue(e, 1)
+					}
+					e.w.Adapters[delivery.TypeBridge] = q
+					q.row.Messenger, q.row.CurrentBotVersion, q.row.BridgeInfo = delivery.TypeBridge, 1, []byte(bridgePageInfo)
+					change := func() {
+						q.row.Enabled, q.row.Eligible = tc.change != "disabled", tc.change != "demoted"
+					}
+					if when == "before" {
+						change()
+					}
+					q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+						if when != "before" {
+							change()
+						}
+						if when == "stale client" && m.ConnectionVersion == 0 {
+							q.row.ConnectionVersion++
+							return &delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true}}
+						}
+						_, stop := m.RecheckBridge(ctx)
+						return stop
+					}
+					e.round(t)
+					if !edit {
+						if q.sends != 0 || len(q.started) != 0 || len(q.recorded) != 1 || q.recorded[0].Counted ||
+							q.recorded[0].State != "not_delivered" || q.recorded[0].Reason.String != tc.reason {
+							t.Fatal(q.recorded)
+						}
+						return
+					}
+					wantAttempts := 1
+					if when == "stale client" {
+						if q.edits != 0 || len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted ||
+							q.edited[0].FailedAt.Valid || !q.edited[0].Due.Equal(e.business.Now().Add(delivery.FailureBackoff)) {
+							t.Fatal(q.edited)
+						}
+						wantAttempts++
+						q.editDue, q.due = true, q.edited[0].Due
+						e.business.Advance(delivery.FailureBackoff)
+						e.round(t)
+					}
+					if q.edits != 1 || len(q.ended) != 0 || len(q.edited) != wantAttempts || q.edited[wantAttempts-1].State != "edited" ||
+						e.db.calls["TakeTokens"] != wantAttempts {
+						t.Fatalf("edits %d, token checks %d, records %+v", q.edits, e.db.calls["TakeTokens"], q.edited)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestBridgeDirectOriginalBot(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, change := range []string{"retry", "during info", "missing bot", "same bot", "rename", "unanswered"} {
+			t.Run(fmt.Sprintf("%s/edit=%t", change, edit), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				e.w.Adapters[delivery.TypeBridge] = q
+				q.row.Messenger, q.row.BridgeInfo = delivery.TypeBridge, []byte(bridgePageInfo)
+				q.row.ButtonsFrozen = true
+				q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: change != "missing bot"}
+				q.row.CurrentBotVersion, q.row.ConnectionVersion = 1, 5
+				q.row.Attempts, q.row.EditAttempts = delivery.TransientBudgetAttempts-1, delivery.TransientBudgetAttempts-1
+				if change == "retry" {
+					q.row.CurrentBotVersion = 3
+				}
+				if change == "unanswered" {
+					q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient, Unanswered: true}}
+					q.onSend = func() { q.row.ConnectionVersion++ }
+				}
+				q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+					if change == "during info" {
+						q.row.CurrentBotVersion++
+					}
+					if change == "during info" || change == "rename" {
+						q.row.ConnectionVersion++
+					}
+					_, stop := m.RecheckBridge(ctx)
+					return stop
+				}
+				e.round(t)
+				if change == "rename" {
+					if q.sends+q.edits != 0 || len(q.started) != 0 || len(q.ended) != 0 {
+						t.Fatal("a rename started or ended an unsent request")
+					}
+					if edit {
+						if len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted || q.edited[0].FailedAt.Valid {
+							t.Fatal(q.edited)
+						}
+					} else if len(q.recorded) != 1 || q.recorded[0].State != "waiting" || q.recorded[0].Counted || q.recorded[0].ErrorClass.Valid {
+						t.Fatal(q.recorded)
+					}
+					return
+				}
+				if change == "unanswered" {
+					if edit {
+						if len(q.edited) != 1 || !q.edited[0].Counted || q.edited[0].Error.String != groups.PageDirectBudgetUsed {
+							t.Fatal(q.edited)
+						}
+					} else if len(q.recorded) != 1 || !q.recorded[0].Counted || q.recorded[0].Reason.String != groups.PageDirectBudgetUsed {
+						t.Fatal(q.recorded)
+					}
+					return
+				}
+				if change == "same bot" {
+					if q.sends+q.edits != 1 {
+						t.Fatal("an unrelated Connection change prevented delivery")
+					}
+					return
+				}
+				if q.sends+q.edits != 0 || len(q.started) != 0 {
+					t.Fatal("reused a Page with another bot")
+				}
+				if edit {
+					if len(q.edited) != 1 || q.edited[0].State != "failed" || q.edited[0].Error.String != groups.PageNoAccountLink {
+						t.Fatal(q.edited)
+					}
+				} else if len(q.recorded) != 1 || q.recorded[0].State != "not_delivered" || q.recorded[0].Reason.String != groups.PageNoAccountLink {
+					t.Fatal(q.recorded)
+				}
+			})
+		}
+	}
+}
+
+// A refresh may leave less than one call's budget. Renew before HTTP,
+// then check the new lease again after committing the offer or edit.
+func TestBridgeDirectLeaseAfterInfo(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, expired := range []bool{false, true} {
+			t.Run(fmt.Sprintf("edit=%t/expired=%t", edit, expired), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+					q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: true}
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				e.w.Adapters[delivery.TypeBridge] = q
+				q.row.Messenger, q.row.CurrentBotVersion, q.row.BridgeInfo = delivery.TypeBridge, 1, []byte(bridgePageInfo)
+				q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+					e.real.Advance(e.w.Lease.Duration - time.Second)
+					q.onStart = func() {
+						e.begin.onCommit = func() {
+							if expired {
+								e.real.Advance(e.w.Lease.Duration)
+							} else {
+								e.real.Advance(2 * time.Second)
+							}
+						}
+					}
+					q.onRenew = q.onStart
+					_, stop := m.RecheckBridge(ctx)
+					return stop
+				}
+				e.round(t)
+				if expired {
+					if q.sends+q.edits+len(q.recorded)+len(q.edited) != 0 {
+						t.Fatal("sent or settled under an expired lease")
+					}
+					return
+				}
+				if q.sends+q.edits != 1 || len(q.recorded)+len(q.edited) != 1 || e.db.calls["TakeTokens"] != 1 {
+					t.Fatal("slow refresh lost the send or edit, or spent a second token")
+				}
+			})
+		}
+	}
+}
+
+func TestBridgeDirectRecheck(t *testing.T) {
+	for _, change := range []string{"group", "lease", "read", "expired", "stop", "deleted", "link", "bot", "start", "hold"} {
+		t.Run(change, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			e.w.Adapters[delivery.TypeBridge] = q
+			q.row.Messenger, q.row.BridgeInfo = delivery.TypeBridge, []byte(bridgePageInfo)
+			var checked bool
+			q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+				checked = true
+				switch change {
+				case "expired":
+					q.claimed.Until = e.real.Now()
+				case "stop":
+					q.row.Stopped = true
+				case "deleted":
+					q.row.Deleted = true
+				case "link":
+					q.row.AccountLinkID = pgtype.Int8{Int64: 9, Valid: true}
+				case "bot":
+					q.row.ConnectionVersion++
+				case "hold":
+					e.db.fail["NativeConnectionHold"] = errBoom
+				default:
+					q.fail = change
+				}
+				_, stop := m.RecheckBridge(ctx)
+				return stop
+			}
+			e.round(t)
+			if !checked || q.sends != 0 {
+				t.Fatal("attempt passed a change during info")
+			}
+			switch change {
+			case "stop", "deleted", "link", "bot":
+				if len(q.recorded) != 1 || q.recorded[0].State == "sent" || q.recorded[0].Counted || change == "stop" && q.recorded[0].State != "dropped" {
+					t.Fatal(q.recorded)
+				}
+			default:
+				if len(q.recorded) != 0 {
+					t.Fatal("spent an attempt after losing the lease or failing a read")
+				}
+			}
+		})
+	}
+}
+
 // A direct message uses the adapter of the Connection even with no
 // Destination. Only Telegram identifies its chat by the person's account.
 func TestDirectMessageNativeConnections(t *testing.T) {
-	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack, delivery.TypeBridge} {
 		for _, edit := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/edit=%t", messenger, edit), func(t *testing.T) {
 				e := roundEnv(t, 0)
@@ -3407,6 +3914,21 @@ func TestDirectMessageNativeConnections(t *testing.T) {
 				q.row.Messenger, q.row.Account = messenger, "person"
 				q.fail = "held" // the Telegram chat must not be read
 				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+				if messenger == delivery.TypeBridge {
+					q.row.BridgeInfo = []byte(bridgePageInfo)
+					q.row.CurrentBotVersion = 1
+					if edit {
+						q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: true}
+					}
+					q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+						if _, stop := m.RecheckBridge(ctx); stop != nil {
+							return stop
+						}
+						q.answer.DateRetryAfter(e.real.Now(), e.business.Now())
+						m.HoldBridge(ctx, q.answer.Outcome)
+						return nil
+					}
+				}
 				e.round(t)
 				want := e.business.Now().Add(7 * time.Second)
 				if q.sends+q.edits != 1 || !q.holdUntil.IsZero() || !e.db.buckets[bucketKey{"connection", 33}].refilled.Equal(want) {

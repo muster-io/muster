@@ -206,7 +206,7 @@ func (s *Service) bridgeClient(row dbgen.GetConnectionRow) (*bridge.Client, erro
 	}
 	return bridge.NewClient(bridge.Network(s.cfg.Network), bridge.Settings{BaseURL: row.BridgeBaseUrl.String,
 		Token: token, PushSecret: pushSecret, Proxy: p.Outbound(password),
-		Owner: outbound.Owner{Connection: row.ID, PublicID: row.PublicID}, Route: s.cfg.BridgeRoute})
+		Owner: outbound.Owner{Connection: row.ID, PublicID: row.PublicID}, Route: s.cfg.BridgeRoute, Business: s.cfg.Clocks.Business})
 }
 
 // cachedBridgeClient is the Bridge client of the Connection id at version for delivery, built again when the version
@@ -530,31 +530,39 @@ func (s *Service) StoredInfo(ctx context.Context, conn bridge.Conn) (bridge.Stor
 	if err != nil {
 		return bridge.Stored{}, false, fmt.Errorf("read the info of the connection %s: %w", conn.PublicID, err)
 	}
-	if r.Type != TypeBridge || r.Version != conn.Version || len(r.BridgeInfo) == 0 || !r.BridgeInfoReadAt.Valid {
+	if r.Type != TypeBridge || r.Version != conn.Version {
 		return bridge.Stored{}, false, nil
 	}
-	// A copy that does not decode is none, so that it is read again.
-	if i, err := bridge.DecodeInfo(r.BridgeInfo); err == nil {
-		return bridge.Stored{Info: i, ReadAt: r.BridgeInfoReadAt.Time.UTC()}, true, nil
+	// Keep the observed pair even when the next read needs to repair it.
+	cur := bridge.Stored{Info: bridge.Info{Raw: r.BridgeInfo}}
+	if r.BridgeInfoReadAt.Valid {
+		cur.ReadAt = r.BridgeInfoReadAt.Time.UTC()
+		if i, err := bridge.DecodeInfo(r.BridgeInfo); err == nil {
+			cur.Info = i
+			return cur, true, nil
+		}
 	}
-	return bridge.Stored{}, false, nil
+	return cur, false, nil
 }
 
-// StoreInfo stores the info i that a read of the Bridge Connection conn found at at, on the business clock, as the
-// bridge sent it, and sends the Connection's live hint (bridge.InfoStore). It stores nothing for a Connection that
-// changed since conn was read.
-func (s *Service) StoreInfo(ctx context.Context, conn bridge.Conn, i bridge.Info, at time.Time) error {
-	return s.cfg.Store.InTx(ctx, func(q Queries) error {
-		n, err := q.SetBridgeInfo(ctx, dbgen.SetBridgeInfoParams{OrgID: s.cfg.OrgID, ID: conn.ID, Info: i.Raw,
-			ReadAt: at.UTC(), Version: conn.Version})
+// StoreInfo replaces the observed info only if neither the Connection nor
+// its copy changed during getInfo. Only a successful write sends a live hint.
+func (s *Service) StoreInfo(ctx context.Context, conn bridge.Conn, observed, next bridge.Stored) (bool, error) {
+	var saved bool
+	err := s.cfg.Store.InTx(ctx, func(q Queries) error {
+		n, err := q.SetBridgeInfo(ctx, dbgen.SetBridgeInfoParams{OrgID: s.cfg.OrgID, ID: conn.ID, Info: next.Info.Raw,
+			ReadAt: next.ReadAt.UTC(), Version: conn.Version, PreviousInfo: observed.Info.Raw,
+			PreviousReadAt: pgtype.Timestamptz{Time: observed.ReadAt.UTC(), Valid: !observed.ReadAt.IsZero()}})
 		if err != nil {
 			return fmt.Errorf("record the info of the connection %s: %w", conn.PublicID, err)
 		}
 		if n == 0 {
 			return nil
 		}
+		saved = true
 		return q.Notify(ctx, db.Hint{OrgID: s.cfg.OrgID, Type: Hint, ID: conn.PublicID})
 	})
+	return saved && err == nil, err
 }
 
 // PushConnection is the Bridge Connection publicID for the push callback (bridge.Connections) with its event delivery
