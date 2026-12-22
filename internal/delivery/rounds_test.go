@@ -2848,6 +2848,64 @@ func TestDirectMessageWakeAfterSend(t *testing.T) {
 	}
 }
 
+// An edit becomes due while the first configuration call holds its line.
+// The other Connection can use the second worker, but the next configuration
+// edit on the busy Connection must leave its last token for the direct message.
+func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := roundEnv(t, 1)
+		for i := range 2 {
+			e.enqueue(t, newGroup(e.env, i, "initial"), groups.System, created())
+		}
+		e.enqueue(t, groupOn(e.env, routeOther, 1, "initial"), groups.System, created())
+		e.round(t)
+		e.rec.Reset()
+		for _, g := range []*groups.Group{newGroup(e.env, 0, "first"), newGroup(e.env, 1, "last"),
+			groupOn(e.env, routeOther, 1, "independent")} {
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.w.Concurrency = 2
+		e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+		e.db.connLimits[connID] = [2]int64{2, 2}
+		e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 2, refilled: e.business.Now()}
+		q := addDirectEdit(e)
+		q.editDue, q.row.ConnectionID = false, connID
+		started, release := make(chan struct{}), make(chan struct{})
+		first := deliverytest.OK()
+		first.Then = func() { close(started); <-release }
+		e.rec.Script(deliverytest.MethodUpdate, first)
+		id := e.db.deliveries[0].id
+		ctx := delivery.WithRoundHook(t.Context(), func(event string, row int64) {
+			if event == delivery.RoundPrepared && row == id {
+				<-started
+				q.editDue = true
+			}
+		})
+		var next time.Duration
+		var err error
+		go func() { next, err = e.w.Round(ctx) }()
+		synctest.Wait()
+		during := e.rec.Calls()
+		close(release)
+		synctest.Wait()
+		if err != nil || next > 0 || len(during) != 2 || during[0].Destination.ID != destMM || during[1].Destination.ID != destOther ||
+			len(e.rec.Calls()) != 2 || !q.editDue || e.db.deliveries[1].owner != "" {
+			t.Fatalf("busy line: %d calls before release, %d total, edit due %t, next %s, err %v", len(during), len(e.rec.Calls()), q.editDue, next, err)
+		}
+		e.round(t)
+		if q.edits != 1 || len(q.edited) != 1 || q.edited[0].State != "edited" || len(e.rec.Calls()) != 2 {
+			t.Fatal("the direct message edit did not get the second token")
+		}
+		e.business.Advance(time.Second + delivery.TokenMargin)
+		e.round(t)
+		if calls := e.rec.Calls(); len(calls) != 3 || !strings.Contains(textOf(calls[2]), "last") {
+			t.Fatal("the deferred configuration edit did not get the next token")
+		}
+	})
+}
+
 // Each completion exposes another head while the clock stays still.
 // The round must stop after the two edits due when the visit began.
 func TestDirectMessageEditBoundedVisit(t *testing.T) {

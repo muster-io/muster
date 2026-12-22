@@ -445,7 +445,7 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 		{nil, w.startDelivery}}
 	// Ranks 3, 4 and 5 again, due now: one batch of each between two batches of rank 6.
 	live := []pass{{w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery},
-		{w.claimReplies(time.Time{}), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
+		{w.claimReplyBatch(time.Time{}, edits), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
 	// The first error of each rank, rank 1's at 0, the memo's and the Broken fronts': the loops may claim a rank many
 	// times.
 	errs := make([]error, 2+len(passes), 4+len(passes))
@@ -533,15 +533,17 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 	for i := 2; i < 5; i++ {
 		untilShort(i)
 	}
-	// A foreign send can still hide an edit of this rank. Leave its
-	// Connection's next token for the edit, including on this replica.
-	passes[3].claim = w.claimDeliveries(false, true, start, start, edits.hidden.connections...)
 	for between := false; ; between = true {
 		if between {
 			for i, p := range live {
 				once(2+i, p)
 			}
 		}
+		// A send can hide an edit on another replica. A local call can
+		// also keep a newly due edit waiting during the live reply pass.
+		// Leave the next token on each such Connection for that edit.
+		blocked := slices.Concat(edits.hidden.connections, edits.pending)
+		passes[3].claim = w.claimDeliveries(false, true, start, start, blocked...)
 		if !once(5, passes[3]) {
 			return errors.Join(errs...)
 		}

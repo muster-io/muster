@@ -91,6 +91,12 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 		var hidden editStops
 		var pending []int64
 		if visit != nil {
+			// Each live pass compares the free lines afresh. Leave busy
+			// ones out of both claims so they cannot fill the batch again.
+			if until.IsZero() {
+				visit.left = -1
+				visit.pending = visit.flight.busyLines(ctx, visit.pending, false)
+			}
 			if w.DirectPages != nil {
 				owners = visit.flight.directOwners()
 			}
@@ -142,6 +148,11 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					stopAt = append(stopAt, edit.DueAt)
 					if gateOf(ctx).busy(edit.ConnectionID) {
 						busy[edit.ConnectionID] = true
+						// An earlier reply can fill the live batch, leaving
+						// this waiting edit outside the cut below.
+						if until.IsZero() {
+							pending = append(pending, edit.ConnectionID)
+						}
 					}
 				}
 			}
@@ -209,7 +220,8 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
 				e := edits[0]
 				row := directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true)
-				if visit != nil {
+				// Only the bounded visit returns to a line after claiming its edit.
+				if visit != nil && !until.IsZero() {
 					if visit.left < 0 {
 						visit.left = e.DueCount
 					}
