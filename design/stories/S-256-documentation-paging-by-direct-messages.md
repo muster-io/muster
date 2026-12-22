@@ -5,8 +5,15 @@ capability: C-43
 kind: docs
 layer: L2
 depends_on: [S-249, S-250, S-251, S-252, S-254, S-255, S-161, S-230]
-covers: [C-43.FR-22, C-43.FR-25, C-30.FR-11, C-31.FR-1, C-31.FR-3, C-31.FR-6, C-32.FR-10, C-32.FR-11, C-32.FR-12, C-32.FR-17, C-32.FR-19, C-32.FR-20, C-27.FR-8, C-40.FR-6, C-41.FR-2, C-41.FR-3, C-41.FR-4, C-41.FR-5, C-42.FR-8, C-13.FR-5, C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3, C-24.FR-8]
+covers: [C-43.FR-22, C-43.FR-24, C-43.FR-25, C-30.FR-11, C-31.FR-1, C-31.FR-3, C-31.FR-6, C-32.FR-10, C-32.FR-11, C-32.FR-12, C-32.FR-17, C-32.FR-19, C-32.FR-20, C-27.FR-8, C-40.FR-6, C-41.FR-2, C-41.FR-3, C-41.FR-4, C-41.FR-5, C-41.AC-1, C-41.AC-2, C-41.AC-3, C-42.FR-8, C-13.FR-5, C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3, C-24.FR-8]
 files_touched:
+  - design/stories/README.md
+  - design/stories/coverage.md
+  - docs/llms.txt.tmpl
+  - docs/concepts/alert-groups.md
+  - docs/concepts/schedules.md
+  - docs/concepts/testing-a-destination.md
+  - docs/operations/request-log.md
   - docs/concepts/notification-rules.md
   - docs/concepts/how-an-alert-reaches-people.md
   - docs/concepts/escalation-chains.md
@@ -25,6 +32,8 @@ files_touched:
   - web/src/routes/admin.organization.alert-handling.tsx
   - web/e2e/screenshots/notification-rules.spec.ts
   - web/e2e/docs-links.spec.ts
+  - web/e2e/support.ts
+  - web/e2e/maintenance-windows.spec.ts
   - design/prd/L2.md
   - design/prd/l2/C-27-schedules.md
   - design/prd/l2/C-30-notification-gateways.md
@@ -45,9 +54,10 @@ acceptance:
   - "[C-43.FR-25, C-32.FR-11] The table of how a Page reaches a person, on \"How an alert reaches people\" and \"Escalation chains\", gains the row \"Direct message — a message from the bot in a private chat, with buttons — the person has an Account link in a messenger that qualifies and the messenger can reach them\"; \"How an alert reaches people\" walks a direct message beside the Mention and the call."
   - "[C-43.FR-25, C-30.FR-11, C-32.FR-20] The statement on push names direct messages beside Mentions in the same words: a direct message pushes to a phone with the person's default settings, as Telegram's and Slack's did, but not through Do Not Disturb or a muted chat; in a Focus mode Telegram's push of a direct message came at once without sound; an edit pushes in none of the three; for Mattermost only that Do Not Disturb stops the push; and a Notification gateway reaches a person whatever their phone and messenger do — on \"Escalation chains\" and \"Notification gateways\", citing F-134, F-146 and F-153."
   - "[C-43.FR-25, C-43.FR-22] Messengers → Account links, Telegram, Mattermost and Slack say what each messenger needs — Telegram: Start in the bot, which linking needs; Slack: the scope `im:write` and the app's Messages tab; Mattermost: nothing beyond the bot —, what a blocked bot does and how the profile and the Schedule show it, that the person's Do Not Disturb and notification settings apply, that a Mattermost bot of the role Member cannot show a refusal in the direct channel, and that the title in a personal chat can carry label values such as `cluster=prod, namespace=payments`, which the messenger keeps under its own retention."
-  - "[C-43.FR-25] Configure → Organization describes `organization.direct_messages` on Alert handling, with when an Admin turns it off; Messengers → Write a bridge describes `pages`, `layout` and buttons of a direct message, `editDirectMessage`, the problem's reasons and presses in a direct message, with the libraries' calls of S-251 and S-252."
+  - "[C-43.FR-24, C-43.FR-25] The guides to Alert Groups, Schedules and testing a Destination describe the outcomes, warnings and accelerated run, the Request log guide names the masked recipient, and the generated llms.txt quotes the updated guides. The story map lists migrations 0082 to 0087 and the coverage table includes the C-41.AC-1 to AC-3 revisions."
+  - "[C-43.FR-25] Configure → Organization describes `organization.direct_messages` on Alert handling, with when an Admin turns it off; Messengers → Write a bridge describes `pages`, `layout` and buttons of a direct message, `editDirectMessage`, the problem's reasons and presses in a direct message, with the libraries' calls of S-251 and S-252, distinguishing the new DirectMessageEditor with a message id from the released examples."
   - "[C-43.FR-25] The editor's direct-message action, the switch on Alert handling and an unreachable link in the profile have \"Learn more\" links: `web/src/lib/docs-links.json` has `field.notification_rules_direct_message`, `field.organization_direct_messages` and `problem.account_link_unreachable`, `docslinkcheck` finds their pages and anchors, and `make docs-check` passes (`notification-rule-list.test.tsx`, `account-links-table.test.tsx`, `docs-links.spec.ts`)."
-  - "[C-31.FR-1, C-31.FR-3, C-31.FR-6, C-32.FR-10, C-32.FR-12, C-32.FR-17, C-32.FR-19, C-27.FR-8, C-40.FR-6, C-41.FR-2, C-41.FR-3, C-41.FR-4, C-41.FR-5, C-42.FR-8, C-13.FR-5, C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3, C-24.FR-8] Every requirement that C-43's \"What changes elsewhere\" gives to the stories gets a dated marker `_Revised for L2 (YYYY-MM-DD):_` — the date of this story's merge — saying what C-43 changes and naming its requirement, keeping the sentence it revises readable; L2.md §3 names the additive bridge capability in NFR-12 and the messages to people's private chats in NFR-7, and §6 gains the row of the L1 requirements C-43 revises (`make docs-check`)."
+  - "[C-31.FR-1, C-31.FR-3, C-31.FR-6, C-32.FR-10, C-32.FR-12, C-32.FR-17, C-32.FR-19, C-27.FR-8, C-40.FR-6, C-41.FR-2, C-41.FR-3, C-41.FR-4, C-41.FR-5, C-41.AC-1, C-41.AC-2, C-41.AC-3, C-42.FR-8, C-13.FR-5, C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C-22.FR-21, C-23.FR-3, C-24.FR-8] Every requirement that C-43's \"What changes elsewhere\" gives to the stories gets a dated marker `_Revised for L2 (YYYY-MM-DD):_` — the date of this story's merge — saying what C-43 changes and naming its requirement, keeping the sentence it revises readable; L2.md §3 names the additive bridge capability in NFR-12 and the messages to people's private chats in NFR-7, and §6 gains the row of the L1 requirements C-43 revises (`make docs-check`)."
 verify: "make ci docs-check"
 operator_attention: false
 issue: 941
@@ -61,7 +71,7 @@ issue: 941
 
 - C-43.FR-25: the action, how it differs from a Mention and a call, what a message says and never says, the buttons and
   the single edit, what each messenger needs, a blocked bot, the person's own settings, the Organization's setting,
-  the row of the table of C-32.FR-11 and the statement on push; FR-22's note on titles in personal chats.
+  the row of the table of C-32.FR-11 and the statement on push; FR-22's note on titles in personal chats, FR-24's retention and Request log masking.
 - The guide for bridge authors on the Page support, and the documentation links of the new controls.
 - The texts of the other capabilities that "What changes elsewhere" of C-43 leaves to the stories, as S-230 revised
   C-31.FR-5 for C-41, and the rows of L2.md §3 and §6.
@@ -88,14 +98,16 @@ issue: 941
 - **PRD**, each a marker `_Revised for L2 (date):_` in the form of the other revisions of L2, no requirement changed in
   meaning: C-31.FR-1 (the action; the Organization's rules cannot hold it), FR-3 (in the run), FR-6 (a Mention reaches
   a person only through an Account link in the Identity space of the Destination's Connection, a direct message through
-  any qualifying link); C-32.FR-10, FR-11 (the row), FR-12, FR-17 (the warning's text), FR-19 (the kind), FR-20 (the
-  push); C-30.FR-11 (the push); C-27.FR-8; C-40.FR-6 ("Pages of every kind"); C-41.FR-2 to FR-5 and AC-1, AC-3's cases;
+  any qualifying link); C-32.FR-10, FR-11 (the row), FR-12, FR-17 (also its duplicated quotation in C-32.AC-17), FR-19 (the kind), FR-20 (the
+  push); C-30.FR-11 (the push); C-27.FR-8; C-40.FR-6 ("Pages of every kind"); C-41.FR-2 to FR-5 and AC-1 to AC-3
+  (align scenario 3 and AC-2 with FR-4 so a personal rule can Page by direct message alone);
   C-42.FR-8; C-13.FR-5, C-14.FR-7, C-22.FR-8, C-24.FR-8 (the response mappings'
   rows); C-18.FR-4, FR-6, FR-10; C-20.FR-1; C-22.FR-12, FR-21; C-23.FR-3. L2.md §3 NFR-12 and NFR-7, and §6 the row
-  of those L1 requirements, carried by C-43.FR-9 to FR-19 and FR-23.
+  of those L1 requirements, carried by C-43.FR-9 to FR-19, FR-23 and FR-24.
 - **Screenshots** (`web/e2e/screenshots/notification-rules.spec.ts`): the editor with a direct-message action and its
   preview, and the profile's unreachable link, in `docs/assets/screenshots/concepts/notification-rules/`, light theme;
-  generated, never listed.
+  generated, never listed. Keep 01 and 02. Use the light fixture of `./capture` and `lightTheme` before opening
+  a page in any separate context. Capture 03 after `linkTelegram`, before `pageBlockedTelegram`, and 04 after the refusal.
 - **Examples**: generic only (`example.org`, the demo bot names, `cluster=prod, namespace=payments`).
 - **Settings cited**: `organization.direct_messages`, `direct_message.person_spacing`, `direct_message.title`.
 
@@ -113,8 +125,19 @@ issue: 941
 2. `make docs-serve`, open Concepts → Notification rules → "Direct messages", "How an alert reaches people" and
    Messengers → Account links: they read in the order of the acceptance statements, with their screenshots.
 3. `make dev`, press "Learn more" next to the editor's direct-message action, the switch on Alert handling and an
-   unreachable link: each opens its section.
-4. Read each revised requirement: its marker names C-43 and the requirement that carries the change.
+   unreachable link: `docs-links.spec.ts` checks that each opens its own versioned section in a new tab without a Referer.
+   Run `make e2e-web` including existing editor and profile scenarios. Generate the four light screenshots on Linux
+   with Docker by `make docs-screenshots GUIDES=notification-rules` and inspect the two new images.
+4. Read each revised requirement and verify its marker names C-43 and the requirement that carries the change.
+   Recheck dates at merge, the six migrations against the schema, `llms.txt` against the guides and the examples
+   against muster-io/muster-bridge-go#34 and muster-io/muster-bridge-python#45. Check the Page support of each
+   example and the pinned releases separately. Compare the profile and editor guidance with their controls and
+   the privacy guidance with the Request log's read Permission and `TestPrivateTelegramRequest`. Check scenario 3
+   and C-41.AC-2 against `TestDirectMessageLink` and `notification-rule-editor.test.ts`.
+
+5. Check the Integration page's planned Maintenance window in the web suite, including when next Saturday is
+   in another year in Europe/Berlin. The API must return the requested Saturday from 02:00 to 04:00 and the exact
+   displayed span must include the year only for a different calendar year.
 
 ## Open questions
 
@@ -122,6 +145,10 @@ None.
 
 ## Notes
 
+- Adding the documentation link scenario moved the dashboard tests from the first to the second of three
+  Playwright shards. Their shared development clock advances by more than a week. The Maintenance window test
+  then reached January 2, 2027 from December 2026 and expected the date without its year. Align only its test
+  helper and assertion with the existing Berlin calendar rule in `web/src/lib/maintenance.test.ts`.
 - Suggested commit: `docs: describe paging by direct messages`.
 - Implementation starts after the tag of 0.2.0: these capabilities ship in 0.2.x patch releases.
 - The markers are gathered here rather than spread over the stories that change the code, as S-230 carried C-41's
@@ -135,6 +162,7 @@ None.
 | ID | Covered | Note |
 |---|---|---|
 | C-43.FR-22 | partial | the note on titles in personal chats; the content of a message is S-247 |
+| C-43.FR-24 | partial | retention and masking in the guides |
 | C-43.FR-25 | full | |
 | C-30.FR-11 | partial | revised for L2: the statement on push names direct messages |
 | C-31.FR-1 | partial | revised for L2: the marker; the action S-245 |
@@ -152,6 +180,9 @@ None.
 | C-41.FR-3 | partial | revised for L2: the marker |
 | C-41.FR-4 | partial | revised for L2: the marker |
 | C-41.FR-5 | partial | revised for L2: the marker |
+| C-41.AC-1 | partial | revised for L2, direct message in a sequence |
+| C-41.AC-2 | partial | revised for L2, personal rules accept a direct message as their only action that Pages |
+| C-41.AC-3 | partial | revised for L2, unavailable direct message |
 | C-42.FR-8 | partial | revised for L2: the marker |
 | C-13.FR-5 | partial | revised for L2: the marker |
 | C-14.FR-7 | partial | revised for L2: the marker |
