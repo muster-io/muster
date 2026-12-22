@@ -2934,6 +2934,58 @@ func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
 	})
 }
 
+// An earlier Thread reply takes the only place in the live batch.
+// The edit it displaced on another Connection still precedes that
+// Connection's configuration edit, even with no attempts in flight.
+func TestLiveReplyDisplacesDirectEdit(t *testing.T) {
+	e := roundEnv(t, 1)
+	e.w.Concurrency = 1
+	first, last := newGroup(e.env, 0, "first"), groupOn(e.env, routeOther, 1, "last")
+	thread := newGroup(e.env, 2, "reply")
+	for _, g := range []*groups.Group{first, last, thread} {
+		e.enqueue(t, g, groups.System, created())
+	}
+	e.round(t)
+	now := e.business.Now()
+	e.enqueue(t, thread, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+	for _, r := range e.repliesTo(destMM) {
+		r.next = now.Add(time.Second)
+	}
+	e.round(t)
+	e.rec.Reset()
+	for _, g := range []*groups.Group{first, last} {
+		g.Title = "configuration"
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.db.connLimits[connOther] = [2]int64{1, 1}
+	e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 1, refilled: now}
+	q := addDirectEdit(e)
+	q.row.ConnectionID, q.due = connOther, now.Add(2*time.Second)
+	answer := deliverytest.OK()
+	answer.Then = func() { e.business.Advance(2 * time.Second) }
+	e.rec.Script(deliverytest.MethodUpdate, answer)
+	before := e.db.calls["ClaimDueReplies"]
+	next := e.round(t)
+	calls := e.rec.Calls()
+	claims := e.db.calls["ClaimDueReplies"] - before
+	if next > 0 || !q.editDue || q.edits != 0 || claims != 2 ||
+		len(calls) != 2 || calls[0].Method != deliverytest.MethodUpdate || calls[0].Destination.ID != destMM ||
+		calls[1].Method != deliverytest.MethodReply {
+		t.Fatalf("next %s, edit due %t, edits %d, reply claims %d, calls %d", next, q.editDue, q.edits, claims, len(calls))
+	}
+	e.round(t)
+	if len(q.edited) != 1 || q.edited[0].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != 1 {
+		t.Fatal("the displaced edit did not get the last token on the next round")
+	}
+	e.business.Advance(time.Second + delivery.TokenMargin)
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 3 || calls[2].Destination.ID != destOther {
+		t.Fatal("configuration edit did not get the token after refill")
+	}
+}
+
 // The live claim sees just one head on a free Connection. Finishing it
 // exposes a second edit of the same person ahead of configuration work.
 func TestDirectMessageEditsOnFreeConnectionBetweenConfigurationBatches(t *testing.T) {

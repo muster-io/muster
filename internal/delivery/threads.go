@@ -158,11 +158,16 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					if gateOf(ctx).busy(edit.ConnectionID) {
 						busy[edit.ConnectionID] = true
 					}
-					if until.IsZero() && busy[edit.ConnectionID] {
+					if until.IsZero() {
+						// Remember every live head before either batch limit.
+						// Even a reply on a different Connection can take
+						// its place, leaving the edit ahead of configuration.
 						if !slices.Contains(pending, edit.ConnectionID) {
 							pending = append(pending, edit.ConnectionID)
 						}
-						continue
+						if busy[edit.ConnectionID] {
+							continue
+						}
 					}
 					if len(free) == int(p.Limit) {
 						continue
@@ -192,7 +197,9 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				chosen = max(chosen, r.ChosenCount)
 				if slices.Contains(stopConnections, r.ConnectionID) {
 					busy[r.ConnectionID] = true
-					pending = append(pending, r.ConnectionID)
+					if !slices.Contains(pending, r.ConnectionID) {
+						pending = append(pending, r.ConnectionID)
+					}
 				}
 			}
 			edits = edits[:min(int64(len(edits)), int64(p.Limit)-chosen)]
@@ -238,16 +245,14 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
 				e := edits[0]
 				row := directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true)
-				// Claiming a head can expose another edit. Keep its Connection
-				// out of the next configuration claim even on a live pass.
-				if visit != nil {
+				// The bounded visit compares the next head after this turn.
+				// The live pass already remembered the Connection above.
+				if visit != nil && !until.IsZero() {
 					visit.pending = append(visit.pending, e.ConnectionID)
-					if !until.IsZero() {
-						if visit.left < 0 {
-							visit.left = e.DueCount
-						}
-						visit.left--
+					if visit.left < 0 {
+						visit.left = e.DueCount
 					}
+					visit.left--
 				}
 				out = append(out, row)
 				edits = edits[1:]
