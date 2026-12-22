@@ -186,6 +186,18 @@ array · default: `[]`
 
 Extra environment variables of the Muster containers, as in a container spec.
 
+### `extraVolumes`
+
+array · default: `[]`
+
+Additional Pod volumes in Kubernetes volume format. The chart appends them to its Secret volumes.
+
+### `extraVolumesMounts`
+
+array · default: `[]`
+
+Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.
+
 ### `resources`
 
 object · default: `{}`

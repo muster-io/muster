@@ -14,6 +14,23 @@ existingSecret. */ -}}
 {{- if .Values.bootstrapAdmin.passwordKey }}
 {{- $secretKeys = append $secretKeys .Values.bootstrapAdmin.passwordKey }}
 {{- end }}
+{{- /* Validate the combined lists so extra volumes cannot replace a Secret or shadow an existing mount. */ -}}
+{{- $volumes := dict "secrets" true }}
+{{- $paths := dict "/etc/muster/secrets" true }}
+{{- if $databaseVolume }}
+{{- $_ := set $volumes "database" true }}
+{{- $_ := set $paths "/etc/muster/database" true }}
+{{- end }}
+{{- range .Values.extraVolumes }}
+{{- if hasKey $volumes .name }}{{ fail (printf "extraVolumes: duplicate volume name %q" .name) }}{{ end }}
+{{- $_ := set $volumes .name true }}
+{{- end }}
+{{- range .Values.extraVolumesMounts }}
+{{- if not (hasKey $volumes .name) }}{{ fail (printf "extraVolumesMounts: unknown volume %q" .name) }}{{ end }}
+{{- $path := clean .mountPath }}
+{{- if hasKey $paths $path }}{{ fail (printf "extraVolumesMounts: duplicate mountPath %q" .mountPath) }}{{ end }}
+{{- $_ := set $paths $path true }}
+{{- end }}
 {{- /* The environment of the muster container and of the migrate init container. */ -}}
 {{- define "muster.env" -}}
 - name: MUSTER_LISTEN_APP
@@ -146,6 +163,9 @@ spec:
               mountPath: /etc/muster/database
               readOnly: true
             {{- end }}
+            {{- with .Values.extraVolumesMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       # The preStop sleep of 5 s and process.shutdown_grace of 20 s fit in the 30 s before the pod is killed.
       terminationGracePeriodSeconds: 30
       containers:
@@ -208,6 +228,9 @@ spec:
               mountPath: /etc/muster/database
               readOnly: true
             {{- end }}
+            {{- with .Values.extraVolumesMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: secrets
           secret:
@@ -226,6 +249,9 @@ spec:
             items:
               - key: {{ .Values.database.passwordKey | quote }}
                 path: {{ .Values.database.passwordKey | quote }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

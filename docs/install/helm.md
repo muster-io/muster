@@ -232,6 +232,31 @@ The chart sets `MUSTER_MIGRATE_ON_START` off and runs `muster migrate` in an ini
 lock, so that the pods of a rollout do not migrate at once. The pods run as a non-root user with a read-only root file
 system. The readiness probe checks only the database, and a startup probe gives a slow start up to five minutes.
 
+## Additional volumes
+
+Use `extraVolumes` to add volumes to the Pod and `extraVolumesMounts` to mount them in both the `migrate` init
+container and the `muster` server. Both lists default to `[]`. Use Kubernetes `volumes` and `volumeMounts` entries
+as written. The chart does not evaluate templates in these lists.
+
+For example, to make the CA certificate from an existing `postgres-ca` ConfigMap available to both containers,
+add these values. With a key named `ca.crt`, the file appears at `/etc/muster/postgres-ca/ca.crt`.
+Configure the database client to use the file separately.
+
+```yaml
+extraVolumes:
+  - name: postgres-ca
+    configMap:
+      name: postgres-ca
+extraVolumesMounts:
+  - name: postgres-ca
+    mountPath: /etc/muster/postgres-ca
+    readOnly: true
+```
+
+The chart keeps its `secrets` volume at `/etc/muster/secrets`. When the database password comes from a separate
+Secret, it also mounts `database` at `/etc/muster/database`. Each volume needs a unique name and each mount needs
+a unique path. The same volume can be mounted at several paths.
+
 ## The two public addresses
 
 Muster has two addresses that other systems use, and the chart takes both as values:

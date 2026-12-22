@@ -62,6 +62,13 @@ that starts with a registry host, such as `nexus.example.org/muster-io/muster`, 
 `ingress.ingest.annotations` are merged over a copy of it for their own Ingress, and their keys win. The
 `httpRoute.annotations`, `httpRoute.app.annotations` and `httpRoute.ingest.annotations` work the same way.
 
+## Additional volumes
+
+Use `extraVolumes` for Pod volumes and `extraVolumesMounts` for mounts shared by the `migrate` init container
+and the `muster` server. Both default to `[]`. The
+[Helm guide](https://muster-io.github.io/muster/latest/install/helm/#additional-volumes) shows how to mount a CA
+certificate from a ConfigMap.
+
 ## Documentation
 
 - [Install with Helm](https://muster-io.github.io/muster/latest/install/helm/): the Secret, the values, the two public

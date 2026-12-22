@@ -408,6 +408,27 @@ helm-check: $(HELM) $(KUBECONFORM) ## Lint, render and validate the chart; check
 	else \
 		echo "helm template failed with the CloudNativePG values"; failed=1; \
 	fi; \
+	echo "the Pod volumes and the mounts shared by migrate and muster"; \
+	if $(HELM) template muster $(CHART) -f $(CHART)/ci/extra-volumes-values.yaml >"$$tmp/volumes.yaml"; then \
+		grep -qx ' *secretName: muster-db-app' "$$tmp/volumes.yaml" && \
+		grep -qx ' *secretName: muster' "$$tmp/volumes.yaml" && \
+		grep -A1 -x ' *- configMap:' "$$tmp/volumes.yaml" | grep -qx ' *name: postgres-ca' && \
+		grep -qx ' *- emptyDir: {}' "$$tmp/volumes.yaml" && \
+		test "$$(grep -cx ' *- mountPath: /etc/muster/postgres-ca' "$$tmp/volumes.yaml")" -eq 2 && \
+		test "$$(grep -cx ' *- mountPath: /var/cache/muster' "$$tmp/volumes.yaml")" -eq 2 && \
+		test "$$(grep -cx ' *subPath: work' "$$tmp/volumes.yaml")" -eq 2 || \
+		{ echo "the extra volumes or their mounts are missing"; failed=1; }; \
+	else \
+		echo "helm template failed with the extra volumes"; failed=1; \
+	fi; \
+	for invalid in 'extraVolumes[0].name=secrets' \
+		'extraVolumesMounts[0].name=missing,extraVolumesMounts[0].mountPath=/other' \
+		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets' \
+		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets/'; do \
+		if $(HELM) template muster $(CHART) --set existingSecret=muster --set "$$invalid" >"$$tmp/invalid.yaml" 2>&1; then \
+			echo "the chart accepted $$invalid"; failed=1; \
+		fi; \
+	done; \
 	echo "the extra objects of the extra-objects values, and none with the default values"; \
 	if $(HELM) template muster $(CHART) -f $(CHART)/ci/extra-objects-values.yaml >"$$tmp/extra.yaml"; then \
 		test -s "$$tmp/default.yaml" && \
