@@ -54,6 +54,8 @@ files_touched:
   - internal/requestlog/requestlog.go
   - internal/requestlog/mask.go
   - internal/requestlog/mask_test.go
+  - internal/leader/tasks.go
+  - internal/leader/leader_test.go
   - internal/logging/events.go
   - internal/metrics/catalogue.go
   - internal/runtime/runtime.go
@@ -226,7 +228,8 @@ issue: 932
 - **Metrics and log events**: `muster_pages_total`'s `kind` gains `direct_message` (`PageKinds` in
   `internal/metrics/catalogue.go`, the HELP text and its row in `reference.md`); `direct_message_sent`, `direct_message_not_delivered`
   and `direct_message_attempt_failed` with the Connection, the Alert Group, the `public_id`, the reason or the error
-  class, never the person's account id.
+  class, never the person's account id. Register `telegram_chat_holds` in `metrics.ShortLivedTables` so the
+  Leader can count the rows it deletes in `muster_short_lived_rows_pruned_total`.
 - **schema.md** §5: the claim of `direct_messages`, its lease, its rank and the spacing.
 - **Settings**: `direct_message.person_spacing` (P-98, decided), `direct_message.title` (P-99),
   `connection.telegram.limiter`, `delivery.transient_backoff`, `delivery.transient_budget`.
@@ -272,6 +275,10 @@ issue: 932
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
+
+`TestShortLivedPruningOfTelegramChatHolds` in `internal/leader` runs the Leader's `short_lived_pruning`
+task twice. Deleting two expired holds raises `muster_short_lived_rows_pruned_total{table="telegram_chat_holds"}`
+by two. The second run finds no rows and leaves the counter unchanged.
 
 ```sh
 make dev > dev.log 2>&1 &
