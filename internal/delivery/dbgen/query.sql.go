@@ -846,22 +846,29 @@ WITH replies AS MATERIALIZED (
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
     WHERE x.org_id = $3 AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= $5::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= $6::timestamptz) AND d.published_at IS NOT NULL
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached')
+               THEN (d.lease_owner = $1::text AND d.id = ANY($7::bigint[]))
+                    OR (d.republication_started_at IS NULL AND d.lease_until IS NULL
+                        AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                             OR (d.actual_status = d.desired_payload->>'colour'
+                                 AND NOT (d.desired_payload @> '{"attached":true}'))))
+               ELSE true END
       AND ds.health = 'healthy'
-      AND CASE WHEN $7::bigint[] IS NULL THEN true
-               ELSE x.destination_id <> ALL ($7::bigint[]) END
+      AND CASE WHEN $8::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL ($8::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $8::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($8::bigint[]) END)
-      AND CASE WHEN $7::bigint[] IS NULL
-                    AND $8::bigint[] IS NULL THEN true
+           OR CASE WHEN $9::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($9::bigint[]) END)
+      AND CASE WHEN $8::bigint[] IS NULL
+                    AND $9::bigint[] IS NULL THEN true
                ELSE EXISTS (SELECT 1
                             FROM destinations h
                             WHERE h.org_id = $3 AND h.health = 'healthy'
-                              AND CASE WHEN $7::bigint[] IS NULL THEN true
-                                       ELSE h.id <> ALL ($7::bigint[]) END
+                              AND CASE WHEN $8::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($8::bigint[]) END
                               AND (h.connection_id IS NULL
-                                   OR CASE WHEN $8::bigint[] IS NULL THEN true
-                                           ELSE h.connection_id <> ALL ($8::bigint[])
+                                   OR CASE WHEN $9::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($9::bigint[])
                                       END)) END
       -- Recheck replies after this Connection's earliest edit once its
       -- turn has ended. A reply at the same time wins the tie.
@@ -869,7 +876,7 @@ WITH replies AS MATERIALIZED (
                ELSE NOT EXISTS (
                  SELECT 1 FROM (
                    SELECT unnest($4::bigint[]) AS connection_id,
-                          unnest($9::timestamptz[]) AS through
+                          unnest($10::timestamptz[]) AS through
                  ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
                ) END
       AND NOT EXISTS (SELECT 1
@@ -877,14 +884,14 @@ WITH replies AS MATERIALIZED (
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
                         AND p.id < x.id)
     ORDER BY x.next_attempt_at, x.id
-    LIMIT $10
+    LIMIT $11
     FOR UPDATE OF x SKIP LOCKED
 ), due AS MATERIALIZED (
     SELECT id, next_attempt_at, connection_id, false AS edit FROM replies
     UNION ALL
-    SELECT 0::bigint, unnest($11::timestamptz[]), NULL::bigint, true AS edit
+    SELECT 0::bigint, unnest($12::timestamptz[]), NULL::bigint, true AS edit
     ORDER BY next_attempt_at, edit, id
-    LIMIT $10
+    LIMIT $11
 ), chosen AS MATERIALIZED (
     -- Keep one turn on a line with an edit due. Count before shortening
     -- the batch so a later edit cannot take a place ahead of these replies.
@@ -910,6 +917,7 @@ type ClaimDueRepliesParams struct {
 	StopConnections  []int64
 	Due              time.Time
 	Now              time.Time
+	ActiveDeliveries []int64
 	SkipDestinations []int64
 	SkipConnections  []int64
 	StopAt           []time.Time
@@ -939,6 +947,14 @@ type ClaimDueRepliesRow struct {
 // them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 // Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 // back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
+// A Bridge Attach or Detach can replace an already published Root message (C-37.FR-10, C-22.FR-9).
+// Wait across replicas and retries while a replacement is possible (prepare, shownStatus and ruleOf).
+// An edit in flight, even one of configuration, may have changed the message although the stored
+// hash and status still match a later change. With no lease or started republication, a final edit,
+// matching hash or known unchanged status cannot replace the Root message. A line has no known status.
+// Keep this check in NextDeliveryWork, both paths of NextLeasedWork and RenewHeldReplyLease too.
+// This round can claim behind its own active delivery to keep the reply ahead of configuration
+// edits. It waits for that delivery and checks its result before taking a token (prepareReply).
 // A direct message edit and a Thread reply compete on due time in the same
 // batch. Lock up to a batch of each, then lease only the first @lim of both.
 func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams) ([]ClaimDueRepliesRow, error) {
@@ -949,6 +965,7 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 		arg.StopConnections,
 		arg.Due,
 		arg.Now,
+		arg.ActiveDeliveries,
 		arg.SkipDestinations,
 		arg.SkipConnections,
 		arg.StopAt,
@@ -6202,6 +6219,13 @@ WITH due AS (
      JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
+       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
+                THEN d.republication_started_at IS NULL
+                     AND d.lease_until IS NULL
+                     AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                          OR (d.actual_status = d.desired_payload->>'colour'
+                              AND NOT (d.desired_payload @> '{"attached":true}')))
+                ELSE true END
        AND ds.health = 'healthy'
        AND CASE WHEN $4::bigint[] IS NULL THEN true
               ELSE y.next_attempt_at <= coalesce(($5::timestamptz[])[array_position(
@@ -6320,7 +6344,7 @@ func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkPara
 const nextLeasedWork = `-- name: NextLeasedWork :one
 WITH RECURSIVE reply_first AS (
     SELECT p.at
-    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
           FROM thread_replies y
           WHERE y.org_id = $1 AND y.state IN ('collecting', 'pending') AND $2::boolean
           ORDER BY y.next_attempt_at
@@ -6328,6 +6352,13 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = $1 AND d.id = p.delivery_id
     JOIN destinations ds ON ds.org_id = $1 AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND p.event IN ('attached', 'detached')
+               THEN d.republication_started_at IS NULL
+                    AND d.lease_until IS NULL
+                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                         OR (d.actual_status = d.desired_payload->>'colour'
+                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               ELSE true END
       AND CASE WHEN $3::bigint[] IS NULL THEN true
               ELSE p.at <= coalesce(($4::timestamptz[])[array_position(
                   $3::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
@@ -6344,25 +6375,25 @@ WITH RECURSIVE reply_first AS (
     ORDER BY p.at
     LIMIT 1
 ), reply_heads AS (
-    (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    (SELECT y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
      FROM thread_replies y
      WHERE y.org_id = $1 AND y.state = 'pending' AND $2::boolean AND NOT EXISTS (SELECT 1 FROM reply_first)
      ORDER BY y.delivery_id, y.id
      LIMIT 1)
     UNION ALL
-    SELECT z.delivery_id, z.destination_id, z.at, z.lease_until
+    SELECT z.delivery_id, z.destination_id, z.event, z.at, z.lease_until
     FROM reply_heads r
-    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
                         FROM thread_replies y
                         WHERE y.org_id = $1 AND y.state = 'pending' AND y.delivery_id > r.delivery_id
                         ORDER BY y.delivery_id, y.id
                         LIMIT 1) z
 ), reply_work AS (
     SELECT u.at, u.lease_until
-    FROM (SELECT r.delivery_id, r.destination_id, r.at, r.lease_until
+    FROM (SELECT r.delivery_id, r.destination_id, r.event, r.at, r.lease_until
           FROM reply_heads r
           UNION ALL
-          SELECT c.delivery_id, c.destination_id, c.next_attempt_at, c.lease_until
+          SELECT c.delivery_id, c.destination_id, c.event, c.next_attempt_at, c.lease_until
           FROM thread_replies c
           WHERE c.org_id = $1 AND c.state = 'collecting' AND $2::boolean
             AND NOT EXISTS (SELECT 1 FROM reply_first)
@@ -6373,6 +6404,13 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = $1 AND d.id = u.delivery_id
     JOIN destinations ds ON ds.org_id = $1 AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND u.event IN ('attached', 'detached')
+               THEN d.republication_started_at IS NULL
+                    AND d.lease_until IS NULL
+                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                         OR (d.actual_status = d.desired_payload->>'colour'
+                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               ELSE true END
       AND CASE WHEN $3::bigint[] IS NULL THEN true
               ELSE u.at <= coalesce(($4::timestamptz[])[array_position(
                   $3::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
@@ -6460,6 +6498,13 @@ WITH RECURSIVE reply_first AS (
                   JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
                   WHERE y.org_id = $1 AND y.state IN ('collecting', 'pending') AND y.next_attempt_at < f.at
                     AND y.lease_until > $7::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
+                    AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
+                             THEN d.republication_started_at IS NULL
+                                  AND d.lease_until IS NULL
+                                  AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                                       OR (d.actual_status = d.desired_payload->>'colour'
+                                           AND NOT (d.desired_payload @> '{"attached":true}')))
+                             ELSE true END
                     AND CASE WHEN $5::bigint[] IS NULL THEN true
                              ELSE y.destination_id <> ALL ($5::bigint[]) END
                     AND (ds.connection_id IS NULL
@@ -7997,34 +8042,60 @@ func (q *Queries) RenewHeldDeliveryLease(ctx context.Context, arg RenewHeldDeliv
 	return result.RowsAffected(), nil
 }
 
-const renewHeldReplyLease = `-- name: RenewHeldReplyLease :execrows
-UPDATE thread_replies
-SET lease_until = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz
+const renewHeldReplyLease = `-- name: RenewHeldReplyLease :one
+WITH target AS MATERIALIZED (
+    SELECT $1::text IS NULL OR EXISTS (
+        SELECT 1 FROM deliveries d
+        WHERE d.org_id = $2 AND d.id = $3 AND d.message_id = $1::text
+          AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
+               AND (d.lease_until IS NULL OR ($4::boolean AND d.configuration_only AND d.lease_owner = $5::text))
+               AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                    OR (d.actual_status = d.desired_payload->>'colour'
+                        AND NOT (d.desired_payload @> '{"attached":true}')))))
+    ) AS ready
+), renewed AS (
+    UPDATE thread_replies r
+    SET lease_owner = CASE WHEN t.ready THEN r.lease_owner END,
+        lease_until = CASE WHEN t.ready THEN $6::timestamptz END
+    FROM target t
+    WHERE r.org_id = $2 AND r.id = $7 AND r.delivery_id = $3
+      AND r.lease_owner = $5::text AND r.lease_until > $8::timestamptz
+    RETURNING r.lease_owner
+)
+SELECT count(lease_owner) FROM renewed
 `
 
 type RenewHeldReplyLeaseParams struct {
-	LeaseUntil time.Time
+	BridgeRoot pgtype.Text
 	OrgID      int64
-	ID         int64
+	DeliveryID int64
+	AtTurn     bool
 	Owner      string
+	LeaseUntil time.Time
+	ID         int64
 	Now        time.Time
 }
 
-// RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
-// window can drop a reply and end its lease even when it had plenty of time left.
+// RenewHeldReplyLease counts a lease renewed before taking tokens or at the reply's turn.
+// Release a live lease if a Bridge Attach or Detach needs a fresh preparation (ClaimDueReplies):
+// the Root message changed or can be replaced. Keep its original due time and leave dropped,
+// expired and reassigned replies alone. Only at the reply's turn can this replica already have
+// claimed a configuration edit behind its prepared reply. The edit waits for this reply
+// before preparation (flight.await), so it cannot have changed the Root message yet.
 func (q *Queries) RenewHeldReplyLease(ctx context.Context, arg RenewHeldReplyLeaseParams) (int64, error) {
-	result, err := q.db.Exec(ctx, renewHeldReplyLease,
-		arg.LeaseUntil,
+	row := q.db.QueryRow(ctx, renewHeldReplyLease,
+		arg.BridgeRoot,
 		arg.OrgID,
-		arg.ID,
+		arg.DeliveryID,
+		arg.AtTurn,
 		arg.Owner,
+		arg.LeaseUntil,
+		arg.ID,
 		arg.Now,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const renewReplyLease = `-- name: RenewReplyLease :execrows

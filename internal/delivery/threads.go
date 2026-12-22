@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -87,6 +88,7 @@ func (v *editVisit) again(ctx context.Context, full bool) bool {
 func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
+		var activeDeliveries []int64
 		var owners map[attemptKey]string
 		var inFlight int
 		var hidden editStops
@@ -98,9 +100,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				visit.left = -1
 				visit.pending = visit.flight.busyLines(ctx, visit.pending, false)
 			}
-			if w.DirectPages != nil {
-				owners, inFlight = visit.flight.directOwners()
-			}
+			activeDeliveries, owners, inFlight = visit.flight.replyBlockers()
 			conns = append(conns, visit.pending...)
 		}
 		var trimmed bool
@@ -191,7 +191,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			claim := dbgen.ClaimDueRepliesParams{
 				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
 				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit,
-				StopConnections: stopConnections, StopAt: stopAt,
+				StopConnections: stopConnections, StopAt: stopAt, ActiveDeliveries: activeDeliveries,
 			}
 			var replies []dbgen.ClaimDueRepliesRow
 			for {
@@ -400,8 +400,18 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 		// Take the reply lock only after telegramThread took any copy and delivery locks. Attach can
 		// cancel the reply in between, so check the lease before spending the limiter tokens.
 		realNow = w.Lease.Clocks.Real.Now().UTC()
-		n, err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-			Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		var n int64
+		if d.Type == TypeBridge && attachReply(groups.Event(row.Event)) {
+			// The local delivery this reply waited for may have left a
+			// replacement pending. A NULL argument would skip the check
+			// when Gone cleared the message id.
+			n, err = q.RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: id,
+				DeliveryID: row.DeliveryID, BridgeRoot: pgtype.Text{String: root.MessageID, Valid: true}, Owner: w.Lease.Owner,
+				Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		} else {
+			n, err = q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+				Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		}
 		if err != nil {
 			return fmt.Errorf("renew the lease of the thread reply: %w", err)
 		}
@@ -480,6 +490,23 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 	return a, ok, err
 }
 
+// renewReply checks the prepared reply at its turn and, for a Bridge Attach
+// or Detach, again after reading info. Either wait can outlast the lease or
+// the Root message. A dropped reply has no lease even after another Detach.
+func (w *Worker) renewReply(ctx context.Context, lease dbgen.RenewHeldReplyLeaseParams) *Outcome {
+	lease.AtTurn = true
+	lease.Now = w.Lease.Clocks.Real.Now().UTC()
+	lease.LeaseUntil = lease.Now.Add(w.Lease.Duration)
+	n, err := w.Store.q().RenewHeldReplyLease(ctx, lease)
+	if err != nil {
+		return &Outcome{NotSent: true, holdErr: fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)}
+	}
+	if n == 0 {
+		return &Outcome{NotSent: true, staleReply: true}
+	}
+	return nil
+}
+
 // sendReply sends a prepared Thread reply outside any transaction and records its outcome by its rule (outcomes.go);
 // a markup the messenger rejects is sent again without markup, and a reply whose Thread is lost again without its reply
 // link, in the same attempt. ended says whether the reply ended, sent or Not delivered, rather than waiting for
@@ -495,6 +522,22 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	start := w.Lease.Clocks.Real.Now()
 	c := a.call
 	w.guardBridge(org, &c)
+	lease := dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID, DeliveryID: a.row.DeliveryID, Owner: w.Lease.Owner}
+	if a.destination.Type == TypeBridge && attachReply(groups.Event(a.row.Event)) {
+		lease.BridgeRoot = pgtype.Text{String: a.root.MessageID, Valid: true}
+		checkHold := c.CheckConnectionHold
+		c.CheckConnectionHold = func(ctx context.Context) *Outcome {
+			held := checkHold(ctx)
+			if held != nil && held.holdErr != nil {
+				return held
+			}
+			// Even a hold reschedules the reply, so it needs a live lease.
+			if stopped := w.renewReply(ctx, lease); stopped != nil {
+				return stopped
+			}
+			return held
+		}
+	}
 	var out Outcome
 	var rejected, lost *Outcome
 	if held != nil {
@@ -503,20 +546,20 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 			leave()
 			return false, err
 		}
+		if lease.BridgeRoot.Valid {
+			if stopped := w.renewReply(ctx, lease); stopped != nil {
+				leave()
+				return false, stopped.holdErr
+			}
+		}
 	} else {
 	send:
 		for {
-			// Attach can drop the reply while it waits for its turn or during a refused request. A
-			// subsequent Detach leaves the Alert Group free again but the lease gone (C-37.FR-7).
-			now := w.Lease.Clocks.Real.Now().UTC()
-			n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
-			if err != nil {
+			if stopped := w.renewReply(ctx, lease); stopped != nil {
 				leave()
-				return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
-			}
-			if n == 0 {
-				leave()
+				if stopped.holdErr != nil {
+					return false, stopped.holdErr
+				}
 				return false, w.recordRefusals(ctx, org, a, rejected, lost)
 			}
 			out, err = w.nativeHold(ctx, w.Store.q(), org, a.destination)
@@ -528,7 +571,7 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 				break send
 			}
 			out = w.sendReplyCall(ctx, a, c)
-			if out.holdErr != nil {
+			if out.holdErr != nil || out.staleReply {
 				leave()
 				return false, errors.Join(out.holdErr, w.recordRefusals(ctx, org, a, rejected, lost))
 			}

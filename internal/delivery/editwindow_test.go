@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/muster-io/muster/internal/delivery"
@@ -446,6 +447,482 @@ func TestAttachedLinePastWindow(t *testing.T) {
 	e.round(t)
 	if len(e.rec.Calls()) != 0 || !d.pastEditWindow {
 		t.Errorf("a change that keeps the status %s, %+v", callMethods(e.rec.Calls()), d)
+	}
+}
+
+// Detach must reply only under the replacement, even when a second round
+// runs during the claim, the call or the backoff (C-37.FR-10, C-22.FR-9).
+func TestBridgeDetachReply(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.round(t)
+	e.rec.Reset()
+	e.business.Advance(11 * time.Minute)
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"),
+		publishedAs("m2", "t-2"))
+
+	wait := func() {
+		t.Helper()
+		next := e.round(t)
+		if r := e.replies(); len(r) != 0 || next <= 0 {
+			t.Fatalf("waiting for the replacement: %d replies under m1, next %v", len(r), next)
+		}
+	}
+	prepare := e.w.ClaimCall(t, orgID, false)
+	wait()
+	finish := prepare()
+	wait()
+	finish()
+	wait()
+	e.business.Set(d.next)
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
+		r[1].Root.ThreadAnchorID != "t-2" || r[1].Loudness != groups.Quiet || textOf(r[1]) != "#7 detached" {
+		t.Errorf("replies %+v", r)
+	}
+}
+
+// The bridge accepts the Attach edit just before its window closes.
+// Detach restores the recorded status and hash before the worker records
+// the edit. Neither reply can trust that old state while the lease is held.
+func TestBridgeDetachDuringAttachEdit(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	other := &delivery.Worker{Store: e.store, Lease: e.w.Lease, Organizations: e.w.Organizations,
+		Adapters: e.w.Adapters, Log: e.w.Log, Renderer: e.w.Renderer, Concurrency: 1}
+	other.Lease.Owner = "r2"
+	e.business.Advance(539 * time.Second)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	edit := deliverytest.OK()
+	edit.Then = func() {
+		e.business.Advance(time.Second)
+		e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+		for range 2 {
+			if wait, err := other.Round(t.Context()); err != nil || wait <= 0 {
+				t.Errorf("during the edit: wait %v, error %v", wait, err)
+			}
+		}
+	}
+	e.rec.Script(deliverytest.MethodUpdate, edit)
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.w.PrepareCall(t, orgID, false)()
+	if r := e.replies(); len(r) != 0 {
+		t.Fatalf("%d replies under %s before the edit was recorded", len(r), r[0].Root.MessageID)
+	}
+	e.round(t)
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 3 || r[0].Root.MessageID != "m1" || !strings.Contains(textOf(r[0]), "no longer updated") ||
+		r[1].Root.MessageID != "m2" || textOf(r[1]) != "#7 attached" ||
+		r[2].Root.MessageID != "m2" || textOf(r[2]) != "#7 detached" {
+		t.Errorf("replies %+v", r)
+	}
+}
+
+// An edit of the attached line can also be in flight when another change
+// restores its previous hash. The delayed Attach reply waits for the result.
+func TestBridgeAttachDuringConfigurationEdit(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	original := e.group(groups.StatusFiring, "Attached to #1 main")
+	e.renderAttach(t, original, true, false, false, attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	e.db.replies[0].next = business0.Add(540 * time.Second)
+	e.rec.Reset()
+	e.business.Advance(539 * time.Second)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 changed"), true, false, false)
+	other := &delivery.Worker{Store: e.store, Lease: e.w.Lease, Organizations: e.w.Organizations,
+		Adapters: e.w.Adapters, Log: e.w.Log, Renderer: e.w.Renderer, Concurrency: 1}
+	other.Lease.Owner = "r2"
+	edit := deliverytest.OK()
+	edit.Then = func() {
+		e.business.Advance(time.Second)
+		e.renderAttach(t, original, true, false, false)
+		if !d.configOnly || !slices.Equal(d.actualHash, d.hash) {
+			t.Error("expected a configuration edit back to the recorded line")
+		}
+		if wait, err := other.Round(t.Context()); err != nil || wait <= 0 || len(e.replies()) != 0 {
+			t.Errorf("during the edit: wait %v, error %v, replies %d", wait, err, len(e.replies()))
+		}
+	}
+	e.rec.Script(deliverytest.MethodUpdate, edit)
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.round(t)
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
+		r[1].Root.ThreadAnchorID != "t-2" || textOf(r[1]) != "#7 attached" {
+		t.Errorf("calls %s, replies %d", callMethods(e.rec.Calls()), len(r))
+	}
+}
+
+// A Bridge reads info before the final check and the request.
+type refreshingBridge struct {
+	*windowedRecorder
+	refresh func()
+}
+
+func (b *refreshingBridge) Reply(ctx context.Context, c delivery.Call, root delivery.Root, m delivery.Message) delivery.Outcome {
+	if refresh := b.refresh; refresh != nil {
+		b.refresh = nil
+		refresh()
+	}
+	if stopped := c.CheckConnectionHold(ctx); stopped != nil {
+		return *stopped
+	}
+	return b.windowedRecorder.Reply(ctx, c, root, m)
+}
+
+func TestBridgeAttachReplyAfterInfo(t *testing.T) {
+	e, _, w := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	finish := e.w.PrepareCall(t, orgID, true)
+	e.rec.Reset()
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.w.Adapters[delivery.TypeBridge] = &refreshingBridge{windowedRecorder: w, refresh: func() {
+		e.business.Advance(11 * time.Minute)
+		e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
+			attachEvent(3, groups.EventStatusFollowed))
+		e.w.PrepareCall(t, orgID, false)()
+	}}
+	finish()
+	r := e.db.replies[0]
+	if calls := e.rec.Calls(); callMethods(calls) != "publish,reply" || calls[1].Root.MessageID != "m1" ||
+		!strings.Contains(textOf(calls[1]), "no longer updated") || r.state != "pending" || r.owner != "" ||
+		r.attempts != 0 || !r.next.Equal(business0) {
+		t.Fatalf("after info: calls %s, reply %s, owner %q, attempts %d, due %v", callMethods(calls),
+			r.state, r.owner, r.attempts, r.next)
+	}
+	e.round(t)
+	e.round(t)
+	if rr := e.replies(); len(rr) != 2 || rr[1].Root.MessageID != "m2" || rr[1].Root.ThreadAnchorID != "t-2" ||
+		textOf(rr[1]) != "#7 attached" || r.state != "sent" {
+		t.Errorf("replies %+v", rr)
+	}
+}
+
+func TestBridgeAttachReplyInfoChecks(t *testing.T) {
+	for _, check := range []string{"hold", "hold after expiry", "NativeConnectionHold", "RenewHeldReplyLease"} {
+		t.Run(check, func(t *testing.T) {
+			e, _, w := publishedWindowed(t)
+			e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+				attachEvent(2, groups.EventAttached))
+			e.w.PrepareCall(t, orgID, false)()
+			finish := e.w.PrepareCall(t, orgID, true)
+			r := e.db.replies[0]
+			owner, expires, due := r.owner, r.until, r.next
+			until := business0.Add(10 * time.Second)
+			e.log.Reset()
+			e.w.Adapters[delivery.TypeBridge] = &refreshingBridge{windowedRecorder: w, refresh: func() {
+				if check == "hold after expiry" {
+					e.real.Advance(2 * delivery.Lease)
+				}
+				if check == "hold" || check == "hold after expiry" {
+					e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 1, refilled: until}
+				} else {
+					e.db.fail[check] = errBoom
+				}
+			}}
+			finish()
+			if len(e.replies()) != 0 || r.attempts != 0 || r.state != "pending" {
+				t.Fatalf("replies %d, attempts %d, state %s", len(e.replies()), r.attempts, r.state)
+			}
+			switch check {
+			case "hold":
+				if !r.next.Equal(until.Add(delivery.TokenMargin)) {
+					t.Errorf("held until %v, due %v", until, r.next)
+				}
+			case "hold after expiry":
+				if r.owner != owner || !r.until.Equal(expires) || !r.next.Equal(due) {
+					t.Errorf("after expiry: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+				}
+			default:
+				if !strings.Contains(e.log.String(), errBoom.Error()) {
+					t.Errorf("missing worker error: %s", e.log)
+				}
+			}
+		})
+	}
+}
+
+func detachedWithConfiguration(t *testing.T) (*env, *fakeDelivery) {
+	t.Helper()
+	e, d, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.round(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+	e.w.PrepareCall(t, orgID, false)()
+	e.rec.Reset()
+	e.enqueue(t, e.group(groups.StatusFiring, "changed"), groups.System)
+	if !d.configOnly {
+		t.Fatal("expected a configuration edit")
+	}
+	return e, d
+}
+
+// A configuration edit after Detach keeps the same Root message even past
+// the edit window. Its non-Urgent change must yield to the reply (C-11.FR-3).
+func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
+	for _, slots := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d slots", slots), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, d := detachedWithConfiguration(t)
+				e.w.Concurrency = slots
+				ctx := t.Context()
+				if slots == 2 {
+					e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+					// Keep the prepared reply waiting for its turn until this
+					// round has claimed the edit behind it on the same delivery.
+					claimed := make(chan struct{})
+					reply := e.db.replies[len(e.db.replies)-1].id
+					ctx = delivery.WithRoundHook(ctx, func(event string, id int64) {
+						switch {
+						case event == delivery.RoundRuns && id == reply:
+							<-claimed
+						case event == delivery.RoundWaits && id == d.id:
+							close(claimed)
+						}
+					})
+				}
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if calls := e.rec.Calls(); callMethods(calls) != "reply,update" || calls[0].Root.MessageID != "m1" ||
+					textOf(calls[0]) != "#7 detached" {
+					t.Errorf("calls %s", callMethods(calls))
+				}
+			})
+		})
+	}
+	t.Run("another replica", func(t *testing.T) {
+		e, d := detachedWithConfiguration(t)
+		reply := e.w.PrepareCall(t, orgID, true)
+		other := &delivery.Worker{Store: e.store, Lease: e.w.Lease, Organizations: e.w.Organizations,
+			Adapters: e.w.Adapters, Log: e.w.Log, Renderer: e.w.Renderer, Concurrency: 1}
+		other.Lease.Owner = "r2"
+		ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+			if event == delivery.RoundRuns && id == d.id {
+				reply()
+			}
+		})
+		if _, err := other.Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.round(t)
+		if got := callMethods(e.rec.Calls()); got != "update,reply" {
+			t.Errorf("calls %s", got)
+		}
+	})
+}
+
+// A prepared edit of a Root message keeps its reply in order ahead of
+// configuration work on the same Connection. A failed replacement must
+// still leave the token and due time of the reply alone.
+func TestBridgeReplyBehindLocalEdit(t *testing.T) {
+	for _, mode := range []string{"edit", "replacement retry", "gone"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, d := detachedWithConfiguration(t)
+				r := e.db.replies[len(e.db.replies)-1]
+				switch mode {
+				case "edit":
+					e.enqueue(t, newGroup(e, 1, "other"), groups.System, created())
+					e.rec.Script(deliverytest.MethodPublish, publishedAs("other", "other-thread"))
+					e.w.PrepareCall(t, orgID, false)()
+					e.rec.Reset()
+					e.enqueue(t, newGroup(e, 1, "other changed"), groups.System)
+					e.retitled(t, groups.StatusFiring, "live", 4)
+				case "gone":
+					e.retitled(t, groups.StatusFiring, "live", 4)
+					e.rec.Script(deliverytest.MethodUpdate, deliverytest.Failure(delivery.OutcomeGone, "no such message"))
+				case "replacement retry":
+					e.business.Advance(11 * time.Minute)
+					e.retitled(t, groups.StatusAcknowledged, "live", 4)
+					e.w.Batch = 1
+					e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
+				}
+				takes := e.db.calls["TakeTokens"]
+				e.w.Concurrency = 2
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				release := make(chan struct{})
+				var waited bool
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					switch {
+					case event == delivery.RoundRuns && id == d.id:
+						<-release
+					case event == delivery.RoundWaits && id == r.id:
+						waited = true
+					}
+				})
+				done := make(chan error, 1)
+				go func() {
+					_, err := e.w.Round(ctx)
+					done <- err
+				}()
+				synctest.Wait()
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				calls := e.rec.Calls()
+				if !waited {
+					t.Errorf("reply did not wait for the local delivery, calls %s", callMethods(calls))
+				}
+				if mode == "edit" {
+					if callMethods(calls) != "update,reply,update" || calls[0].MessageID != "m1" ||
+						calls[1].Root.MessageID != "m1" || textOf(calls[1]) != "#7 detached" || calls[2].MessageID != "other" {
+						t.Errorf("calls %s", callMethods(calls))
+					}
+					return
+				}
+				want := "publish"
+				if mode == "gone" {
+					want = "update"
+				}
+				if callMethods(calls) != want || e.db.calls["TakeTokens"] != takes+1 || r.owner != "" ||
+					!r.until.IsZero() || r.state != "pending" || r.attempts != 0 || !r.next.Equal(business0) {
+					t.Errorf("calls %s, takes %d, reply %+v", callMethods(calls), e.db.calls["TakeTokens"]-takes, r)
+				}
+				if mode == "gone" {
+					if d.messageID != nil || d.publishedAt != nil || d.state != "pending" {
+						t.Fatalf("delivery after deletion %+v", d)
+					}
+					e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+					e.round(t)
+					e.round(t)
+					if rr := e.replies(); len(rr) != 1 || rr[0].Root.MessageID != "m2" ||
+						rr[0].Root.ThreadAnchorID != "t-2" || textOf(rr[0]) != "#7 detached" || r.state != "sent" {
+						t.Errorf("replies %+v, state %s", rr, r.state)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Another Root message on this Connection reaches the gate first.
+// Its RetryAfter can reschedule a prepared reply only while its lease is live.
+func TestBridgeAttachReplyAtHeldGate(t *testing.T) {
+	for _, lease := range []string{"live", "expired"} {
+		t.Run(lease, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, _, _ := publishedWindowed(t)
+				e.enqueue(t, newGroup(e, 1, "other"), groups.System, created())
+				e.round(t)
+				e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+					attachEvent(2, groups.EventAttached))
+				e.w.PrepareCall(t, orgID, false)()
+				r := e.db.replies[0]
+				e.enqueue(t, newGroup(e, 1, "changed"), groups.System, annotatedEvent())
+				e.rec.Reset()
+				e.w.Concurrency = 2
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				prepared := make(chan struct{})
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					if event == delivery.RoundPrepared && id == r.id {
+						close(prepared)
+					}
+				})
+				hold := deliverytest.RetryAfter(10*time.Second, delivery.ScopeConnection)
+				hold.Then = func() {
+					<-prepared
+					if lease == "expired" {
+						e.real.Advance(2 * delivery.Lease)
+					}
+				}
+				e.rec.Script(deliverytest.MethodUpdate, hold)
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := callMethods(e.rec.Calls()); got != "update" || r.attempts != 0 || r.state != "pending" {
+					t.Fatalf("calls %s, reply %+v", got, r)
+				}
+				if lease == "expired" {
+					if r.owner != e.w.Lease.Owner || !r.until.Equal(real0.Add(delivery.Lease)) || !r.next.Equal(business0) {
+						t.Errorf("expired reply: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+					}
+				} else if r.owner != "" || !r.next.Equal(business0.Add(10*time.Second+delivery.TokenMargin)) {
+					t.Errorf("held reply: owner %q, due %v", r.owner, r.next)
+				}
+			})
+		})
+	}
+}
+
+// A stale worker leaves an expired lease and the original due time alone.
+func TestBridgeAttachReplyExpired(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	finish := e.w.PrepareCall(t, orgID, true)
+	r := e.db.replies[0]
+	owner, until, due := r.owner, r.until, r.next
+	e.business.Advance(2 * delivery.Lease)
+	e.real.Advance(2 * delivery.Lease)
+	finish()
+	if len(e.replies()) != 0 || r.owner != owner || !r.until.Equal(until) || !r.next.Equal(due) {
+		t.Fatalf("after expiry: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+	}
+	e.w.Lease.Owner = "r2"
+	e.round(t)
+	if replies := e.replies(); len(replies) != 1 || replies[0].Root.MessageID != "m1" || r.state != "sent" {
+		t.Errorf("after reclaim: %d replies, state %s", len(replies), r.state)
+	}
+}
+
+// If the bridge never accepts a replacement, the original Thread remains current.
+func TestBridgeAttachReplyAfterNotDelivered(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.business.Advance(11 * time.Minute)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeUnknown, "invalid"))
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); d.state != "not_delivered" || len(r) != 1 || r[0].Root.MessageID != "m1" ||
+		r[0].Root.ThreadAnchorID != "t-1" || textOf(r[0]) != "#7 attached" {
+		t.Errorf("delivery %s, replies %+v", d.state, r)
+	}
+}
+
+// Other replies still go out while an edit waits for a retry.
+func TestBridgeNewAlertsDuringEditBackoff(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, alertsAdded(2, groups.StatusFiring, "fp"))
+	e.rec.Script(deliverytest.MethodUpdate, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
+	e.round(t)
+	if r := e.replies(); d.state != "pending" || len(r) != 1 || r[0].Root.MessageID != "m1" {
+		t.Errorf("delivery %s, replies %+v", d.state, r)
+	}
+}
+
+// Another change can replace the Root message while a prepared reply awaits its turn.
+func TestBridgeAttachReplyOvertaken(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	finish := e.w.PrepareCall(t, orgID, true)
+	e.rec.Reset()
+	e.business.Advance(11 * time.Minute)
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
+		attachEvent(3, groups.EventStatusFollowed))
+	e.round(t)
+	finish()
+	if r := e.db.replies[0]; r.owner != "" || !r.until.IsZero() || !r.next.Equal(business0) {
+		t.Fatalf("stale preparation: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+	}
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
+		r[1].Root.ThreadAnchorID != "t-2" || textOf(r[1]) != "#7 attached" {
+		t.Errorf("replies %+v", r)
 	}
 }
 
