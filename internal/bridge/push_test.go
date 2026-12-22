@@ -414,6 +414,25 @@ func TestPushIDMismatch(t *testing.T) {
 	}
 }
 
+func TestPushDirectPressExtensions(t *testing.T) {
+	e := newPushEnv(t)
+	checkDirectPressExtensions(t, e.eventsEnv, func(id string, raw []byte) {
+		if w := e.send(signed(t, id, e.now, raw)); w.Code != http.StatusNoContent {
+			t.Errorf("%s: push answered %d", id, w.Code)
+		}
+	})
+}
+
+func TestPushInvalidDirectIdentifiers(t *testing.T) {
+	e := newPushEnv(t)
+	for _, change := range []func(map[string]any){member("direct_chat_id", "chat\x00"), member("message_id", "m\x00"), userMember("external_id", "u\x00")} {
+		raw := eventJSON(t, eventFixture(TypePress, member("direct_chat_id", "chat"), change))
+		if w := e.send(signed(t, "ev-1", e.now, raw)); w.Code != http.StatusBadRequest || e.store.recorded(e.conn.ID, "ev-1") {
+			t.Fatalf("invalid direct press answered %d", w.Code)
+		}
+	}
+}
+
 // TestPushHandlingFails covers C-22.FR-11 and AC-14: an event whose handling fails is answered 500 and is not recorded
 // as seen, and the bridge's retry handles it; a Connection that cannot be read is answered 500 too.
 func TestPushHandlingFails(t *testing.T) {

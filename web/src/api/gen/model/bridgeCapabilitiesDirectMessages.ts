@@ -9,4 +9,6 @@
 export type BridgeCapabilitiesDirectMessages = {
   /** Whether the bot can write to a person who never wrote to it. */
   bot_can_start: boolean;
+  /** Accept Pages with layout, buttons if offered, presses and edits. Absent means false. */
+  pages?: boolean;
 };

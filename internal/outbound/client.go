@@ -302,6 +302,10 @@ type Request struct {
 	// OnRetryAfter receives the real time of a RetryAfter before the Request
 	// log records it. A slow recorder must not restart a provider's delay.
 	OnRetryAfter func(time.Time)
+	// OnResponse sees each HTTP answer before recording, including errors
+	// a protocol classifies by their headers and body. Treat the result as
+	// read-only. A request without an answer does not call it.
+	OnResponse func(time.Time, Result, error)
 }
 
 // Result is what a request ended with. Body and Header are those of the last answer, if there was one.
@@ -398,6 +402,9 @@ func (c *Client) attempt(ctx context.Context, req Request, u *url.URL) (Result, 
 	start := c.cfg.Clock.Now()
 	res, ex, err := c.send(ctx, req, u)
 	at := c.cfg.Clock.Now()
+	if res.Status != 0 && req.OnResponse != nil {
+		req.OnResponse(at, res, err)
+	}
 	if res.Outcome == OutcomeRetryAfter && req.OnRetryAfter != nil {
 		req.OnRetryAfter(at)
 	}

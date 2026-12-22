@@ -15,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	bridgegen "github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
 )
@@ -157,7 +159,11 @@ func sendDirect(ctx context.Context, sender DirectMessenger, content DirectConte
 	if edit {
 		return sender.EditDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Quiet, Plain: content.plain}, content)
 	}
-	return sender.SendDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Loud, Plain: content.plain}, content)
+	call := Call{Class: outbound.ClassDelivery, Loudness: groups.Loud, Plain: content.plain}
+	if content.Messenger == TypeBridge {
+		call.Key = "direct/" + content.publicID
+	}
+	return sender.SendDirect(ctx, call, content)
 }
 
 // Another replica can put the Connection on hold after preparation,
@@ -165,17 +171,37 @@ func sendDirect(ctx context.Context, sender DirectMessenger, content DirectConte
 func (w *Worker) callDirect(ctx context.Context, org int64, c directClaim, content *DirectContent) (DirectOutcome, error) {
 	sender, ok := w.Adapters[content.Messenger].(DirectMessenger)
 	if !ok {
-		return DirectOutcome{Outcome: Outcome{Kind: OutcomeTransient}}, nil
+		return DirectOutcome{Outcome: Outcome{Kind: OutcomeTransient, NotSent: content.Messenger == TypeBridge}}, nil
 	}
-	if content.Messenger == TypeSlack || content.Messenger == TypeMattermost {
+	if content.Messenger != TypeTelegram {
 		hold, err := w.connectionHold(ctx, w.Store.q(), org, c.ConnectionID)
 		if err != nil || hold.NotSent {
 			return DirectOutcome{Outcome: hold}, err
 		}
 	}
 	request := *content
+	var info *bridgegen.Info
 	request.Check = func(ctx context.Context) *DirectOutcome {
-		return w.recheckDirect(ctx, org, c, content)
+		var stop *DirectOutcome
+		info, stop = w.recheckDirect(ctx, org, c, content)
+		return stop
+	}
+	if content.Messenger == TypeBridge {
+		// Check renders the offer from the same snapshot as the limits.
+		// Keep it for settlement as well as the adapter's copy.
+		request.offer = func() (messages.Message, *bridgegen.Info) {
+			return content.Message, info
+		}
+		request.onHold = func(ctx context.Context, out Outcome) {
+			out.Scope = ScopeConnection
+			if gate := gateOf(ctx); gate != nil {
+				gate.hold(limiterKey{connection: true, id: c.ConnectionID}, out, out.heldUntil)
+			}
+			record, cancel := context.WithTimeout(context.WithoutCancel(ctx), outbound.CallTimeout)
+			defer cancel()
+			err := w.Store.q().HoldBucket(record, dbgen.HoldBucketParams{OrgID: org, SubjectKind: string(ScopeConnection), SubjectID: c.ConnectionID, Until: out.heldUntil})
+			w.directFailed(ctx, err)
+		}
 	}
 	return sendDirect(ctx, sender, request, c.edit), nil
 }
@@ -229,6 +255,10 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		if answer.abandoned {
 			return
 		}
+		if content.Messenger == TypeBridge && answer.Kind == OutcomeOK && !answer.Replayed {
+			answer.offered = content.Message.SnoozeSeconds
+			answer.plain = len(content.Message.Buttons) == 0
+		}
 		if ctx.Err() != nil && answer.Kind == OutcomeTransient && answer.Status == 0 {
 			// The worker interrupted the request without a response. Leave it
 			// to lease recovery without spending the Page's retry budget.
@@ -240,7 +270,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 			}
 			// Keep the receipt for later turns even if settlement fails.
 			// Telegram may hold only a chat.
-			if answer.messenger == TypeMattermost || answer.messenger == TypeSlack {
+			if answer.messenger != TypeTelegram {
 				answer.Scope = ScopeConnection
 				gate.hold(limiterKey{connection: true, id: c.ConnectionID}, answer.Outcome, answer.heldUntil)
 			}
@@ -265,6 +295,7 @@ type directAnswer struct {
 	DirectOutcome
 	messenger, account string
 	plain              bool
+	offered            []int64
 }
 
 const personSpacing = time.Second // direct_message.person_spacing
@@ -296,7 +327,8 @@ func (w *Worker) lockDirect(ctx context.Context, tx dbgen.DBTX, q queries, org i
 // with hold writers first. The last read then sees changes committed during
 // any lock wait, with the group, message and both holds stable. Renew only
 // the original owner's live lease and release every lock before HTTP.
-func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, content *DirectContent) *DirectOutcome {
+func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, content *DirectContent) (*bridgegen.Info, *DirectOutcome) {
+	var info *bridgegen.Info
 	var stopped *DirectOutcome
 	var until time.Time
 	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, q queries) error {
@@ -321,10 +353,14 @@ func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, co
 			return errDirectExpired
 		}
 		// Renew before the final read so a change during the write is visible.
-		if c.edit {
+		switch {
+		case c.edit:
 			until, err = w.renewDirectEdit(ctx, q, org, c.ID, c.owner)
-		} else {
-			until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil)
+		case content.Messenger == TypeBridge:
+			// The first Bridge offer must wait for the hold and refreshed info.
+			until = lease
+		default:
+			until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil, pgtype.Int8{})
 		}
 		if err != nil {
 			return err
@@ -333,7 +369,7 @@ func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, co
 		if err != nil {
 			return err
 		}
-		stopped = checkDirectCall(g, row, content, c.edit)
+		info, stopped = checkDirectCall(g, row, content, c.edit)
 		if stopped != nil {
 			return nil
 		}
@@ -346,47 +382,66 @@ func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, co
 		}
 		if hold.NotSent {
 			stopped = &DirectOutcome{Outcome: hold}
+			return nil
 		}
-		return nil
+		if !c.edit && info != nil {
+			// A retry can offer fewer buttons. An earlier request may have
+			// succeeded without them, so never add any to a plain offer.
+			limit := 0
+			if buttons := info.Capabilities.Buttons; buttons != nil && (!row.ButtonsFrozen || len(row.SnoozeDurationsSeconds) != 0) {
+				limit = buttons.MaxPerMessage
+			}
+			content.Message, err = messages.BridgeDirectMessage(w.directInput(g, row), w.DirectKeys, limit)
+			if err != nil {
+				return err
+			}
+			until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, content.Message.SnoozeSeconds, pgtype.Int8{Int64: row.CurrentBotVersion, Valid: true})
+		}
+		return err
 	})
 	if err != nil || ctx.Err() != nil || !db.Held(until, w.Lease.Clocks.Real.Now()) {
 		if !errors.Is(err, errDirectExpired) {
 			w.directFailed(ctx, err)
 		}
-		return &DirectOutcome{Outcome: Outcome{NotSent: true}, abandoned: true}
+		return nil, &DirectOutcome{Outcome: Outcome{NotSent: true}, abandoned: true}
 	}
-	return stopped
+	return info, stopped
 }
 
 // An edit belongs to an already delivered Page. The change that stopped
 // the run is precisely what made the edit due.
-func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, content *DirectContent, edit bool) *DirectOutcome {
+func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, content *DirectContent, edit bool) (*bridgegen.Info, *DirectOutcome) {
 	stop := &DirectOutcome{Outcome: Outcome{NotSent: true}}
-	if edit {
+	if edit && content.Messenger != TypeBridge {
 		switch {
 		case row.Unlinked:
-			return stop
+			return nil, stop
 		case !directChatMatches(row) || !content.sameTarget(row):
 			stop.Reason = groups.PageNoAccountLink
 		case row.Deleted:
 			stop.Reason = groups.PageConnectionDeleted
 		default:
-			return nil
+			return nil, nil
 		}
-		return stop
+		return nil, stop
 	}
-	reason := directRefusal(row)
+	reason, info := directRefusal(row)
 	switch {
-	case directStopped(g, row):
-		return stop
+	case !edit && directStopped(g, row):
+		return nil, stop
 	case reason != "":
 		stop.Reason = reason
+	case content.Messenger == TypeBridge && (info == nil || row.ConnectionID != content.ConnectionID || !content.sameTarget(row)):
+		stop.Reason = groups.PageNoAccountLink
 	case !content.sameTarget(row):
 		stop.Reason = groups.PageAccountLinkDeleted
+	case content.Messenger == TypeBridge && (row.ConnectionVersion != content.ConnectionVersion || row.BridgeInbound != content.BridgeInbound):
+		// The new version can still qualify, but requires a fresh client.
+		stop.Kind = OutcomeTransient
 	default:
-		return nil
+		return info, nil
 	}
-	return stop
+	return nil, stop
 }
 
 // The Slack plain retry must stay on the same Account link and message too.
@@ -462,6 +517,12 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			}
 		} else {
 			record.Plain = answer.plain
+			if answer.messenger == TypeBridge && answer.Replayed {
+				// The first request won, even if this retry now offers fewer buttons.
+				record.Plain = len(row.SnoozeDurationsSeconds) == 0
+			} else {
+				record.OfferedSeconds = answer.offered
+			}
 			w.directResult(g, row, answer.DirectOutcome, &record)
 		}
 		record.RealNow = w.Lease.Clocks.Real.Now().UTC()
@@ -508,18 +569,36 @@ func directStopped(g *groups.Group, row dbgen.GetDirectAttemptRow) bool {
 	return !g.Escalates() || g.ChainGeneration != row.Generation || row.Stopped
 }
 
-func directRefusal(row dbgen.GetDirectAttemptRow) string {
+// A direct chat, message and idempotency key belong to the bot that
+// first tried to send the Page. Only an unattempted Page can pick a bot.
+func originalDirectBot(row dbgen.GetDirectAttemptRow) bool {
+	if row.Messenger != TypeBridge {
+		return true
+	}
+	if !row.OriginalBotVersion.Valid {
+		return !row.ButtonsFrozen && !row.ChatID.Valid
+	}
+	return row.OriginalBotVersion.Int64 == row.CurrentBotVersion
+}
+
+func directRefusal(row dbgen.GetDirectAttemptRow) (string, *bridgegen.Info) {
 	switch {
 	case !row.Enabled:
-		return groups.PageDirectMessagesDisabled
+		return groups.PageDirectMessagesDisabled, nil
 	case row.Deleted:
-		return groups.PageConnectionDeleted
+		return groups.PageConnectionDeleted, nil
 	case row.Account == "":
-		return groups.PageAccountLinkDeleted
-	case !row.Eligible:
-		return groups.PageNoAccountLink
+		return groups.PageAccountLinkDeleted, nil
+	case !row.Eligible || !originalDirectBot(row):
+		return groups.PageNoAccountLink, nil
+	case row.Messenger == TypeBridge:
+		info := notificationrules.BridgePageInfo(row.BridgeInfo, row.BridgeInbound)
+		if info == nil {
+			return groups.PageNoAccountLink, nil
+		}
+		return "", info
 	default:
-		return ""
+		return "", nil
 	}
 }
 
@@ -544,7 +623,8 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 		// On first use, avoid creating a limiter for an already refused Page.
 		// A concurrent insert may make EnsureBuckets wait, so read again below.
 		row, now, readErr := read()
-		if readErr != nil || (!c.edit && (directStopped(g, row) || directRefusal(row) != "")) || (c.edit && (!directChatMatches(row) || row.Deleted)) {
+		reason, _ := directRefusal(row)
+		if readErr != nil || (!c.edit && (directStopped(g, row) || reason != "")) || (c.edit && (!directChatMatches(row) || row.Deleted)) {
 			return row, now, readErr
 		}
 		if err := ensureBuckets(ctx, q, org, subject{connection: &c.ConnectionID}, now); err != nil {
@@ -562,7 +642,7 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 // commits. If its answer already holds the Connection, skip taking a token
 // but still respect any later deadline committed by another replica.
 func (w *Worker) directGate(ctx context.Context, q queries, org int64, row dbgen.GetDirectAttemptRow, now time.Time) (time.Time, error) {
-	if row.Messenger != TypeSlack && row.Messenger != TypeMattermost {
+	if row.Messenger == TypeTelegram {
 		return time.Time{}, nil
 	}
 	until := gateOf(ctx).connectionUntil(row.ConnectionID)
@@ -584,7 +664,7 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		p.State = "dropped"
 		return nil, nil
 	}
-	if reason := directRefusal(row); reason != "" {
+	if reason, _ := directRefusal(row); reason != "" {
 		p.State, p.Reason = "not_delivered", nonEmpty(reason)
 		return nil, nil
 	}
@@ -617,6 +697,9 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		p.State, p.Due = "waiting", until
 		return nil, nil
 	}
+	content := &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID,
+		plain: retry != nil, Messenger: row.Messenger, ConnectionID: row.ConnectionID, ConnectionVersion: row.ConnectionVersion,
+		BridgeInbound: row.BridgeInbound, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account}
 	var m messages.Message
 	if retry != nil {
 		m = retry.Message
@@ -638,6 +721,11 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 			}
 			return nil, nil
 		}
+		if row.Messenger == TypeBridge {
+			// The adapter refreshes info outside this transaction and calls
+			// RecheckBridge to render and start the send under the lease.
+			return content, nil
+		}
 		input := w.directInput(g, row)
 		if row.Messenger == TypeSlack {
 			// Slack's static_select offers at most 100 choices. Freeze only
@@ -656,16 +744,17 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 	// freezes a keyboard with no Snooze buttons across a retry.
 	durations := make([]int64, max(0, len(m.Buttons)-1))
 	copy(durations, row.SnoozeDurationsSeconds)
-	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner, durations); err != nil {
+	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner, durations, pgtype.Int8{}); err != nil {
 		return nil, err
 	}
-	return &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
+	content.Message = m
+	return content, nil
 }
 
-func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string, durations []int64) (time.Time, error) {
+func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string, durations []int64, bot pgtype.Int8) (time.Time, error) {
 	now := w.Lease.Clocks.Real.Now().UTC()
 	until := now.Add(w.Lease.Duration)
-	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until, ButtonSeconds: durations})
+	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until, ButtonSeconds: durations, BotVersion: bot})
 	if err != nil {
 		return time.Time{}, fmt.Errorf("start the direct message: %w", err)
 	}
@@ -673,6 +762,12 @@ func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, 
 		return time.Time{}, errDirectExpired
 	}
 	return until, nil
+}
+
+// A stale preparation never issued the send or edit. A changed Connection
+// alone is insufficient evidence, since a request may have lost its answer.
+func unsentBridge(row dbgen.GetDirectAttemptRow, out Outcome) bool {
+	return row.Messenger == TypeBridge && out.NotSent && !out.Unanswered && out.Status == 0
 }
 
 func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, out DirectOutcome, p *dbgen.RecordDirectAttemptParams) {
@@ -688,6 +783,12 @@ func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, ou
 		p.State = "dropped"
 	case out.NotSent && out.Reason != "":
 		p.Reason = nonEmpty(out.Reason)
+	case unsentBridge(row, out.Outcome) && out.Kind == OutcomeTransient:
+		if reason, _ := directRefusal(row); reason != "" {
+			p.Reason = nonEmpty(reason)
+			return
+		}
+		p.State, p.Cancelled, p.Due = "waiting", true, p.At.Add(FailureBackoff)
 	case out.Kind == OutcomeRetryAfter:
 		p.State, p.Due = "waiting", out.heldUntil
 		if out.NotSent && row.Messenger != TypeTelegram {
@@ -823,7 +924,7 @@ func stopDirectEdit(row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditPara
 	switch {
 	case row.Unlinked:
 		p.State = "none"
-	case !directChatMatches(row):
+	case !directChatMatches(row) || !originalDirectBot(row):
 		p.State, p.Error = "failed", nonEmpty(groups.PageNoAccountLink)
 	default:
 		return false
@@ -835,7 +936,8 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 	if stopDirectEdit(row, p) {
 		return nil, nil
 	}
-	if retry != nil && !retry.sameTarget(row) {
+	if retry != nil && !retry.sameTarget(row) ||
+		!row.Deleted && row.Messenger == TypeBridge && !notificationrules.BridgePages(row.BridgeInfo, row.BridgeInbound) {
 		p.State, p.Error = "failed", nonEmpty(groups.PageNoAccountLink)
 		return nil, nil
 	}
@@ -883,7 +985,9 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 	if _, err := w.renewDirectEdit(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
 		return nil, err
 	}
-	return &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
+	return &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger,
+		ConnectionID: row.ConnectionID, ConnectionVersion: row.ConnectionVersion, BridgeInbound: row.BridgeInbound,
+		ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
 }
 
 func (w *Worker) renewDirectEdit(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
@@ -920,6 +1024,14 @@ func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out DirectOutcome, no
 			p.Due = p.Due.Add(TokenMargin)
 		}
 	case OutcomeTransient:
+		if unsentBridge(row, out.Outcome) {
+			if reason, _ := directRefusal(row); reason != "" {
+				p.State, p.Error = "failed", nonEmpty(reason)
+			} else {
+				p.Due = now.Add(FailureBackoff)
+			}
+			return
+		}
 		p.FailedAt = pgtype.Timestamptz{Time: now, Valid: true}
 		n := int64(row.EditAttempts) + 1
 		if exhausted(n, row.EditFirstFailedAt, now) {

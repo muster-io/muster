@@ -391,6 +391,10 @@ func (s *memStore) SetBridgeInfo(_ context.Context, a dbgen.SetBridgeInfoParams)
 	if r == nil || r.deleted || r.row.Type != connections.TypeBridge || r.row.Version != a.Version {
 		return 0, nil
 	}
+	if !bytes.Equal(r.row.BridgeInfo, a.PreviousInfo) || r.row.BridgeInfoReadAt.Valid != a.PreviousReadAt.Valid ||
+		!r.row.BridgeInfoReadAt.Time.Equal(a.PreviousReadAt.Time) {
+		return 0, nil
+	}
 	r.row.BridgeInfo, r.row.BridgeInfoReadAt = a.Info, pgtype.Timestamptz{Time: a.ReadAt, Valid: true}
 	return 1, nil
 }

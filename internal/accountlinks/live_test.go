@@ -1560,10 +1560,21 @@ func TestLiveBridgeInboundBot(t *testing.T) {
 			}
 			return st.Token
 		}
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET bridge_info='{"capabilities":{"direct_messages":{"bot_can_start":false,"pages":true}}}' WHERE org_id=$1 AND id=$2`, l.org, conn.ID); err != nil {
+			t.Fatal(err)
+		}
 		check := func(want bool) {
 			t.Helper()
+			links, err := svc.List(ctx, l.bobID)
+			if err != nil || len(links) != 1 || (links[0].DirectMessageReason == "") != want {
+				t.Fatalf("user links = %+v, %v, want available %t", links, err, want)
+			}
+			links, err = svc.ListOfUser(ctx, l.bob.UserPublicID)
+			if err != nil || len(links) != 1 || (links[0].DirectMessageReason == "") != want {
+				t.Fatalf("admin links = %+v, %v, want available %t", links, err, want)
+			}
 			var got bool
-			err := l.d.Pool.QueryRow(ctx, `SELECT COALESCE(al.bridge_inbound_bot_version=c.bridge_bot_version,false)
+			err = l.d.Pool.QueryRow(ctx, `SELECT COALESCE(al.bridge_inbound_bot_version=c.bridge_bot_version,false)
 				FROM account_links al JOIN connections c ON c.org_id=al.org_id AND c.id=al.connection_id
 				WHERE al.org_id=$1 AND al.user_id=$2`, l.org, l.bobID).Scan(&got)
 			if err != nil || got != want {

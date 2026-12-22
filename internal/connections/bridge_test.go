@@ -955,15 +955,24 @@ func TestBridgeStoredInfo(t *testing.T) {
 		t.Errorf("another version = %v, %v", ok, err)
 	}
 	hints, infos := len(e.store.hints), len(e.store.infos)
-	if err := e.svc.StoreInfo(ctx, stale, st.Info, t0.Add(time.Hour)); err != nil || len(e.store.hints) != hints ||
+	next := bridge.Stored{Info: st.Info, ReadAt: t0.Add(time.Hour)}
+	if saved, err := e.svc.StoreInfo(ctx, stale, st, next); err != nil || saved || len(e.store.hints) != hints ||
 		len(e.store.infos) != infos+1 {
 		t.Errorf("a store for a changed Connection = %v, %d hints", err, len(e.store.hints)-hints)
 	}
 	if st, _, _ := e.svc.StoredInfo(ctx, conn); !st.ReadAt.Equal(t0) {
 		t.Errorf("a store for a changed Connection changed the info: %+v", st)
 	}
+	for _, earlier := range []bridge.Stored{
+		{Info: st.Info, ReadAt: t0.Add(-time.Minute)},
+		{Info: bridge.Info{Raw: []byte(`{"capabilities":{"direct_messages":{"pages":true}}}`)}, ReadAt: t0},
+	} {
+		if saved, err := e.svc.StoreInfo(ctx, conn, earlier, next); err != nil || saved || len(e.store.hints) != hints {
+			t.Fatalf("obsolete read stored=%v, hints=%d, error=%v", saved, len(e.store.hints)-hints, err)
+		}
+	}
 	e.store.fail["Notify"] = errors.New("down")
-	if err := e.svc.StoreInfo(ctx, conn, st.Info, t0); err == nil {
+	if _, err := e.svc.StoreInfo(ctx, conn, st, next); err == nil {
 		t.Error("a failed hint")
 	}
 	delete(e.store.fail, "Notify")

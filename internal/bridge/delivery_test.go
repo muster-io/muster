@@ -954,6 +954,29 @@ func TestProxyRefused(t *testing.T) {
 	if len(e.bridge.seen()) != 0 || proxy.Refused() != 6 || strings.Contains(e.log.String(), password) {
 		t.Fatalf("bridge %d, refused %d, log %s", len(e.bridge.seen()), proxy.Refused(), e.log.String())
 	}
+	// Even a problem that looks like a Bridge refusal belongs to the proxy.
+	for _, body := range []string{`{"class":"invalid"}`, `{"class":"forbidden","reason":"bot_blocked"}`} {
+		t.Run(body, func(t *testing.T) {
+			p := startStandIn(t, answerJSON(http.StatusProxyAuthRequired, problemType, body))
+			page, call, m, input := pageEnv(t)
+			target := page.targets.byID[1]
+			target.Conn.Client = newClient(t, network(t, page.log), Settings{BaseURL: page.bridge.srv.URL, Token: testToken,
+				Proxy: &outbound.Proxy{Type: outbound.ProxyHTTP, Address: p.srv.Listener.Addr().String()}})
+			page.targets.byID[1] = target
+			sent := page.adapter.SendDirect(t.Context(), call, m)
+			m.ChatID, m.MessageID = "dm", "m1"
+			m.Message = messages.EditedDirectMessage(input, messages.DirectEdit{Status: "resolved", At: page.clock.Now()})
+			edited := page.adapter.EditDirect(t.Context(), call, m)
+			for op, out := range map[string]delivery.DirectOutcome{"send": sent, "edit": edited} {
+				if out.Kind != delivery.OutcomeTransient || out.Reason != "" || out.Status != 0 || out.Unanswered {
+					t.Errorf("Page %s through a refusing proxy = %+v", op, out)
+				}
+			}
+			if got := p.seen(); len(got) != 2 || got[0].Method != http.MethodPost || got[1].Method != http.MethodPut {
+				t.Fatal("expected both Page requests at the proxy")
+			}
+		})
+	}
 	own := newAdapterEnv(t)
 	own.bridge.answer("post", answerJSON(http.StatusProxyAuthRequired, "text/plain", "who?"))
 	if o := callOp(t, own.adapter, "post", t.Context()); o.Kind != delivery.OutcomeUnknown ||

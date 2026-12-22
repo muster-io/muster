@@ -19063,6 +19063,9 @@ components:
             bot_can_start:
               type: boolean
               description: Whether the bot can write to a person who never wrote to it.
+            pages:
+              type: boolean
+              description: Accept Pages with layout, buttons if offered, presses and edits. Absent means false.
         private_answers:
           type: array
           description: 'How the bridge can show an answer to one person only: an ephemeral message, a pop-up (short plain
@@ -19110,7 +19113,8 @@ components:
               minimum: 1
         deletion_events:
           type: boolean
-          description: The bridge reports `message_deleted` when a message of the bot is deleted in the messenger.
+          description: The bridge reports `message_deleted` only for a message of the bot deleted in a channel.
+            Direct messages never produce this event.
     BridgeLimits:
       x-bridge-schema: Limits
       type: object
@@ -19201,7 +19205,12 @@ components:
             const: press
           message_id:
             type: string
-            description: The message the button belongs to, a Root message or a Thread reply.
+            description: The Root message, Thread reply or direct message the button belongs to.
+          direct_chat_id:
+            type: string
+            description: The chat_id returned by sendDirectMessage, present exactly for a press on a direct message.
+            minLength: 1
+            maxLength: 512
           user:
             $ref: '#/components/schemas/BridgePerson'
           data:
@@ -19258,8 +19267,10 @@ components:
       allOf:
       - $ref: '#/components/schemas/BridgeEventBase'
       - type: object
-        description: A message of the bot was deleted in the messenger; sent when `capabilities.deletion_events` is
-          declared.
+        description: A message of the bot was deleted in a channel. Send this event only with
+          `capabilities.deletion_events`. The event identifies a channel message by `message_id` alone.
+          Never report a deleted direct message here, even if it has the same id. Answer `gone` on a later
+          `editDirectMessage` for the deleted Page.
         required:
         - message_id
         properties:

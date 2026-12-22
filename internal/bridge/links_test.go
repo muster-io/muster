@@ -162,6 +162,10 @@ func TestFindUsers(t *testing.T) {
 	}{
 		{"one", `{"items":[{"external_id":"u-bob","display_name":"Bob Brown","handle":"bob@example.org"}]}`, 200, true,
 			""},
+		{"only items extension", `{"ITEMS":[{"external_id":"u-bob","display_name":"Bob Brown"}]}`, 200, false, ClassInvalid},
+		{"only id extension", `{"items":[{"EXTERNAL_ID":"u-bob","display_name":"Bob Brown"}]}`, 200, false, ClassInvalid},
+		{"extensions", `{"items":[{"external_id":"u-bob","EXTERNAL_ID":"other","display_name":"Bob Brown",` +
+			`"handle":"bob@example.org","HANDLE":42}],"ITEMS":[]}`, 200, true, ""},
 		{"none", `{"items":[]}`, 200, false, ""},
 		{"two", `{"items":[{"external_id":"a","display_name":"A"},{"external_id":"b","display_name":"B"}]}`, 200,
 			false, ClassInvalid},
@@ -233,6 +237,7 @@ func TestSendDirectMessage(t *testing.T) {
 		class  Class
 	}{
 		{http.StatusCreated, "application/json", `{"replayed":false}`, ClassInvalid},
+		{http.StatusCreated, "application/json", `{"MESSAGE_ID":"other"}`, ClassInvalid},
 		{http.StatusForbidden, "application/problem+json", `{"title":"no","class":"forbidden"}`, ClassForbidden},
 	} {
 		s := startStandIn(t, answerJSON(c.status, c.ct, c.body))
@@ -240,6 +245,21 @@ func TestSendDirectMessage(t *testing.T) {
 		if _, r := cl.SendDirectMessage(t.Context(), outbound.ClassInteractive, "k", "u", "b"); r.Classification.Class !=
 			c.class {
 			t.Errorf("%d %s = %+v", c.status, c.body, r)
+		}
+	}
+	for _, c := range []struct {
+		body, chat string
+		replayed   bool
+	}{
+		{`{"message_id":"dm1","CHAT_ID":42}`, "", false},
+		{`{"CHAT_ID":42,"message_id":"dm1","chat_id":"c","replayed":true}`, "c", true},
+	} {
+		s := startStandIn(t, answerJSON(http.StatusCreated, "application/json", c.body))
+		cl := newClient(t, network(t, nil), Settings{BaseURL: s.srv.URL, Token: testToken})
+		out, r := cl.SendDirectMessage(t.Context(), outbound.ClassInteractive, "k", "u", "b")
+		if !r.OK() || out.MessageId != "dm1" || out.Replayed != c.replayed || (out.ChatId == nil) != (c.chat == "") ||
+			out.ChatId != nil && *out.ChatId != c.chat {
+			t.Errorf("extension changed the code response for %s", c.body)
 		}
 	}
 }
@@ -273,7 +293,8 @@ func codeInfo() Info {
 	var i Info
 	i.ProtocolVersion, i.UserLookup = ProtocolVersion, gen.Email
 	i.Capabilities.DirectMessages = &struct {
-		BotCanStart bool `json:"bot_can_start"`
+		BotCanStart bool  `json:"bot_can_start"`
+		Pages       *bool `json:"pages,omitempty"`
 	}{BotCanStart: true}
 	return i
 }

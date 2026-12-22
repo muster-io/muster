@@ -1171,7 +1171,7 @@ WITH edits AS MATERIALIZED (
     FROM direct_messages m
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack', 'bridge')
     WHERE m.org_id = @org_id AND m.edit_state = 'due' AND m.edit_next_attempt_at <= @due
       AND (m.lease_until IS NULL OR m.lease_until <= @now)
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
@@ -1195,7 +1195,10 @@ WITH edits AS MATERIALIZED (
 ), claimed AS (
     SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
            -- Bound a drain even if new edits arrive at the very same clock instant.
-           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
+           (SELECT count(*) FROM direct_messages all_due
+            JOIN connections ac ON ac.org_id = all_due.org_id AND ac.id = all_due.connection_id
+                AND ac.type IN ('telegram', 'mattermost', 'slack', 'bridge')
+            WHERE all_due.org_id = @org_id
               AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
            ''::text AS blocker
     FROM direct_messages d
@@ -1398,7 +1401,7 @@ WITH due AS (
     SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
            m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack', 'bridge')
     WHERE m.org_id = @org_id AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
@@ -3468,7 +3471,7 @@ RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id;
 -- A short claim of heads can still expose other due Pages for the same people.
 -- name: CountDueDirectMessages :one
 SELECT count(*) FROM direct_messages m
-JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack', 'bridge')
 WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
   AND m.next_attempt_at <= @due::timestamptz;
 
@@ -3480,7 +3483,7 @@ WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
 WITH heads AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack', 'bridge')
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
@@ -3536,7 +3539,10 @@ FOR NO KEY UPDATE;
 -- Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
 -- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.account_link_id, m.attempts, m.first_failed_at,
-       c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger, c.version AS connection_version,
+       c.bridge_bot_version AS current_bot_version, m.bridge_bot_version AS original_bot_version,
+       c.bridge_info, coalesce(a.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+       (m.snooze_button_seconds IS NOT NULL)::boolean AS buttons_frozen,
        m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
        coalesce(actor.name, sa.name, '')::text AS edit_actor,
        coalesce(u.time_zone, o.time_zone)::text AS time_zone,
@@ -3582,6 +3588,7 @@ WHERE m.org_id = @org_id AND m.id = @id;
 
 -- name: StartDirectSend :execrows
 UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz,
+    bridge_bot_version = coalesce(bridge_bot_version, sqlc.narg('bot_version')::bigint),
     snooze_button_seconds = coalesce(snooze_button_seconds, @button_seconds::bigint[])
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
@@ -3592,6 +3599,7 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
     sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
     snooze_buttons_confirmed = (@state = 'sent' AND NOT @plain::boolean),
+    snooze_button_seconds = coalesce(sqlc.narg('offered_seconds')::bigint[], snooze_button_seconds),
     edit_state = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN @at::timestamptz END,
     edit_status = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -3600,7 +3608,7 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     edit_actor_user_id = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
     edit_actor_service_account_id = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
     attempts = attempts + CASE WHEN @counted::boolean THEN 1 ELSE 0 END,
-    last_error_class = sqlc.narg('error_class')::text,
+    last_error_class = CASE WHEN @cancelled::boolean THEN last_error_class ELSE sqlc.narg('error_class')::text END,
     first_failed_at = CASE WHEN sqlc.narg('error_class')::text = 'transient'
                            THEN coalesce(first_failed_at, @at::timestamptz) ELSE first_failed_at END
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
@@ -3714,18 +3722,29 @@ WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
   AND (@state <> 'none' OR account_link_id IS NULL)
   AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
--- A press on an unlinked message still gets a private answer.
+-- A press on an unlinked message still gets a private answer. In one
+-- snapshot prefer the signed Page over another message with the same
+-- external ids. Until a Bridge send settles, only its signed id and
+-- original bot can identify a possible press. It cannot run a Command.
 -- name: GetDirectBinding :one
-SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
+SELECT m.public_id, m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
+       (m.state <> 'sent')::boolean AS pending,
        coalesce(u.language, 'en')::text AS language,
        (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS snooze_durations_seconds
 FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
-WHERE m.org_id = @org_id AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
-  AND m.public_id = @public_id AND m.state = 'sent' AND m.connection_id = @connection_id
-  AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text;
+WHERE m.org_id = @org_id AND m.connection_id = @connection_id
+  AND (c.type <> 'bridge' OR m.bridge_bot_version = c.bridge_bot_version)
+  AND (NOT @bridge_chat::boolean OR c.type = 'bridge')
+  AND ((m.state = 'sent' AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_buttons_confirmed)
+        AND (m.public_id = @public_id OR @bridge_chat::boolean)
+        AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text)
+       OR (@bridge_chat::boolean AND m.public_id = @public_id
+           AND m.state IN ('sending', 'waiting') AND cardinality(m.snooze_button_seconds) > 0))
+ORDER BY (m.public_id = @public_id) DESC, m.id DESC
+LIMIT 1;
 
 -- Recheck the exact sent message and the original Account link in the
 -- dispatcher's transaction. A new link to the same person cannot substitute.
@@ -3738,7 +3757,13 @@ JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.u
     AND a.connection_id = m.connection_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN routes r ON r.org_id = m.org_id AND r.id = @route_id
-WHERE m.org_id = @org_id AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
+WHERE m.org_id = @org_id AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_buttons_confirmed)
+  -- Hold the original bot through the Command. A key share alone allows
+  -- concurrent changes of the token or URL.
+  AND (c.type <> 'bridge' OR EXISTS (
+      SELECT 1 FROM connections bot
+      WHERE bot.org_id = m.org_id AND bot.id = m.connection_id AND bot.deleted_at IS NULL
+        AND bot.bridge_bot_version = m.bridge_bot_version FOR SHARE OF bot))
   AND m.public_id = @public_id AND m.alert_group_id = @alert_group_id
   AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
   AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text

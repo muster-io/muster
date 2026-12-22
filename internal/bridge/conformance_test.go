@@ -36,7 +36,7 @@ import (
 // whose info declares no roles.
 var everyFeature = slices.Concat([]string{"PASS info", "ROLES messenger", "PASS channel_check", "PASS post",
 	"PASS replayed_key", "PASS buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref", "PASS forbidden_channel",
-	"PASS user_lookup", "PASS direct_message", "PASS delete", "PASS poll", "SKIP press: --no-interactive",
+	"PASS user_lookup", "PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages", "PASS delete", "PASS poll", "SKIP press: --no-interactive",
 	"SKIP push: --no-interactive", "PASS answer"}, noGateway)
 
 // noGateway are the last lines of a run against a bridge without the role gateway.
@@ -342,6 +342,7 @@ func TestConformanceReducedFeatures(t *testing.T) {
 		"SKIP buttons: the bridge does not offer buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref",
 		"SKIP forbidden_channel: no --forbidden-channel", "SKIP user_lookup: the bridge looks up nobody",
 		"SKIP direct_message: the bridge does not offer direct_messages",
+		"SKIP direct_message_page: the bridge does not offer direct_messages.pages",
 		"SKIP delete: the bridge does not offer delete", "PASS poll", "SKIP press: the bridge does not offer buttons",
 		"SKIP push: the bridge does not offer push", "PASS answer"}, noGateway))
 	if failed {
@@ -503,7 +504,7 @@ func TestConformanceInteractive(t *testing.T) {
 	if failed || push < 0 || wait != push+1 || len(strings.Fields(lines[push])) != 3 {
 		t.Fatalf("failed %v, lines %q", failed, w.lines)
 	}
-	sameLines(t, slices.Delete(slices.Clone(lines), push, wait+1), slices.Concat(everyFeature[:14],
+	sameLines(t, slices.Delete(slices.Clone(lines), push, wait+1), slices.Concat(everyFeature[:15],
 		[]string{"PASS press", "PASS push", "PASS answer"}, noGateway))
 	answers := f.Answers()
 	if len(answers) != 1 || answers[0].Bot != 2 || answers[0].EventType != "press" || answers[0].ShownAs != "ephemeral" ||
@@ -733,7 +734,7 @@ func TestConformanceKeepsSecrets(t *testing.T) {
 		ForbiddenChannel: "f", Handle: "h", Log: logging.New(&log, logging.LevelInfo)}
 	lines, failed := run(t, cfg)
 	all := strings.Join(lines, "\n") + log.String()
-	if !failed || len(lines) != 19 || !strings.Contains(all, "[redacted]") || strings.Contains(all, testToken) ||
+	if !failed || len(lines) != 20 || !strings.Contains(all, "[redacted]") || strings.Contains(all, testToken) ||
 		strings.Contains(all, testPushSecret) {
 		t.Fatalf("lines %q, log %s", lines, log.String())
 	}
@@ -895,7 +896,7 @@ var gatewayLines = []string{"PASS info", "ROLES gateway", "SKIP channel_check: "
 	"SKIP post: " + notMessenger, "SKIP replayed_key: " + notMessenger, "SKIP buttons: " + notMessenger,
 	"SKIP edit: " + notMessenger, "SKIP thread_reply: " + notMessenger, "SKIP thread_ref: " + notMessenger,
 	"SKIP forbidden_channel: " + notMessenger, "SKIP user_lookup: " + notMessenger,
-	"SKIP direct_message: " + notMessenger, "SKIP delete: " + notMessenger, "PASS poll",
+	"SKIP direct_message: " + notMessenger, "SKIP direct_message_page: " + notMessenger, "SKIP delete: " + notMessenger, "PASS poll",
 	"SKIP press: " + notMessenger, "SKIP push: " + notMessenger, "PASS answer"}
 
 // gatewayConf is a run against the fake's gateway bot with the contact, without a channel.
@@ -968,7 +969,7 @@ func TestConformanceBothRoles(t *testing.T) {
 	cfg := conf(f, nil)
 	cfg.Contact = "+10000000001"
 	lines, failed := run(t, cfg)
-	want := slices.Concat([]string{"PASS info", "ROLES messenger gateway"}, everyFeature[2:17],
+	want := slices.Concat([]string{"PASS info", "ROLES messenger gateway"}, everyFeature[2:18],
 		[]string{"PASS notification", "SKIP notification_acknowledged: --no-interactive"})
 	sameLines(t, lines, want)
 	if failed {
@@ -1085,5 +1086,142 @@ func TestConformanceGatewayPushOnly(t *testing.T) {
 	if failed || push < 0 || lines[len(lines)-1] != "PASS notification_acknowledged" ||
 		!slices.Contains(lines, "SKIP poll: the bridge does not offer poll") {
 		t.Fatalf("failed %v, lines %q", failed, lines)
+	}
+}
+
+func TestConformanceDirectPage(t *testing.T) {
+	f := startFake(t)
+	cfg := conf(f, nil)
+	cfg.Real = clock.NewManual(time.Date(2026, 10, 1, 12, 34, 0, 0, time.UTC))
+	lookup := func(body string) {
+		t.Helper()
+		if err := f.SetFault(fakeserver.Fault{Path: "/v1/users", Status: http.StatusOK, Body: body, Times: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkPage := func(m fakebridge.DirectMessage, buttons int) {
+		t.Helper()
+		if m.UserExternalID != fakebridge.AliceID {
+			t.Error("the Page went to a different person than --handle alice")
+		}
+		if m.ChatID == "" || m.Layout == nil || len(m.Edits) != 1 || m.Edits[0].ChatId != m.ChatID || len(m.Buttons) != buttons {
+			t.Fatalf("Page: %+v", m)
+		}
+		for _, button := range m.Buttons {
+			if len(button.Data) != 64 {
+				t.Fatal("the probe did not use the full button data allowance")
+			}
+		}
+		for _, edit := range []bool{false, true} {
+			body, layout := m.Body, *m.Layout
+			status := gen.LayoutStatus{Key: gen.LayoutStatusKeyFiring, Word: "Firing"}
+			notices := []string{"Page · critical", "Step 1 of the chain test · important", "Route test"}
+			title := 2
+			if edit {
+				body, layout = m.Edits[0].Body, m.Edits[0].Layout
+				status = gen.LayoutStatus{Key: gen.LayoutStatusKeyAcknowledged, Word: "Acknowledged"}
+				notices = slices.Insert(notices, 1, "Acknowledged by Muster at 12:34")
+				title++
+			} else if buttons == 0 {
+				notices = append(notices, "Open the Alert Group in Muster to acknowledge or snooze it.")
+			}
+			if layout.Number != 1 || layout.Title != checkTitle+"direct_message_page" || layout.Status != status ||
+				!slices.Equal(layout.Notices, notices) || !slices.Equal(layout.Links, []gen.LayoutLink{{Label: "#1", Url: checkLink}}) ||
+				layout.Order == nil || !slices.Equal(*layout.Order, []gen.LayoutBlock{"fields", "text", "labels", "alerts"}) ||
+				layout.Fields == nil || len(layout.Fields) != 0 || layout.Labels == nil || len(layout.Labels) != 0 ||
+				layout.Assignees == nil || len(layout.Assignees) != 0 || !layout.Owner.IsNull() || !layout.Alerts.IsNull() ||
+				layout.Summary != "" || layout.Description != "" {
+				t.Fatalf("Page layout, edit=%t: %+v", edit, layout)
+			}
+			want := slices.Insert(notices, title, checkTitle+`direct\_message\_page`, `\#1 <`+checkLink+">")
+			if body != strings.Join(want, "  \n") || len([]rune(body)) > MinBodyLength {
+				t.Fatalf("Page body, edit=%t: %q", edit, body)
+			}
+		}
+	}
+	caps := fakebridge.DefaultConfig().Capabilities
+	caps.DirectMessages.Pages = new(true)
+	caps.Buttons.MaxPerMessage, caps.Buttons.MaxPerRow = 2, 2
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure(t, f, `{"limits":{"max_body_length":500,"edit_max_age_seconds":null},"capabilities":`+string(raw)+`}`)
+	const other = `"ITEMS":[{"external_id":"u-bob","display_name":"Bob","handle":"bob"}]`
+	lookup(`{"items":[{"EXTERNAL_ID":"u-vera","external_id":"u-alice","display_name":"Alice","handle":"alice"}],` + other + `}`)
+	lines, failed := run(t, cfg)
+	want := slices.Clone(everyFeature)
+	want[12] = "PASS direct_message_page"
+	sameLines(t, lines, want)
+	d := f.DirectMessages()
+	if failed || len(d) != 2 {
+		t.Fatalf("direct messages: %+v", d)
+	}
+	checkPage(d[1], 2)
+	configure(t, f, `{"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`)
+	lookup(`{` + other + `,"items":[{"external_id":"u-alice","EXTERNAL_ID":"u-vera","display_name":"Alice","handle":"alice"}]}`)
+	lines, failed = run(t, cfg)
+	if failed || !slices.Contains(lines, "PASS direct_message_page") || len(f.DirectMessages()) != 4 {
+		t.Fatalf("without buttons %v", lines)
+	}
+	checkPage(f.DirectMessages()[3], 0)
+	configure(t, f, `{"capabilities":{"direct_messages":{"bot_can_start":false,"pages":true}}}`)
+	lines, failed = run(t, cfg)
+	if failed || !slices.Contains(lines, "SKIP direct_message_page: the bot cannot start a direct chat (bot_can_start is false)") || len(f.DirectMessages()) != 4 {
+		t.Fatalf("without initiation %v", lines)
+	}
+}
+
+func TestConformanceSkipsPageExtension(t *testing.T) {
+	f := startFake(t)
+	info := validInfo(t, set("capabilities.direct_messages", "Pages", true))
+	if err := f.SetFault(fakeserver.Fault{Path: "/v1/info", Status: http.StatusOK, Body: string(info), Times: 1}); err != nil {
+		t.Fatal(err)
+	}
+	lines, failed := run(t, conf(f, nil))
+	sameLines(t, lines, everyFeature)
+	if failed || len(f.DirectMessages()) != 1 {
+		t.Fatal("expected only the Account link message")
+	}
+	for _, req := range f.Requests() {
+		if req.Path == "/v1/direct-messages" && strings.Contains(req.Body, `"layout"`) {
+			t.Fatal("the probe sent a Page to a bridge without pages")
+		}
+	}
+}
+
+func TestConformanceRefusesInvalidPage(t *testing.T) {
+	f := startFake(t)
+	configure(t, f, `{"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`)
+	for _, fault := range []fakeserver.Fault{
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","replayed":false}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","CHAT_ID":"c","replayed":false}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","chat_id":null,"CHAT_ID":"c","replayed":false}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","chat_id":"c","REPLAYED":false}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","chat_id":"c","replayed":true,"REPLAYED":false}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","chat_id":"c","REPLAYED":false,"replayed":true}`},
+		{Path: "/v1/direct-messages", BodyContains: `"layout"`, Status: http.StatusCreated, Body: `{"message_id":"m","chat_id":"c","replayed":true}`},
+		{Path: "/v1/direct-messages/*", Status: http.StatusOK, Body: `{}`},
+		{Path: "/v1/direct-messages/*", Status: http.StatusForbidden, Body: `{"detail":"private-user"}`, ContentType: "application/problem+json"},
+	} {
+		if fault.ContentType == "" {
+			fault.ContentType = "application/json"
+		}
+		fault.Times = 1
+		if err := f.SetFault(fault); err != nil {
+			t.Fatal(err)
+		}
+		before := len(f.Requests())
+		lines, failed := run(t, conf(f, nil))
+		if !failed || !slices.Contains(lines, "PASS direct_message") || !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "FAIL direct_message_page:") }) || strings.Contains(strings.Join(lines, " "), "private-user") {
+			t.Fatalf("Page failure %d: %v", fault.Status, lines)
+		}
+		if fault.Status == http.StatusCreated {
+			for _, req := range f.Requests()[before:] {
+				if strings.HasPrefix(req.Path, "/v1/direct-messages/") {
+					t.Fatalf("the probe edited a Page after an invalid send response: %s", fault.Body)
+				}
+			}
+		}
 	}
 }

@@ -29,7 +29,7 @@ func (s *Service) TelegramHold(ctx context.Context, connection int64, chat strin
 // Telegram's chat can be held longer than the Connection, even on the second
 // call in a round. Look it up without invoking the adapter or taking a token.
 func (w *Worker) heldCall(ctx context.Context, org int64, d Destination, discussion bool, local Outcome) (Outcome, error) {
-	if d.Type == TypeMattermost || d.Type == TypeSlack {
+	if d.Type == TypeMattermost || d.Type == TypeSlack || d.Type == TypeBridge {
 		// Another replica may have recorded a later Connection hold.
 		// A longer Destination hold must still apply only to that Destination.
 		shared, err := w.nativeHold(ctx, w.Store.q(), org, d)

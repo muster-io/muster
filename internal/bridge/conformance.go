@@ -216,7 +216,7 @@ func (cn *conformance) steps() []conformanceStep {
 		{"replayed_key", m, cn.replayedKey}, {"buttons", m, cn.buttons}, {"edit", m, cn.edit},
 		{"thread_reply", m, cn.threadReply}, {"thread_ref", m, cn.threadRefStep},
 		{"forbidden_channel", m, cn.forbiddenChannel}, {"user_lookup", m, cn.userLookup},
-		{"direct_message", m, cn.directMessage}, {"delete", m, cn.deleteStep}, {"poll", "", cn.poll},
+		{"direct_message", m, cn.directMessage}, {"direct_message_page", m, cn.directPage}, {"delete", m, cn.deleteStep}, {"poll", "", cn.poll},
 		{"", "", cn.openListener}, {"press", m, cn.press}, {"push", m, cn.push}, {"answer", "", cn.answer},
 		{"notification", g, cn.notification}, {"notification_acknowledged", g, cn.notificationAcknowledged}}
 }
@@ -339,7 +339,7 @@ func (cn *conformance) content(step, colour string, buttons []gen.Button) gen.Me
 		Layout: checkLayout(step, colour)}
 }
 
-// checkOrder is the order of the blocks of the layout of every test message, which version 1 of the protocol added
+// checkOrder is the order of the blocks of the layout of a channel test message, which version 1 of the protocol added
 // (C-38.FR-6): the Alert list before the fields, with the key labels, empty, last (C-38.AC-11).
 var checkOrder = []gen.LayoutBlock{gen.LayoutBlockAlerts, gen.LayoutBlockFields, gen.LayoutBlockText,
 	gen.LayoutBlockLabels}
@@ -432,14 +432,7 @@ func (cn *conformance) buttons(ctx context.Context) {
 		cn.skip(step, "the bridge does not offer buttons")
 		return
 	}
-	styles := buttonStyles[:min(len(buttonStyles), caps.MaxPerMessage)]
-	buttons := make([]gen.Button, 0, len(styles))
-	data := make([]string, 0, len(styles))
-	for n, style := range styles {
-		d := (fmt.Sprintf("check-%d-", n+1) + randomText(maxData))[:maxData]
-		buttons = append(buttons, gen.Button{Label: string(style), Style: style, Data: d})
-		data = append(data, d)
-	}
+	buttons, data := checkButtons(caps.MaxPerMessage)
 	in := postInput(gen.Test, cn.cfg.Channel, cn.content(step, messages.ColourFiring, buttons), false)
 	out, r := cn.c.PostMessage(ctx, outbound.ClassInteractive, cn.key(step), in)
 	if r.OK() {
@@ -530,22 +523,7 @@ func (cn *conformance) userLookup(ctx context.Context) {
 
 func (cn *conformance) directMessage(ctx context.Context) {
 	const step = "direct_message"
-	switch dm := cn.info.Capabilities.DirectMessages; {
-	case dm == nil:
-		cn.skip(step, "the bridge does not offer direct_messages")
-		return
-	case !dm.BotCanStart:
-		cn.skip(step, "the bot cannot start a direct chat (bot_can_start is false)")
-		return
-	case cn.info.UserLookup == gen.None:
-		cn.skip(step, "the bridge looks up nobody")
-		return
-	case cn.cfg.Handle == "":
-		cn.skip(step, "no --handle")
-		return
-	case cn.person == nil:
-		// user_lookup ran and its own line says why it found nobody.
-		cn.skip(step, "no person found")
+	if !cn.canWrite(step) {
 		return
 	}
 	_, r := cn.c.SendDirectMessage(ctx, outbound.ClassInteractive, cn.key(step), cn.person.ExternalId,
@@ -1049,4 +1027,72 @@ func (l *pushListener) refusals() string {
 		return "; the push listener refused 1 push, which " + l.last
 	}
 	return fmt.Sprintf("; the push listener refused %d pushes, the last of which %s", l.refused, l.last)
+}
+
+func checkButtons(limit int) ([]gen.Button, []string) {
+	styles := buttonStyles[:min(len(buttonStyles), limit)]
+	buttons := make([]gen.Button, 0, len(styles))
+	data := make([]string, 0, len(styles))
+	for n, style := range styles {
+		d := (fmt.Sprintf("check-%d-", n+1) + randomText(maxData))[:maxData]
+		buttons = append(buttons, gen.Button{Label: string(style), Style: style, Data: d})
+		data = append(data, d)
+	}
+	return buttons, data
+}
+
+func (cn *conformance) canWrite(step string) bool {
+	switch dm := cn.info.Capabilities.DirectMessages; {
+	case dm == nil:
+		cn.skip(step, "the bridge does not offer direct_messages")
+		return false
+	case !dm.BotCanStart:
+		cn.skip(step, "the bot cannot start a direct chat (bot_can_start is false)")
+		return false
+	case cn.info.UserLookup == gen.None:
+		cn.skip(step, "the bridge looks up nobody")
+		return false
+	case cn.cfg.Handle == "":
+		cn.skip(step, "no --handle")
+		return false
+	case cn.person == nil:
+		// user_lookup ran and its own line says why it found nobody.
+		cn.skip(step, "no person found")
+		return false
+	}
+	return true
+}
+
+func (cn *conformance) directPage(ctx context.Context) {
+	const step = "direct_message_page"
+	if dm := cn.info.Capabilities.DirectMessages; dm == nil || dm.Pages == nil || !*dm.Pages {
+		cn.skip(step, "the bridge does not offer direct_messages.pages")
+		return
+	}
+	if !cn.canWrite(step) {
+		return
+	}
+	page := messages.DirectInput{Language: "en", Number: 1, Title: checkTitle + step, Severity: "critical",
+		Link: checkLink, Route: "test", Step: 1, Chain: "test", Importance: "important"}
+	body, layout := pageLayout(messages.DirectMessageContent(page, cn.info.Capabilities.Buttons != nil), cn.info)
+	in := gen.DirectMessageInput{Body: body, Layout: &layout, UserExternalId: cn.person.ExternalId}
+	if caps := cn.info.Capabilities.Buttons; caps != nil {
+		buttons, _ := checkButtons(caps.MaxPerMessage)
+		in.Buttons = &buttons
+	}
+	out, r := cn.c.sendPage(ctx, outbound.ClassInteractive, cn.key(step), in)
+	if !cn.status(step, r, http.StatusCreated) {
+		return
+	}
+	if out.Replayed {
+		cn.fail(step, "a new key was replayed")
+		return
+	}
+	edit := messages.EditedDirectMessage(page, messages.DirectEdit{Status: messages.ColourAcknowledged,
+		Actor: "Muster", At: cn.cfg.Real.Now(), TimeZone: "UTC"})
+	body, layout = pageLayout(edit, cn.info)
+	r = cn.c.editPage(ctx, outbound.ClassInteractive, out.MessageId, gen.EditDirectMessageInput{ChatId: *out.ChatId, Body: body, Layout: layout})
+	if cn.status(step, r, http.StatusNoContent) {
+		cn.pass(step)
+	}
 }

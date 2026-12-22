@@ -54,7 +54,8 @@ ORDER BY lower(c.name), c.id;
 -- ListDirectLinks reads the setting and the owner's links in the same snapshot after LockRulesUser.
 -- Without links the one row holds the setting and an empty public_id.
 -- name: ListDirectLinks :many
-SELECT o.direct_messages, coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
+SELECT o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+       coalesce(al.public_id, '')::text AS public_id, coalesce(al.messenger, '')::text AS messenger,
        coalesce(c.public_id, '')::text AS connection_public_id, coalesce(c.name, '')::text AS connection_name,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM organizations o
@@ -163,7 +164,8 @@ WHERE org_id = @org_id AND user_id = @user_id AND public_id = @link
 FOR SHARE;
 
 -- name: GetDirectTarget :one
-SELECT o.direct_messages, u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
+SELECT o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
+       u.status AS user_status, u.role AS user_role, al.id AS link_id, al.messenger, c.id AS connection_id,
        c.public_id AS connection_public_id, c.name AS connection_name, (c.deleted_at IS NOT NULL)::boolean AS deleted
 FROM organizations o
 JOIN users u ON u.org_id = @org_id AND u.id = @user_id

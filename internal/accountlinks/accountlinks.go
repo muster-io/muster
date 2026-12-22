@@ -391,7 +391,7 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Link, error) {
 			ConnectionName: r.ConnectionName, ExternalID: r.ExternalID, Username: textPtr(r.Username),
 			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt,
 			DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: r.Messenger,
-				ConnectionDeleted: r.ConnectionDeleted}, r.DirectMessages)}
+				ConnectionDeleted: r.ConnectionDeleted, BridgePages: notificationrules.BridgePages(r.BridgeInfo, r.BridgeInbound)}, r.DirectMessages)}
 	}
 	return out, nil
 }
@@ -595,12 +595,12 @@ func (s *Service) link(ctx context.Context, q Queries, u dbgen.LockLinkUserRow, 
 // consume finishes a new or repeated link. Availability uses the setting and Connection
 // as of this statement, after waiting for the User and writing the link.
 func (s *Service) consume(ctx context.Context, q Queries, id int64, now time.Time, link *Link) error {
-	row, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Now: now, OrgID: s.cfg.OrgID, ID: id})
+	row, err := q.ConsumeLinkRequest(ctx, dbgen.ConsumeLinkRequestParams{Link: link.PublicID, Now: now, OrgID: s.cfg.OrgID, ID: id})
 	if err != nil {
 		return fmt.Errorf("consume the link request: %w", err)
 	}
 	link.DirectMessageReason = notificationrules.Qualify(&notificationrules.DirectLink{Messenger: link.Messenger,
-		ConnectionDeleted: row.ConnectionDeleted}, row.DirectMessages)
+		ConnectionDeleted: row.ConnectionDeleted, BridgePages: notificationrules.BridgePages(row.BridgeInfo, row.BridgeInbound)}, row.DirectMessages)
 	return nil
 }
 

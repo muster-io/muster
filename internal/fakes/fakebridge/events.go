@@ -139,6 +139,7 @@ func pushKey(secret string) ([]byte, error) {
 
 // sent is an event as the fake keeps it to answer it: its bot, its type, its message and the person behind it.
 type sent struct {
+	direct    bool
 	bot       int
 	typ       string
 	messageID string
@@ -153,12 +154,13 @@ type pending struct {
 
 // The events as the bot sends them. Each type has its own shape, so that thread_ref stays in a Thread message as null.
 type pressEvent struct {
-	ID         string     `json:"id"`
-	Type       string     `json:"type"`
-	OccurredAt time.Time  `json:"occurred_at"`
-	MessageID  string     `json:"message_id"`
-	User       gen.Person `json:"user"`
-	Data       string     `json:"data"`
+	DirectChatID string     `json:"direct_chat_id,omitempty"`
+	ID           string     `json:"id"`
+	Type         string     `json:"type"`
+	OccurredAt   time.Time  `json:"occurred_at"`
+	MessageID    string     `json:"message_id"`
+	User         gen.Person `json:"user"`
+	Data         string     `json:"data"`
 }
 
 type threadMessageEvent struct {
@@ -198,7 +200,9 @@ func (f *Fake) Answers() []Answer {
 func (f *Fake) queue(ctx context.Context, b *bot, typ, messageID, userID string, v func(id string) any) Event {
 	f.eventIDs++
 	id := "e" + strconv.Itoa(f.eventIDs)
-	raw, err := json.Marshal(v(id))
+	value := v(id)
+	press, _ := value.(pressEvent)
+	raw, err := json.Marshal(value)
 	if err != nil {
 		panic(fmt.Sprintf("fakebridge: an event: %v", err))
 	}
@@ -207,7 +211,7 @@ func (f *Fake) queue(ctx context.Context, b *bot, typ, messageID, userID string,
 	b.changed = make(chan struct{})
 	ev := Event{Bot: b.n, Event: raw}
 	f.events = append(f.events, ev)
-	f.sent[id] = sent{bot: b.n, typ: typ, messageID: messageID, userID: userID}
+	f.sent[id] = sent{bot: b.n, direct: press.DirectChatID != "", typ: typ, messageID: messageID, userID: userID}
 	if f.config.Push != nil {
 		f.toPush = append(f.toPush, pending{id: id, raw: raw})
 		f.startPusher(ctx)
@@ -314,7 +318,7 @@ func (f *Fake) pollEvents(w http.ResponseWriter, r *http.Request) {
 // answerEvent answers answerEvent: a repeated Idempotency-Key gets its first answer, replayed; otherwise the answer is
 // recorded for an event of the bot that a person caused, a press, a Thread message, an account_link or a
 // notification_acknowledged, and shown privately for a press when capabilities.private_answers allows it — ephemeral
-// before popup — in the direct chat with the bot for an account_link, as notification for a notification_acknowledged,
+// before popup — in the direct chat for other direct presses and an account_link, as notification for a notification_acknowledged,
 // told in the call, and in the Thread of its message otherwise. An event the bot does not know, and a
 // message_deleted event, are gone.
 func (f *Fake) answerEvent(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +352,9 @@ func (f *Fake) answerEvent(w http.ResponseWriter, r *http.Request) {
 		shown = gen.AnswerShownShownAsDirect
 	case TypeNotificationAcknowledged:
 		shown = gen.AnswerShownShownAsNotification
+	}
+	if ev.direct {
+		shown = gen.AnswerShownShownAsDirect
 	}
 	if ev.typ == TypePress && f.config.Capabilities.PrivateAnswers != nil {
 		switch private := *f.config.Capabilities.PrivateAnswers; {
@@ -427,6 +434,18 @@ func (f *Fake) Press(ctx context.Context, p Press) (Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n, buttons, deleted, found := f.pressable(p.MessageID)
+	var chat string
+	if !found {
+		for _, m := range f.directMessages {
+			if m.ID == p.MessageID && m.ChatID != "" {
+				chat, n, buttons, found = m.ChatID, m.Bot, m.Buttons, true
+				if len(m.Edits) > 0 {
+					buttons = nil
+				}
+				break
+			}
+		}
+	}
 	var data string
 	switch {
 	case p.Data != nil:
@@ -452,7 +471,7 @@ func (f *Fake) Press(ctx context.Context, p Press) (Event, error) {
 	}
 	at := occurred(p.OccurredAt)
 	return f.queue(ctx, f.botByNumber(n), TypePress, p.MessageID, user.ExternalId, func(id string) any {
-		return pressEvent{ID: id, Type: TypePress, OccurredAt: at, MessageID: p.MessageID, User: user, Data: data}
+		return pressEvent{DirectChatID: chat, ID: id, Type: TypePress, OccurredAt: at, MessageID: p.MessageID, User: user, Data: data}
 	}), nil
 }
 

@@ -17,3 +17,7 @@ reverse|POST webhook:bridgeEvent removed `#/components/schemas/NotificationAckno
 # A bridge answers shown_as notification only to the answerEvent of a notification_acknowledged event, which only a
 # bridge in the role gateway sends, so neither a Muster of 0.1 nor a bridge without the role ever meets the value.
 forward|POST /v1/answers added the new `notification` enum value to the `shown_as` response property for the response status `200`
+# Only a Page (sent with direct_messages.pages and a layout) receives these reasons.
+# Account link codes and all other operations keep their previous problem contract.
+forward|POST /v1/direct-messages added the new `account_unavailable` enum value to the `reason` response property for the response status `403`
+forward|POST /v1/direct-messages added the new `bot_blocked` enum value to the `reason` response property for the response status `403`

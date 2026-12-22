@@ -188,8 +188,8 @@ func ParseInfo(body []byte) (Info, error) {
 	if problem := infoShape.check("", top); problem != "" {
 		return Info{}, mismatch("%s", problem)
 	}
-	var i Info
-	if err := json.Unmarshal(body, &i.Info); err != nil {
+	i, err := DecodeInfo(body)
+	if err != nil {
 		if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field != "" {
 			return Info{}, mismatch("%s has the wrong type", te.Field)
 		}
@@ -198,14 +198,14 @@ func ParseInfo(body []byte) (Info, error) {
 	if problem := validateInfo(i.Info); problem != "" {
 		return Info{}, mismatch("%s", problem)
 	}
-	i.Raw = append(json.RawMessage(nil), body...)
 	return i, nil
 }
 
-// DecodeInfo reads a stored copy of info, which ParseInfo accepted when it was read.
+// DecodeInfo reads the same fields from fresh and stored info. An unknown
+// extension such as Pages must never enable the optional pages capability.
 func DecodeInfo(raw []byte) (Info, error) {
 	var i Info
-	if err := json.Unmarshal(raw, &i.Info); err != nil {
+	if err := unmarshalExact(raw, &i.Info); err != nil {
 		return Info{}, fmt.Errorf("decode the stored info: %w", err)
 	}
 	i.Raw = append(json.RawMessage(nil), raw...)
@@ -294,7 +294,7 @@ var infoShape = shape{
 				"group_mentions", "everyone_mentions", "quiet_messages", "status_color", "delete", "deletion_events"},
 			nested: map[string]shape{
 				"buttons":         {required: []string{"max_per_message", "max_per_row", "data_max_bytes", "styles"}},
-				"direct_messages": {required: []string{"bot_can_start"}},
+				"direct_messages": {required: []string{"bot_can_start"}, optional: []string{"pages"}},
 				"delete":          {required: []string{"max_age_seconds"}, nullable: []string{"max_age_seconds"}},
 			},
 		},
@@ -504,11 +504,13 @@ type Stored struct {
 	ReadAt time.Time
 }
 
-// InfoStore keeps the copy of info of each Bridge Connection; internal/connections implements it. StoredInfo has no
-// copy for a Connection whose version is no longer conn's, and StoreInfo stores nothing for one.
+// InfoStore keeps the copy of info of each Bridge Connection. StoreInfo
+// replaces only the observed copy for conn's version and reports whether
+// it did. A copy that cannot be decoded still supplies its raw data for
+// this comparison, with false from StoredInfo.
 type InfoStore interface {
 	StoredInfo(ctx context.Context, conn Conn) (Stored, bool, error)
-	StoreInfo(ctx context.Context, conn Conn, i Info, at time.Time) error
+	StoreInfo(ctx context.Context, conn Conn, observed, next Stored) (bool, error)
 }
 
 // Conn is a Bridge Connection as InfoCache needs it: its id, its public_id for the log, the version of its
@@ -518,6 +520,10 @@ type Conn struct {
 	PublicID string
 	Version  int64
 	Client   *Client
+
+	// A Page depends on the capabilities other replicas may have just
+	// read. Start from the versioned row, even within the cache lifetime.
+	page bool
 }
 
 // kept is a copy in memory, with the version of the Connection it was read for.
@@ -555,6 +561,11 @@ func (ic *InfoCache) Info(ctx context.Context, conn Conn, class outbound.Class) 
 	if err != nil {
 		return Info{}, storeFailed(err)
 	}
+	if conn.page && !ok {
+		// The delivery worker just checked stored info. Its absence now
+		// means the Connection changed. Never use the previous client.
+		return Info{}, Result{Classification: Classification{Class: ClassTransient}, infoStoreFailed: true}
+	}
 	if ok && ic.business.Now().Sub(cur.ReadAt) < ic.maxAge {
 		return cur.Info, Result{}
 	}
@@ -562,31 +573,56 @@ func (ic *InfoCache) Info(ctx context.Context, conn Conn, class outbound.Class) 
 	if !r.OK() {
 		return cur.Info, r
 	}
-	if err := ic.keep(ctx, conn, i); err != nil {
+	i, err = ic.keep(ctx, conn, cur, i)
+	if err != nil {
 		return i, storeFailed(err)
 	}
 	return i, r
 }
 
 // Refresh reads the info of conn again through its client in class, whatever Muster's copy, as a Connection check
-// does: a fresh read is stored, kept and logged, and a failed one changes nothing. The error is a failure of the
-// store, which leaves the fresh read kept in memory.
+// does. A failed read changes nothing. The error is a failure of the store.
 func (ic *InfoCache) Refresh(ctx context.Context, conn Conn, class outbound.Class) (Info, Result, error) {
+	cur, _, err := ic.store.StoredInfo(ctx, conn)
+	if err != nil {
+		return Info{}, storeFailed(err), err
+	}
 	i, r := conn.Client.GetInfo(ctx, class)
 	if !r.OK() {
 		return Info{}, r, nil
 	}
-	return i, r, ic.keep(ctx, conn, i)
+	i, err = ic.keep(ctx, conn, cur, i)
+	return i, r, err
 }
 
-// keep keeps a fresh read of the info of conn in memory, logs bridge_info_read and stores it.
-func (ic *InfoCache) keep(ctx context.Context, conn Conn, i Info) error {
-	now := ic.business.Now()
-	ic.mu.Lock()
-	ic.copies[conn.ID] = kept{version: conn.Version, stored: Stored{Info: i, ReadAt: now}}
-	ic.mu.Unlock()
+// A faster check can withdraw Page support while this getInfo is in flight.
+// Publish only the winner to the cache and the waiting caller.
+func (ic *InfoCache) keep(ctx context.Context, conn Conn, observed Stored, i Info) (Info, error) {
+	next := Stored{Info: i, ReadAt: ic.business.Now()}
 	LogInfoRead(ctx, ic.log, conn.PublicID, i)
-	return ic.store.StoreInfo(ctx, conn, i, now)
+	saved, err := ic.store.StoreInfo(ctx, conn, observed, next)
+	if err != nil {
+		return i, err
+	}
+	if !saved {
+		var ok bool
+		next, ok, err = ic.store.StoredInfo(ctx, conn)
+		if err != nil {
+			return Info{}, err
+		}
+		if !ok {
+			// The Connection was deleted or replaced. A check can report
+			// the answer it got but a Page must not use the old client.
+			if conn.page {
+				return Info{}, errors.New("the bridge connection changed during getInfo")
+			}
+			return i, nil
+		}
+	}
+	ic.mu.Lock()
+	ic.copies[conn.ID] = kept{version: conn.Version, stored: next}
+	ic.mu.Unlock()
+	return next.Info, nil
 }
 
 // Forget drops the copy kept in memory of the Connection id, which was deleted.
@@ -601,7 +637,7 @@ func (ic *InfoCache) copy(ctx context.Context, conn Conn) (Stored, bool, error) 
 	ic.mu.Lock()
 	k, ok := ic.copies[conn.ID]
 	ic.mu.Unlock()
-	if ok && k.version == conn.Version {
+	if ok && k.version == conn.Version && !conn.page && ic.business.Now().Sub(k.stored.ReadAt) < ic.maxAge {
 		return k.stored, true, nil
 	}
 	cur, ok, err := ic.store.StoredInfo(ctx, conn)
@@ -612,13 +648,13 @@ func (ic *InfoCache) copy(ctx context.Context, conn Conn) (Stored, bool, error) 
 	defer ic.mu.Unlock()
 	if !ok {
 		delete(ic.copies, conn.ID)
-		return Stored{}, false, nil
+		return cur, false, nil
 	}
 	ic.copies[conn.ID] = kept{version: conn.Version, stored: cur}
 	return cur, true, nil
 }
 
 func storeFailed(err error) Result {
-	return Result{Classification: Classification{Class: ClassTransient},
+	return Result{Classification: Classification{Class: ClassTransient}, infoStoreFailed: true,
 		Error: outbound.Untrusted("Muster's copy of the bridge's info: " + err.Error())}
 }

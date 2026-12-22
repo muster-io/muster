@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	bridgegen "github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
@@ -203,21 +204,26 @@ type Outcome struct {
 	// A Telegram chat and the whole Connection can have different deadlines
 	// when the 429s that triggered the wider hold settled out of order.
 	connectionUntil time.Time
+	// A failed worker check before HTTP cannot be recorded as a failure
+	// of the messenger. A Publication may already have a start to cancel.
+	holdErr error
 }
 
 // Call is one adapter call: its client class (ADR-0015) — delivery for the worker, interactive for the interactive
 // path — its Destination, and for a new message its loudness, its symbolic Mentions and, for a Loud one, their
 // targets in the Destination (C-12.FR-8), which the adapter renders in its messenger's syntax. An edit is always Quiet
 // and mentions nobody. Plain asks for the same text without markup, after the messenger rejected the markup
-// (C-11.FR-8). Key is the idempotency key of a Publication or a Thread reply to an Idempotent adapter, empty otherwise.
+// (C-11.FR-8). Key is the idempotency key of a Publication, Thread reply or Page to an Idempotent adapter, empty otherwise.
 type Call struct {
-	Class       outbound.Class
-	Destination Destination
-	Loudness    groups.Loudness
-	Mentions    []groups.Mention
-	Targets     []mentions.Target
-	Plain       bool
-	Key         string
+	// CheckConnectionHold rechecks a worker call after a Bridge info read.
+	CheckConnectionHold func(context.Context) *Outcome
+	Class               outbound.Class
+	Destination         Destination
+	Loudness            groups.Loudness
+	Mentions            []groups.Mention
+	Targets             []mentions.Target
+	Plain               bool
+	Key                 string
 	// Webhook is what a request of an outgoing webhook in the template mode reads besides the Message, which it does
 	// not use; nil for a messenger.
 	Webhook *WebhookCall
@@ -928,11 +934,15 @@ type DirectMessenger interface {
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
-	linkID                      int64
-	publicID, groupPublicID     string
-	plain                       bool
-	Messenger                   string
-	ConnectionPublicID, Account string
+	linkID                          int64
+	offer                           func() (messages.Message, *bridgegen.Info)
+	onHold                          func(context.Context, Outcome)
+	publicID, groupPublicID         string
+	ConnectionID, ConnectionVersion int64
+	BridgeInbound                   bool
+	plain                           bool
+	Messenger                       string
+	ConnectionPublicID, Account     string
 	// ChatID and MessageID identify the sent message for its one edit.
 	ChatID, MessageID string
 	Message           messages.Message
@@ -948,6 +958,26 @@ func (m DirectContent) BeforeRequest(ctx context.Context) *DirectOutcome {
 		return nil
 	}
 	return m.Check(ctx)
+}
+
+// RecheckBridge returns the stored info the worker used under the lease
+// after a potentially slow refresh. The adapter uses its limits for the
+// entire request. No database lock crosses the HTTP request.
+func (m *DirectContent) RecheckBridge(ctx context.Context) (*bridgegen.Info, *DirectOutcome) {
+	if stop := m.BeforeRequest(ctx); stop != nil || m.offer == nil {
+		return nil, stop
+	}
+	msg, info := m.offer()
+	m.Message = msg
+	return info, nil
+}
+
+// HoldBridge shares a Page's dated Retry-After before the Request log
+// write. Settlement repeats the same absolute deadline under the lease.
+func (m DirectContent) HoldBridge(ctx context.Context, out Outcome) {
+	if m.onHold != nil && out.Kind == OutcomeRetryAfter {
+		m.onHold(ctx, out)
+	}
 }
 
 // DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.

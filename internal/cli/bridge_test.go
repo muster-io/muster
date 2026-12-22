@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/muster-io/muster/internal/fakes/fakebridge"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 )
 
 // secretFile writes content to a file of the test and returns its path.
@@ -117,6 +118,11 @@ func TestBridgeCheckAgainstTheFake(t *testing.T) {
 	token := secretFile(t, "token", fakebridge.SecondToken+"\n")
 	flags := []string{"--token-file", token, "--channel", "ch-alerts", "--forbidden-channel", "ch-nobot", "--handle",
 		"alice", "--no-interactive"}
+	// A code-only bridge can have its own CHAT_ID and omit the replay flag.
+	if err := f.SetFault(fakeserver.Fault{Path: "/v1/direct-messages", Status: http.StatusCreated,
+		Body: `{"message_id":"code","CHAT_ID":42}`, Times: 1}); err != nil {
+		t.Fatal(err)
+	}
 	var outs []string
 	for _, args := range [][]string{append([]string{f.URL()}, flags...), append(append([]string{}, flags...),
 		f.URL()+"/")} {
@@ -128,7 +134,7 @@ func TestBridgeCheckAgainstTheFake(t *testing.T) {
 	}
 	want := "PASS info\nROLES messenger\nPASS channel_check\nPASS post\nPASS replayed_key\nPASS buttons\nPASS edit\n" +
 		"PASS thread_reply\n" +
-		"PASS thread_ref\nPASS forbidden_channel\nPASS user_lookup\nPASS direct_message\nPASS delete\nPASS poll\n" +
+		"PASS thread_ref\nPASS forbidden_channel\nPASS user_lookup\nPASS direct_message\nSKIP direct_message_page: the bridge does not offer direct_messages.pages\nPASS delete\nPASS poll\n" +
 		"SKIP press: --no-interactive\nSKIP push: --no-interactive\nPASS answer\n" +
 		"SKIP notification: the bridge is not in the role gateway\n" +
 		"SKIP notification_acknowledged: the bridge is not in the role gateway\n"

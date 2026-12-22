@@ -18,6 +18,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"mime"
@@ -37,6 +38,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The timeouts of a call and the largest answer read; info has its own, smaller cap (InfoMaxBytes).
@@ -137,6 +139,7 @@ type Settings struct {
 	Proxy      *outbound.Proxy
 	Owner      outbound.Owner
 	Route      Route
+	Business   clock.Clock // dates delivery holds before recording the request
 }
 
 // Client calls the bridge of one Connection, in the interactive, delivery and background client classes; the
@@ -231,13 +234,15 @@ func (c *Client) client(k clientKey) (*outbound.Client, error) {
 // Unanswered is a call without an answer whose request may have reached the bridge: one written in full before the
 // answer was lost to a timeout or a lost connection — not one that failed while connecting, which sent nothing.
 type Result struct {
-	Status         int
-	Classification Classification
-	Error          outbound.Untrusted
-	Code           string
-	Network        string
-	Blocked        bool
-	Unanswered     bool
+	Status                int
+	Classification        Classification
+	Error                 outbound.Untrusted
+	Code                  string
+	Network               string
+	Blocked               bool
+	Unanswered            bool
+	infoStoreFailed       bool
+	limitedAt, businessAt time.Time
 }
 
 // OK reports whether the call succeeded.
@@ -271,6 +276,9 @@ func (r Result) Outcome() delivery.Outcome {
 			break
 		}
 		o.Kind, o.RetryAfter, o.Scope = delivery.OutcomeRetryAfter, r.Classification.RetryAfter, delivery.ScopeDestination
+		if !r.limitedAt.IsZero() {
+			o.DateRetryAfter(r.limitedAt, r.businessAt)
+		}
 		if r.Classification.Scope == ScopeBot {
 			o.Scope = delivery.ScopeConnection
 		}
@@ -388,17 +396,24 @@ func (c *Client) PollEvents(ctx context.Context, cursor *string, wait time.Durat
 	q := url.Values{"wait": {strconv.FormatInt(int64(wait/time.Second), 10)}}
 	if cursor != nil {
 		q.Set("cursor", *cursor)
+		// A cursor can be a private identifier or a single digit. Mask
+		// its query pair without replacing digits in unrelated events.
+		ctx = outbound.WithSecrets(ctx, logging.Secret("cursor="+url.QueryEscape(*cursor)))
 	}
 	var out struct {
 		Events     *[]json.RawMessage `json:"events"`
 		NextCursor *string            `json:"next_cursor"`
 	}
-	_, r := c.call(ctx, clientKey{class: outbound.ClassBackground, long: true}, "pollEvents", http.MethodGet,
-		"events?"+q.Encode(), nil, nil, &out)
+	res, r := c.call(ctx, clientKey{class: outbound.ClassBackground, long: true}, "pollEvents", http.MethodGet,
+		"events?"+q.Encode(), nil, nil, nil)
 	if !r.OK() {
+		if cursor != nil {
+			// Even a truncated problem or transport error may echo the cursor.
+			r.Error = "the poll failed"
+		}
 		return Batch{}, r
 	}
-	if out.Events == nil || out.NextCursor == nil || utf8.RuneCountInString(*out.NextCursor) > maxCursor {
+	if unmarshalExact(res.Body, &out) != nil || out.Events == nil || out.NextCursor == nil || utf8.RuneCountInString(*out.NextCursor) > maxCursor {
 		return Batch{}, notExpected(r.Status, "GET events")
 	}
 	return Batch{Events: *out.Events, NextCursor: *out.NextCursor}, r
@@ -431,12 +446,11 @@ func (c *Client) FindUsers(ctx context.Context, class outbound.Class, handle str
 	var out struct {
 		Items *[]json.RawMessage `json:"items"`
 	}
-	_, r := c.do(ctx, class, "findUsers", http.MethodGet, "users?"+url.Values{"handle": {handle}}.Encode(), nil, nil,
-		&out)
+	res, r := c.do(ctx, class, "findUsers", http.MethodGet, "users?"+url.Values{"handle": {handle}}.Encode(), nil, nil, nil)
 	if !r.OK() {
 		return gen.Person{}, false, r
 	}
-	if out.Items == nil || len(*out.Items) > 1 {
+	if unmarshalExact(res.Body, &out) != nil || out.Items == nil || len(*out.Items) > 1 {
 		return gen.Person{}, false, notExpected(r.Status, "GET users")
 	}
 	if len(*out.Items) == 0 {
@@ -444,7 +458,7 @@ func (c *Client) FindUsers(ctx context.Context, class outbound.Class, handle str
 	}
 	raw := (*out.Items)[0]
 	var p gen.Person
-	if json.Unmarshal(raw, &p) != nil || checkPerson(raw, p) != nil {
+	if unmarshalExact(raw, &p) != nil || checkPerson(raw, p) != nil {
 		return gen.Person{}, false, notExpected(r.Status, "GET users")
 	}
 	return p, true, r
@@ -456,12 +470,56 @@ func (c *Client) FindUsers(ctx context.Context, class outbound.Class, handle str
 func (c *Client) SendDirectMessage(ctx context.Context, class outbound.Class, key, externalID, body string) (
 	gen.DirectMessageSent, Result) {
 	var out gen.DirectMessageSent
-	_, r := c.do(ctx, class, "sendDirectMessage", http.MethodPost, "direct-messages", idempotency(key),
-		gen.DirectMessageInput{UserExternalId: externalID, Body: cutText(body, MaxDirectMessageLength)}, &out)
-	if r.OK() && out.MessageId == "" {
+	ctx = requestlog.WithDirect(ctx, logging.Secret(externalID))
+	res, r := c.do(ctx, class, "sendDirectMessage", http.MethodPost, "direct-messages", idempotency(key),
+		gen.DirectMessageInput{UserExternalId: externalID, Body: cutText(body, MaxDirectMessageLength)}, nil)
+	if r.OK() && (unmarshalExact(res.Body, &out) != nil || out.MessageId == "") {
 		return gen.DirectMessageSent{}, notExpected(r.Status, "POST direct-messages")
 	}
 	return out, r
+}
+
+// A Page, unlike a code, must return both ids and an explicit replay flag.
+func (c *Client) sendPage(ctx context.Context, class outbound.Class, key string, in gen.DirectMessageInput) (gen.DirectMessageSent, Result) {
+	ctx = requestlog.WithDirect(ctx, logging.Secret(in.UserExternalId))
+	res, r := c.do(ctx, class, "sendDirectMessage", http.MethodPost, "direct-messages", idempotency(key), in, nil)
+	if !r.OK() {
+		return gen.DirectMessageSent{}, directFailure(res, r)
+	}
+	var fields struct {
+		MessageID json.RawMessage `json:"message_id"`
+		ChatID    json.RawMessage `json:"chat_id"`
+		Replayed  *bool           `json:"replayed"`
+	}
+	if r.Status == http.StatusCreated && utf8.Valid(res.Body) && unmarshalExact(res.Body, &fields) == nil && fields.Replayed != nil {
+		message, chat := directIdentifier(fields.MessageID), directIdentifier(fields.ChatID)
+		if message != "" && chat != "" {
+			return gen.DirectMessageSent{MessageId: message, ChatId: &chat, Replayed: *fields.Replayed}, r
+		}
+	}
+	return gen.DirectMessageSent{}, notExpected(r.Status, "POST direct-messages (message_id, chat_id and replayed)")
+}
+
+// Only identifiers reach PostgreSQL. Check their original escapes before
+// accepting them, since decoding replaces lone surrogates with U+FFFD.
+func directIdentifier(raw json.RawMessage) string {
+	var id string
+	if json.Unmarshal(raw, &id) != nil || !validID(id) || unstorableEscape(raw) != "" {
+		return ""
+	}
+	return id
+}
+
+func (c *Client) editPage(ctx context.Context, class outbound.Class, id string, in gen.EditDirectMessageInput) Result {
+	ctx = requestlog.WithDirect(ctx, logging.Secret(in.ChatId), logging.Secret(id), logging.Secret(Segment(id)))
+	res, r := c.do(ctx, class, "editDirectMessage", http.MethodPut, "direct-messages/"+Segment(id), nil, in, nil)
+	if !r.OK() {
+		return directFailure(res, r)
+	}
+	if r.Status != http.StatusNoContent {
+		return notExpected(r.Status, "PUT direct-messages")
+	}
+	return r
 }
 
 // MaxNotificationText is the longest text of a notification, in characters (api/bridge.yaml NotificationInput).
@@ -510,6 +568,12 @@ func notExpected(status int, call string) Result {
 		Error: outbound.Untrusted(call + ": the answer is not the expected JSON")}
 }
 
+// Unknown extensions cannot supply or replace protocol fields, even when
+// their names differ from those fields only in case.
+func unmarshalExact(raw []byte, out any) error {
+	return jsonv2.Unmarshal(raw, out, json.DefaultOptionsV1(), jsonv2.MatchCaseInsensitiveNames(false))
+}
+
 // do makes one call of the operation op of the protocol, method on path below `<base>/v1/` in the client class, with
 // body as JSON unless it is nil and the extra header, such as Idempotency-Key, and reads a successful answer into out
 // unless it is nil. It returns the outbound result, whose body the caller may read, and how the call ended. Whether the
@@ -554,13 +618,42 @@ func (c *Client) call(ctx context.Context, k clientKey, op, method, path string,
 			wrote.Store(true)
 		}
 	}})
+	mask := requestlog.DirectMask(ctx)
 	var skip func(int, []byte) bool
 	if op == "pollEvents" {
 		skip = noEvents
+		mask = requestlog.MaskBridgePoll
 	}
-	res, err := oc.Do(ctx, outbound.Request{Method: method, URL: "v1/" + path, Header: h, Body: data,
-		Mapping: mapping, ClassifyBody: problemText, Operation: op, SkipRecord: skip})
-	r := c.resultOf(res, err, wrote.Load())
+	req := outbound.Request{Method: method, URL: "v1/" + path, Header: h, Body: data,
+		Mapping: mapping, ClassifyBody: problemText, Operation: op, SkipRecord: skip, MaskRecord: mask}
+	var r Result
+	if k.class == outbound.ClassDelivery && c.settings.Business != nil {
+		// A problem's class takes precedence over the status (C-22.FR-8).
+		// Classify once, before a synchronous Request log write can delay
+		// the hold, even when outbound classified the status as Transient.
+		req.OnResponse = func(at time.Time, res outbound.Result, err error) {
+			business := c.settings.Business.Now()
+			r = c.resultOf(res, err, wrote.Load(), at)
+			if r.Classification.Class != ClassRateLimited {
+				return
+			}
+			r.limitedAt, r.businessAt = at, business
+			hold, _ := ctx.Value(directHoldKey{}).(func(context.Context, delivery.Outcome))
+			if hold != nil {
+				if out := directOutcome(r, op == "sendDirectMessage"); out.Kind == delivery.OutcomeRetryAfter {
+					hold(ctx, out.Outcome)
+				}
+			}
+		}
+	}
+	res, err := oc.Do(ctx, req)
+	if req.OnResponse == nil || res.Status == 0 {
+		r = c.resultOf(res, err, wrote.Load(), time.Time{})
+	}
+	if !r.OK() && mask != nil && (op != "pollEvents" || requestlog.PrivateBridgeEvent(res.Body)) {
+		// A provider can repeat the account, code or press in its problem text.
+		r.Error = "the private request failed"
+	}
 	if !r.OK() || out == nil {
 		return res, r
 	}
@@ -582,7 +675,7 @@ func (c *Client) dryProbe(ctx context.Context, class outbound.Class) (outbound.R
 	res, err := oc.Do(ctx, outbound.Request{Method: http.MethodGet, URL: "v1/info",
 		Header: http.Header{"Accept": {"application/json, " + problemType}}, Mapping: mapping,
 		ClassifyBody: problemText, Operation: "getInfo"})
-	return res, c.resultOf(res, err, false)
+	return res, c.resultOf(res, err, false, time.Time{})
 }
 
 // noEvents reports whether the answer body of a pollEvents that succeeded carries no event, which the Request log
@@ -591,14 +684,14 @@ func noEvents(_ int, body []byte) bool {
 	var b struct {
 		Events *[]json.RawMessage `json:"events"`
 	}
-	return json.Unmarshal(body, &b) == nil && b.Events != nil && len(*b.Events) == 0
+	return unmarshalExact(body, &b) == nil && b.Events != nil && len(*b.Events) == 0
 }
 
 // resultOf is the Result of an outbound call: without an answer it is transient — a request that could not be built
 // is invalid and a blocked address forbidden — and Unanswered when its request was written (wrote); an error answer
 // is classified by Classify, with the masked text of its problem. A 407 through the Connection's proxy is the proxy's
 // refusal, not an answer of the bridge (D338): a call without an answer, as the HTTPS CONNECT that a proxy refuses is.
-func (c *Client) resultOf(res outbound.Result, err error, wrote bool) Result {
+func (c *Client) resultOf(res outbound.Result, err error, wrote bool, received time.Time) Result {
 	r := Result{Status: res.Status}
 	if err == nil {
 		return r
@@ -628,7 +721,10 @@ func (c *Client) resultOf(res outbound.Result, err error, wrote bool) Result {
 		r.Classification = Classification{Class: ClassInvalid}
 	default:
 		p := problemOf(res)
-		delay, has := retryAfter(res.Header, c.network.Real.Now())
+		if received.IsZero() {
+			received = c.network.Real.Now()
+		}
+		delay, has := retryAfter(res.Header, received)
 		r.Classification = Classify(res.Status, delay, has, p)
 		if p != nil && textOf(*p) != "" {
 			r.Error = res.ProviderError
@@ -644,7 +740,7 @@ func problemOf(res outbound.Result) *gen.Problem {
 		return nil
 	}
 	var p gen.Problem
-	if json.Unmarshal(res.Body, &p) != nil {
+	if unmarshalExact(res.Body, &p) != nil {
 		return nil
 	}
 	return &p
@@ -657,7 +753,7 @@ func problemText(status int, body []byte) (outbound.BodyError, bool) {
 		return outbound.BodyError{}, false
 	}
 	var p gen.Problem
-	if json.Unmarshal(body, &p) != nil || textOf(p) == "" {
+	if unmarshalExact(body, &p) != nil || textOf(p) == "" {
 		return outbound.BodyError{}, false
 	}
 	return outbound.BodyError{Code: status, Text: textOf(p)}, true

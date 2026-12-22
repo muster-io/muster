@@ -8,8 +8,14 @@ import type { BridgePressEventType } from './bridgePressEventType';
 
 export type BridgePressEvent = BridgeEventBase & {
   type?: 'press';
-  /** The message the button belongs to, a Root message or a Thread reply. */
+  /** The Root message, Thread reply or direct message the button belongs to. */
   message_id: string;
+  /**
+     * The chat_id returned by sendDirectMessage, present exactly for a press on a direct message.
+     * @minLength 1
+     * @maxLength 512
+     */
+  direct_chat_id?: string;
   user: BridgePerson;
   /** The button's `data`, unchanged. */
   data: string;

@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The types of the events of the Bridge protocol (C-22.FR-11).
@@ -82,12 +83,23 @@ type Event struct {
 	Type           string
 	OccurredAt     time.Time
 	MessageID      string
+	DirectChatID   string
 	User           gen.Person
 	Data           string
 	Text           string
 	ThreadRef      *string
 	Token          string
 	NotificationID string
+}
+
+func (ev Event) privatePress() bool {
+	return ev.Type == TypePress && (ev.DirectChatID != "" || buttons.LooksDirect(ev.Data))
+}
+func (ev Event) logAccount() string {
+	if ev.privatePress() {
+		return ""
+	}
+	return ev.User.ExternalId
 }
 
 func notAnEvent(format string, args ...any) error {
@@ -111,10 +123,8 @@ func DecodeEvent(raw []byte) (Event, error) {
 	if err := json.Unmarshal(raw, &members); err != nil || members == nil {
 		return Event{}, notAnEvent("not a JSON object")
 	}
-	var union gen.Event
-	_ = union.UnmarshalJSON(raw) // raw is a JSON object, which the union always takes as it is
 	var base gen.EventBase
-	if err := json.Unmarshal(raw, &base); err != nil {
+	if err := unmarshalExact(raw, &base); err != nil {
 		return Event{}, notAnEvent("id, type or occurred_at is not of its type")
 	}
 	names, ok := required[base.Type]
@@ -136,15 +146,37 @@ func DecodeEvent(raw []byte) (Event, error) {
 	if base.OccurredAt.IsZero() {
 		return Event{}, notAnEvent("occurred_at is not a date-time")
 	}
-	v, err := union.ValueByDiscriminator()
-	if err != nil {
+	// Select the generated model by the exact type already checked above.
+	// The generated union would read type again with case-insensitive names.
+	var v any
+	switch base.Type {
+	case TypePress:
+		v = new(gen.PressEvent)
+	case TypeThreadMessage:
+		v = new(gen.ThreadMessageEvent)
+	case TypeAccountLink:
+		v = new(gen.AccountLinkEvent)
+	case TypeMessageDeleted:
+		v = new(gen.MessageDeletedEvent)
+	case TypeNotificationAcknowledged:
+		v = new(gen.NotificationAcknowledgedEvent)
+	}
+	if err := unmarshalExact(raw, v); err != nil {
 		return Event{}, notAnEvent("the members of the %s event are not of their types", base.Type)
 	}
 	ev := Event{ID: base.Id, Type: base.Type, OccurredAt: base.OccurredAt}
 	switch e := v.(type) {
-	case gen.PressEvent:
+	case *gen.PressEvent:
+		if chat, present := members["direct_chat_id"]; present {
+			user, _ := object(members["user"])
+			ev.DirectChatID = directIdentifier(chat)
+			if !utf8.Valid(raw) || ev.DirectChatID == "" || directIdentifier(members["message_id"]) == "" ||
+				directIdentifier(user["external_id"]) == "" {
+				return Event{}, notAnEvent("invalid direct message identifiers")
+			}
+		}
 		ev.MessageID, ev.User, ev.Data = e.MessageId, e.User, e.Data
-	case gen.ThreadMessageEvent:
+	case *gen.ThreadMessageEvent:
 		ev.MessageID, ev.User, ev.Text = e.MessageId, e.User, e.Text
 		if e.ThreadRef.IsSpecified() && !e.ThreadRef.IsNull() {
 			ref := e.ThreadRef.MustGet()
@@ -153,14 +185,14 @@ func DecodeEvent(raw []byte) (Event, error) {
 		if utf8.RuneCountInString(ev.Text) > maxText {
 			return Event{}, notAnEvent("text is longer than %d characters", maxText)
 		}
-	case gen.AccountLinkEvent:
+	case *gen.AccountLinkEvent:
 		ev.User, ev.Token = e.User, e.Token
 		if !tokenRe.MatchString(ev.Token) {
 			return Event{}, notAnEvent("token is not 43 characters of base64url")
 		}
-	case gen.MessageDeletedEvent:
+	case *gen.MessageDeletedEvent:
 		ev.MessageID = e.MessageId
-	case gen.NotificationAcknowledgedEvent:
+	case *gen.NotificationAcknowledgedEvent:
 		ev.NotificationID, ev.Data = e.NotificationId, e.Data
 		if !validID(ev.NotificationID) {
 			return Event{}, notAnEvent("notification_id is not 1 to %d characters", maxID)
@@ -334,9 +366,14 @@ func (e *Events) slot(ctx context.Context) (func(), error) {
 // before the poller stores the next cursor or the push callback answers 204; a crash or a failure of the answer
 // leaves the person without one, which is logged with the event's line and never retried.
 func (e *Events) Handle(ctx context.Context, c Conn, ev Event) error {
+	eventID := ev.ID
+	if ev.privatePress() {
+		eventID = "[redacted]"
+		ctx = requestlog.WithDirect(ctx, logging.Secret(ev.ID), logging.Secret(ev.DirectChatID), logging.Secret(ev.User.ExternalId), logging.Secret(ev.MessageID), logging.Secret(ev.Data))
+	}
 	release, err := e.slot(ctx)
 	if err != nil {
-		return fmt.Errorf("handle the %s event %s of the connection %s: %w", ev.Type, ev.ID, c.PublicID, err)
+		return fmt.Errorf("handle the %s event %s of the connection %s: %w", ev.Type, eventID, c.PublicID, err)
 	}
 	var h handled
 	ran, err := e.Store.HandleEventOnce(ctx, c.ID, ev.ID, func(ctx context.Context) error {
@@ -345,12 +382,15 @@ func (e *Events) Handle(ctx context.Context, c Conn, ev Event) error {
 		return err
 	})
 	release()
+	if err != nil && ev.privatePress() {
+		err = errors.New("could not handle a direct message press")
+	}
 	if err != nil {
 		if ctx.Err() == nil {
 			e.Log.Log(ctx, logging.BridgeEventFailed, logging.F("connection", c.PublicID),
-				logging.F("event_id", ev.ID), logging.F("type", ev.Type), logging.F("error", err.Error()))
+				logging.F("event_id", eventID), logging.F("type", ev.Type), logging.F("error", err.Error()))
 		}
-		return fmt.Errorf("handle the %s event %s of the connection %s: %w", ev.Type, ev.ID, c.PublicID, err)
+		return fmt.Errorf("handle the %s event %s of the connection %s: %w", ev.Type, eventID, c.PublicID, err)
 	}
 	if !ran {
 		return nil
@@ -366,7 +406,11 @@ func (e *Events) Handle(ctx context.Context, c Conn, ev Event) error {
 	if h.line.Name() != "" {
 		fields := h.fields
 		if h.err != nil {
-			fields = append(slices.Clip(fields), logging.F("error", h.err.Error()))
+			text := h.err.Error()
+			if ev.privatePress() {
+				text = "could not process or answer a direct message press"
+			}
+			fields = append(slices.Clip(fields), logging.F("error", text))
 		}
 		e.Log.Log(ctx, h.line, fields...)
 	}
@@ -390,7 +434,7 @@ func (e *Events) dispatch(ctx context.Context, c Conn, ev Event) (handled, error
 	case TypePress:
 		if age, old := e.tooOld(ev); old {
 			return handled{line: logging.BridgePressDropped, fields: []logging.Field{
-				logging.F("connection", c.PublicID), logging.F("external_id", ev.User.ExternalId),
+				logging.F("connection", c.PublicID), logging.F("external_id", ev.logAccount()),
 				logging.F("age_seconds", int64(age/time.Second))}}, nil
 		}
 		return e.press(ctx, c, ev)

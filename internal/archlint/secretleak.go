@@ -3173,6 +3173,10 @@ func probeBridgeEvents(ctx context.Context, secrets []string, log io.Writer) err
 // AGAAAAAAAAAAA1, and find no Root message to delete.
 type probeBridgeBindings struct{}
 
+func (probeBridgeBindings) BridgeDirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{}, delivery.ErrNotBound
+}
+
 func (probeBridgeBindings) BridgePressBinding(context.Context, int64, string) (delivery.BridgeBinding, error) {
 	return delivery.BridgeBinding{Kind: buttons.SubjectRoot, GroupPublicID: "AGAAAAAAAAAAA1",
 		SnoozeSeconds: []int64{3600}}, nil
@@ -6079,10 +6083,27 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 			return &probeIncomplete{"the direct message edit exposed a provider error"}
 		}
 	}
+	page := messages.DirectInput{PublicID: "DMAAAAAAAAAAA1", Language: "en", Title: "probe", Number: 1, Severity: "critical", Link: "http://localhost:8080/alert-groups/AGAAAAAAAAAAA1", Importance: "important"}
+	msg, err := messages.BridgeDirectMessage(page, k, 4)
+	if err != nil {
+		return err
+	}
+	brd := &bridge.Adapter{Targets: targets}
+	private := delivery.DirectContent{Messenger: delivery.TypeBridge, ConnectionID: 3, ConnectionVersion: 1, Account: probeBridgeUser, Message: msg}
+	sent := delivery.ProbeDirect(ctx, brd, private)
+	if sent.Kind != delivery.OutcomeOK || sent.ChatID != probeBridgeChat || sent.MessageID != probeBridgeMessage {
+		return &probeIncomplete{"a private Bridge Page was not sent"}
+	}
+	private.ChatID, private.MessageID = sent.ChatID, sent.MessageID
+	private.Message = messages.EditedDirectMessage(page, messages.DirectEdit{Status: "resolved", At: now})
+	if result := delivery.ProbeDirect(ctx, brd, private); result.Kind != delivery.OutcomeFatal || result.Error != "" {
+		return &probeIncomplete{"a private Bridge edit was not refused safely"}
+	}
 	// Mattermost: an answer that redirects below the server URL's path prefix and echoes it in its body.
 	_, _ = mm.Team(ctx, outbound.ClassInteractive, "t")
 	// Bridge: a batch with the token of an account_link event and a press.
-	_, _ = br.PollEvents(ctx, nil, 0)
+	batch, _ := br.PollEvents(ctx, nil, 0)
+	_, _ = br.PollEvents(ctx, &batch.NextCursor, 0)
 	// The codes of Account links in direct messages, which only the request knows as Secrets.
 	by := accountlinks.Requester{UserID: 1, UserPublicID: "SRAAAAAAAAAAA1", Actor: audit.System,
 		Transport: audit.TransportUI}
@@ -6108,6 +6129,7 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 	draftCtx, _ := outbound.StartCheck(ctx, outbound.CheckDraft, 0)
 	_, _ = draft.GetMe(draftCtx, outbound.ClassInteractive)
 	return rows.verdict(stand, signed,
+		probeRLValue{"the Bridge recipient", probeBridgeUser}, probeRLValue{"the private Bridge chat", probeBridgeChat}, probeRLValue{"the private Bridge message", probeBridgeMessage},
 		probeRLValue{"the Mattermost recipient", probeMMUser}, probeRLValue{"the private Mattermost channel", probeMMChat},
 		probeRLValue{"the Slack recipient", probeSlackUser}, probeRLValue{"the Slack direct chat", probeSlackChat},
 		probeRLValue{"the Telegram account", privateTelegramAccount},
@@ -6206,6 +6228,12 @@ type probeRLServer struct {
 	mmCodes, brCodes, signatures, sentC []string
 }
 
+const (
+	probeBridgeChat    = "private-bridge-chat"
+	probeBridgeMessage = "private-bridge-message"
+	probeBridgeUser    = "private-bridge-user"
+)
+
 func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	p.mu.Lock()
@@ -6287,7 +6315,7 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			answer(http.StatusOK, map[string]any{"protocol_version": "1",
 				"bridge": map[string]any{"name": "probe", "version": "1"}, "messenger": map[string]any{"name": "probe"},
 				"capabilities": map[string]any{"buttons": map[string]any{"max_per_message": 4, "max_per_row": 4,
-					"data_max_bytes": 64, "styles": []string{}}, "direct_messages": map[string]any{"bot_can_start": true}},
+					"data_max_bytes": 64, "styles": []string{}}, "direct_messages": map[string]any{"bot_can_start": true, "pages": true}},
 				"limits":      map[string]any{"max_body_length": 4000, "edit_max_age_seconds": nil},
 				"user_lookup": "login", "event_delivery": []string{"poll"}})
 		case "messages":
@@ -6295,13 +6323,29 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"echo": r.URL.Path})
 		case "events":
 			at := "2026-10-18T12:00:00Z"
-			answer(http.StatusOK, map[string]any{"next_cursor": "c1", "events": []any{
+			if r.URL.Query().Has("cursor") {
+				w.Header().Set("X-Echo", r.URL.Query().Get("cursor"))
+				answer(http.StatusOK, map[string]any{"next_cursor": "c2", "events": []any{
+					map[string]any{"id": "e3", "type": "message_deleted", "occurred_at": at, "message_id": "m2"}}})
+				return
+			}
+			answer(http.StatusOK, map[string]any{"next_cursor": probeBridgeChat, "events": []any{
 				map[string]any{"id": "e1", "type": "account_link", "occurred_at": at, "token": p.link, "user": person},
 				map[string]any{"id": "e2", "type": "press", "occurred_at": at, "message_id": "m1", "user": person,
-					"data": p.signed}}})
+					"data": p.signed, "direct_chat_id": probeBridgeChat}}})
 		case "users":
 			answer(http.StatusOK, map[string]any{"items": []any{person}})
+		case "direct-messages/" + probeBridgeMessage:
+			w.Header().Set("X-Echo", echo)
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"class": "forbidden", "detail": echo})
 		case "direct-messages":
+			if bytes.Contains(body, []byte(probeBridgeUser)) {
+				w.Header().Set("X-Echo", probeBridgeChat)
+				answer(http.StatusCreated, map[string]any{"message_id": probeBridgeMessage, "chat_id": probeBridgeChat, "replayed": false, "echo": echo})
+				return
+			}
 			p.brCodes = append(p.brCodes, probeCodeRe.FindString(string(body)))
 			answer(http.StatusCreated, map[string]any{"message_id": "dm", "replayed": false})
 		default:
@@ -6387,7 +6431,7 @@ func (p *probeRLRows) verdict(stand *probeRLServer, signed string, extra ...prob
 	}
 	var missing []string
 	for _, op := range []string{"getMe", "setWebhook", "getUpdates", "sendMessage", "editMessageText", "getInfo", "postMessage",
-		"pollEvents", "getUserByUsername", "getUser", "patchPost", "chat.postMessage", "chat.update", "createDirectChannel", "getTeam", "findUsers", "sendDirectMessage", "event"} {
+		"pollEvents", "getUserByUsername", "getUser", "patchPost", "chat.postMessage", "chat.update", "createDirectChannel", "getTeam", "findUsers", "sendDirectMessage", "editDirectMessage", "event"} {
 		if ops[op] == 0 {
 			missing = append(missing, op)
 		}
@@ -6507,7 +6551,7 @@ func probeRequestLogInbound(ctx context.Context, secrets []string, log io.Writer
 	h := runtime.Callbacks(w, clocks.Real, mattermost.CallbackConfig{Connections: stand, Bindings: stand,
 		Links: probeLinks{}, Commands: probeCommands{}, Keys: k, Business: clocks.Business, Log: logger},
 		telegram.WebhookConfig{Connections: stand, Router: &telegram.Router{Offsets: stand, Log: logger}, Log: logger},
-		bridge.PushConfig{Connections: stand, Real: clocks.Real, Log: logger},
+		bridge.PushConfig{Connections: stand, Real: clocks.Real, Log: logger, Events: &bridge.Events{Store: stand}},
 		slack.CallbackConfig{Connections: stand, Presses: stand, Real: clocks.Real, Base: ctx, Log: logger})
 	var errs []error
 	post := func(path, body string, want int, header ...string) {
@@ -6586,7 +6630,26 @@ func probeRequestLogInbound(ctx context.Context, secrets []string, log io.Writer
 	post(mattermost.CallbackPath+"CNAAAAAAAAAAA2", directPress, http.StatusOK, "X-Echo", probeMMUser)
 	private := strings.NewReplacer("U0PROBE", probeSlackUser, "C0PROBE", probeSlackChat, signed, direct).Replace(slackBody)
 	post(slackPath, private, http.StatusOK, slack.HeaderTimestamp, ts, slack.HeaderSignature, fakeslack.Sign(secrets[2], ts, []byte(private)), "X-Echo", probeSlackChat)
-	return rows.inboundVerdict(errs, []probeRLValue{
+	// The private marker and signed action come after BodyMax. Keep
+	// earlier private fields, headers and errors out of every stored column.
+	large := fmt.Sprintf(`{"id":"direct1","type":"press","occurred_at":%q,"message_id":%q,"user":{"external_id":%q,"display_name":"Bob","handle":"bob"},"padding":%q,"direct_chat_id":%q,"data":%q}`, at.Format(time.RFC3339), probeBridgeMessage, probeBridgeUser, strings.Repeat("x", requestlog.BodyMax+1), probeBridgeChat, direct)
+	var pushSignatures []probeRLValue
+	for _, test := range []struct {
+		id, body string
+		want     int
+	}{
+		{"direct1", large, http.StatusNoContent},
+		{"direct2", strings.SplitN(large, `,"padding":`, 2)[0], http.StatusBadRequest},
+	} {
+		sig, err := webhooks.Sign([]logging.Secret{logging.Secret(pushSecret)}, test.id, at, []byte(test.body))
+		if err != nil {
+			return err
+		}
+		pushSignatures = append(pushSignatures, probeRLValue{"a private push signature", sig})
+		post(pushPath, test.body, test.want, webhooks.HeaderID, test.id, webhooks.HeaderTimestamp, ts, webhooks.HeaderSignature, sig, "X-Echo", probeBridgeChat)
+	}
+	return rows.inboundVerdict(errs, append([]probeRLValue{
+		{"a private Bridge recipient", probeBridgeUser}, {"a private Bridge chat", probeBridgeChat}, {"a private Bridge message", probeBridgeMessage},
 		{"the Mattermost recipient", probeMMUser}, {"the private Mattermost channel", probeMMChat},
 		{"the Slack recipient", probeSlackUser}, {"the Slack direct chat", probeSlackChat},
 		{"a direct message button", direct}, {"a signed action id", signed}, {"the token of a /start", start},
@@ -6595,7 +6658,7 @@ func probeRequestLogInbound(ctx context.Context, secrets []string, log io.Writer
 		{"the value of webhook-signature", sigB}, {"the response_url of a Slack press", hooks},
 		{"the verification token of a Slack press", verification}, {"the value of X-Slack-Signature", slackSig},
 		{"the value of X-Slack-Signature", forgedSig}, {"the key id of a Mattermost button", keyID},
-		{"the callback secret of a Mattermost button", mmSecret}})
+		{"the callback secret of a Mattermost button", mmSecret}}, pushSignatures...))
 }
 
 // inboundVerdict is the error of probeRequestLogInbound: errs, the answers that were not as they should be; a
@@ -6613,9 +6676,9 @@ func (p *probeRLRows) inboundVerdict(errs []error, values []probeRLValue) error 
 	}
 	press, update, push, interactive := ops[requestlog.OperationPress], ops[requestlog.OperationUpdate],
 		ops[requestlog.OperationPush], ops[requestlog.OperationInteractive]
-	if press != 2 || update != 3 || push != 2 || interactive != 3 || len(rows) != 10 {
+	if press != 2 || update != 3 || push != 4 || interactive != 3 || len(rows) != 12 {
 		errs = append(errs, &probeIncomplete{fmt.Sprintf("records of %d presses, %d updates, %d pushes and %d "+
-			"interactions among %d, want 2, 3, 2 and 3", press, update, push, interactive, len(rows))})
+			"interactions among %d, want 2, 3, 4 and 3", press, update, push, interactive, len(rows))})
 	}
 	return errors.Join(append(errs, probeRLLeaks(rows, values),
 		fmt.Errorf("request_log rows: %s", strings.Join(stored, "\n")))...)

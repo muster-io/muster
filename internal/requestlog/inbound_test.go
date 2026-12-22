@@ -531,7 +531,7 @@ func TestRecordInbound(t *testing.T) {
 		t.Errorf("a press: %+v", p)
 	}
 
-	long := strings.Repeat("x", 20480)
+	long := `{"text":"` + strings.Repeat("x", 20480-len(`{"text":""}`)) + `"}`
 	w.RecordInbound(t.Context(), InboundRecord{Links: Links{Connection: 7, ConnectionID: inboundConn},
 		Operation: OperationUpdate, Method: strings.Repeat("M", 40), URL: "/x", Request: Body{Size: 50},
 		Status: http.StatusUnauthorized, Response: Body{Size: captureMax + 10}})

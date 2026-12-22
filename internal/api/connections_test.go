@@ -823,10 +823,11 @@ func TestBridgeConnectionAPI(t *testing.T) {
 	}
 
 	read := t0.Add(time.Minute)
+	legacy := strings.Replace(bridgeInfoJSON, `"capabilities":{`, `"capabilities":{"direct_messages":{"bot_can_start":true,"Pages":true},`, 1)
 	fc.list = append(fc.list, connections.Connection{ID: 5, PublicID: "CNAAAAAAAAAAB1", Type: connections.TypeBridge,
 		Name: "checked", BridgeBaseURL: "https://bridge.example.org/prefix", EventDelivery: connections.EventDeliveryPoll,
 		BotToken: keyring.SecretStatus{Set: true, UpdatedAt: &t0}, PushSecret: keyring.SecretStatus{UpdatedAt: &t0},
-		BridgeInfo: []byte(bridgeInfoJSON), BridgeInfoReadAt: &read,
+		BridgeInfo: []byte(legacy), BridgeInfoReadAt: &read,
 		Warnings: []string{connections.WarningPushSecretTooShort},
 		Limiter:  connections.Limiter{Limit: 10, PerSeconds: 1}, CreatedAt: t0, Version: 4})
 	a = x.as(t, connectionsReader, http.MethodGet, "/api/v1/connections/CNAAAAAAAAAAB1", "")
@@ -834,6 +835,7 @@ func TestBridgeConnectionAPI(t *testing.T) {
 	decodeInto(t, a, &b)
 	info, err := b.Info.Get()
 	if a.status != http.StatusOK || err != nil || info.ProtocolVersion != "1" || info.Messenger.Name != "Example chat" ||
+		info.Capabilities.DirectMessages == nil || info.Capabilities.DirectMessages.Pages != nil ||
 		!b.InfoReadAt.MustGet().Equal(read) || b.PushSecretStatus.Set || *b.Etag != `"4"` ||
 		b.BaseUrl != "https://bridge.example.org/prefix" ||
 		!slices.Equal(b.Warnings, []gen.BridgeConnectionWarnings{gen.PushSecretTooShort}) {
@@ -852,13 +854,15 @@ func TestBridgeConnectionAPI(t *testing.T) {
 	}
 
 	path := "/api/v1/connections/CNAAAAAAAAAAB1/checks"
-	fc.check = connections.CheckResult{OK: true, Bridge: true, Info: []byte(bridgeInfoJSON), Steps: []connections.Step{
+	pages := strings.Replace(legacy, `"Pages":true`, `"pages":true,"Pages":false`, 1)
+	fc.check = connections.CheckResult{OK: true, Bridge: true, Info: []byte(pages), Steps: []connections.Step{
 		{Name: connections.StepInfo, OK: true, Latency: 9 * time.Millisecond, Via: "proxy"},
 		{Name: connections.StepEventDelivery, OK: true, Via: "proxy"}}}
 	a = x.as(t, connectionsWriter, http.MethodPost, path, "")
 	var res gen.ConnectionCheckResult
 	decodeInto(t, a, &res)
 	if info, err := res.Info.Get(); a.status != http.StatusOK || !res.Ok || err != nil ||
+		info.Capabilities.DirectMessages == nil || info.Capabilities.DirectMessages.Pages == nil || !*info.Capabilities.DirectMessages.Pages ||
 		info.Messenger.Name != "Example chat" || len(res.Steps) != 2 || res.Steps[0].Name != "info" ||
 		res.Steps[0].LatencyMs.MustGet() != 9 || *res.Steps[0].Via != "proxy" || res.Steps[1].Name != "event_delivery" ||
 		!res.Steps[1].Code.IsNull() || !res.Steps[1].LatencyMs.IsNull() || *res.Steps[1].Skipped {

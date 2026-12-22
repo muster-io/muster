@@ -27,7 +27,7 @@ import (
 // checkPassed are the lines of a check of a messenger in which every step that ran passed, without press and push.
 var checkPassed = []string{"PASS info", "ROLES messenger", "PASS channel_check", "PASS post", "PASS replayed_key",
 	"PASS buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref", "PASS forbidden_channel", "PASS user_lookup",
-	"PASS direct_message", "PASS delete", "PASS poll"}
+	"PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages", "PASS delete", "PASS poll"}
 
 // checkNoGateway are the last lines of a check of a bridge without the role gateway.
 var checkNoGateway = []string{"SKIP notification: the bridge is not in the role gateway",
@@ -110,6 +110,7 @@ func TestBridgeCheck(t *testing.T) {
 			"SKIP buttons: the bridge does not offer buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref",
 			"SKIP forbidden_channel: no --forbidden-channel", "SKIP user_lookup: the bridge looks up nobody",
 			"SKIP direct_message: the bridge does not offer direct_messages",
+			"SKIP direct_message_page: the bridge does not offer direct_messages.pages",
 			"SKIP delete: the bridge does not offer delete", "PASS poll",
 			"SKIP press: the bridge does not offer buttons", "SKIP push: the bridge does not offer push", "PASS answer",
 			checkNoGateway[0], checkNoGateway[1]}
@@ -199,4 +200,18 @@ func TestBridgeCheck(t *testing.T) {
 			t.Errorf("answers %+v, event %s", answers, event)
 		}
 	})
+	t.Run("direct message Page", func(t *testing.T) {
+		reset(t)
+		caps := fakebridge.DefaultConfig().Capabilities
+		caps.DirectMessages.Pages = new(true)
+		configure(t, `{"capabilities":`+mustJSON(caps)+`}`)
+		code, stdout, stderr := h.runCLIEnv(t, nil, append(slices.Clone(every), "--no-interactive")...)
+		want := slices.Concat(checkPassed, []string{"SKIP press: --no-interactive", "SKIP push: --no-interactive", "PASS answer"}, checkNoGateway)
+		want[12] = "PASS direct_message_page"
+		noToken(t, stdout, stderr)
+		if code != 0 || !slices.Equal(lines(stdout), want) {
+			t.Fatalf("exit %d, stdout %s, stderr %s", code, stdout, stderr)
+		}
+	})
+
 }

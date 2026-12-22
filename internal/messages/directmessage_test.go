@@ -109,3 +109,44 @@ func TestDirectTextFit(t *testing.T) {
 		}
 	}
 }
+
+func TestBridgeDirectMessage(t *testing.T) {
+	in := DirectInput{PublicID: "DMK7M3QX9P2RTA", Language: "en", Severity: "critical", Number: 4, Title: strings.Repeat("title", 50), Route: strings.Repeat("route", 60), Chain: strings.Repeat("chain", 60), Link: "https://example.org/groups/4", Importance: "important", SnoozeDurations: []int64{14400, 3600, 7200, 1800}}
+	m, err := BridgeDirectMessage(in, fakeKeys{}, 3)
+	if err != nil || len(m.Buttons) != 3 || m.Buttons[1].Argument != 1 || m.Buttons[2].Argument != 3 || !slices.Equal(m.SnoozeSeconds, []int64{0, 3600, 0, 1800}) {
+		t.Fatalf("buttons: %+v, %v", m, err)
+	}
+	in.SnoozeDurations = m.SnoozeSeconds
+	replay, err := BridgeDirectMessage(in, fakeKeys{}, 10)
+	if err != nil || !slices.Equal(replay.Buttons, m.Buttons) {
+		t.Fatal("added dropped durations on retry")
+	}
+	for _, message := range []Message{m, EditedDirectMessage(in, DirectEdit{Status: "acknowledged", Actor: "Alice", At: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)})} {
+		text, layout := message.DirectLayout(500)
+		if len([]rune(text)) > 500 || !strings.Contains(text, EscapeCommonMark(layout.Title)) || len(layout.Title) >= 200 || len(layout.Links) != 1 || layout.Links[0].URL != in.Link || layout.Alerts != nil || layout.Description != "" || layout.Summary != "" {
+			t.Fatalf("layout: %+v, text: %s", layout, text)
+		}
+		if !strings.Contains(text, "<"+in.Link+">") || strings.Count(text, "  \n") != len(message.Lines)-1 {
+			t.Fatalf("CommonMark lost the link or hard breaks: %s", text)
+		}
+		for _, line := range layout.Notices {
+			if !strings.Contains(text, EscapeCommonMark(line)) {
+				t.Errorf("notice absent: %q", line)
+			}
+		}
+	}
+	for _, limit := range []int{0, 1} {
+		in.SnoozeDurations = nil
+		m, err := BridgeDirectMessage(in, fakeKeys{}, limit)
+		if err != nil || len(m.Buttons) != limit || len(m.SnoozeSeconds) != limit || (limit == 0 && len(m.Lines) != 6) {
+			t.Fatalf("limit %d: %+v", limit, m)
+		}
+		body, _ := m.DirectLayout(500)
+		if !strings.Contains(body, "<"+in.Link+">") || strings.Count(body, "  \n") != len(m.Lines)-1 {
+			t.Fatalf("button limit %d: %s", limit, body)
+		}
+		if body, _ = m.DirectLayout(len(in.Link)); body != "" {
+			t.Fatal("sent a cut autolink")
+		}
+	}
+}

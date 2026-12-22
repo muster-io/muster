@@ -350,6 +350,7 @@ func TestBridgeExampleCheck(t *testing.T) {
 			"SKIP buttons: the bridge does not offer buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref",
 			"PASS forbidden_channel", "SKIP user_lookup: the bridge looks up nobody",
 			"SKIP direct_message: the bridge does not offer direct_messages",
+			"SKIP direct_message_page: the bridge does not offer direct_messages.pages",
 			"SKIP delete: the bridge does not offer delete", "PASS poll",
 			"SKIP press: the bridge does not offer buttons", "SKIP push: the bridge does not offer buttons",
 			"PASS answer", checkNoGateway[0], checkNoGateway[1]}

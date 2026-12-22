@@ -70,6 +70,7 @@ type Binding struct {
 
 // DirectPress retains the exact original message, never just a chat or person.
 type DirectPress struct {
+	PublicID       string
 	UserID, LinkID int64
 	GroupPublicID  string
 	message        dbgen.GetDirectBindingParams
@@ -78,7 +79,21 @@ type DirectPress struct {
 // DirectBinding lets the messenger give a private refusal even after unlinking.
 // Only the subsequent check under the dispatcher's locks can authorize a Command.
 func (s *Service) DirectBinding(ctx context.Context, connection int64, publicID, chatID, messageID string) (Binding, error) {
-	params := dbgen.GetDirectBindingParams{OrgID: s.orgID, ConnectionID: connection, PublicID: publicID, ChatID: chatID, MessageID: messageID}
+	return s.directBinding(ctx, dbgen.GetDirectBindingParams{OrgID: s.orgID, ConnectionID: connection, PublicID: publicID, ChatID: chatID, MessageID: messageID})
+}
+
+// ErrDirectPending keeps the event unrecorded until the original bot's
+// send has settled and the chat and message ids can be checked.
+var ErrDirectPending = errors.New("the Bridge Page is awaiting settlement")
+
+// BridgeDirectBinding binds by chat and message. A verified signedID also
+// identifies a possible press while the send is still outstanding.
+func (s *Service) BridgeDirectBinding(ctx context.Context, connection int64, chatID, messageID, signedID string) (Binding, error) {
+	return s.directBinding(ctx, dbgen.GetDirectBindingParams{OrgID: s.orgID, ConnectionID: connection,
+		BridgeChat: true, ChatID: chatID, MessageID: messageID, PublicID: signedID})
+}
+
+func (s *Service) directBinding(ctx context.Context, params dbgen.GetDirectBindingParams) (Binding, error) {
 	r, err := s.store.q().GetDirectBinding(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Binding{}, ErrNotBound
@@ -86,8 +101,14 @@ func (s *Service) DirectBinding(ctx context.Context, connection int64, publicID,
 	if err != nil {
 		return Binding{}, fmt.Errorf("read the direct message: %w", err)
 	}
+	if r.Pending {
+		return Binding{}, ErrDirectPending
+	}
+	if params.BridgeChat {
+		params.PublicID = r.PublicID
+	}
 	return Binding{AlertGroup: r.AlertGroupID, Language: r.Language, SnoozeSeconds: r.SnoozeDurationsSeconds,
-		Direct: &DirectPress{UserID: r.UserID, LinkID: r.AccountLinkID.Int64, GroupPublicID: r.GroupPublicID, message: params}}, nil
+		Direct: &DirectPress{PublicID: params.PublicID, UserID: r.UserID, LinkID: r.AccountLinkID.Int64, GroupPublicID: r.GroupPublicID, message: params}}, nil
 }
 
 // ErrDirectDisabled is a User disabled since the messenger resolved the account.

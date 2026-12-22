@@ -183,12 +183,14 @@ UPDATE connections
 SET mattermost_groups_read = @groups_read::boolean
 WHERE org_id = @org_id AND id = @id AND type = 'mattermost' AND version = @version AND deleted_at IS NULL;
 
--- SetBridgeInfo records the info that a check of a Bridge Connection read, as the bridge sent it, at read_at on the
--- business clock, unless the Connection changed since the check read it; it is not a change of the configuration.
+-- A peer may have checked the same Connection version during getInfo. Compare
+-- the whole previous answer too, since the business clock can stand still.
 -- name: SetBridgeInfo :execrows
 UPDATE connections
 SET bridge_info = @info::jsonb, bridge_info_read_at = @read_at::timestamptz
-WHERE org_id = @org_id AND id = @id AND type = 'bridge' AND version = @version AND deleted_at IS NULL;
+WHERE org_id = @org_id AND id = @id AND type = 'bridge' AND version = @version AND deleted_at IS NULL
+  AND bridge_info IS NOT DISTINCT FROM sqlc.narg('previous_info')::jsonb
+  AND bridge_info_read_at IS NOT DISTINCT FROM sqlc.narg('previous_read_at')::timestamptz;
 
 -- SetSlackIdentity records what a passing check of a Slack Connection learned — the workspace, its address and the
 -- bot, whether the bot token has usergroups:read (C-24.FR-1 revised), and the app when the check had the step

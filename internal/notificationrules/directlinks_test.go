@@ -26,3 +26,32 @@ func TestQualify(t *testing.T) {
 		}
 	}
 }
+
+func TestBridgePages(t *testing.T) {
+	for _, tc := range []struct {
+		raw           string
+		inbound, want bool
+	}{
+		{"", true, false},
+		{"bad", true, false},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":true}}}`, true, false},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":true,"Pages":true}}}`, true, false},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":true,"pages":false,"Pages":true}}}`, true, false},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":true,"Pages":false,"pages":true}}}`, false, true},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":false,"BOT_CAN_START":true,"pages":true}}}`, false, false},
+		{`{"capabilities":{"Direct_messages":{"bot_can_start":true,"pages":true}}}`, true, false},
+		{`{"capabilities":{},"Capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`, true, false},
+		{`{"roles":["gateway"],"Roles":["messenger"],"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`, true, false},
+		{`{"roles":["messenger"],"Roles":["gateway"],"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true,"Pages":false}}}`, false, true},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`, false, true},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":false,"pages":true}}}`, false, false},
+		{`{"capabilities":{"direct_messages":{"bot_can_start":false,"pages":true}}}`, true, true},
+		{`{"roles":["gateway"],"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`, true, false},
+		{`{"roles":["gateway","messenger"],"capabilities":{"direct_messages":{"bot_can_start":true,"pages":true}}}`, false, true},
+	} {
+		link := &DirectLink{Messenger: "bridge", BridgePages: BridgePages([]byte(tc.raw), tc.inbound)}
+		if got := Qualify(link, true); (got == "") != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+}

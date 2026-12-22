@@ -785,7 +785,7 @@ var BridgeRepublishedPastEditWindow = newEvent("bridge_republished_past_edit_win
 var BridgePress = newEvent("bridge_press", LevelInfo, "C-22",
 	"A press event of a Bridge Connection — a button press the bridge had already confirmed to its messenger — was "+
 		"handled, once its id was recorded: connection is the public_id of the Connection, external_id the "+
-		"messenger account that pressed; group the public_id of the Alert Group and command the Command, once the "+
+		"messenger account that pressed, empty for a direct message. direct_message is its public_id, empty otherwise. An outcome of other_user means a different person pressed. group the public_id of the Alert Group and command the Command, once the "+
 		"button data is verified against the pressed message; outcome done or unchanged for a Command that ran, "+
 		"which is not answered; refused, forbidden, not_linked, disabled or not_verified for a press that changed "+
 		"nothing; expired for a press on a Reminder whose button was signed by a key that is no longer in the "+
@@ -794,7 +794,7 @@ var BridgePress = newEvent("bridge_press", LevelInfo, "C-22",
 		"unchanged and unknown_message is answered through answerEvent; error, when present, says why the press "+
 		"failed or why its answer was not made — no limiter token within the interactive budget, or the bridge "+
 		"refusing it — masked of the token. An answer that failed is not sent again.",
-	"connection", "group", "command", "outcome", "external_id", "error")
+	"connection", "group", "command", "outcome", "external_id", "direct_message", "error")
 
 // BridgePressDropped is logged when a press event of a Bridge Connection was dropped as too old (C-22.FR-12).
 var BridgePressDropped = newEvent("bridge_press_dropped", LevelInfo, "C-22",

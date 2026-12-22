@@ -192,7 +192,9 @@ func (w *Writer) RecordInbound(ctx context.Context, r InboundRecord) {
 
 // paramsOf is the row of r: masked, cut, and linked to its owner, its Destination, its Alert Group and its check run.
 func (w *Writer) paramsOf(direction string, r outbound.Record) dbgen.InsertRecordParams {
-	if privateRecord(direction, r) {
+	if direction == DirectionOutbound && r.Operation == "pollEvents" {
+		MaskBridgePoll(&r)
+	} else if privateRecord(direction, r) {
 		maskDirect(&r)
 	}
 	notify := notification(r.Operation, r.URL)

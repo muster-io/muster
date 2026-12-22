@@ -1139,6 +1139,9 @@ func (f *fakeDB) GetDirectBinding(_ context.Context, arg dbgen.GetDirectBindingP
 	if err := f.call("GetDirectBinding"); err != nil {
 		return dbgen.GetDirectBindingRow{}, err
 	}
+	if arg.BridgeChat && arg.PublicID == "DM0000000000D1" {
+		return dbgen.GetDirectBindingRow{Pending: true}, nil
+	}
 	if arg.OrgID == orgID && arg.ConnectionID == connID && arg.PublicID == "DM0000000000D1" && arg.ChatID == "5001" && arg.MessageID == "81" {
 		return dbgen.GetDirectBindingRow{GroupPublicID: "AG0000000000A1", UserID: 11, AccountLinkID: pgtype.Int8{Int64: 12, Valid: true}, AlertGroupID: 13, Language: "ru", SnoozeDurationsSeconds: []int64{3600}}, nil
 	}
@@ -1148,6 +1151,9 @@ func (f *fakeDB) GetDirectBinding(_ context.Context, arg dbgen.GetDirectBindingP
 func TestDirectBinding(t *testing.T) {
 	e := newEnv(t)
 	const id = "DM0000000000D1"
+	if b, err := e.svc.BridgeDirectBinding(t.Context(), connID, "chat", "1", id); !errors.Is(err, delivery.ErrDirectPending) || b.Direct != nil {
+		t.Fatalf("early press: %+v, %v", b, err)
+	}
 	b, err := e.svc.DirectBinding(t.Context(), connID, id, "5001", "81")
 	if err != nil || b.Direct == nil || b.Direct.GroupPublicID != "AG0000000000A1" || b.Direct.UserID != 11 || b.Direct.LinkID != 12 || b.AlertGroup != 13 || b.Language != "ru" || !slices.Equal(b.SnoozeSeconds, []int64{3600}) {
 		t.Fatalf("binding %+v, %v", b, err)

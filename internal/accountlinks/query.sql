@@ -60,6 +60,7 @@ WHERE org_id = @org_id AND public_id = @public_id;
 -- name: ListAccountLinksOfUser :many
 SELECT al.public_id, al.messenger, al.external_id, al.username, al.display_name, al.last_used_at, al.created_at,
        c.public_id AS connection_public_id, c.name AS connection_name, o.direct_messages,
+       c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound,
        (c.deleted_at IS NOT NULL)::boolean AS connection_deleted
 FROM account_links al
 JOIN organizations o ON o.id = al.org_id
@@ -177,9 +178,10 @@ UPDATE account_link_requests r
 SET consumed_at = @now::timestamptz
 FROM connections c
 JOIN organizations o ON o.id = c.org_id
+JOIN account_links al ON al.org_id = c.org_id AND al.connection_id = c.id AND al.public_id = @link
 WHERE r.org_id = @org_id AND c.org_id = @org_id AND c.id = r.connection_id
   AND r.id = @id AND r.consumed_at IS NULL AND r.voided_at IS NULL
-RETURNING o.direct_messages, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted;
+RETURNING o.direct_messages, c.bridge_info, coalesce(al.bridge_inbound_bot_version = c.bridge_bot_version, false)::boolean AS bridge_inbound, (c.deleted_at IS NOT NULL)::boolean AS connection_deleted;
 
 -- RecordWrongCode counts a wrong code; the attempt that reaches max_attempts voids the request (C-18.AC-2).
 -- name: RecordWrongCode :one

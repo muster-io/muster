@@ -33,6 +33,6 @@ export interface BridgeCapabilities {
   status_color?: boolean;
   /** The bot can delete its own messages (unused by Muster L1). */
   delete?: BridgeCapabilitiesDelete;
-  /** The bridge reports `message_deleted` when a message of the bot is deleted in the messenger. */
+  /** The bridge reports `message_deleted` only for a message of the bot deleted in a channel. Direct messages never produce this event. */
   deletion_events?: boolean;
 }
