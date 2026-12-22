@@ -233,13 +233,16 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
 				e := edits[0]
 				row := directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true)
-				// Only the bounded visit returns to a line after claiming its edit.
-				if visit != nil && !until.IsZero() {
-					if visit.left < 0 {
-						visit.left = e.DueCount
-					}
-					visit.left--
+				// Claiming a head can expose another edit. Keep its Connection
+				// out of the next configuration claim even on a live pass.
+				if visit != nil {
 					visit.pending = append(visit.pending, e.ConnectionID)
+					if !until.IsZero() {
+						if visit.left < 0 {
+							visit.left = e.DueCount
+						}
+						visit.left--
+					}
 				}
 				out = append(out, row)
 				edits = edits[1:]

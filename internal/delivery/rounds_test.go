@@ -1962,6 +1962,9 @@ func (q *directQueue) LockDirectMessage(_ context.Context, p dbgen.LockDirectMes
 func (q *directQueue) GetDirectAttempt(_ context.Context, p dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error) {
 	r := q.row
 	r.ID, r.UserID, r.PageID = p.ID, p.ID, p.ID
+	if p.ID == q.row.ID {
+		r.UserID = q.row.UserID
+	}
 	return r, q.failure("read")
 }
 
@@ -2620,7 +2623,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 	if !q.editDue || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
 		return rows, nil
 	}
-	row := dbgen.LockDueDirectEditsRow{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
+	row := dbgen.LockDueDirectEditsRow{ID: q.row.ID, UserID: q.row.UserID, AlertGroupID: q.row.ID, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
 	if q.editBlocker != nil {
 		row.Blocker = q.editBlocker()
 	}
@@ -2631,7 +2634,7 @@ func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirec
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
-	if p.OrgID != orgID || !slices.Equal(p.Ids, []int64{11}) || p.Owner == "" {
+	if p.OrgID != orgID || !slices.Equal(p.Ids, []int64{q.row.ID}) || p.Owner == "" {
 		return 0, errors.New("wrong edit claim")
 	}
 	q.editDue = false
@@ -2643,6 +2646,7 @@ func addDirectEdit(e *eventsEnv) *directQueue {
 	q := addDirectQueue(e, 0)
 	q.editDue = true
 	q.editCount = 1
+	q.row.ID, q.row.UserID = 11, 11
 	q.due = e.business.Now()
 	q.row.ChatID = pgtype.Text{String: q.row.Account, Valid: true}
 	q.row.MessageID = pgtype.Text{String: "41", Valid: true}
@@ -2927,6 +2931,51 @@ func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
 			t.Fatal("the deferred configuration edit did not get the next token")
 		}
 	})
+}
+
+// The live claim sees just one head on a free Connection. Finishing it
+// exposes a second edit of the same person ahead of configuration work.
+func TestDirectMessageEditsOnFreeConnectionBetweenConfigurationBatches(t *testing.T) {
+	e := roundEnv(t, 2)
+	e.w.Concurrency = 1
+	configs := []*groups.Group{newGroup(e.env, 0, "initial"), newGroup(e.env, 1, "initial"),
+		groupOn(e.env, routeOther, 1, "initial")}
+	for _, g := range configs {
+		e.enqueue(t, g, groups.System, created())
+	}
+	e.round(t)
+	e.rec.Reset()
+	for _, g := range configs {
+		g.Title = "configuration"
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.db.connLimits[connOther] = [2]int64{2, 2}
+	e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 2, refilled: e.business.Now()}
+	q := addDirectEdit(e)
+	q.editDue, q.row.ConnectionID = false, connOther
+	first := deliverytest.OK()
+	first.Then = func() { q.editDue, q.editCount = true, 2 }
+	e.rec.Script(deliverytest.MethodUpdate, first)
+	q.onSend = func() {
+		if q.edits == 1 {
+			q.row.ID, q.editDue, q.editCount = 12, true, 1
+		}
+	}
+	if next := e.round(t); next > 0 || q.edits != 1 || !q.editDue || e.rec.Count(deliverytest.MethodUpdate) != 2 {
+		t.Fatalf("live batch: next %s, edits %d, due %t, configuration edits %d", next, q.edits, q.editDue, e.rec.Count(deliverytest.MethodUpdate))
+	}
+	e.round(t)
+	if len(q.edited) != 2 || q.edited[0].ID != 11 || q.edited[1].ID != 12 ||
+		q.edited[0].State != "edited" || q.edited[1].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != 2 {
+		t.Fatalf("two tokens: edits %+v, configuration edits %d", q.edited, e.rec.Count(deliverytest.MethodUpdate))
+	}
+	e.business.Advance(time.Second + delivery.TokenMargin)
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 3 || calls[2].Destination.ID != destOther {
+		t.Fatal("configuration edit did not get the token after refill")
+	}
 }
 
 // Busy direct message edits must leave room in the live batch for a
