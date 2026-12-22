@@ -23,10 +23,12 @@
   "field.message_labels": "configure/messages-and-templates.md#labels-in-the-message",
   "field.minimum_severity": "concepts/routes-and-group-keys.md#minimum-severity",
   "field.notification_rules": "concepts/notification-rules.md",
+  "field.notification_rules_direct_message": "concepts/notification-rules.md#direct-messages",
   "field.notification_rules_editor": "concepts/notification-rules.md#editor",
   "field.notification_rules_switch": "concepts/notification-rules.md#the-switch",
   "field.oidc_groups": "sign-in/oidc-keycloak.md#2-add-the-groups-claim",
   "field.on_call_now": "concepts/schedules.md",
+  "field.organization_direct_messages": "configure/organization.md#direct-messages",
   "field.outbound_policy": "messengers/proxies.md#what-the-outbound-address-policy-checks",
   "field.overrides": "concepts/schedules.md#overrides",
   "field.permissions": "configure/api-tokens.md#two-kinds-of-token",
@@ -135,5 +137,6 @@
   "page.stored_snapshot": "concepts/snapshot-semantics.md",
   "page.system_status": "operations/monitoring.md#system-status",
   "page.teams": "concepts/teams.md",
-  "page.users": "sign-in/index.md#add-a-user"
+  "page.users": "sign-in/index.md#add-a-user",
+  "problem.account_link_unreachable": "messengers/account-links.md#direct-messages"
 }

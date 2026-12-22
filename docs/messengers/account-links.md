@@ -176,6 +176,32 @@ is allowed, but the Route editor warns when two or more of a Route's Destination
 Telegram chat, or one Mattermost server and channel — since their messages appear twice. The Destinations list, the
 Route editor and the Alert Group page name each Destination's Connection and channel, so you can tell them apart.
 
+## Direct messages { #direct-messages }
+
+To receive a Page in a private chat, add **Direct message** to a [personal Notification
+rule](../concepts/notification-rules.md#direct-messages). Linking alone sends no Pages. A Mention needs a link in
+the Destination's Identity space. A direct message goes through the bot of the Connection on the chosen link.
+
+- In [Telegram](telegram.md#direct-messages), press **Start** in the bot when linking. Unblock that bot if needed.
+- In [Slack](slack.md#direct-messages), the app needs `im:write` and its Messages tab enabled.
+- In [Mattermost](mattermost.md#direct-messages), the bot that sends the link code can Page you. With the Member
+  role it cannot show a refusal of a button press in the direct channel. Check the Alert Group in Muster.
+- A [bridge](write-a-bridge.md#pages-by-direct-message) must offer Pages. If its bot cannot start a chat, link by
+  sending a token to that bot.
+
+**Profile → Linked accounts** shows when the bot is blocked, the account is unavailable or the messenger refuses
+direct messages. The [Schedule](../concepts/schedules.md#unreachable-on-calls) warns about a link your rules use.
+The editor offers no new action through an unreachable link. An existing action still tries it on the next Page.
+Unblock the bot or fix the account. The warning clears on successful delivery through that link, a verified button
+press from it or linking again. An unsupported link, such as a bridge without Page support, cannot send Pages.
+
+![Linked accounts after Telegram refused a Page because the person blocked the bot, with the warning and Learn more link](../assets/screenshots/concepts/notification-rules/04-unreachable.png){ .screenshot }
+
+Do Not Disturb and your messenger's notification settings still apply. A title can carry label values such as
+`cluster=prod, namespace=payments`. Your devices can keep it and your messenger applies its own retention.
+Remove the action from both rules to stop future Pages by direct message. Unlinking stops edits and leaves
+existing messages in your chat.
+
 ## Unlink
 
 Nothing can be unlinked from a chat. Removing a link, like making one, is recorded in the Audit log with who did it and

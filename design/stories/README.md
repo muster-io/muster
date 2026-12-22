@@ -960,18 +960,28 @@ the chains' timeline, which follows S-238. S-256 documents the capability, adds 
 revisions of the other capabilities' texts that C-43's "What changes elsewhere" leaves to the stories, as S-230 did
 for C-41.
 
-Migrations are fifteen, and a sixteenth if the measurements of S-224 call for indexes; each takes the number the
-orchestrator assigns at dispatch, with each replaced CHECK re-versioned in the order the stories merge: C-34's five —
+Migrations take their numbers in merge order, with each replaced CHECK re-versioned in that order. They include
+C-34's five —
 S-190's table, S-241's timer and work rows, which replace the kind and subject CHECKs of `timers` and the kind CHECK of
 `open_group_updates`, S-191's state, which replaces the event CHECKs of `timeline_entries` and `webhook_events`,
 S-192's held deliveries and S-243's columns of the release, which replace the event CHECK of `thread_replies`;
 S-197's, with no CHECK to re-version; S-202's, which replaces the event CHECKs of `timeline_entries`, `webhook_events`
 and `thread_replies` as C-34's do; S-210's `routes.message_layout`, which reuses the kind `route_message_settings` of
 `open_group_updates` and so replaces no CHECK; S-220's `users.theme`; S-222's nullable `pages.outside_working_hours`;
-C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234; and C-43's three, S-245's
-`organizations.direct_messages`, S-246's `direct_messages` with `pages.direct_connection_id`, which replaces the kind
-CHECK of `pages` and the reason CHECKs of `pages` and `page_users`, and S-253's two columns of `account_links`. The
-migrations that build an index on a large table — S-191's and S-202's on `alert_groups`, S-192's on `deliveries` —
+and C-42's two, `destination_test_runs` in S-231 and `destination_test_presses` in S-234.
+
+C-43 adds six migrations.
+
+- `0082` (S-245) adds `organizations.direct_messages` and records which Bridge bot received an Account link token.
+- `0083` (S-246) adds `direct_messages`, `pages.direct_connection_id` and `timeline_entries.direct_page_id`,
+  replacing the kind CHECK of `pages` and the reason CHECKs of `pages` and `page_users`.
+- `0084` (S-247) records Telegram rate limits by chat in `telegram_chat_holds`.
+- `0085` (S-248) keeps the Snooze durations on the direct message for its signed buttons.
+- `0086` (S-250) records the Bridge bot version on the direct message.
+- `0087` (S-253) pairs the time and reason of an unreachable Account link and records the link and bot versions
+  used to deliver a direct message.
+
+The migrations that build an index on a large table — S-191's and S-202's on `alert_groups`, S-192's on `deliveries` —
 build it in a transaction of its own with `SET LOCAL lock_timeout = '5s'` and `SET LOCAL statement_timeout = '5min'`,
 as `0053` to `0055` do, and S-246 adds its CHECKs of `pages` and `page_users` `NOT VALID` and validates them in a second
 transaction, as `0051` does, so that a busy table fails the migration fast instead of queueing Snapshots or delivery

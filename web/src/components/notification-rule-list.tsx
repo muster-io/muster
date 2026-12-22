@@ -40,6 +40,7 @@ import {
   waitMinutes,
 } from "../lib/notification-rule-editor";
 import { directMessenger, directReason } from "../lib/notification-rules";
+import { DocsLink } from "./docs-link";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -226,6 +227,11 @@ function DirectChoice({
       ) : (
         current && <span>{label(current)}</span>
       )}
+      <DocsLink
+        to="field.notification_rules_direct_message"
+        kind="learn_more"
+        about={kindText(t, "direct_message")}
+      />
       {reason && (
         <p data-testid="rule-action-unavailable" className="text-muted-foreground">
           {t("notificationRules.editor.unavailable", { reason })}

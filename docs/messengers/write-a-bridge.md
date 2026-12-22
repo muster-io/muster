@@ -30,7 +30,7 @@ flowchart TB
   end
   messenger["Your messenger"]
 
-  calls -- "getInfo, postMessage, editMessage, replyInThread, checkChannel, answerEvent, findUsers, sendDirectMessage" --> api
+  calls -- "getInfo, postMessage, editMessage, replyInThread, checkChannel, answerEvent, findUsers, sendDirectMessage, editDirectMessage" --> api
   api -- "calls the messenger's own API" --> messenger
   messenger -- "presses, Thread messages, direct messages, deletions" --> queue
   poller -- "poll mode: pollEvents" --> queue
@@ -169,7 +169,8 @@ func (m *parleyMessenger) AnswerEvent(ctx context.Context, bot string, ev bridge
 ```
 
 For the features you declare, also implement `UserFinder` (when `UserLookup` is not `none`), `DirectMessenger` (when
-the bridge offers direct messages) and `Deleter` (when it offers deletion). `bridge.New` refuses a configuration whose
+the bridge offers direct messages), `DirectMessageEditor` (for [Pages](#pages-by-direct-message)) and `Deleter`
+(when it offers deletion). `bridge.New` refuses a configuration whose
 features lack their interface, or whose `info` would not match the protocol, and names the reason.
 
 **2. Answer failures with error classes.** A method returns `bridge.TransientError`, `bridge.RateLimitedError`,
@@ -300,8 +301,9 @@ printf example-token > /tmp/bt
 go run ./examples/minimal -token-file /tmp/bt
 ```
 
-It listens on `127.0.0.1:18095`, knows the channels `alerts` and `ops` and the people `alice` and `bob`, and offers
-every feature of the protocol. In another terminal:
+It listens on `127.0.0.1:18095` and knows the channels `alerts` and `ops` and the people `alice` and `bob`.
+In `v0.1.2`, direct messages carry Account link codes only. A check that includes the
+[Page step](#pages-by-direct-message) skips it for this version. In another terminal:
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' 127.0.0.1:18095/v1/info          # 401: no token
@@ -331,6 +333,7 @@ PASS thread_ref
 PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
+SKIP direct_message_page: the bridge does not offer direct_messages.pages
 PASS delete
 PASS poll
 SKIP press: --no-interactive
@@ -435,8 +438,9 @@ class ParleyMessenger:
 ```
 
 For the features you declare, also implement `UserFinder` (`find_user`, when `user_lookup` is not `none`),
-`DirectMessenger` (`send_direct_message`, when the bridge offers direct messages) and `Deleter` (`delete_message`, when
-it offers deletion). `BridgeApp` raises `ConfigError` for a configuration whose features lack their methods, or whose
+`DirectMessenger` (`send_direct_message`, when the bridge offers direct messages), `DirectMessageEditor`
+(`edit_direct_message`, for [Pages](#pages-by-direct-message)) and `Deleter` (`delete_message`, when it offers
+deletion). `BridgeApp` raises `ConfigError` for a configuration whose features lack their methods, or whose
 `info` would not match the protocol, and names every reason.
 
 **2. Answer failures with error classes.** A method raises `Transient`, `RateLimited` (with the wait `retry_after` in
@@ -596,8 +600,9 @@ python examples/memory_bridge.py --token-file /tmp/bt
 ```
 
 Like the Go library's example, it listens on `127.0.0.1:18095`, knows the channels `alerts` and `ops` and the people
-`alice` and `bob`, and offers every feature of the protocol, or only those that `BRIDGE_FEATURES` lists. The `curl`
-calls and the `muster bridge check` command of [the Go library](#the-go-library) give the same answers against it.
+`alice` and `bob`. The `curl` calls and the `muster bridge check` command of [the Go library](#the-go-library)
+give the same answers with the default features. The `v0.1.2` example sends Account link codes and skips the
+[Page step](#pages-by-direct-message). Set `BRIDGE_FEATURES` to limit the features it offers.
 Outside the protocol, the example serves `POST /demo/press`, which presses the first button of a message as a person,
 so that a script can play the person of an interactive check. It has no authentication of its own: keep it on
 loopback.
@@ -608,8 +613,9 @@ The library's README and the docstrings of the package describe what the library
 
 The **example bridge** is built on the Go library and lives in its repository, in `examples/chat`. It is a small chat
 that runs in memory, with a web page: channels, Threads, buttons, direct chats between a person and the bot, and users
-found by login. It offers every feature of the protocol, one by one switchable, and both event delivery modes. Use it
-to try Muster without a real messenger, and as a reference for your own bridge.
+found by login. It offers both event delivery modes. Its direct chats support Account links by code, even though
+the chat does not declare `direct_messages.pages`. Use it to try Muster without a real messenger. To test Pages,
+use the [examples that support sending and editing them](#pages-by-direct-message).
 
 Its image is `ghcr.io/muster-io/muster-example-bridge`, tagged `vX.Y.Z` with each release of the Go library; `edge`
 follows the `master` branch of the library's repository.
@@ -931,8 +937,8 @@ The rest of the required protocol is the way a person's actions reach Muster, an
 - `GET /v1/users?handle=alice` is offered when `user_lookup` is not `none`. Muster calls it when a person asks to link
   an account by a code. The answer lists the one account with that handle, or none; a handle you cannot search for is
   `invalid`.
-- `POST /v1/direct-messages` is offered when `capabilities.direct_messages` is declared with `bot_can_start`. Muster
-  uses it to send the code of an Account link. An account that cannot receive a message from the bot is `forbidden`.
+- `POST /v1/direct-messages` sends [Pages](#pages-by-direct-message) with `direct_messages.pages`. With
+  `direct_messages.bot_can_start`, it sends the code of an Account link. An account that cannot receive a message from the bot is `forbidden`.
 
 ```http
 GET /v1/users?handle=alice HTTP/1.1
@@ -961,6 +967,55 @@ Content-Type: application/json
 { "message_id": "dm-12", "replayed": false }
 ```
 
+### Pages by direct message
+
+The optional `pages` flag in version 1 lets a messenger bridge deliver [Pages](../concepts/notification-rules.md#direct-messages).
+For the Page check, use the example and library from the same revision. The `v0.1.2` examples above send
+Account link codes only. The following changes add both `DirectMessenger` support for Pages and the separate
+`DirectMessageEditor`.
+
+- [Go #34](https://github.com/muster-io/muster-bridge-go/pull/34) enables Pages in `examples/minimal`.
+- [Python #45](https://github.com/muster-io/muster-bridge-python/pull/45) enables Pages in `examples/memory_bridge.py`.
+
+With their default features, run [the check](#muster-bridge-check) with `--handle alice` against either updated
+example. Expect `PASS direct_message_page`. Go's `examples/chat` still sends only codes for Account links, even
+with the updated library. Its check skips `direct_message_page`.
+
+```json
+{ "capabilities": { "direct_messages": { "bot_can_start": true, "pages": true } } }
+```
+
+Declare this in `info` only if the bot can send **and edit** Pages. Use `bot_can_start: false` if the person must
+write first. Then Muster needs proof that this person sent an Account link token to this bot. After a bot change,
+link again by token. A bridge that only serves as a Notification gateway cannot deliver these Pages.
+
+1. **Send.** A `layout` in `sendDirectMessage` identifies a Page. Render the CommonMark `body` or the plain text
+   of the layout. For the layout, show the first two notices (three on an edit), title, sole link and remaining
+   notices, each on its own line. If you declare `buttons`, show the supplied buttons in order and keep their
+   signed `data` unchanged. Answer `201` with `chat_id`, `message_id` and `replayed: false`. Reusing the same
+   `Idempotency-Key` returns both ids and `replayed: true`. A code needs no chat id.
+2. **Press.** Confirm the press to the messenger within its deadline. Report a `press` with `direct_chat_id`
+   equal to the returned `chat_id`, the original `message_id`, the actual person and the unchanged button data.
+   Keep the answer private. Without an ephemeral answer or pop-up, show it in that person's direct chat.
+3. **Edit.** `editDirectMessage` uses `PUT /v1/direct-messages/{message_id}` with `chat_id`, `body` and `layout`.
+   Replace the content, remove all buttons and avoid another notification where possible. Return `204` even on
+   a repeat. Return `gone` for a deleted Page. Never report a deleted direct message as `message_deleted`.
+
+**Go.** Set `Capabilities.DirectMessages.Pages` to `new(true)`. In `SendDirectMessage(ctx, bot, in)`, return
+`DirectMessageSent` with `MessageId` and `ChatId` for a Page. Call `b.Press(ctx, bot, press)` with `DirectChatId`,
+`MessageID`, `User` and `Data`. Implement `EditDirectMessage(ctx, bot, messageID, in)` using `in.ChatId` and the
+separate message id.
+
+**Python.** Configure `CapabilitiesDirectMessages(bot_can_start=True, pages=True)`. In
+`send_direct_message(bot, message)`, return `DirectMessageSent(chat_id=chat_id, message_id=message_id)`.
+Report `await bridge.press(bot, direct_chat_id=chat_id, message_id=message_id, user=person, data=button.data)`.
+Implement `async def edit_direct_message(self, bot, message_id, message)` using `message.chat_id`.
+
+For a Page refused with `403` and class `forbidden`, set the problem's `reason` to `bot_blocked` or
+`account_unavailable` when known. Use `bridge.ForbiddenError(detail, bridge.ReasonBotBlocked)` in Go or
+`raise Forbidden(detail, reason="bot_blocked")` in Python for a blocked bot. Omit the reason for other refusals.
+Muster records those as `direct_messages_not_accepted`. No Destination becomes Broken.
+
 ## Required and optional features
 
 The `capabilities` of `info` declare the optional features. A missing member means the feature is not offered, and
@@ -980,7 +1035,7 @@ Muster adapts:
     link by a code that the bot sends.
 
 `private_answers`
-:   Without it: Muster's answer to a press appears in the Thread of the message instead of privately. `ephemeral` is a
+:   Without it, channel presses are answered in the Thread. A direct message always gets a private answer. `ephemeral` is a
     message only the person sees, `popup` a short plain-text pop-up.
 
 `native_mentions`
@@ -1543,7 +1598,8 @@ answers where:
 
 A `press`
 :   Privately (`ephemeral` or `popup`) when the messenger allows it, with `private_answers`, and the press is recent
-    enough; otherwise in the Thread of the message (`thread`).
+    enough. Otherwise, for a press with `direct_chat_id`, answer in the direct chat with the person who pressed
+    (`direct`). Only a channel press can fall back to the Thread of the message (`thread`).
 
 A `thread_message`
 :   In that Thread (`thread`), never as a pop-up.
@@ -1565,7 +1621,7 @@ sequenceDiagram
   participant B as Bridge
   participant M as Muster
 
-  P->>X: presses a button
+  P->>X: presses a button on a Root message
   X->>B: callback with the button's data
   B->>X: confirms the press at once, within 3 seconds
   B->>B: queues a press event
@@ -1596,7 +1652,11 @@ Connection. It drops a press or a Text command whose `occurred_at` is more than 
 ## Error classes
 
 Errors are RFC 9457 problems (`application/problem+json`) with a `class` member that **the bridge chooses**, because
-only the bridge knows what its messenger's codes mean. Muster acts on the class:
+only the bridge knows what its messenger's codes mean. For [Pages by direct message](#pages-by-direct-message),
+`rate_limited` holds the Connection and a refusal affects the individual Page. A direct message has no Destination
+to mark Broken, and a failed edit never causes another send.
+
+For delivery to a Destination, Muster acts on the class as follows.
 
 `transient`
 :   A temporary failure: the messenger is down, a timeout.
@@ -1649,8 +1709,7 @@ The `429` carries `Retry-After: 7`, for example.
 
 **Who decides `gone`.** Only the bridge. Muster never treats a message as gone because of a status code, and a `404`
 without the class `gone` is `invalid`. A bridge that means `gone` says so in `class`. Use it for a message, a Thread or
-an event that no longer exists. Muster reacts by publishing the Alert Group again, once, so do not use it for anything
-else.
+an event that no longer exists. For a missing Root message, Muster publishes the Alert Group again once.
 
 **Why a missing channel is `forbidden`.** A channel that does not exist, or that the bot cannot see, is
 **`forbidden`, never `gone`**. `gone` makes Muster post the message again, and that would fail again at once.
@@ -1699,7 +1758,7 @@ like this, as the `classify` function above does:
 :   class: `invalid` · why: this request cannot succeed
 
 `user_blocked_bot` on a direct message
-:   class: `forbidden` · why: the account cannot receive a message from the bot
+:   class: `forbidden` with `reason` `bot_blocked` for a [Page](#pages-by-direct-message)
 
 ### Edit windows
 
@@ -1760,7 +1819,8 @@ Muster deduplicates.
 `press`
 :   needs: `buttons`
 
-    A person pressed a button of a message of the bot, already confirmed to the messenger.
+    A person pressed a button of a message of the bot, already confirmed to the messenger. Include
+    `direct_chat_id` only for a [press on a direct message](#pages-by-direct-message).
 
 `thread_message`
 :   needs: `thread_messages`
@@ -1775,7 +1835,7 @@ Muster deduplicates.
 `message_deleted`
 :   needs: `deletion_events`
 
-    A message of the bot was deleted in the messenger.
+    A message of the bot was deleted in a channel. Never report deletion of a direct message.
 
 ```json
 {
@@ -2509,7 +2569,7 @@ muster bridge check http://127.0.0.1:18095 --token-file ./token --channel alerts
 :   A channel the bot cannot use, which must answer `forbidden`; without it the step `forbidden_channel` is skipped.
 
 `--handle <handle>`
-:   A person to look up and write to; without it `user_lookup` and `direct_message` are skipped.
+:   A person to look up and write to; without it `user_lookup`, `direct_message` and `direct_message_page` are skipped.
 
 `--contact <contact>`
 :   Where a bridge in the role `gateway` reaches you, such as your phone number; without it `notification` and
@@ -2527,16 +2587,23 @@ muster bridge check http://127.0.0.1:18095 --token-file ./token --channel alerts
 `--no-interactive`
 :   Skip `press`, `push` and `notification_acknowledged`, which need a person.
 
+With `direct_messages.pages`, `bot_can_start` and a person found by `--handle`, expect
+`PASS direct_message_page`. The check sends a Page with a layout and any buttons, then edits it in the returned
+chat. It skips this step when the bot cannot start a chat.
+
 Flags may come before or after the URL. The check prints one line per step as it ends: `PASS <step>`,
 `FAIL <step>: <reason>` or `SKIP <step>: <why>`. The steps run in this order: `info`, `channel_check`, `post`,
 `replayed_key`, `buttons`, `edit`, `thread_reply`, `thread_ref`, `forbidden_channel`, `user_lookup`, `direct_message`,
-`delete`, `poll`, `press`, `push`, `answer`, `notification` and `notification_acknowledged`. A failed `info` ends the
+`direct_message_page`, `delete`, `poll`, `press`, `push`, `answer`, `notification` and `notification_acknowledged`. A failed `info` ends the
 run; after it, `ROLES <role>…` names the roles the bridge declares, and the steps of a role it lacks are skipped: from
 `channel_check` to `delete`, `press` and `push` are the role `messenger`'s, `notification` and
 `notification_acknowledged` the role `gateway`'s. `replayed_key` posts the same request again with its
 `Idempotency-Key`, which must return the same `message_id` with `replayed`. `notification` sends a test notification to
 `--contact`, with 64 bytes of action data, and the same request again, which must answer `replayed`;
 `notification_acknowledged` waits for you to acknowledge it and answers the event.
+
+For example, the check against the [example chat](#the-example-bridge) with `--handle alice` and
+`--no-interactive` skips the Page step.
 
 ```text
 PASS info
@@ -2551,6 +2618,7 @@ PASS thread_ref
 PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
+SKIP direct_message_page: the bridge does not offer direct_messages.pages
 PASS delete
 PASS poll
 SKIP press: --no-interactive
@@ -2580,8 +2648,9 @@ docker run --rm --network host -v "$PWD/token:/token:ro" ghcr.io/muster-io/muste
 
 ### The fake bridge of `muster dev`
 
-`muster dev` starts a fake bridge on `127.0.0.1:18094` that offers every feature and both event delivery modes, and
-creates a Bridge Connection "Example Bridge" to it in poll mode, with the token `muster-dev-bridge-token`. The fake
+`muster dev` starts a fake bridge on `127.0.0.1:18094` with both event delivery modes. By default the fake offers
+Account link codes and leaves `direct_messages.pages` off. Muster creates a Bridge Connection "Example Bridge"
+to it in poll mode, with the token `muster-dev-bridge-token`. The fake
 serves a second bot with the token `muster-dev-bridge-token-b`, which `muster dev` creates no Connection for, so you can
 run the check against it without touching the demo. Its channels are `ch-alerts` and `ch-alerts-prod`, and `ch-nobot` is
 one it refuses with `forbidden`. It records every request at `/_fake/requests` and takes scripted faults at
@@ -2589,8 +2658,9 @@ one it refuses with `forbidden`. It records every request at `/_fake/requests` a
 
 ### The example bridge
 
-The [example bridge](#the-example-bridge) passes every step of the check, and skips the optional ones when
-`BRIDGE_FEATURES` switches them off. Use it as a second opinion when your own bridge fails a step.
+With `--handle alice` and the default features the [example bridge](#the-example-bridge) passes `direct_message`
+and skips `direct_message_page`. It also skips optional steps for features you switch off with `BRIDGE_FEATURES`.
+For the Page step use the updated [Go or Python example](#pages-by-direct-message).
 
 ### Check a bridge before saving it
 

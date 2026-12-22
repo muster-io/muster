@@ -115,6 +115,9 @@ decided by the maintainer in its review (#673).
   steps a run makes, the timeline folding the passes after the first; an outgoing webhook step as "would send
   `escalation_webhook` to {Destination}"; and, at the end, the moment the Alert Group would become Unclaimed
   (C-32.FR-7). Overlapping chains are shown on one timeline, each step named with its chain.
+  _Revised for L2 (2026-12-22):_ For a direct message the play says “would send a direct message to @{login} in
+  {messenger}”, with any previous refusal on the link. A skipped action shows its reason. The play sends nothing
+  (C-43.FR-5 and C-43.FR-19).
 - **C-42.FR-9** The accelerated run is only a computation, which the UI calls "Play" and never a run of a chain: it
   writes no row of a chain run, Notification rule run, call or timer, sends nothing through a messenger, an outgoing
   webhook or a Notification gateway, records no `page_not_delivered` or `escalation_step_skipped`, makes no Assignee

@@ -21,7 +21,8 @@ decided by the maintainer in its review (#673).
    "Reset to the Organization's rules".
 2. Anna's important rule has 10 actions; "Add action" is unavailable with "A rule has at most 10 actions, waits
    included." She sets a wait of 90 minutes and the field says "A wait is 1 to 60 minutes."
-3. Ivan removes every action from his normal rule; "Save" stays unavailable with "A rule needs a Mention or a call."
+3. Ivan removes every action from his normal rule. "Save" stays unavailable with "A rule needs a Mention, a direct
+   message or a call." He adds a direct message through his linked Telegram account and can save.
 4. The gateway of one of Sergey's calls was deleted. The editor shows that call as "unavailable: the Notification
    gateway was deleted"; he may keep it, which reaches nobody, or remove it.
 5. An Admin opens Sergey's page after missed Pages, edits his normal rule with the same editor and saves; the Audit log
@@ -45,6 +46,9 @@ decided by the maintainer in its review (#673).
   action at the end or after any action, removes one, changes its kind, and moves it up or down with buttons that work
   with the keyboard and at phone width; dragging, where offered, is never the only way. Actions without a wait between
   them happen at the same moment, and the editor shows them as one moment.
+  _Revised for L2 (2026-12-22):_ C-43.FR-1 to C-43.FR-3 add “Direct message” in the profile and User editors. With
+  one qualifying link it is selected. With several the editor lets the person choose. The Organization editor
+  offers no such action.
 - **C-41.FR-3** A call is offered only while a Notification gateway exists (C-30.FR-9), and only for gateways at which
   the person has a confirmed contact; the other gateways are listed as unavailable — in the profile with "Confirm your
   contact for calls and SMS below first.", on a User's page with "{name} has no confirmed contact for calls and SMS."
@@ -55,23 +59,31 @@ decided by the maintainer in its review (#673).
   `NotificationRuleSet`), or removed. Where the editor starts from the Organization's rules, which the person keeps
   none of, a call there without the person's confirmed contact is shown as a problem before "Save", as the API would
   refuse it (`contact_required`).
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-4 and C-43.FR-19 only available Account links are offered for new
+  actions. The editor shows the reason for the others, including the Organization's switch, a bridge without Page
+  support or a previous refusal. A stored action can be kept or removed. An unreachable link still gets another
+  attempt.
 
 ### Checks and preview
 
 - **C-41.FR-4** The editor checks each rule as the API does (`notification_rule.limits`, C-31.FR-1): at most 10
   actions, waits included, so "Add action" is unavailable at 10; each wait a whole number of minutes from 1 to 60; at
-  least one Mention or call. It shows each problem at its action or rule while the person edits, keeps "Save"
+  least one action that Pages. It shows each problem at its action or rule while the person edits, keeps "Save"
   unavailable while one remains, and shows the API's answer at the same places when the server refuses (`422`, with
   its field pointers). A wait at the end of a rule and two waits in a row stay allowed, as the API allows them and
   rules already stored may have them; the editor warns at the action — "A wait at the end does nothing", "Two waits in
   a row add up" — and, for two in a row whose sum is at most 60 minutes, offers "Merge the waits", which makes one
   wait of their sum. A warning never keeps "Save" unavailable.
+  _Revised for L2 (2026-12-22):_ C-43.FR-1 and C-43.FR-3 change the check for a personal rule to “A rule needs a
+  Mention, a direct message or a call.” The Organization's rules still need a Mention or a call.
 - **C-41.FR-5** Beside each rule, the editor previews what happens when an Escalation step Pages the person with it: a
   list of moments from the Page — "At once", "After N min" — each with what is made then: a Mention in the Thread, a
   call to the masked contact through the named gateway, or the same again; then "Stops as soon as someone acknowledges,
   snoozes or resolves the Alert Group, or the chain stops or starts over" (C-31.FR-3). An unavailable call reads
   "a call that reaches nobody: {reason}". The preview follows every change at once, needs no request, and uses the
   words of the rules in the profile, in English and Russian with Russian plurals.
+  _Revised for L2 (2026-12-22):_ For the action of C-43.FR-1 the preview reads “a direct message in {messenger}”
+  at the action's moment and “the direct message again” on a repeat through that link.
 
 ### Saving
 
@@ -141,12 +153,20 @@ API.
   Mention, wait 3 minutes, call, wait 10 minutes, call; the preview reads the three moments; after "Save" the API
   returns that rule with the state `custom`, and an important Page of an Escalation step, advanced with the
   development clock, Mentions the person at once, calls the fake gateway after 3 minutes and again after 13.
-- **C-41.AC-2** At 10 actions "Add action" is unavailable; a wait of 0 or 61 minutes and a rule without a Mention or a
-  call show their problem at the action or rule concerned, with "Save" unavailable; a request that bypasses the editor
-  gets the same `422` with the same pointers, which the editor shows at the same places.
+  _Revised for L2 (2026-12-22):_ Also choose a direct message on a linked Telegram account as the first important
+  action (C-43.FR-1 and C-43.FR-2). The preview reads “At once: a direct message in Telegram”. Save, reopen and
+  check the same link.
+- **C-41.AC-2** At 10 actions "Add action" is unavailable. A wait of 0 or 61 minutes and a rule without an action
+  that Pages show their problem at the action or rule concerned, with "Save" unavailable. A request that bypasses
+  the editor gets the same `422` with the same pointers, which the editor shows at the same places.
+  _Revised for L2 (2026-12-22):_ A direct message through a qualifying Account link alone satisfies the check in
+  a personal rule (C-43.FR-1, C-43.FR-2). The Organization's rules still require a Mention or a call (C-43.FR-3).
 - **C-41.AC-3** Without a Notification gateway the call action is unavailable with its reason; with two gateways and a
   confirmed contact at one, only that one is offered and the other is listed as unavailable, with the profile's text
   in the profile and the User's page text on a User's page.
+  _Revised for L2 (2026-12-22):_ After Telegram refuses a Page because the bot is blocked, the stored action shows
+  the reason. The same link is unavailable for a new action and another qualifying link can be selected (C-43.FR-4
+  and C-43.FR-19).
 - **C-41.AC-4** A stored custom call whose gateway was deleted shows its reason; saving the rules with it kept
   succeeds, and adding a second call through that gateway is refused. A person in the state "As in the Organization"
   whose Organization's important rule calls through a gateway where they have no confirmed contact sees that call as a

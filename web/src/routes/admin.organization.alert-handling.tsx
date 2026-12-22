@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { Organization } from "../api/gen/model";
 import { UpdateOrganizationBody } from "../api/gen/zod/organization/organization.zod";
 import { useCan } from "../components/app-shell";
+import { DocsLink } from "../components/docs-link";
 import { Label } from "../components/ui/label";
 import { DefaultNotificationRules } from "../components/default-notification-rules";
 import { ButtonSetEditor } from "../components/button-set-editor";
@@ -159,6 +160,11 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
             <p id="organization-direct-messages-hint" className="text-sm text-muted-foreground">
               {t("organization.alertHandling.directHint")}
             </p>
+            <DocsLink
+              to="field.organization_direct_messages"
+              kind="learn_more"
+              about={t("organization.alertHandling.direct")}
+            />
             {errors.direct_messages && (
               <p role="alert" className="text-sm text-destructive">
                 {errorText(t, errors.direct_messages)}

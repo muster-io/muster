@@ -116,6 +116,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md); id
   permission error and stays Fatal; any other answer of the read is classified by this mapping. A deleted Root message
   starts the deleted Root message flow (C-11.FR-13) instead of Fatal or unknown. Muster does not read deleted posts with
   `include_deleted=true`, which may need the system admin role (see [Pending](../../facts.md#pending)).
+  _Revised for L2 (2026-12-22):_ For direct messages, C-43.FR-12, C-43.FR-13 and C-43.FR-17 map an `invalid_user`
+  answer or the person's `delete_at` above zero on the read before sending to `account_unavailable` (F-145). A
+  permission refusal when creating the direct channel maps to `direct_messages_not_accepted` (the exact answer
+  remains Pending). Neither makes a Destination Broken.
 - **C-13.FR-6** A Connection used by Destinations cannot be deleted; a deleted Destination does not count as using it
   (C-11.FR-14). Deleting the Connection abandons the final edits still pending for its deleted Destinations, which end
   as Not delivered.

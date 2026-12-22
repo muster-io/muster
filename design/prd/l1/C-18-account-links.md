@@ -42,6 +42,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   Connection (C-24.FR-12); a new link replaces the previous one.
   _Revised for L2 (2026-10-26):_ a Page by Mention reaches a person only through their Account link in the Identity
   space of the Destination's Connection (C-32.FR-9), and a Schedule warns about an On-call who has none (C-27.FR-8).
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-2 an Account link also determines the Connection and account for a
+  Page by direct message. A Telegram Page uses the bot of that link even though a Mention can use any Telegram
+  Connection.
 - **C-18.FR-5** Linking an account already linked to another User is refused; nothing moves silently.
 - **C-18.FR-6** Users unlink their own accounts in the profile; Admins see and remove any User's links but cannot create
   a link for someone else. Nothing can be unlinked from chat.
@@ -51,6 +54,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   _Revised for L2 (2026-11-11, #503):_ linking, linking again with a changed username or display name, and unlinking —
   from the profile, by an Admin or with the User's deletion — edit the open Root messages whose footer names the User
   (C-12.FR-12).
+  _Revised for L2 (2026-12-22):_ C-43.FR-24 stops edits of direct messages on unlink, also on removal by an Admin
+  or deletion of the User. Messages stay in the person's chat. The rows stay with the Alert Group, with a deleted
+  User pseudonymized.
 - **C-18.FR-7** Linking needs no re-authentication or TOTP beyond the signed-in session.
 - **C-18.FR-8** Presses from linked accounts run the command as the linked User with the Transport of the messenger.
   Presses from unlinked accounts change nothing and are answered privately with a link to the profile that carries no
@@ -63,6 +69,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   is not deleted — which needs no Permission, independently of `connections:read`.
   _Revised for L2 (2026-10-27):_ a Bridge Connection whose only role is `gateway` is not in that list, since a
   Notification gateway is no messenger to link an account through (C-30.FR-1).
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-19 the profile shows the reason when a direct message marked the
+  link unreachable. Store `direct_unreachable_at` and `direct_unreachable_reason` together and clear both on
+  successful delivery, a verified press from that link or linking again.
 - **C-18.FR-11** Bot messages during linking go through the interactive path.
 
 ## UI

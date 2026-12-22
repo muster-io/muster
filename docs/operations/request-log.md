@@ -13,7 +13,7 @@ Each attempt of a request is a record of its own.
 **Requests Muster sends** for a Connection or an outgoing webhook Destination: Root messages, their edits, Thread
 replies, final edits, Storm summaries and deletions; test messages, and the button press a Mattermost test makes through
 the bot (a Slack test makes none, because a bot cannot press its own button); answers to people, such as ephemeral
-messages and callback answers; the requests of Account links, such as finding a person and sending a direct message;
+messages and callback answers; sends and edits of direct messages that Page people; the requests of Account links, such as finding a person and sending a direct message;
 channel lists, bridge info and webhook registration; event polling (Telegram `getUpdates`, Bridge `pollEvents`), and the
 request that opens a Slack Socket Mode connection; and the requests of checks and tests — the Connection check, the
 check before saving, also of a Connection that does not exist yet, the Destination check, the test message and the probe
@@ -112,6 +112,10 @@ Every masked value reads `[redacted]`.
   press, the `key_id` and the callback `secret` in the integration data of a Mattermost button, in the posts Muster
   sends and in the presses it receives, and the tokens and codes of Account links — `/start <token>` in a Telegram update, the `token` of an
   `account_link` event, the code in a direct message.
+- **Direct messages that Page people**. Muster masks the recipient's messenger id and private chat id in calls to
+  the messenger, as well as the signed button data. Message text can still appear in the Request log, including
+  the Alert Group title and any label values it contains. The Page and delivery rows store no text. The Audit log
+  records rule changes and Commands, with no entry for sending a direct message.
 - **What a Notification gateway is sent**: the `contact` and the `text` of every request to `sendNotification`, in the
   request and in its answer, since a contact is personal data and the text names Alert Groups or carries the code that
   confirms a contact ([Notification gateways](../messengers/notification-gateways.md#privacy)). They are masked as the

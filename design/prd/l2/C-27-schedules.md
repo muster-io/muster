@@ -96,6 +96,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   native mentions; an outgoing webhook Destination has no "reply in thread" in template mode; or the person is not in
   the discussion group of a Telegram channel, as the Destination check sees it. From C-30 on, the warning says whether a
   call through a Notification gateway still reaches them (C-30.FR-3).
+  _Revised for L2 (2026-12-22):_ C-43.FR-19 and C-43.FR-20 add “A direct message works.” when an action in the
+  person's effective rules can reach them through a qualifying Account link. A link in use marked unreachable has
+  its own warning “Unreachable by direct message in {messenger}: {reason}.” even without a Destination.
 - **C-27.FR-9** "On call now" shows, for each Team — all Teams by default, or the Teams of the signed-in User — the
   On-call of its main Schedule with the Schedule's name and until when, marks for an unreachable On-call (FR-8) and a
   gap that follows, and "No Schedule" for the Teams without one. It is a section of the Home page and of each Team's
