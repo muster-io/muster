@@ -143,8 +143,24 @@ func TestStart(t *testing.T) {
 		t.Errorf("a 429 = %v", links.replyErr)
 	}
 	if out := path.outcomes[len(path.outcomes)-1]; out.Kind != delivery.OutcomeRetryAfter ||
-		out.Scope != delivery.ScopeConnection {
-		t.Errorf("the 429 holds %+v", out)
+		out.Scope != "" {
+		t.Errorf("the reply's 429 held a limiter without a second chat: %s", out.Scope)
+	}
+	// The shared tracker widens this receipt. The next reply sees the
+	// private chat's hold before sending and leaves the link decision alone.
+	holds := &chatHolds{}
+	s.Holds = holds
+	fault(t, f, "sendMessage", 200, `{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`, 1)
+	if err := s.Handle(t.Context(), c, startUpdate(t, 7001, "", "/start tok", false, false)); err != nil ||
+		holds.seen != "7001" || holds.wait != 7*time.Second || path.outcomes[len(path.outcomes)-1].Scope != delivery.ScopeConnection {
+		t.Fatalf("shared receipt: %+v, %v", holds, err)
+	}
+	requests, calls := len(f.Requests()), len(links.calls)
+	links.replyErr = nil
+	if err := s.Handle(t.Context(), c, startUpdate(t, 7001, "", "/start tok", false, false)); err != nil ||
+		!errors.As(links.replyErr, &limited) || limited.RetryAfter != 7*time.Second ||
+		!path.outcomes[len(path.outcomes)-1].NotSent || len(f.Requests()) != requests || len(links.calls) != calls+1 {
+		t.Errorf("held reply: %v, %v", links.replyErr, err)
 	}
 	links.err = errors.New("database down")
 	if err := s.Handle(t.Context(), c, startUpdate(t, 7001, "", "/start tok", false, false)); !errors.Is(err,
@@ -203,6 +219,9 @@ func TestBotsUsername(t *testing.T) {
 	var limited *delivery.LimitedError
 	if _, err := b.Username(t.Context(), c.PublicID); !errors.As(err, &limited) || limited.RetryAfter != 4*time.Second {
 		t.Errorf("a 429 = %v", err)
+	}
+	if out := path.outcomes[len(path.outcomes)-1]; out.Scope != delivery.ScopeConnection {
+		t.Errorf("getMe held %s", out.Scope)
 	}
 	path.err = &delivery.LimitedError{RetryAfter: time.Second}
 	if _, err := b.Username(t.Context(), c.PublicID); !errors.As(err, &limited) {

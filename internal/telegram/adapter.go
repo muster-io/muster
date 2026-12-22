@@ -219,13 +219,17 @@ func (a *Adapter) sent(ctx context.Context, t Target, chat string, r Result, m s
 	return o
 }
 
-// held checks the chat and Connection at the last turn before HTTP.
-// A hold committed by another replica is a wait, never a new 429.
 func (a *Adapter) held(ctx context.Context, t Target, chat string) *delivery.Outcome {
-	if a.Holds == nil {
+	return heldChat(ctx, a.Holds, t.ConnectionID, chat)
+}
+
+// heldChat checks the chat and Connection just before HTTP, including for
+// Account link replies. A hold on another replica is a wait, never a new 429.
+func heldChat(ctx context.Context, holds ChatHolds, connection int64, chat string) *delivery.Outcome {
+	if holds == nil {
 		return nil
 	}
-	held, err := a.Holds.TelegramHold(ctx, t.ConnectionID, chat)
+	held, err := holds.TelegramHold(ctx, connection, chat)
 	if err != nil {
 		return &delivery.Outcome{Kind: delivery.OutcomeTransient, Error: "could not read the Telegram chat hold"}
 	}
@@ -247,11 +251,15 @@ func (a *Adapter) outcome(ctx context.Context, t Target, chat string, r Result) 
 		o.Scope = a.limits.scope(a.Clock, t.ConnectionID, chat)
 		return o
 	}
+	return recordChatHold(ctx, a.Holds, t.ConnectionID, chat, o)
+}
+
+func recordChatHold(ctx context.Context, holds ChatHolds, connection int64, chat string, o delivery.Outcome) delivery.Outcome {
 	// Telegram already answered. As in Interactive.Do, preserve the hold even if
 	// the caller's budget ends while the Connection bucket is locked.
 	hold, cancel := context.WithTimeout(context.WithoutCancel(ctx), CallTimeout)
 	defer cancel()
-	o, err := a.Holds.TelegramLimited(hold, t.ConnectionID, chat, o)
+	o, err := holds.TelegramLimited(hold, connection, chat, o)
 	if err != nil {
 		o.Error = "could not record the Telegram chat hold"
 	}

@@ -18,16 +18,20 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/accountlinks"
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/telegram"
 )
 
 // Two identical actions at the same instant. Only the first has a lease when the Alert Group stops escalating.
@@ -571,6 +575,92 @@ func TestIntegrationDirectHolds(t *testing.T) {
 		l.real.Advance(delivery.Lease)
 		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 2 {
 			t.Fatalf("prune %d: %v", n, err)
+		}
+	})
+}
+
+// A one-second hold on the reply has expired by the time a Page gets a
+// seven-second hold. Only two different chats should also stop a third.
+func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		const alice, bob = 85296374, 85296375
+		for _, tc := range []struct {
+			name  string
+			reply int64
+		}{{"same chat", alice}, {"different chats", 85296376}} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				other := &directLive{live: l.live, tg: l.tg}
+				other.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+					VALUES ($1,'SRAAAAAAAAAAA2','bob','bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+				other.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+					VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,$4,$5) RETURNING id`, l.orgID, other.user, l.tg, fmt.Sprint(bob), t0)
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, nil, 1)
+				l.a.Adapters[delivery.TypeTelegram], l.b.Adapters[delivery.TypeTelegram] = a, a
+				conn, err := a.Conns.TelegramConn(ctx, "CN0000000000TG")
+				if err != nil {
+					t.Fatal(err)
+				}
+				links := accountlinks.New(accountlinks.Config{OrgID: l.orgID, Store: accountlinks.NewStore(l.d.Pool),
+					Audit: audit.NewWriter(l.logger, l.business), Business: l.business, Log: l.logger})
+				start := telegram.Start{Links: links, Path: l.interactive(), Holds: holds}
+				// A rejected token makes the bot reply without replacing a Page's link.
+				reply := func(chat int64) {
+					t.Helper()
+					if err := start.Handle(ctx, conn, telegram.Update{Message: &telegram.Message{
+						Chat: telegram.Chat{ID: chat, Type: "private"}, From: &telegram.User{ID: chat}, Text: "/start invalid",
+					}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reply(tc.reply)
+				f.ResetFaults()
+				if out, err := holds.TelegramHold(ctx, l.tg, fmt.Sprint(tc.reply)); err != nil ||
+					out.RetryAfter != time.Second || out.Scope == delivery.ScopeConnection || len(f.Requests()) != 1 {
+					t.Fatalf("reply hold: %s, %v, %v", out.Scope, out.RetryAfter, err)
+				}
+				if _, _, err := f.SendPrivate(ctx, faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: bob}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				first := other.queue(t, "Unrelated", true)
+				l.round(t, l.b)
+				l.want(t, first.Page, "sent", "")
+				l.real.Advance(2 * time.Second)
+				l.business.Advance(2 * time.Second)
+				if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, Times: 1,
+					RetryAfterSeconds: 7, BodyContains: fmt.Sprintf(`"chat_id":%d`, alice)}); err != nil {
+					t.Fatal(err)
+				}
+				page := l.queue(t, "Limited", true)
+				l.round(t, l.b)
+				l.want(t, page.Page, "waiting", "")
+				if len(f.Requests()) != 3 {
+					t.Fatal("expected a reply and two Page requests")
+				}
+				l.ack(t, page.GroupPublicID)
+				next := other.queue(t, "Third", true)
+				l.round(t, l.a)
+				if tc.reply == alice {
+					l.want(t, next.Page, "sent", "")
+					reply(alice)
+					if len(f.Requests()) != 4 || l.count(t, `SELECT count(*) FROM audit_log WHERE action=$1`, accountlinks.ActionLinkRejected) != 2 {
+						t.Fatal("a held Account link reply reached Telegram or skipped the link decision")
+					}
+					return
+				}
+				l.want(t, next.Page, "waiting", "")
+				if len(f.Requests()) != 3 || l.count(t, `SELECT count(*) FROM direct_messages
+					WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`, next.Page,
+					l.business.Now().Add(7*time.Second+delivery.TokenMargin)) != 1 {
+					t.Fatal("the third chat did not wait for the Connection")
+				}
+				l.business.Advance(7*time.Second + delivery.TokenMargin)
+				l.round(t, l.b)
+				l.want(t, next.Page, "sent", "")
+			})
 		}
 	})
 }

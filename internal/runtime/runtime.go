@@ -1171,7 +1171,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Links: p.links, Commands: p.groups, Roles: roles, Keys: p.keyring,
 		Path: interactive, Business: p.clocks.Business, PublicURL: p.cfg.PublicURL.String(), Runs: p.runPresses,
 		Log: p.log}).Handle)
-	p.updates.Handle(telegram.KindPrivateMessage, (&telegram.Start{Links: p.links, Path: interactive}).Handle)
+	p.updates.Handle(telegram.KindPrivateMessage, (&telegram.Start{Links: p.links, Path: interactive, Holds: p.delivery}).Handle)
 	p.poller = &telegram.Poller{Source: conns, Router: p.updates, Outages: conns, Clock: p.clocks.Business,
 		Log: p.log}
 	// The events of Bridge Connections reach one handler, from the Leader's poller or from the push callback, which

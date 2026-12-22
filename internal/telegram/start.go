@@ -5,6 +5,7 @@ package telegram
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
 	"github.com/muster-io/muster/internal/accountlinks"
@@ -27,6 +28,8 @@ type Start struct {
 	Links Linker
 	// Path is the interactive path the bot's replies go through, on the Connection's limiter.
 	Path Path
+	// Holds shares the private chat's RetryAfter with Pages through this bot.
+	Holds ChatHolds
 }
 
 // Handle hands `/start <token>`, or `/start@<bot> <token>`, to the Linker with the account that sent it and a reply to
@@ -47,20 +50,26 @@ func (s *Start) Handle(ctx context.Context, c Conn, u Update) error {
 		func(ctx context.Context, text string) error { return s.reply(ctx, c, chat, text) })
 }
 
-// reply sends text to the private chat through the interactive path, limited by the Connection only: a private
-// message spends no token of a Destination, and a RetryAfter it gets holds the Connection. A 429 is a
-// *delivery.LimitedError; another failure is an *accountlinks.MessengerError that names how the call ended, never
-// Telegram's text, which may repeat the message.
+// reply takes only a Connection token. A 429 holds the private chat and widens to
+// the Connection only after a second chat. Neither a hold nor a failed reply
+// changes the Account link decision.
 func (s *Start) reply(ctx context.Context, c Conn, chat int64, text string) error {
 	id := c.ID
+	key := strconv.FormatInt(chat, 10)
 	var status int
 	out, err := s.Path.Do(ctx, delivery.Subject{Connection: &id}, delivery.DirectOp(
 		func(ctx context.Context, call delivery.Call) delivery.Outcome {
+			if held := heldChat(ctx, s.Holds, id, key); held != nil {
+				return *held
+			}
 			r := c.Client.sendPrivate(ctx, call.Class, chat, text)
 			status = r.Status
 			o := r.Outcome
 			if o.Kind == delivery.OutcomeRetryAfter {
-				o.Scope = delivery.ScopeConnection
+				o.Scope = "" // The private chat has no Destination bucket.
+				if s.Holds != nil {
+					return recordChatHold(ctx, s.Holds, id, key, o)
+				}
 			}
 			return o
 		}))
