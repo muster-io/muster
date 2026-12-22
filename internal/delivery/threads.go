@@ -137,7 +137,11 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 					hidden.connections = append(hidden.connections, edit.ConnectionID)
 					hidden.through = append(hidden.through, edit.DueAt)
 					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
-					if edit.Blocker != "" && owners[key] == edit.Blocker {
+					if edit.Blocker == "" {
+						// A Page is due and has no lease. Leave its token
+						// free even if a reply predates this edit.
+						conns = append(conns, edit.ConnectionID)
+					} else if owners[key] == edit.Blocker {
 						hookOf(ctx)(roundWaits, edit.ID)
 						pending = append(pending, edit.ConnectionID)
 						busy[edit.ConnectionID] = true

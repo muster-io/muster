@@ -2539,6 +2539,16 @@ func TestIntegrationDirectEditReplyOrder(t *testing.T) {
 	})
 }
 
+func (l *directLive) bob(t *testing.T) *directLive {
+	t.Helper()
+	bob := &directLive{live: l.live, tg: l.tg}
+	bob.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+	bob.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+        VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, bob.user, l.tg, t0)
+	return bob
+}
+
 // Two of Alice's edits precede Bob's edit. The two visible heads fill
 // the batch, but Bob must wait. A reply on another Connection can finish
 // even while the first edit is still in flight.
@@ -2553,11 +2563,7 @@ func TestIntegrationDirectEditPeople(t *testing.T) {
 		l.round(t, l.a)
 		l.attach(t)
 		first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
-		l.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
-            VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
-		l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
-            VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
-		third := l.queue(t, "Third", false)
+		third := l.bob(t).queue(t, "Third", false)
 		l.round(t, l.a)
 		l.business.Advance(time.Second)
 		l.round(t, l.a)
@@ -2613,11 +2619,15 @@ func TestIntegrationDirectEditPeople(t *testing.T) {
 }
 
 // A Page of higher rank leases the same person as an older message due
-// for its edit. The other Connection's reply releases that Page. After
-// the send only one token is left for the edit and the competing reply.
+// for its edit. After the send only one token remains. A second Page
+// takes precedence over the competing replies and edits.
 func TestIntegrationDirectEditBehindSend(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, name := range []string{"earlier reply", "later reply", "second replica", "transient before reply", "transient before configuration"} {
+		for _, name := range []string{
+			"earlier reply", "later reply", "second replica",
+			"transient before reply", "transient before configuration", "transient before earlier reply",
+			"transient before earlier edit", "transient before tied edit",
+		} {
 			t.Run(name, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				l.a.Batch, l.a.Concurrency = 8, 4
@@ -2632,15 +2642,26 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
                     WHERE state='pending' AND published_at IS NOT NULL`, t0.Add(time.Hour))
 				l.attach(t)
 				original := l.queue(t, "Original", false)
+				var bob delivery.DirectMessage
+				if strings.HasSuffix(name, " edit") {
+					bob = l.bob(t).queue(t, "Bob", false)
+				}
 				l.round(t, l.a)
 				l.want(t, original.Page, "sent", "")
 				l.business.Advance(2 * time.Second)
+				if bob.Page != 0 {
+					l.want(t, bob.Page, "sent", "")
+					l.ack(t, bob.GroupPublicID)
+					if name == "transient before earlier edit" {
+						l.business.Advance(time.Second)
+					}
+				}
 				l.ack(t, original.GroupPublicID)
 				// Keep both Destinations off the Route while the Page is
 				// settled. The existing replies remain due, and settling
 				// the Page cannot introduce higher-ranked Publications.
 				next := l.queue(t, "Next", true)
-				earlier := name == "earlier reply"
+				earlier := strings.HasSuffix(name, "earlier reply")
 				due := l.business.Now().Add(time.Second)
 				if earlier {
 					due = l.business.Now().Add(-time.Second)
@@ -2661,7 +2682,7 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
 				l.rec.Reset()
 				if second.Page != 0 {
-					l.checkPageAfterTransient(t, original.Page, next.Page, second.Page, config)
+					l.checkPageAfterTransient(t, original.Page, next.Page, second.Page, config, bob.Page)
 					return
 				}
 				release, replied := make(chan struct{}), make(chan struct{})
@@ -2734,8 +2755,13 @@ func TestIntegrationDirectEditBehindSend(t *testing.T) {
 
 // No independent reply here. Claiming one would revisit the Page rank
 // and could hide a missing boundary depending on when the send settles.
-func (l *directLive) checkPageAfterTransient(t *testing.T, original, first, second, config int64) {
+func (l *directLive) checkPageAfterTransient(t *testing.T, original, first, second, config, bob int64) {
 	t.Helper()
+	// Another replica may already be comparing edits and replies
+	// before the Page gets its lease. Neither can take its token.
+	if _, rows, err := l.b.AttemptKeys(t.Context(), l.orgID); err != nil || len(rows) != 0 {
+		t.Fatalf("competing claims before the Page lease: %v, %v", rows, err)
+	}
 	edit := l.count(t, `SELECT id FROM direct_messages WHERE page_id=$1`, original)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -2752,18 +2778,14 @@ func (l *directLive) checkPageAfterTransient(t *testing.T, original, first, seco
 		}
 		return acceptedDirect(m)
 	}
-	wait, err := l.a.Round(ctx)
-	if err != nil {
+	if _, err := l.a.Round(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if sends.Load() == 1 {
-		if wait > delivery.MinWait {
-			t.Fatalf("second Page still due, next round in %s", wait)
-		}
-		l.round(t, l.a)
 	}
 	l.want(t, first, "waiting", "")
 	l.want(t, second, "sent", "")
+	if bob != 0 && l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND lease_owner IS NULL`, bob) != 1 {
+		t.Fatal("another person's edit took the token before the second Page")
+	}
 	if sends.Load() != 2 || len(l.rec.Calls()) != 0 ||
 		l.count(t, `SELECT count(*) FROM direct_messages WHERE id=$1 AND edit_state='due' AND edit_attempts=0 AND lease_owner IS NULL`, edit) != 1 ||
 		l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config) != 1 {
@@ -2794,12 +2816,9 @@ func checkDirectEditLines(t *testing.T, s dbtest.Server, batch int32, workers, e
 	}
 	l.attach(t)
 	pages := []delivery.DirectMessage{l.queue(t, "Alice", false)}
-	l.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
-        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
-	l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
-        VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+	bob := l.bob(t)
 	for i := 1; i < edits; i++ {
-		pages = append(pages, l.queue(t, fmt.Sprintf("Bob%d", i), false))
+		pages = append(pages, bob.queue(t, fmt.Sprintf("Bob%d", i), false))
 	}
 	for range pages {
 		l.round(t, l.a)
@@ -2812,7 +2831,7 @@ func checkDirectEditLines(t *testing.T, s dbtest.Server, batch int32, workers, e
 		l.business.Advance(time.Second)
 	}
 	if send {
-		l.queue(t, "Page", true)
+		bob.queue(t, "Page", true)
 	}
 	l.exec(t, `INSERT INTO thread_replies (org_id,delivery_id,alert_group_id,destination_id,event,
         event_seqs,loudness,state,next_attempt_at,created_at)

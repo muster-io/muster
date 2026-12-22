@@ -1882,6 +1882,7 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 type directQueue struct {
 	delivery.Adapter
 	remaining, next      int64
+	behindLease          int64
 	editDue              bool
 	editCount            int64
 	editBlocker          func() (string, bool)
@@ -1931,7 +1932,7 @@ func (q *directQueue) CountDueDirectMessages(_ context.Context, p dbgen.CountDue
 	if p.OrgID != orgID || q.due.After(p.Due) {
 		return 0, nil
 	}
-	return q.remaining, q.failure("count")
+	return q.remaining + q.behindLease, q.failure("count")
 }
 
 func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
@@ -3132,5 +3133,37 @@ func TestDirectMessageEditBehindSend(t *testing.T) {
 				t.Fatalf("sends %d, edits %d/%d, reads %d/%d", q.sends, q.edits, wantEdits, reads, wantReads)
 			}
 		})
+	}
+}
+
+// Only one of two due Pages can start. A third arrives at the same
+// clock instant. Releasing the first must give the second its turn
+// before comparing edits again without extending the original drain.
+func TestDirectMessageEditResumesPages(t *testing.T) {
+	e := roundEnv(t, 8)
+	e.w.Concurrency = 4
+	e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+	q := addDirectEdit(e)
+	q.row.LastSentAt = time.Time{}
+	q.next, q.remaining, q.behindLease = 10, 1, 1
+	q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	release := make(chan struct{})
+	q.onSend = func() { <-release }
+	reads := 0
+	q.editBlocker = func() (string, bool) {
+		reads++
+		if reads == 1 {
+			q.remaining, q.behindLease = 2, 0
+			close(release)
+			return q.claimed.Owner, true
+		}
+		if q.remaining != 1 {
+			t.Errorf("before comparing edits again, %d Pages left, want 1", q.remaining)
+		}
+		return "", true
+	}
+	e.round(t)
+	if q.sends != 2 || q.edits != 0 || reads != 2 {
+		t.Fatalf("sends %d, edits %d, reads %d", q.sends, q.edits, reads)
 	}
 }

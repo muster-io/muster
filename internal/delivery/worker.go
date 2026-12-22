@@ -287,7 +287,8 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // due when the visit started, the round's start for the first. A batch due now never repeats while full.
 // Ranks 3, 4 and 5 then go in this order, each claimed one batch at a time until a claim comes back short,
 // and only the rows due when the round started. A short batch at rank 4 can hide more edits of the same
-// private chats. Recheck those once their leases end, up to the number of edits due at the first such claim.
+// private chats. When a line clears, resume the last bounded Page drain before comparing replies and edits
+// again, up to the number of edits due at the first such claim.
 // After every batch of ranks 3 to 6 that claimed a row,
 // a short one included, the round visits the Urgent ranks again, due by then.
 // So Urgent work that comes due during the round goes within one claimed batch, behind the rows of its rank due before
@@ -464,23 +465,30 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 	}
 	// Check Pages after rank 1 even on an empty first visit and once more after
 	// the last short batch of rank 2. Each drain fixes its cutoff and amount of
-	// work. A short claim can expose another Page after a terminal refusal.
-	now1AndPages := func(at time.Time) int {
+	// work. A local send can leave another Page waiting for its lease
+	// through rank 4. Resume with the same cutoff and remaining count
+	// so new arrivals cannot keep the round comparing the same heads.
+	var pageCutoff time.Time
+	var pagesLeft int64
+	now1AndPages := func(at time.Time, resume bool) int {
 		recent := now1()
 		if w.DirectPages == nil {
 			return recent
 		}
-		by := w.Lease.Clocks.Business.Now().UTC()
-		left, err := w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: by})
-		keep(len(errs)-1, err)
-		for left > 0 && err == nil {
+		var err error
+		if !resume {
+			pageCutoff = w.Lease.Clocks.Business.Now().UTC()
+			pagesLeft, err = w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: pageCutoff})
+			keep(len(errs)-1, err)
+		}
+		for pagesLeft > 0 && err == nil {
 			var n int
-			n, err = w.batchOnce(ctx, f, org, w.claimDirect(by, at, left), nil)
+			n, err = w.batchOnce(ctx, f, org, w.claimDirect(pageCutoff, at, pagesLeft), nil)
 			keep(len(errs)-1, err)
 			if n == 0 {
 				break
 			}
-			left -= int64(n)
+			pagesLeft -= int64(n)
 			recent = now1()
 		}
 		return recent
@@ -499,12 +507,12 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 			at := w.Lease.Clocks.Business.Now()
 			err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
 			keep(0, err)
-			recent := now1AndPages(at)
+			recent := now1AndPages(at, false)
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
 			if n < int(w.batch()) {
 				if n > 0 || recent == int(w.batch()) {
-					now1AndPages(w.Lease.Clocks.Business.Now())
+					now1AndPages(w.Lease.Clocks.Business.Now(), false)
 				}
 				return
 			}
@@ -525,7 +533,13 @@ func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) err
 		for full := true; full; {
 			full = once(i, passes[i-2])
 			if i == 3 {
+				pending := len(edits.pending)
 				full = edits.again(ctx, full)
+				// Even an empty reply batch can have waited for a send
+				// that exposed the next Page on the same Connection.
+				if full && len(edits.pending) < pending && pagesLeft > 0 {
+					now1AndPages(w.Lease.Clocks.Business.Now(), true)
+				}
 			}
 		}
 	}

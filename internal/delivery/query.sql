@@ -1180,8 +1180,10 @@ WITH edits AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id) m.id
     FROM edits m
     WHERE NOT m.leased AND NOT m.page_due
+      -- A send can finish between the Page claim and this comparison.
+      -- Leave the next token to the Page that just became eligible.
       AND NOT EXISTS (SELECT 1 FROM hidden h
-                      WHERE h.connection_id = m.connection_id AND h.due_at < m.due_at)
+                      WHERE h.connection_id = m.connection_id AND (h.blocker = '' OR h.due_at < m.due_at))
     ORDER BY m.connection_id, m.due_at, m.id
 ), claimed AS (
     SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
