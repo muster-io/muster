@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -1903,6 +1904,7 @@ type directQueue struct {
 	onLock               func()
 	onHoldRead           func()
 	onStart              func()
+	onRenew              func()
 	fail                 string
 }
 
@@ -2564,6 +2566,10 @@ func (q *directQueue) RenewDirectEdit(_ context.Context, p dbgen.RenewDirectEdit
 	if q.fail == "expired" || p.Owner != q.claimed.Owner {
 		return 0, nil
 	}
+	if q.onRenew != nil {
+		q.onRenew()
+	}
+	q.claimed.Until = p.Until
 	return 1, q.failure("renew")
 }
 
@@ -2621,6 +2627,120 @@ func addDirectEdit(e *eventsEnv) *directQueue {
 	q.row.EditStatus = pgtype.Text{String: "resolved", Valid: true}
 	q.row.EditAt = pgtype.Timestamptz{Time: q.due, Valid: true}
 	return q
+}
+
+func TestTelegramEditBeforeCall(t *testing.T) {
+	for _, tc := range []struct{ change, state, reason string }{
+		{"new owner", "", ""}, {"expired at bucket", "", ""}, {"expired at commit", "", ""},
+		{"cancelled", "", ""}, {"renewal failed", "", ""}, {"hold read failed", "", ""},
+		{"unlinked", "none", ""}, {"moved during renewal", "failed", groups.PageNoAccountLink},
+		{"chat changed", "failed", groups.PageNoAccountLink}, {"deleted Connection", "failed", groups.PageConnectionDeleted},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.row.ConnectionID = connID
+			q.onStart = func() { t.Error("an edit started a Page send") }
+			a, f := telegram429(t, connID, e.svc)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			expire := func() { e.real.Advance(e.w.Lease.Duration) }
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil = e.business.Now().Add(time.Minute)
+				switch tc.change {
+				case "new owner":
+					q.claimed.Owner = "another"
+				case "expired at bucket":
+					q.onLock = expire
+				case "expired at commit":
+					q.onRenew = func() { e.begin.onCommit = expire }
+				case "cancelled":
+					q.onHoldRead = cancel
+				case "renewal failed":
+					q.fail = "renew"
+				case "hold read failed":
+					q.fail = "held"
+				case "unlinked":
+					q.row.Account, q.row.Unlinked = "", true
+				case "moved during renewal":
+					q.onRenew = func() {
+						q.row.Account = ""
+						// The link moves back before settlement.
+						e.begin.onCommit = func() { q.row.Account = q.row.ChatID.String }
+					}
+				case "chat changed":
+					q.row.Account = "85296375"
+				case "deleted Connection":
+					q.row.Deleted = true
+				}
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if e.db.calls["TakeTokens"] != 1 || len(f.Requests()) != 0 || !q.limitedAt.IsZero() || len(q.recorded)+len(q.ended) != 0 {
+				t.Fatal("sent an edit, recorded a hold or changed the delivered Page")
+			}
+			if tc.state == "" {
+				if len(q.edited) != 0 {
+					t.Fatalf("settled an abandoned edit: %+v", q.edited)
+				}
+			} else if len(q.edited) != 1 || q.edited[0].Counted || q.edited[0].State != tc.state || q.edited[0].Error.String != tc.reason {
+				t.Fatalf("unexpected edit settlement: %+v", q.edited)
+			}
+		})
+	}
+}
+
+func TestTelegramEditLease(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectEdit(e)
+	q.row.ConnectionID, q.row.Stopped = connID, true
+	a, f := telegram429Recorded(t, connID, e.svc, e.w.Lease.Clocks, delayedRecord(func() {
+		if e.begin.open != 0 {
+			t.Error("a transaction crossed the edit request")
+		}
+		e.real.Advance(2 * time.Second)
+	}), 7)
+	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/editMessageText", Status: 200, Times: 1,
+		Body: `{"ok":true,"result":{"message_id":41,"chat":{"id":85296374,"type":"private"}}}`}); err != nil {
+		t.Fatal(err)
+	}
+	a.Conns = duringTelegramLookup{a.Conns, func() { e.real.Advance(e.w.Lease.Duration - time.Second) }}
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.round(t)
+	if len(f.Requests()) != 1 || e.db.calls["TakeTokens"] != 1 || len(q.edited) != 1 || q.edited[0].State != "edited" ||
+		!q.edited[0].Counted || len(q.recorded)+len(q.ended) != 0 {
+		t.Fatalf("lost an accepted edit after a slow lookup: %+v", q.edited)
+	}
+}
+
+func TestTelegramPreparedEdit(t *testing.T) {
+	for _, tc := range []struct{ chat, connection int }{{7, 0}, {0, 7}, {9, 7}, {7, 9}} {
+		t.Run(fmt.Sprintf("chat %d Connection %d", tc.chat, tc.connection), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.row.ConnectionID, q.row.Stopped, q.row.Eligible, q.row.Enabled = connID, true, false, false
+			a, f := telegram429(t, connID, e.svc)
+			now := e.business.Now()
+			chat := now.Add(time.Duration(tc.chat) * time.Second)
+			connection := now.Add(time.Duration(tc.connection) * time.Second)
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil, q.connectionUntil = chat, connection
+				q.onRenew = func() { e.begin.onCommit = func() { e.business.Advance(2 * time.Second) } }
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			e.round(t)
+			if !e.business.Now().Equal(now.Add(2*time.Second)) || len(f.Requests()) != 0 || e.db.calls["TakeTokens"] != 1 ||
+				!q.limitedAt.IsZero() || !q.holdUntil.Equal(chat) || len(q.edited) != 1 || len(q.recorded)+len(q.ended) != 0 {
+				t.Fatalf("prepared edit: %d requests, receipt %v, records %+v", len(f.Requests()), q.limitedAt, q.edited)
+			}
+			due := now.Add(time.Duration(max(tc.chat, tc.connection)) * time.Second)
+			if p := q.edited[0]; p.State != "due" || !p.Due.Equal(due) || p.Counted || p.FailedAt.Valid || p.Error.Valid {
+				t.Fatalf("edit should wait until %v without an attempt: %+v", due, p)
+			}
+		})
+	}
 }
 
 func TestDirectMessageEditRound(t *testing.T) {

@@ -931,7 +931,7 @@ type DirectContent struct {
 	// ChatID and MessageID identify the sent message for its one edit.
 	ChatID, MessageID string
 	Message           messages.Message
-	// CheckTelegram runs after the bot lookup, immediately before sendMessage.
+	// CheckTelegram runs after the bot lookup, immediately before sendMessage or editMessageText.
 	// A non-nil result prevents HTTP and goes back to the worker unchanged.
 	CheckTelegram func(context.Context) *DirectOutcome
 }

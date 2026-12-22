@@ -822,6 +822,85 @@ func TestIntegrationTelegramPreparedPage(t *testing.T) {
 	})
 }
 
+// Pause the edit after taking its token. Another replica can claim an
+// expired lease, or hold the original chat through an Account link reply.
+func TestIntegrationTelegramPreparedEdit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"slow lookup", "reclaimed", "unlinked", "changed chat", "reply"} {
+			t.Run(change, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				const chat = 85296374
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, delayedRecord(func() {
+					l.real.Advance(2 * time.Second)
+				}), 7)
+				f.ResetFaults()
+				reply := l.accountLinkReply(t, a)
+				if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: chat}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				l.a.Adapters[delivery.TypeTelegram] = a
+				m := l.queue(t, "PreparedEdit", true)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				l.business.Advance(time.Second)
+				l.ack(t, m.GroupPublicID)
+				finish := l.pauseTelegramPage(t, a)
+				state, reason, edits, requests := "edited", "", 1, 2
+				switch change {
+				case "slow lookup":
+					// The request finishes past the original lease.
+					l.real.Advance(delivery.Lease - time.Second)
+					l.resolve(t, m.GroupPublicID)
+				case "reclaimed":
+					l.real.Advance(delivery.Lease)
+					l.round(t, l.b)
+				case "unlinked":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+					state, edits, requests = "none", 0, 1
+				case "changed chat":
+					l.exec(t, `UPDATE account_links SET external_id='85296375' WHERE id=$1`, l.link)
+					state, reason, edits, requests = "failed", groups.PageNoAccountLink, 0, 1
+				case "reply":
+					if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: 7, Times: 1}); err != nil {
+						t.Fatal(err)
+					}
+					reply(chat)
+					until := l.business.Now().Add(7 * time.Second)
+					l.business.Advance(2 * time.Second)
+					if err := finish(); err != nil {
+						t.Fatal(err)
+					}
+					l.want(t, m.Page, "sent", "")
+					if len(f.Requests()) != 2 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != 1 ||
+						l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due'
+ AND edit_next_attempt_at=$2 AND edit_attempts=0 AND edit_first_failed_at IS NULL`, m.Page, until) != 1 {
+						t.Fatal("the edit lost the hold deadline or recorded a second receipt")
+					}
+					l.business.Set(until)
+					l.round(t, l.b)
+					requests++
+				}
+				if err := finish(); err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, m.Page, "sent", "")
+				msgs := f.Messages(chat)
+				if len(f.Requests()) != requests || len(msgs) != 2 || len(msgs[1].Edits) != edits ||
+					l.count(t, `SELECT count(*) FROM direct_messages d JOIN page_users u ON u.page_id=d.page_id AND u.user_id=d.user_id
+ WHERE d.page_id=$1 AND d.chat_id='85296374' AND d.message_id=$2 AND d.attempts=1 AND d.snooze_buttons_confirmed
+ AND d.snooze_button_seconds IS NOT NULL AND u.outcome='delivered' AND d.edit_state=$3 AND d.edit_attempts=$4
+ AND coalesce(d.edit_error,'')=$5 AND d.edit_next_attempt_at IS NULL
+ AND ((d.account_link_id IS NULL AND d.edit_status IS NULL) OR (d.account_link_id=$6 AND d.edit_status='acknowledged'))`,
+						m.Page, fmt.Sprint(msgs[1].ID), state, edits, reason, l.link) != 1 {
+					t.Fatalf("%s: expected %s with %d edits and the original delivered Page", change, state, edits)
+				}
+			})
+		}
+	})
+}
+
 func TestIntegrationDirectBudget(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)

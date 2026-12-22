@@ -3662,9 +3662,11 @@ WHERE h.org_id = @org_id AND (h.connection_id, h.chat_id, h.limited_at) IN (
     ORDER BY v.limited_at, v.connection_id, v.chat_id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
 );
 
+-- After the bot lookup the worker reads the Account link again under this
+-- lease. An unlink during the lookup needs the same owner to retire the edit.
 -- name: RenewDirectEdit :execrows
 UPDATE direct_messages SET lease_until = @until::timestamptz
-WHERE org_id = @org_id AND id = @id AND edit_state = 'due' AND account_link_id IS NOT NULL
+WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
   AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
 -- Only a removed Account link can discard the first change. A link

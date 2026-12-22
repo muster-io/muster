@@ -237,9 +237,19 @@ func TestEditDirect(t *testing.T) {
 	if edit().Kind != delivery.OutcomeUnknown {
 		t.Fatal("accepted the wrong chat")
 	}
+	e.adapter.Holds = &chatHolds{wait: time.Minute}
+	if o := edit(); !o.NotSent || o.Kind != delivery.OutcomeRetryAfter || o.Error != "" {
+		t.Fatal("ignored the chat hold without a worker check")
+	}
 	e.adapter.Conns = conns{err: errors.New(person)}
 	if o := edit(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
 		t.Fatal("unsafe lookup failure")
+	}
+	m.CheckTelegram = func(context.Context) *delivery.DirectOutcome {
+		return &delivery.DirectOutcome{Outcome: delivery.Outcome{NotSent: true}, Reason: groups.PageConnectionDeleted}
+	}
+	if o := edit(); !o.NotSent || o.Reason != groups.PageConnectionDeleted || o.Error != "" {
+		t.Fatal("a failed lookup masked a deleted Connection before the edit")
 	}
 	m.ChatID = "1"
 	if edit().Kind != delivery.OutcomeFatal {

@@ -266,7 +266,11 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 			return errDirectExpired
 		}
 		// Renew before the final read so a change during the write is visible.
-		until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil)
+		if c.edit {
+			until, err = w.renewDirectEdit(ctx, q, org, c.ID, c.owner)
+		} else {
+			until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil)
+		}
 		if err != nil {
 			return err
 		}
@@ -274,15 +278,8 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 		if err != nil {
 			return err
 		}
-		reason := directRefusal(row)
-		switch {
-		case directStopped(g, row):
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}}
-		case reason != "":
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: reason}
-		case row.Account != account:
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: groups.PageAccountLinkDeleted}
-		default:
+		stopped = checkDirectCall(g, row, account, c.edit)
+		if stopped == nil {
 			if hold := telegramWait(holds, w.Lease.Clocks.Business.Now(), Outcome{}); hold.NotSent {
 				stopped = &DirectOutcome{Outcome: hold}
 			}
@@ -298,7 +295,38 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 	return stopped
 }
 
-// directAttempt prepares or settles the Page. A stop during an unsuccessful call prevents a retry.
+// An edit belongs to an already delivered Page. The change that stopped
+// the run is precisely what made the edit due.
+func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, account string, edit bool) *DirectOutcome {
+	stop := &DirectOutcome{Outcome: Outcome{NotSent: true}}
+	if edit {
+		switch {
+		case row.Unlinked:
+			return stop
+		case !directChatMatches(row) || row.Account != account:
+			stop.Reason = groups.PageNoAccountLink
+		case row.Deleted:
+			stop.Reason = groups.PageConnectionDeleted
+		default:
+			return nil
+		}
+		return stop
+	}
+	reason := directRefusal(row)
+	switch {
+	case directStopped(g, row):
+		return stop
+	case reason != "":
+		stop.Reason = reason
+	case row.Account != account:
+		stop.Reason = groups.PageAccountLinkDeleted
+	default:
+		return nil
+	}
+	return stop
+}
+
+// directAttempt prepares or settles a Page or its edit.
 func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, answer *directAnswer) (*DirectContent, error) {
 	var content *DirectContent
 	var after func(context.Context)
@@ -309,7 +337,7 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			return err
 		}
 		if answer != nil && answer.NotSent {
-			// The Page waits for the later deadline. Only the Connection's
+			// The row waits for the later deadline. Only the Connection's
 			// own hold applies to other chats. There is no new receipt.
 			wideUntil = answer.connectionUntil
 		} else if answer != nil && answer.Kind == OutcomeRetryAfter {
@@ -623,7 +651,7 @@ func (w *Worker) directEdit(ctx context.Context, q queries, org int64, c directC
 			return content, nil, err
 		}
 	} else {
-		w.editResult(row, answer.Outcome, now, &p)
+		w.editResult(row, answer.DirectOutcome, now, &p)
 	}
 	p.RealNow = w.Lease.Clocks.Real.Now().UTC()
 	n, err := q.RecordDirectEdit(ctx, p)
@@ -697,24 +725,37 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 		return nil, nil
 	}
 	msg := messages.EditedDirectMessage(w.directInput(g, row), messages.DirectEdit{Status: row.EditStatus.String, Actor: row.EditActor, TimeZone: row.TimeZone, At: row.EditAt.Time, Until: timeOf(row.EditUntil)})
-	now := w.Lease.Clocks.Real.Now().UTC()
-	n, err := q.RenewDirectEdit(ctx, dbgen.RenewDirectEditParams{OrgID: p.OrgID, ID: p.ID, Owner: p.Owner, RealNow: now, Until: now.Add(w.Lease.Duration)})
-	if err != nil {
-		return nil, fmt.Errorf("renew the direct message edit: %w", err)
-	}
-	if n == 0 {
-		return nil, errDirectExpired
+	if _, err := w.renewDirectEdit(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
+		return nil, err
 	}
 	return &DirectContent{ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
 }
 
-func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out Outcome, now time.Time, p *dbgen.RecordDirectEditParams) {
-	p.Counted = out.Kind != OutcomeRetryAfter
+func (w *Worker) renewDirectEdit(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
+	now := w.Lease.Clocks.Real.Now().UTC()
+	until := now.Add(w.Lease.Duration)
+	n, err := q.RenewDirectEdit(ctx, dbgen.RenewDirectEditParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("renew the direct message edit: %w", err)
+	}
+	if n == 0 {
+		return time.Time{}, errDirectExpired
+	}
+	return until, nil
+}
+
+func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out DirectOutcome, now time.Time, p *dbgen.RecordDirectEditParams) {
+	p.Counted = !out.NotSent && out.Kind != OutcomeRetryAfter
 	if out.Kind == OutcomeOK {
 		p.State = "edited"
 		return
 	}
 	if stopDirectEdit(row, p) {
+		return
+	}
+	// A link can move back between the last check and settlement.
+	if out.NotSent && out.Reason != "" {
+		p.State, p.Error = "failed", nonEmpty(out.Reason)
 		return
 	}
 	switch out.Kind {

@@ -7758,7 +7758,7 @@ func (q *Queries) RenewDeliveryLease(ctx context.Context, arg RenewDeliveryLease
 
 const renewDirectEdit = `-- name: RenewDirectEdit :execrows
 UPDATE direct_messages SET lease_until = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND edit_state = 'due' AND account_link_id IS NOT NULL
+WHERE org_id = $2 AND id = $3 AND edit_state = 'due'
   AND lease_owner = $4::text AND lease_until > $5::timestamptz
 `
 
@@ -7770,6 +7770,8 @@ type RenewDirectEditParams struct {
 	RealNow time.Time
 }
 
+// After the bot lookup the worker reads the Account link again under this
+// lease. An unlink during the lookup needs the same owner to retire the edit.
 func (q *Queries) RenewDirectEdit(ctx context.Context, arg RenewDirectEditParams) (int64, error) {
 	result, err := q.db.Exec(ctx, renewDirectEdit,
 		arg.Until,
