@@ -944,6 +944,12 @@ func (f *fakeDB) RenewHeldReplyLease(_ context.Context, arg dbgen.RenewHeldReply
 		return 0, err
 	}
 	if r := f.reply(arg.ID); r.owner == arg.Owner && r.until.After(arg.Now) {
+		if arg.BridgeRoot.Valid {
+			d := f.delivery(r.delivery)
+			if d.state == "pending" || d.messageID == nil || *d.messageID != arg.BridgeRoot.String {
+				return 0, nil
+			}
+		}
 		r.until = arg.LeaseUntil
 		return 1, nil
 	}
@@ -1340,6 +1346,14 @@ func (f *fakeDB) HoldBucket(_ context.Context, arg dbgen.HoldBucketParams) error
 	return nil
 }
 
+func (f *fakeDB) replyHasRoot(r *fakeReply) bool {
+	d := f.delivery(r.delivery)
+	if f.dests[r.dest].typ == delivery.TypeBridge && (r.event == "attached" || r.event == "detached") {
+		return d.publishedAt != nil && d.state != "pending"
+	}
+	return d.publishedAt != nil
+}
+
 func (f *fakeDB) ClaimDueReplies(_ context.Context, arg dbgen.ClaimDueRepliesParams) ([]dbgen.ClaimDueRepliesRow,
 	error) {
 	f.mu.Lock()
@@ -1359,9 +1373,8 @@ func (f *fakeDB) ClaimDueReplies(_ context.Context, arg dbgen.ClaimDueRepliesPar
 	}
 	var due []*fakeReply
 	for _, r := range f.replies {
-		d := f.delivery(r.delivery)
 		if (r.state != "collecting" && r.state != "pending") || r.next.After(arg.Due) ||
-			(r.owner != "" && r.until.After(arg.Now)) || d.publishedAt == nil || !f.healthy(r.dest) ||
+			(r.owner != "" && r.until.After(arg.Now)) || !f.replyHasRoot(r) || !f.healthy(r.dest) ||
 			f.skipped(r.dest, arg.SkipDestinations, arg.SkipConnections) {
 			continue
 		}
@@ -1614,7 +1627,7 @@ func (f *fakeDB) queues(dests, conns []int64) fakeQueues {
 		}
 	}
 	for _, r := range f.replies {
-		if (r.state == "collecting" || r.state == "pending") && f.delivery(r.delivery).publishedAt != nil &&
+		if (r.state == "collecting" || r.state == "pending") && f.replyHasRoot(r) &&
 			f.healthy(r.dest) && !skipped(r.dest) && !slices.ContainsFunc(f.replies, func(p *fakeReply) bool {
 			return p.delivery == r.delivery && p.state == "pending" && p.id < r.id
 		}) {

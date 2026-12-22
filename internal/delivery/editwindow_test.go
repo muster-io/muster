@@ -449,6 +449,88 @@ func TestAttachedLinePastWindow(t *testing.T) {
 	}
 }
 
+// Detach must reply only under the replacement, even when a second round
+// runs during the claim, the call or the backoff (C-37.FR-10, C-22.FR-9).
+func TestBridgeDetachReply(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.round(t)
+	e.rec.Reset()
+	e.business.Advance(11 * time.Minute)
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"),
+		publishedAs("m2", "t-2"))
+
+	wait := func() {
+		t.Helper()
+		next := e.round(t)
+		if r := e.replies(); len(r) != 0 || next <= 0 {
+			t.Fatalf("waiting for the replacement: %d replies under m1, next %v", len(r), next)
+		}
+	}
+	prepare := e.w.ClaimCall(t, orgID, false)
+	wait()
+	finish := prepare()
+	wait()
+	finish()
+	wait()
+	e.business.Set(d.next)
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
+		r[1].Root.ThreadAnchorID != "t-2" || r[1].Loudness != groups.Quiet || textOf(r[1]) != "#7 detached" {
+		t.Errorf("replies %+v", r)
+	}
+}
+
+// If the bridge never accepts a replacement, the original Thread remains current.
+func TestBridgeAttachReplyAfterNotDelivered(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.business.Advance(11 * time.Minute)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeUnknown, "invalid"))
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); d.state != "not_delivered" || len(r) != 1 || r[0].Root.MessageID != "m1" ||
+		r[0].Root.ThreadAnchorID != "t-1" || textOf(r[0]) != "#7 attached" {
+		t.Errorf("delivery %s, replies %+v", d.state, r)
+	}
+}
+
+// Other replies still go out while an edit waits for a retry.
+func TestBridgeNewAlertsDuringEditBackoff(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, alertsAdded(2, groups.StatusFiring, "fp"))
+	e.rec.Script(deliverytest.MethodUpdate, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
+	e.round(t)
+	if r := e.replies(); d.state != "pending" || len(r) != 1 || r[0].Root.MessageID != "m1" {
+		t.Errorf("delivery %s, replies %+v", d.state, r)
+	}
+}
+
+// Another change can replace the Root message while a prepared reply awaits its turn.
+func TestBridgeAttachReplyOvertaken(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	finish := e.w.PrepareCall(t, orgID, true)
+	e.rec.Reset()
+	e.business.Advance(11 * time.Minute)
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.renderAttach(t, e.group(groups.StatusAcknowledged, "Attached to #1 main"), true, false, false,
+		attachEvent(3, groups.EventStatusFollowed))
+	e.round(t)
+	finish()
+	e.round(t)
+	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
+		r[1].Root.ThreadAnchorID != "t-2" || textOf(r[1]) != "#7 attached" {
+		t.Errorf("replies %+v", r)
+	}
+}
+
 // TestKeptBackLinePastWindow is C-37.FR-7 with FR-10. Past the window even the Quiet republication and its
 // pointer wait for release. The Attach leaves the status alone and the line can change while the hold lasts.
 func TestKeptBackLinePastWindow(t *testing.T) {

@@ -1089,6 +1089,9 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 -- Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 -- back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
+-- A Bridge Attach or Detach can replace an already published Root message (C-37.FR-10, C-22.FR-9).
+-- Wait for that delivery across replicas, including between retries. Its old published_at stays set
+-- until the replacement is recorded. NextDeliveryWork and NextLeasedWork skip the same replies.
 -- A direct message edit and a Thread reply compete on due time in the same
 -- batch. Lock up to a batch of each, then lease only the first @lim of both.
 -- name: ClaimDueReplies :many
@@ -1099,6 +1102,7 @@ WITH replies AS MATERIALIZED (
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
     WHERE x.org_id = @org_id AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= @due::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= @now::timestamptz) AND d.published_at IS NOT NULL
+      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached'))
       AND ds.health = 'healthy'
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE x.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
@@ -1271,10 +1275,16 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_unt
 
 -- RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
 -- window can drop a reply and end its lease even when it had plenty of time left.
+-- For a Bridge Attach or Detach, another change may have replaced the prepared Root message in the meantime.
 -- name: RenewHeldReplyLease :execrows
-UPDATE thread_replies
+UPDATE thread_replies r
 SET lease_until = @lease_until::timestamptz
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
+WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz
+  AND (sqlc.narg('bridge_root')::text IS NULL OR EXISTS (
+      SELECT 1 FROM deliveries d
+      WHERE d.org_id = r.org_id AND d.id = r.delivery_id AND d.state <> 'pending'
+        AND d.message_id = sqlc.narg('bridge_root')::text
+  ));
 
 -- DropLeasedReply drops a Thread reply this replica leased and will not send: its Alert Group was attached meanwhile
 -- (C-37.FR-7, FR-10).
@@ -1464,6 +1474,7 @@ WITH due AS (
      JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
+       AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached'))
        AND ds.health = 'healthy'
        AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE y.next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
@@ -1534,7 +1545,7 @@ FROM due;
 -- name: NextLeasedWork :one
 WITH RECURSIVE reply_first AS (
     SELECT p.at
-    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    FROM (SELECT y.id, y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
           FROM thread_replies y
           WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND @replies::boolean
           ORDER BY y.next_attempt_at
@@ -1542,6 +1553,7 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = p.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND p.event IN ('attached', 'detached'))
       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE p.at <= coalesce((@stop_at::timestamptz[])[array_position(
                   sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
@@ -1558,25 +1570,25 @@ WITH RECURSIVE reply_first AS (
     ORDER BY p.at
     LIMIT 1
 ), reply_heads AS (
-    (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    (SELECT y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
      FROM thread_replies y
      WHERE y.org_id = @org_id AND y.state = 'pending' AND @replies::boolean AND NOT EXISTS (SELECT 1 FROM reply_first)
      ORDER BY y.delivery_id, y.id
      LIMIT 1)
     UNION ALL
-    SELECT z.delivery_id, z.destination_id, z.at, z.lease_until
+    SELECT z.delivery_id, z.destination_id, z.event, z.at, z.lease_until
     FROM reply_heads r
-    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.next_attempt_at AS at, y.lease_until
+    CROSS JOIN LATERAL (SELECT y.delivery_id, y.destination_id, y.event, y.next_attempt_at AS at, y.lease_until
                         FROM thread_replies y
                         WHERE y.org_id = @org_id AND y.state = 'pending' AND y.delivery_id > r.delivery_id
                         ORDER BY y.delivery_id, y.id
                         LIMIT 1) z
 ), reply_work AS (
     SELECT u.at, u.lease_until
-    FROM (SELECT r.delivery_id, r.destination_id, r.at, r.lease_until
+    FROM (SELECT r.delivery_id, r.destination_id, r.event, r.at, r.lease_until
           FROM reply_heads r
           UNION ALL
-          SELECT c.delivery_id, c.destination_id, c.next_attempt_at, c.lease_until
+          SELECT c.delivery_id, c.destination_id, c.event, c.next_attempt_at, c.lease_until
           FROM thread_replies c
           WHERE c.org_id = @org_id AND c.state = 'collecting' AND @replies::boolean
             AND NOT EXISTS (SELECT 1 FROM reply_first)
@@ -1587,6 +1599,7 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = u.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND u.event IN ('attached', 'detached'))
       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE u.at <= coalesce((@stop_at::timestamptz[])[array_position(
                   sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END

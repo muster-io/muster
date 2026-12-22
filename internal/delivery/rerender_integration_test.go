@@ -15,6 +15,7 @@ import (
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/keyring"
@@ -449,6 +450,52 @@ func TestIntegrationAttachedLine(t *testing.T) {
 			return strings.HasPrefix(n, "Attached")
 		}) {
 			t.Errorf("the resolved main root message: %s %+v", methods(mc), mc)
+		}
+	})
+}
+
+// TestIntegrationBridgeDetachReply runs a second replica after the bridge
+// accepted the new Root message but before the first replica recorded it.
+func TestIntegrationBridgeDetachReply(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		_, dest := l.bridgeDestination(t)
+		l.attach(t, dest)
+		l.a.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		l.b.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		l.fire(t, "main", "Main/a")
+		l.fire(t, "att", "Att/a")
+		l.round(t, l.a)
+		main, att := l.group(t, "Main"), l.group(t, "Att")
+		caller := l.alice
+		caller.Permissions = append(caller.Permissions, groups.PermissionAttach)
+		ctx := t.Context()
+		if _, err := l.groups.Attach(ctx, caller, att, main); err != nil {
+			t.Fatal(err)
+		}
+		l.round(t, l.a)
+		old := l.messageOf(t, att)
+		l.rec.Reset()
+		l.business.Advance(11 * time.Minute)
+		if _, err := l.groups.Detach(ctx, caller, att); err != nil {
+			t.Fatal(err)
+		}
+		var wait time.Duration
+		var err error
+		replacement := publishedAs("new", "new-thread")
+		replacement.Then = func() { wait, err = l.b.Round(ctx) }
+		l.rec.Script(deliverytest.MethodPublish, replacement)
+		l.round(t, l.a)
+		if err != nil || wait <= 0 {
+			t.Fatalf("second replica: wait %v, error %v", wait, err)
+		}
+		l.round(t, l.b)
+		calls := l.rec.Calls()
+		if callMethods(calls) != "publish,reply,reply" || calls[1].Root.MessageID != old ||
+			!strings.Contains(textOf(calls[1]), "no longer updated") || calls[2].Root.MessageID != "new" ||
+			calls[2].Root.ThreadAnchorID != "new-thread" || !strings.Contains(textOf(calls[2]), "Detached from #") ||
+			calls[2].Loudness != groups.Quiet {
+			t.Errorf("calls %+v", calls)
 		}
 	})
 }

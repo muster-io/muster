@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -495,6 +496,8 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	start := w.Lease.Clocks.Real.Now()
 	c := a.call
 	w.guardBridge(org, &c)
+	bridgeRoot := pgtype.Text{String: a.root.MessageID,
+		Valid: a.destination.Type == TypeBridge && attachReply(groups.Event(a.row.Event))}
 	var out Outcome
 	var rejected, lost *Outcome
 	if held != nil {
@@ -510,14 +513,20 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 			// subsequent Detach leaves the Alert Group free again but the lease gone (C-37.FR-7).
 			now := w.Lease.Clocks.Real.Now().UTC()
 			n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration)})
+				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration), BridgeRoot: bridgeRoot})
 			if err != nil {
 				leave()
 				return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
 			}
 			if n == 0 {
 				leave()
-				return false, w.recordRefusals(ctx, org, a, rejected, lost)
+				// A Bridge Root message can change again between claim and turn. Release a reply
+				// we still own so the next preparation picks up the new message id and thread_ref.
+				if bridgeRoot.Valid {
+					err = w.Store.q().RescheduleReply(ctx, dbgen.RescheduleReplyParams{OrgID: org, ID: a.row.ID,
+						Owner: w.Lease.Owner, At: w.Lease.Clocks.Business.Now().UTC()})
+				}
+				return false, errors.Join(err, w.recordRefusals(ctx, org, a, rejected, lost))
 			}
 			out, err = w.nativeHold(ctx, w.Store.q(), org, a.destination)
 			if err != nil {
