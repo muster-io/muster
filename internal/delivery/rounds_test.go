@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/bridge"
@@ -1972,6 +1973,20 @@ func (q *directQueue) LockDirectGroup(_ context.Context, _ groups.DBTX, id int64
 	return g, q.failure("group")
 }
 
+func (q *directQueue) LockDirectRecipient(context.Context, dbgen.LockDirectRecipientParams) (int64, error) {
+	if q.fail == "unlink" {
+		return 0, pgx.ErrNoRows
+	}
+	return q.row.LinkVersion, q.failure("recipient")
+}
+
+func (q *directQueue) LockDirectSender(context.Context, dbgen.LockDirectSenderParams) (int64, error) {
+	if q.fail == "bot" {
+		return 0, pgx.ErrNoRows
+	}
+	return q.row.ConnectionID, q.failure("sender")
+}
+
 func (q *directQueue) LockDirectMessage(_ context.Context, p dbgen.LockDirectMessageParams) (pgtype.Timestamptz, error) {
 	if p.Owner != q.claimed.Owner || q.fail == "owner" {
 		return pgtype.Timestamptz{}, pgx.ErrNoRows
@@ -2247,6 +2262,61 @@ func TestDirectMessageAnswers(t *testing.T) {
 			}
 			if tc.kind == delivery.OutcomeRetryAfter && (!q.holdUntil.Equal(r.Due) || !e.db.buckets[bucketKey{"connection", 33}].refilled.Equal(r.Due)) {
 				t.Fatal("failed to hold both the private chat and Connection")
+			}
+		})
+	}
+}
+
+type directLinkWrites struct {
+	fakeTx
+	args []any
+	fail bool
+}
+
+func (w *directLinkWrites) Begin(context.Context) (pgx.Tx, error) { return w, nil }
+
+func (w *directLinkWrites) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+	w.args = args
+	if w.fail {
+		return pgconn.CommandTag{}, errBoom
+	}
+	return pgconn.CommandTag{}, nil
+}
+
+func TestDirectLinkSettlement(t *testing.T) {
+	for _, name := range []string{"blocked", "delivered", "refused", "recipient", "sender", "unlink", "relink", "bot", "bot after wait", "mark failed", "clear failed"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			w := &directLinkWrites{fail: strings.HasSuffix(name, "failed")}
+			e.w.Store = delivery.NewTestStore(w, e.db)
+			q.row.AccountLinkID, q.row.LinkVersion = pgtype.Int8{Valid: true, Int64: 17}, 3
+			q.fail = name
+			if name != "delivered" && name != "clear failed" {
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageBotBlocked}
+			}
+			if name == "relink" {
+				q.onSend = func() { q.row.LinkVersion++ }
+			}
+			if name == "bot after wait" {
+				// The sender key share succeeded, but a save committed before the message lock.
+				q.onSend = func() { q.row.CurrentBotVersion++ }
+			}
+			if name == "refused" {
+				q.answer.Reason = groups.PageDirectRefused
+			}
+			e.round(t)
+			var want []any
+			switch name {
+			case "blocked", "mark failed":
+				want = []any{e.business.Now(), groups.PageBotBlocked, int64(orgID), int64(17)}
+			case "delivered", "clear failed":
+				want = []any{int64(orgID), int64(17)}
+			}
+			logs := e.log.String()
+			if !slices.Equal(w.args, want) || strings.Contains(logs, "account_link_unreachable") != (name == "blocked") ||
+				strings.Contains(logs, "85296374") || (len(q.ended) == 0) != (w.fail || name == "recipient" || name == "sender") {
+				t.Fatalf("link write %v, Page count %d, log %s", w.args, len(q.ended), logs)
 			}
 		})
 	}
@@ -3724,9 +3794,44 @@ func TestBridgeDirectSendEligibility(t *testing.T) {
 	}
 }
 
+func TestBridgeDirectReplayLink(t *testing.T) {
+	for _, tc := range []struct {
+		original, recorded, refusal int64
+		replay, clear               bool
+	}{
+		{1, 1, 3, true, false}, {0, 0, 0, true, false}, {2, 2, 3, true, true},
+		{2, 2, 2, true, false}, {2, 2, 0, true, false}, {1, 2, 2, false, true},
+	} {
+		t.Run(fmt.Sprintf("original=%d/refusal=%d/replay=%t", tc.original, tc.refusal, tc.replay), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			w := &directLinkWrites{}
+			e.w.Store = delivery.NewTestStore(w, e.db)
+			e.w.Adapters[delivery.TypeBridge] = q
+			q.row.Messenger, q.row.BridgeInfo = delivery.TypeBridge, []byte(bridgePageInfo)
+			q.row.AccountLinkID, q.row.LinkVersion = pgtype.Int8{Valid: true, Int64: 17}, 2
+			q.row.CurrentBotVersion, q.row.OriginalBotVersion = 1, pgtype.Int8{Valid: true, Int64: 1}
+			q.row.ButtonsFrozen, q.row.OriginalLinkVersion = true, tc.original
+			q.row.RefusalVersion = 3
+			q.row.OriginalRefusalVersion = pgtype.Int8{Valid: tc.refusal != 0, Int64: tc.refusal}
+			q.answer.Replayed = tc.replay
+			q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+				_, stop := m.RecheckBridge(ctx)
+				return stop
+			}
+			e.round(t)
+			if len(q.started) != 1 || q.started[0].RefusalVersion != q.row.RefusalVersion ||
+				len(q.recorded) != 1 || q.recorded[0].State != "sent" || q.recorded[0].LinkVersion != tc.recorded ||
+				(w.args != nil) != tc.clear {
+				t.Fatalf("settled %+v, cleared %v", q.recorded, w.args != nil)
+			}
+		})
+	}
+}
+
 func TestBridgeDirectOriginalBot(t *testing.T) {
 	for _, edit := range []bool{false, true} {
-		for _, change := range []string{"retry", "during info", "missing bot", "same bot", "rename", "unanswered"} {
+		for _, change := range []string{"retry", "during info", "missing bot", "same bot", "rename", "relink", "unanswered"} {
 			t.Run(fmt.Sprintf("%s/edit=%t", change, edit), func(t *testing.T) {
 				e := roundEnv(t, 0)
 				var q *directQueue
@@ -3740,6 +3845,7 @@ func TestBridgeDirectOriginalBot(t *testing.T) {
 				q.row.ButtonsFrozen = true
 				q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: change != "missing bot"}
 				q.row.CurrentBotVersion, q.row.ConnectionVersion = 1, 5
+				q.row.LinkVersion = 3
 				q.row.Attempts, q.row.EditAttempts = delivery.TransientBudgetAttempts-1, delivery.TransientBudgetAttempts-1
 				if change == "retry" {
 					q.row.CurrentBotVersion = 3
@@ -3755,13 +3861,16 @@ func TestBridgeDirectOriginalBot(t *testing.T) {
 					if change == "during info" || change == "rename" {
 						q.row.ConnectionVersion++
 					}
+					if change == "relink" {
+						q.row.LinkVersion++
+					}
 					_, stop := m.RecheckBridge(ctx)
 					return stop
 				}
 				e.round(t)
-				if change == "rename" {
+				if change == "rename" || change == "relink" {
 					if q.sends+q.edits != 0 || len(q.started) != 0 || len(q.ended) != 0 {
-						t.Fatal("a rename started or ended an unsent request")
+						t.Fatal("a changed revision started or ended an unsent request")
 					}
 					if edit {
 						if len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted || q.edited[0].FailedAt.Valid {
@@ -4021,7 +4130,7 @@ func TestDirectMessagePlainRetry(t *testing.T) {
 // a removed Account link, or a token overtaken by another replica's hold.
 func TestDirectMessageBeforePlainRetry(t *testing.T) {
 	for _, edit := range []bool{false, true} {
-		for _, change := range []string{"hold", "read failed", "unlink", "move", "lease"} {
+		for _, change := range []string{"hold", "read failed", "unlink", "move", "lease", "new bot", "relink"} {
 			t.Run(fmt.Sprintf("edit=%t/%s", edit, change), func(t *testing.T) {
 				e := roundEnv(t, 0)
 				var q *directQueue
@@ -4040,6 +4149,10 @@ func TestDirectMessageBeforePlainRetry(t *testing.T) {
 						e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: until}
 					case "read failed":
 						e.db.fail["NativeConnectionHold"] = errBoom
+					case "new bot":
+						q.row.CurrentBotVersion++
+					case "relink":
+						q.row.LinkVersion++
 					case "move":
 						q.row.Account = "U999"
 					case "unlink":
@@ -4064,6 +4177,18 @@ func TestDirectMessageBeforePlainRetry(t *testing.T) {
 						}
 					} else if len(q.recorded) != 1 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) {
 						t.Fatalf("send: %+v", q.recorded)
+					}
+				case "new bot", "relink":
+					if e.db.calls["TakeTokens"] != 1 || len(q.ended) != 0 {
+						t.Fatal("a changed revision consumed a second token or settled the Page")
+					}
+					want := e.business.Now().Add(delivery.FailureBackoff)
+					if edit {
+						if len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted || !q.edited[0].Due.Equal(want) {
+							t.Fatal(q.edited)
+						}
+					} else if len(q.recorded) != 1 || q.recorded[0].State != "waiting" || q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) {
+						t.Fatal(q.recorded)
 					}
 				case "move":
 					if edit {
@@ -4250,6 +4375,38 @@ func mattermostStep(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The account, bot and channel lookups are separate HTTP requests. Even
+// a switch after the last lookup must prevent posting on the old client.
+func TestDirectMattermostRevisionDuringLookup(t *testing.T) {
+	for _, change := range []string{"bot", "link"} {
+		for stop := 1; stop <= 3; stop++ {
+			t.Run(fmt.Sprintf("%s/%d", change, stop), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				q := addDirectQueue(e, 1)
+				q.row.Messenger, q.row.Account = delivery.TypeMattermost, "U1"
+				q.row.LinkVersion, q.row.CurrentBotVersion = 3, 5
+				calls := 0
+				directMattermostServer(t, e.w, q.row.ConnectionID, delayedRecord(func() {
+					calls++
+					if calls == stop {
+						if change == "bot" {
+							q.row.CurrentBotVersion++
+						} else {
+							q.row.LinkVersion++
+						}
+					}
+				}), mattermostStep)
+				e.round(t)
+				if calls != stop || len(q.ended) != 0 || len(q.recorded) != 1 ||
+					q.recorded[0].State != "waiting" || q.recorded[0].Counted || q.recorded[0].ErrorClass.Valid ||
+					!q.recorded[0].Due.Equal(e.business.Now().Add(delivery.FailureBackoff)) {
+					t.Fatalf("calls %d, settlement %+v", calls, q.recorded)
+				}
+			})
+		}
+	}
+}
+
 func TestDirectMessageMattermostHoldReadFailure(t *testing.T) {
 	for stop := 1; stop <= 3; stop++ {
 		t.Run(fmt.Sprint(stop), func(t *testing.T) {
@@ -4299,6 +4456,68 @@ func directSlackServer(t *testing.T, w *delivery.Worker, id int64, recorder outb
 	source := &directSlack{Target: slack.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAS1", ChannelID: "C1"}}
 	w.Adapters[delivery.TypeSlack] = &slack.Adapter{Conns: source, Targets: source}
 	return source
+}
+
+// A bot replacement after preparation and before client lookup must not issue
+// an HTTP request, spend the last retry, or assign an outcome to the old bot.
+func TestDirectNativeClientChange(t *testing.T) {
+	for _, messenger := range []string{delivery.TypeTelegram, delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, edit := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/edit=%t", messenger, edit), func(t *testing.T) {
+				e := roundEnv(t, 0)
+				var q *directQueue
+				if edit {
+					q = addDirectEdit(e)
+					q.row.DeliveredBotVersion = pgtype.Int8{Int64: 1, Valid: true}
+				} else {
+					q = addDirectQueue(e, 1)
+				}
+				if edit && messenger != delivery.TypeTelegram {
+					q.row.ChatID.String = "D1"
+				}
+				q.row.Messenger, q.row.CurrentBotVersion = messenger, 1
+				q.row.Attempts, q.row.EditAttempts = delivery.TransientBudgetAttempts-1, delivery.TransientBudgetAttempts-1
+				var calls atomic.Int32
+				record := delayedRecord(func() { calls.Add(1) })
+				handler := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }
+				switch messenger {
+				case delivery.TypeTelegram:
+					e.w.Adapters[messenger], _ = telegram429Recorded(t, q.row.ConnectionID, nil, e.w.Lease.Clocks, record, 7)
+				case delivery.TypeMattermost:
+					q.row.Account = "U1"
+					directMattermostServer(t, e.w, q.row.ConnectionID, record, handler)
+				case delivery.TypeSlack:
+					q.row.Account = "U123"
+					directSlackServer(t, e.w, q.row.ConnectionID, record, handler)
+				}
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+					if event == delivery.RoundRuns {
+						q.row.CurrentBotVersion++
+					}
+				})
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if calls.Load() != 0 || len(q.ended) != 0 || q.row.CurrentBotVersion != 2 {
+					t.Fatalf("calls %d, ended %d, revision %d", calls.Load(), len(q.ended), q.row.CurrentBotVersion)
+				}
+				if edit {
+					if len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted || q.edited[0].FailedAt.Valid {
+						t.Fatalf("edit after replacement: %+v", q.edited)
+					}
+					e.business.Advance(delivery.FailureBackoff)
+					q.editDue, q.due = true, q.edited[0].Due
+					e.round(t)
+					if calls.Load() != 0 || len(q.ended) != 0 || len(q.edited) != 2 || q.edited[1].State != "failed" ||
+						q.edited[1].Counted || q.edited[1].Error.String != groups.PageNoAccountLink {
+						t.Fatalf("edit retried with a different bot: calls %d, edits %+v", calls.Load(), q.edited)
+					}
+				} else if len(q.recorded) != 1 || q.recorded[0].State != "waiting" || q.recorded[0].Counted || q.recorded[0].ErrorClass.Valid {
+					t.Fatalf("send after replacement: %+v", q.recorded)
+				}
+			})
+		}
+	}
 }
 
 // Each synchronous write takes two seconds, including each request before

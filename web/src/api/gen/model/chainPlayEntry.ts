@@ -8,6 +8,7 @@ import type { ChainPlayEntryKind } from './chainPlayEntryKind';
 import type { ChainPlayReason } from './chainPlayReason';
 import type { ChainPlayTarget } from './chainPlayTarget';
 import type { ConnectionType } from './connectionType';
+import type { DirectUnreachableReason } from './directUnreachableReason';
 import type { EntityRef } from './entityRef';
 import type { PageImportance } from './pageImportance';
 import type { UserRef } from './userRef';
@@ -39,6 +40,8 @@ export interface ChainPlayEntry {
   /** The Notification gateway of a `call`, or of a call skipped; null when it no longer exists. */
   gateway: EntityRef | null;
   reason: ChainPlayReason | null;
+  /** The refusal recorded on the Account link of a direct message the play would send, otherwise null. */
+  direct_unreachable_reason: DirectUnreachableReason | null;
   /**
      * The passes of a `repeats` after the first; null otherwise.
      * @nullable

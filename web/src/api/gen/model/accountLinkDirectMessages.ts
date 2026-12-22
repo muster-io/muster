@@ -10,7 +10,7 @@ import type { AccountLinkDirectMessagesState } from './accountLinkDirectMessages
  */
 export interface AccountLinkDirectMessages {
   state: AccountLinkDirectMessagesState;
-  /** Null when available. For unsupported, the Organization disabled direct messages, the Connection was deleted, or the Bridge does not support Pages by direct message. */
+  /** Null when available. For unsupported, the Organization disabled direct messages, the Connection was deleted, or the Bridge does not support Pages by direct message. For unreachable, the reason the messenger could not deliver a Page. Muster still tries the next direct message. */
   reason: AccountLinkDirectMessagesReason | null;
   /**
      * When the link became unreachable, otherwise null.

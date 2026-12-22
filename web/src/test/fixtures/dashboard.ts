@@ -128,6 +128,7 @@ export function pageItem(overrides: Partial<PageStatisticsItem> = {}): PageStati
   return {
     user: actor(),
     paged_count: 0,
+    direct_messages_count: 0,
     calls_count: 0,
     outside_working_hours_count: 0,
     not_reached_count: 0,

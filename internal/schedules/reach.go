@@ -12,12 +12,21 @@ import (
 	"time"
 
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/schedules/dbgen"
 )
 
 // WarningUnreachable is the kind of the warning of a segment in which a Mention of its On-call cannot reach a
 // Destination of their Team, or one in whose Threads a chain that Pages the Schedule writes (C-27.FR-8).
 const WarningUnreachable = "unreachable"
+
+// WarningDirectUnreachable names an Account link used by the On-call's rules, independently of any Destination.
+const WarningDirectUnreachable = "direct_unreachable"
+
+type DirectUnreachable struct {
+	Messenger string
+	Reason    string
+}
 
 // The reasons a Mention of an On-call cannot reach a Destination (ReachReason, C-27.FR-8).
 const (
@@ -50,7 +59,8 @@ type Unreachable struct {
 	Reason      string
 	// GatewayReaches is whether the person has a confirmed contact at a Notification gateway, so that a call through
 	// it reaches them (C-27.FR-8); whether that gateway is Broken is not considered.
-	GatewayReaches bool
+	GatewayReaches       bool
+	DirectMessageReaches bool
 }
 
 // teamDestination is a Destination of the reach of a Schedule — of its Team, or of a Route or a Team whose chain
@@ -104,6 +114,8 @@ type reach struct {
 	schedules map[int64][]teamDestination
 	spaces    map[int64]map[string]bool
 	gateway   map[int64]bool
+	direct    map[int64]bool
+	failed    map[int64][]DirectUnreachable
 }
 
 // unreachable are the Destinations of the reach of the Schedule schedule that a Mention of the person user cannot
@@ -113,7 +125,7 @@ func (r reach) unreachable(schedule, user int64) []Unreachable {
 	for _, d := range r.schedules[schedule] {
 		if reason := reachReason(d, user, r.spaces[user]); reason != "" {
 			out = append(out, Unreachable{Destination: d.DestinationRef, Messenger: d.Type, Reason: reason,
-				GatewayReaches: r.gateway[user]})
+				GatewayReaches: r.gateway[user], DirectMessageReaches: r.direct[user]})
 		}
 	}
 	return out
@@ -153,7 +165,7 @@ func byName(a, b teamDestination) int {
 func (s *Service) readReach(ctx context.Context, q Queries, schedules map[int64]int64, users map[int64]bool) (reach,
 	error) {
 	out := reach{schedules: map[int64][]teamDestination{}, spaces: map[int64]map[string]bool{},
-		gateway: map[int64]bool{}}
+		gateway: map[int64]bool{}, direct: map[int64]bool{}, failed: map[int64][]DirectUnreachable{}}
 	if len(schedules) == 0 || len(users) == 0 {
 		return out, nil
 	}
@@ -205,6 +217,19 @@ func (s *Service) readReach(ctx context.Context, q Queries, schedules map[int64]
 			out.spaces[l.UserID] = map[string]bool{}
 		}
 		out.spaces[l.UserID][l.IdentitySpace] = true
+		if !l.DirectAction {
+			continue
+		}
+		link := notificationrules.DirectLink{Messenger: l.Messenger, ConnectionDeleted: l.ConnectionDeleted,
+			BridgePages: notificationrules.BridgePages(l.BridgeInfo, l.BridgeInbound)}
+		if notificationrules.Qualify(&link, l.DirectMessages) != "" {
+			continue
+		}
+		if l.DirectUnreachableReason.Valid {
+			out.failed[l.UserID] = append(out.failed[l.UserID], DirectUnreachable{Messenger: l.Messenger, Reason: l.DirectUnreachableReason.String})
+		} else {
+			out.direct[l.UserID] = true
+		}
 	}
 	reached, err := q.ListGatewayReachUsers(ctx, dbgen.ListGatewayReachUsersParams{OrgID: s.orgID,
 		UserIds: sortedKeys(users)})

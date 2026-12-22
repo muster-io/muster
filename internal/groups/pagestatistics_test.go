@@ -39,7 +39,7 @@ func (f *fakeDB) PageStatistics(_ context.Context, arg dbgen.PageStatisticsParam
 	}
 	byUser := map[int64]*dbgen.PageStatisticsRow{}
 	for _, p := range f.pages.list {
-		if p.OrgID != arg.OrgID || !selected[p.AlertGroupID] || (p.Kind != PageKindMention && p.Kind != PageKindCall) {
+		if p.OrgID != arg.OrgID || !selected[p.AlertGroupID] || droppedPage(p) {
 			continue
 		}
 		for _, u := range p.users {
@@ -48,10 +48,13 @@ func (f *fakeDB) PageStatistics(_ context.Context, arg dbgen.PageStatisticsParam
 				r = &dbgen.PageStatisticsRow{UserID: u.id}
 				byUser[u.id] = r
 			}
-			if p.Kind == PageKindCall {
+			switch p.Kind {
+			case PageKindCall:
 				r.CallsCount++
-			} else {
+			case PageKindMention:
 				r.PagedCount++
+			case PageKindDirectMessage:
+				r.DirectMessagesCount++
 			}
 			if p.OutsideWorkingHours && !f.pages.unrecorded[p.id] {
 				r.OutsideWorkingHoursCount++
@@ -74,6 +77,10 @@ func (f *fakeDB) PageStatistics(_ context.Context, arg dbgen.PageStatisticsParam
 	return out, nil
 }
 
+func droppedPage(p *fakePage) bool {
+	return (p.Kind == PageKindCall || p.Kind == PageKindDirectMessage) && p.State == PageNotDelivered && !p.Reason.Valid
+}
+
 // FirstRecordedPage is the time of the earliest Page of the Organization with the record of migration 0061.
 func (f *fakeDB) FirstRecordedPage(_ context.Context, org int64) (time.Time, error) {
 	f.mu.Lock()
@@ -83,7 +90,7 @@ func (f *fakeDB) FirstRecordedPage(_ context.Context, org int64) (time.Time, err
 	}
 	var first *time.Time
 	for _, p := range f.pages.list {
-		if p.OrgID == org && (p.Kind == PageKindMention || p.Kind == PageKindCall) &&
+		if p.OrgID == org && !droppedPage(p) &&
 			!f.pages.unrecorded[p.id] && (first == nil || p.Now.Before(*first)) {
 			at := p.Now
 			first = &at
@@ -260,8 +267,29 @@ func TestPageStatisticsErrors(t *testing.T) {
 	}
 }
 
-// Direct messages record Working hours at dispatch. Until the statistics API includes them,
-// even a failed direct Page must leave the statistics of Mentions and calls unchanged.
+// One person has no link, the other's Destination withheld the reply. Neither was reached.
+func TestPageStatisticsMixedMention(t *testing.T) {
+	h, g, targets, _ := pageHarness(t)
+	targets.targets = []PageTarget{{DestinationID: 11, Type: "mattermost", Linked: []int64{owner}, Withheld: true}}
+	p := StepPage{ChainEntry: paymentsStep, Sources: []PageSource{{Kind: PageSourceRoute}},
+		People: []int64{owner, bobID}, Importance: "important", OutsideWorkingHours: true}
+	if err := h.step(t, g, ChainProgress{Changed: true, Pages: []StepPage{p}}); err != nil {
+		t.Fatal(err)
+	}
+	if page := h.db.pages.list[0]; page.State != PageNotDelivered || page.Reason.Valid ||
+		len(page.users) != 2 || page.users[0].reason == page.users[1].reason {
+		t.Fatalf("expected two different reasons and no shared one: %+v", page)
+	}
+	if got := paged(t, h, Filter{}); !slices.Equal(got, []string{"Alice:1:0:1:1:0", "Bob:1:0:1:1:0"}) {
+		t.Errorf("mixed Mention: %v", got)
+	}
+	st, err := h.svc.PageStatistics(t.Context(), Filter{})
+	if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(t0) {
+		t.Fatalf("first recorded Mention: %+v, %v", st, err)
+	}
+}
+
+// Count a pending direct message and an immediate no_account_link, but omit dropped Pages entirely.
 func TestPageStatisticsDirectMessages(t *testing.T) {
 	h, g, targets, _ := pageHarness(t)
 	page := StepPage{ChainEntry: paymentsStep, People: []int64{owner}, RuleRun: 70, Importance: "important",
@@ -275,33 +303,37 @@ func TestPageStatisticsDirectMessages(t *testing.T) {
 	}
 	makePage(page)
 	direct := h.db.pages.list[0]
-	check := func() {
-		t.Helper()
-		st, err := h.svc.PageStatistics(t.Context(), Filter{})
-		if err != nil || len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil || !direct.OutsideWorkingHours {
-			t.Errorf("direct message %s: %+v, %v, outside %v", direct.State, st, err, direct.OutsideWorkingHours)
-		}
+	st, err := h.svc.PageStatistics(t.Context(), Filter{})
+	if err != nil || len(st.Items) != 1 || st.Items[0].DirectMessages != 1 || st.Items[0].OutsideWorkingHours != 1 ||
+		st.Items[0].NotReached != 0 || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(t0) {
+		t.Errorf("pending: %+v, %v", st, err)
 	}
 	h.clock.Advance(time.Minute)
-	check()
 	// A stop ends only the Page, leaving its person pending.
 	direct.State, direct.EndedAt = PageNotDelivered, ts(h.clock.Now())
-	check()
+	st, err = h.svc.PageStatistics(t.Context(), Filter{})
+	if err != nil || len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil {
+		t.Errorf("dropped: %+v, %v", st, err)
+	}
 	page.Direct = &StepDirect{Connection: PageConnection{ID: 34, Type: "bridge"}}
-	makePage(page)
-	check()
-	h.clock.Advance(time.Minute)
 	first := h.clock.Now()
+	makePage(page)
+	h.clock.Advance(time.Minute)
 	targets.targets = []PageTarget{{DestinationID: 11, Type: "mattermost", Linked: []int64{owner}}}
 	makePage(StepPage{ChainEntry: paymentsStep, People: []int64{owner}, Importance: "normal"})
 	q := &fakeQueue{call: 501}
 	makePage(StepPage{ChainEntry: paymentsStep, People: []int64{owner}, Importance: "important", OutsideWorkingHours: true,
 		Call: &StepCall{Gateway: PageGateway{ID: gatewayID}, Queue: q.queue}})
-	if got := paged(t, h, Filter{}); !slices.Equal(got, []string{"Alice:1:1:1:0:0"}) {
+	if got := paged(t, h, Filter{}); !slices.Equal(got, []string{"Alice:1:1:2:1:0"}) {
 		t.Errorf("mixed Page kinds: %v", got)
 	}
-	st, err := h.svc.PageStatistics(t.Context(), Filter{})
-	if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(first) {
-		t.Errorf("first recorded Mention: %+v, %v", st, err)
+	page.People = []int64{bobID}
+	for range 4 {
+		makePage(page)
+	}
+	st, err = h.svc.PageStatistics(t.Context(), Filter{})
+	if err != nil || len(st.Items) != 2 || st.Items[0].User.Name != "Bob" || st.Items[0].DirectMessages != 4 ||
+		st.Items[1].DirectMessages != 1 || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(first) {
+		t.Errorf("ordered by the sum of all three kinds: %+v, %v", st, err)
 	}
 }

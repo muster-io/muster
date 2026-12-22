@@ -287,7 +287,8 @@ func TestDirectMessageActions(t *testing.T) {
 		{PublicID: first, Messenger: "telegram", ConnectionPublicID: "CN0000000000T1", ConnectionName: "Chat"}}})
 	a := x.call(t, http.MethodGet, path, "", "Cookie", adminCookie)
 	if got := compact(t, a.json(t)["normal"]); got != `[{"account_link":{"connection":{"id":"CN0000000000T1","name":"Chat",`+
-		`"type":"telegram"},"id":"AK0000000000A1","messenger":"telegram"},"account_link_id":"AK0000000000A1",`+
+		`"type":"telegram"},"direct_messages":{"reason":null,"since":null,"state":"available"},`+
+		`"id":"AK0000000000A1","messenger":"telegram"},"account_link_id":"AK0000000000A1",`+
 		`"available":true,"gateway":null,"kind":"direct_message","unavailable_reason":null},{"account_link":null,`+
 		`"account_link_id":"AK0000000000A2","available":false,"gateway":null,"kind":"direct_message",`+
 		`"unavailable_reason":"account_link_deleted"}]` {
@@ -300,5 +301,12 @@ func TestDirectMessageActions(t *testing.T) {
 	in := *f.updates[0].Rules.Normal
 	if len(in) != 2 || *in[0].AccountLinkID != first || *in[1].AccountLinkID != second {
 		t.Errorf("actions = %+v", in)
+	}
+	// A client built against the earlier schema echoes the link without direct_messages.
+	legacy := `{"state":"custom","important":[{"kind":"mention"}],"normal":[{"kind":"direct_message",` +
+		`"account_link_id":"AK0000000000A1","account_link":{"id":"AK0000000000A1","messenger":"telegram",` +
+		`"connection":{"id":"CN0000000000T1","name":"Chat","type":"telegram"}}}]}`
+	if a = x.call(t, http.MethodPut, path, legacy, append(adminCSRF, "If-Match", `"4"`)...); a.status != http.StatusOK {
+		t.Fatalf("earlier client = %d %s", a.status, a.body)
 	}
 }

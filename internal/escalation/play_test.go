@@ -1685,10 +1685,23 @@ func TestPlayOffersFailures(t *testing.T) {
 	diff(t, e.offers(t, "warning", routeInfra), []string{})
 }
 
+type markedPlayLinks struct {
+	directLinks
+	reason string
+}
+
+func (l *markedPlayLinks) DirectTarget(ctx context.Context, tx notificationrules.DBTX, user int64, link string, lock bool) (notificationrules.DirectTarget, error) {
+	target, err := l.directLinks.DirectTarget(ctx, tx, user, link, lock)
+	if link != "mm" {
+		target.UnreachableReason = l.reason
+	}
+	return target, err
+}
+
 func TestPlayDirectMessages(t *testing.T) {
 	e := newPlayEnv(t)
 	chain := e.playable(1, "devops", false, people(21))
-	links := &directLinks{}
+	links := &markedPlayLinks{}
 	e.player.links = links
 	direct := func(id string) notificationrules.Action {
 		return notificationrules.Action{Kind: notificationrules.KindDirectMessage, AccountLinkID: id}
@@ -1709,6 +1722,19 @@ func TestPlayDirectMessages(t *testing.T) {
 	if len(e.targets.asked) != 0 || p.Moments[0].Entries[0].Messenger != "telegram" ||
 		p.Moments[1].Entries[0].Messenger != "mattermost" {
 		t.Fatalf("unexpected direct-message play: %+v", p)
+	}
+	for _, reason := range []string{"bot_blocked", "account_unavailable", "direct_messages_not_accepted"} {
+		links.reason = reason
+		p = e.play(t, "warning", t0, in)
+		entry := p.Moments[0].Entries[0]
+		if entry.Kind != PlayDirectMessage || entry.Reason != "" || entry.DirectUnreachableReason != reason {
+			t.Errorf("marked action %+v", entry)
+		}
+		for _, other := range p.Moments[1].Entries {
+			if other.DirectUnreachableReason != "" {
+				t.Errorf("other link or skip %+v", other)
+			}
+		}
 	}
 	links.err = errors.New("link read")
 	if _, err := e.player.Play(t.Context(), PlayInput{Plays: []PlayChain{in}, Level: "warning", Start: t0}); !errors.Is(err, links.err) {

@@ -162,18 +162,19 @@ type PlayMoment struct {
 // Notification rule the person, the action and, for a call, the gateway; the reason of a skip or of a person not
 // reached; the passes of a repeat after its first.
 type PlayEntry struct {
-	Kind         string
-	Chain        PlayChainRef
-	Step         int
-	Importance   string
-	Target       *PlayTarget
-	Destinations []PlayDestination
-	Person       *UserRef
-	Action       string
-	Messenger    string
-	Gateway      *GatewayRef
-	Reason       string
-	Count        int
+	Kind                    string
+	Chain                   PlayChainRef
+	Step                    int
+	Importance              string
+	Target                  *PlayTarget
+	Destinations            []PlayDestination
+	Person                  *UserRef
+	Action                  string
+	Messenger               string
+	DirectUnreachableReason string
+	Gateway                 *GatewayRef
+	Reason                  string
+	Count                   int
 }
 
 // PlayChainRef names the chain of an entry.
@@ -1131,6 +1132,8 @@ func (c *chainPlay) ruleAction(ctx context.Context, st runStep, x person, a noti
 	e.Importance, e.Person, e.Action, e.Messenger = st.Importance, &who, notificationrules.KindDirectMessage, t.Messenger
 	if t.Reason != "" {
 		e.Kind, e.Reason = PlaySkipped, t.Reason
+	} else {
+		e.DirectUnreachableReason = t.UnreachableReason
 	}
 	c.add(at, e)
 	return nil

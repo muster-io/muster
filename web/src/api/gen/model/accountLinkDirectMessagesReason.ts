@@ -10,4 +10,7 @@ export const AccountLinkDirectMessagesReason = {
   bridge_no_direct_messages: 'bridge_no_direct_messages',
   connection_deleted: 'connection_deleted',
   direct_messages_disabled: 'direct_messages_disabled',
+  bot_blocked: 'bot_blocked',
+  account_unavailable: 'account_unavailable',
+  direct_messages_not_accepted: 'direct_messages_not_accepted',
 } as const;

@@ -1308,13 +1308,42 @@ func pagedPeople(t *testing.T, e *env, f groups.Filter) []string {
 	return out
 }
 
+// A Mention with different failures per person has no shared reason. It still counts for both.
+func TestIntegrationPageStatisticsMixedMention(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setup(t, s)
+		se := newStatEnv(t, e)
+		ctx := t.Context()
+		r := &statRow{created: t0.Add(-time.Hour)}
+		se.insert(t, r)
+		outside := true
+		id := se.insertPage(t, statPage{group: r, kind: groups.PageKindMention, at: r.created, outside: &outside,
+			people: map[int64]string{se.alice: groups.PageNotDelivered, se.bob: groups.PageNotDelivered}}, 0)
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE page_users SET reason=$1 WHERE page_id=$2 AND user_id=$3`,
+			groups.PageRepliesFailed, id, se.alice); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.d.Pool.Exec(ctx, `UPDATE pages SET reason=NULL WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		if got := pagedPeople(t, e, groups.Filter{}); !slices.Equal(got, []string{"alice:1:0:1:1:0", "bob:1:0:1:1:0"}) {
+			t.Errorf("mixed Mention: %v", got)
+		}
+		st, err := e.groups.PageStatistics(ctx, groups.Filter{})
+		if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(r.created) {
+			t.Fatalf("first recorded Mention: %+v, %v", st, err)
+		}
+	})
+}
+
 // TestIntegrationPageStatistics is C-40.FR-6 and C-40.AC-4 on PostgreSQL. Petr is Paged importantly on #1 and #2, his
 // rule a Mention and a call, outside Working hours on #1 and inside on #2, where his Mention finds no Account link;
 // both calls joined one call; he acknowledged #1 first. On #2 the Team payments is Paged, Alice by a Page without the
 // record (before migration 0061) and Bob an hour after the period ends; the deleted Dora is Paged on #1, and Petr on an
-// Alert Group of a month ago. "Who was Paged" for the last 7 days reads Petr with 2 Pages, 2 calls, 2 outside, 1 not
+// Alert Group of a month ago. Petr also has a direct message without a link on #1. The last 7 days report
+// 2 Mentions, 2 calls, 1 direct message, 3 outside, 2 not
 // reached and 1 acknowledged first, then Alice and Bob with one Page each inside, by name; the Team, Dora and Carol,
-// who acknowledged #3 first and was never Paged, are not rows; the moment of the record is the earliest recorded Page,
+// who acknowledged #3 first but whose only Page was dropped, are not rows. The record starts at the earliest Page,
 // whatever the period. The filters select the Alert Groups as the other statistics do: with the Team of #1 alone the
 // call that combined both counts once, and so does first_acknowledged_by and a Matcher that Go applies.
 func TestIntegrationPageStatistics(t *testing.T) {
@@ -1352,14 +1381,21 @@ func TestIntegrationPageStatistics(t *testing.T) {
 			}
 		}
 		yes, no := true, false
-		// A direct message alone creates no row, even for the User who acknowledged first.
-		// A stop ends the Page and preserves its Working hours record for later statistics.
+		// A pending Page counts. A stop preserves its record but removes it from statistics.
 		pending := se.insertPage(t, statPage{group: r3, kind: groups.PageKindDirectMessage, at: r3.created,
 			outside: &yes, people: map[int64]string{se.carol: groups.PagePending}}, gateway)
 		directOnly := func(state string) {
 			t.Helper()
 			st, err := e.groups.PageStatistics(ctx, groups.Filter{})
-			if err != nil || len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == groups.PagePending {
+				if len(st.Items) != 1 || st.Items[0].DirectMessages != 1 || st.Items[0].OutsideWorkingHours != 1 ||
+					st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(r3.created) {
+					t.Errorf("pending direct message: %+v", st)
+				}
+			} else if len(st.Items) != 0 || st.OutsideWorkingHoursSince != nil {
 				t.Errorf("only direct messages (%s): %+v, %v", state, st, err)
 			}
 			var stored bool
@@ -1373,13 +1409,12 @@ func TestIntegrationPageStatistics(t *testing.T) {
 			t.Fatal(err)
 		}
 		directOnly(groups.PageNotDelivered)
-		// The first recorded Page is still a Mention. A direct Page that failed immediately
-		// also contributes neither a missed Page nor one outside Working hours to Petr's row.
+		// The first recorded Page can be a direct message outside the period. A direct Page
+		// without a queue row counts even when the Account link had already gone.
 		se.insertPage(t, statPage{group: old, kind: groups.PageKindDirectMessage, at: old.created,
 			outside: &yes, people: map[int64]string{petr: groups.PagePending}}, gateway)
 		se.insertPage(t, statPage{group: r1, kind: groups.PageKindDirectMessage, at: r1.created,
 			outside: &yes, people: map[int64]string{petr: groups.PageNotDelivered}}, gateway)
-		directOnly(groups.PageNotDelivered)
 		first := old.created.Add(time.Minute)
 		for _, p := range []statPage{
 			{group: old, kind: "mention", at: first, outside: &no, people: map[int64]string{petr: "delivered"}},
@@ -1397,12 +1432,13 @@ func TestIntegrationPageStatistics(t *testing.T) {
 		} {
 			se.insertPage(t, p, gateway)
 		}
-		want := []string{"petr:2:2:2:1:1", "alice:1:0:0:0:0", "bob:1:0:1:0:0"}
+		want := []string{"petr:2:2:3:2:1", "alice:1:0:0:0:0", "bob:1:0:1:0:0"}
 		if got := pagedPeople(t, e, groups.Filter{}); !slices.Equal(got, want) {
 			t.Errorf("paged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		st, err := e.groups.PageStatistics(ctx, groups.Filter{})
-		if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(first) ||
+		if err != nil || st.OutsideWorkingHoursSince == nil || !st.OutsideWorkingHoursSince.Equal(old.created) ||
+			len(st.Items) != 3 || st.Items[0].DirectMessages != 1 ||
 			st.Items[0].User.PublicID != "SR0000000000P1" || st.Items[0].User.Kind != "user" ||
 			st.Items[0].User.Name != "petr" || st.Items[0].User.Deactivated {
 			t.Errorf("statistics = %+v, %v", st, err)
@@ -1412,7 +1448,7 @@ func TestIntegrationPageStatistics(t *testing.T) {
 			"first acknowledged by": {FirstAcknowledgedBy: "SR0000000000P1"},
 			"matcher":               {Matchers: mustMatchers(t, `cluster=~"a|c"`)},
 		} {
-			if got := pagedPeople(t, e, f); !slices.Equal(got, []string{"petr:1:1:2:0:1"}) {
+			if got := pagedPeople(t, e, f); !slices.Equal(got, []string{"petr:1:1:3:1:1"}) {
 				t.Errorf("%s: %v", name, got)
 			}
 		}
@@ -1421,12 +1457,12 @@ func TestIntegrationPageStatistics(t *testing.T) {
 		}
 		from := old.created.Add(-time.Hour)
 		if got := pagedPeople(t, e, groups.Filter{From: &from, Matchers: mustMatchers(t, `cluster="o"`)}); !slices.Equal(
-			got, []string{"petr:1:0:0:0:0"}) {
+			got, []string{"petr:1:0:1:0:0"}) {
 			t.Errorf("a month ago: %v", got)
 		}
 		// Nothing recorded yet: no moment.
 		if _, err := e.d.Pool.Exec(ctx, `UPDATE pages SET outside_working_hours = NULL
-			WHERE kind IN ('mention','call')`); err != nil {
+			WHERE org_id = $1`, e.orgID); err != nil {
 			t.Fatal(err)
 		}
 		st, err = e.groups.PageStatistics(ctx, groups.Filter{})

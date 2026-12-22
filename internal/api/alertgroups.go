@@ -433,7 +433,7 @@ func (s *Server) GetPageStatistics(ctx context.Context, req gen.GetPageStatistic
 	}
 	for _, it := range st.Items {
 		out.Items = append(out.Items, gen.PageStatisticsItem{User: actorRefOf(it.User), PagedCount: int(it.Paged),
-			CallsCount: int(it.Calls), OutsideWorkingHoursCount: int(it.OutsideWorkingHours),
+			CallsCount: int(it.Calls), DirectMessagesCount: int(it.DirectMessages), OutsideWorkingHoursCount: int(it.OutsideWorkingHours),
 			NotReachedCount: int(it.NotReached), AcknowledgedFirstCount: int(it.AcknowledgedFirst)})
 	}
 	return gen.GetPageStatistics200JSONResponse(out), nil

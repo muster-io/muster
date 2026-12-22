@@ -888,6 +888,10 @@ var DirectMessageDropped = newEvent("direct_message_dropped", LevelInfo, "C-43",
 	"The rule or chain stopped before the Page's direct message was sent.",
 	"public_id", "connection", "group")
 
+var AccountLinkUnreachable = newEvent("account_link_unreachable", LevelWarn, "C-43",
+	"A Page marked an Account link unreachable by direct message. Muster still tries the next Page.",
+	"messenger", "connection", "reason")
+
 var DirectMessageSent = newEvent("direct_message_sent", LevelInfo, "C-43",
 	"The messenger accepted a Page by direct message.", "public_id", "connection", "group")
 

@@ -190,8 +190,13 @@ func ruleActionsOf(r []notificationrules.ActionView) []gen.NotificationRuleActio
 		case notificationrules.KindDirectMessage:
 			g.AccountLinkId = &a.AccountLinkID
 			if l := a.AccountLink; l != nil {
+				state := directMessagesOf(a.Reason, nil)
+				if a.Available && l.UnreachableReason != "" {
+					state = directMessagesOf(l.UnreachableReason, &l.UnreachableAt)
+				}
 				g.AccountLink.Set(gen.NotificationRuleAccountLink{Id: l.PublicID, Messenger: gen.Messenger(l.Messenger),
-					Connection: gen.ConnectionRef{Id: l.ConnectionPublicID, Name: l.ConnectionName, Type: gen.ConnectionType(l.Messenger)}})
+					DirectMessages: &state,
+					Connection:     gen.ConnectionRef{Id: l.ConnectionPublicID, Name: l.ConnectionName, Type: gen.ConnectionType(l.Messenger)}})
 			} else {
 				g.AccountLink.SetNull()
 			}

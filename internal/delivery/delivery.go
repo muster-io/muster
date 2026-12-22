@@ -934,7 +934,7 @@ type DirectMessenger interface {
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
-	linkID                          int64
+	linkID, linkVersion, botVersion int64
 	offer                           func() (messages.Message, *bridgegen.Info)
 	onHold                          func(context.Context, Outcome)
 	publicID, groupPublicID         string

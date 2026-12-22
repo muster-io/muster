@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -124,7 +125,17 @@ func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Rol
 			return ErrNotBound
 		}
 		m := d.message
-		r, err := dbgen.New(tx).LockDirectPress(ctx, dbgen.LockDirectPressParams{
+		q := dbgen.New(tx)
+		version, err := q.LockDirectRecipient(ctx, dbgen.LockDirectRecipientParams{
+			OrgID: m.OrgID, ID: d.LinkID, UserID: userID, ConnectionID: m.ConnectionID, ExternalID: account,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotBound
+		}
+		if err != nil {
+			return fmt.Errorf("lock the direct message recipient: %w", err)
+		}
+		r, err := q.LockDirectPress(ctx, dbgen.LockDirectPressParams{
 			OrgID: m.OrgID, PublicID: m.PublicID, ConnectionID: m.ConnectionID, ChatID: m.ChatID, MessageID: m.MessageID,
 			IdentitySpace: space, ExternalID: account, LinkID: d.LinkID, UserID: userID, AlertGroupID: g.ID, RouteID: g.RouteID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -144,7 +155,17 @@ func (b Binding) CheckDirect(space, account string, userID int64, roles auth.Rol
 			b.SnoozeSeconds[index] != r.ButtonSeconds[index] || r.ButtonSeconds[index] != r.SnoozeDurationsSeconds[index]) {
 			return ErrNotBound
 		}
-		return nil
+		// A press on an earlier message can still run the Command. Only a
+		// known match can clear a mark, and a refused Command rolls that back.
+		if !r.DirectLinkVersion.Valid || r.DirectLinkVersion.Int64 != version || !r.DirectBotVersion.Valid {
+			return nil
+		}
+		// A native save can commit while LockDirectPress waits on the message.
+		current, err := lockDirectSender(ctx, q, m.OrgID, m.ConnectionID, r.DirectBotVersion.Int64)
+		if err != nil || !current {
+			return err
+		}
+		return accountlinks.ClearUnreachable(ctx, tx, m.OrgID, d.LinkID)
 	}
 }
 

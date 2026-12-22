@@ -81,6 +81,7 @@ type Warning struct {
 	Override      string
 	Start, End    time.Time
 	Unreachable   *Unreachable
+	Direct        *DirectUnreachable
 }
 
 // Result is the Result of a Schedule over a period: its segments, the Shifts of each Rotation layer, from the lowest,
@@ -244,26 +245,32 @@ func sameSource(a, b *Source) bool {
 	return *a == *b
 }
 
-// unreachableWarnings are the warnings unreachable of the Result of the Schedule schedule (C-27.FR-8): for each
-// segment with a person, in order, one for each Destination of the Schedule's reach that a Mention of the person
-// cannot reach.
+// Each segment of the Result warns about the Destinations that cannot mention the On-call
+// and the Account links their rules use that direct messages could not reach.
 func unreachableWarnings(res Result, schedule int64, r reach) []Warning {
 	var out []Warning
 	for _, seg := range res.Segments {
 		if seg.User == nil {
 			continue
 		}
-		for _, u := range r.unreachable(schedule, seg.User.ID) {
-			w := Warning{Kind: WarningUnreachable, User: *seg.User, Start: seg.Start, End: seg.End, Unreachable: &u}
-			if seg.Source != nil {
-				switch seg.Source.Kind {
-				case SourceOverride:
-					w.Override = seg.Source.Override
-				case SourceRotationLayer:
-					ref := seg.Source.RotationLayer
-					w.RotationLayer = &ref
-				}
+		base := Warning{User: *seg.User, Start: seg.Start, End: seg.End}
+		if seg.Source != nil {
+			switch seg.Source.Kind {
+			case SourceOverride:
+				base.Override = seg.Source.Override
+			case SourceRotationLayer:
+				ref := seg.Source.RotationLayer
+				base.RotationLayer = &ref
 			}
+		}
+		for _, u := range r.unreachable(schedule, seg.User.ID) {
+			w := base
+			w.Kind, w.Unreachable = WarningUnreachable, &u
+			out = append(out, w)
+		}
+		for _, d := range r.failed[seg.User.ID] {
+			w := base
+			w.Kind, w.Direct = WarningDirectUnreachable, &d
 			out = append(out, w)
 		}
 	}

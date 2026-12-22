@@ -66,7 +66,7 @@ func (f *fakeAlertGroups) PageStatistics(_ context.Context, fl groups.Filter) (g
 	return groups.PageStatistics{From: t0.Add(-7 * 24 * time.Hour), To: t0, OutsideWorkingHoursSince: f.pagesSince,
 		Items: []groups.PageStatisticsItem{
 			{User: groups.ActorRef{Kind: "user", PublicID: "SRAAAAAAAAAAP1", Name: "Petr", Login: "petr"}, Paged: 2,
-				Calls: 2, OutsideWorkingHours: 2, NotReached: 1, AcknowledgedFirst: 1},
+				Calls: 2, DirectMessages: 3, OutsideWorkingHours: 2, NotReached: 1, AcknowledgedFirst: 1},
 			{User: groups.ActorRef{Kind: "user", PublicID: "SRAAAAAAAAAAI1", Name: "Ivan", Login: "ivan"}, Paged: 1},
 		}}, f.err
 }
@@ -1357,9 +1357,9 @@ func TestPageStatisticsAPI(t *testing.T) {
 		"&urgent=true&team=mine&reopened=false&label=cluster%3D~%22s.%22&first_acknowledged_by=me"+
 		"&from=2026-10-01T00:00:00Z&to=2026-10-08T00:00:00Z", "")
 	want := `{"from":"2026-09-28T12:00:00Z","items":[{"acknowledged_first_count":1,"calls_count":2,` +
-		`"not_reached_count":1,"outside_working_hours_count":2,"paged_count":2,"user":{"deactivated":false,` +
+		`"direct_messages_count":3,"not_reached_count":1,"outside_working_hours_count":2,"paged_count":2,"user":{"deactivated":false,` +
 		`"id":"SRAAAAAAAAAAP1","kind":"user","login":"petr","name":"Petr"}},{"acknowledged_first_count":0,` +
-		`"calls_count":0,"not_reached_count":0,"outside_working_hours_count":0,"paged_count":1,"user":` +
+		`"calls_count":0,"direct_messages_count":0,"not_reached_count":0,"outside_working_hours_count":0,"paged_count":1,"user":` +
 		`{"deactivated":false,"id":"SRAAAAAAAAAAI1","kind":"user","login":"ivan","name":"Ivan"}}],` +
 		`"outside_working_hours_since":"2026-09-30T08:15:00Z","to":"2026-10-05T12:00:00Z"}`
 	if a.status != http.StatusOK || strings.TrimSpace(string(a.body)) != want {

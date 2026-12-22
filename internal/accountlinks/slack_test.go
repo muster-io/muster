@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/accountlinks/dbgen"
-	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 )
 
@@ -456,15 +455,14 @@ func TestCodeAttempts(t *testing.T) {
 	}
 }
 
-// TestSlackLookupLimited is C-24.FR-12 and F-099: a lookup Slack limits, its *delivery.LimitedError, is returned as
-// it is, for the API to answer 503 with its Retry-After; it stores no request, so it counts toward no limit of
+// TestSlackLookupLimited is C-24.FR-12 and F-099: a lookup returns the original error so the API can
+// answer 503 with its Retry-After. It stores no request, so it counts toward no limit of
 // account_link.slack_code_requests, and sends nothing.
 func TestSlackLookupLimited(t *testing.T) {
 	e := newEnv(t)
-	e.sl.findErr = &delivery.LimitedError{RetryAfter: 30 * time.Second}
-	var le *delivery.LimitedError
-	if _, err := e.s.StartSlack(t.Context(), alice, slPID, "dana"); !errors.As(err, &le) ||
-		le.RetryAfter != 30*time.Second || len(e.store.reqs) != 0 || len(e.sl.sent) != 0 {
+	e.sl.findErr = errors.New("Slack lookup rate limited")
+	if _, err := e.s.StartSlack(t.Context(), alice, slPID, "dana"); !errors.Is(err, e.sl.findErr) ||
+		len(e.store.reqs) != 0 || len(e.sl.sent) != 0 {
 		t.Errorf("a lookup Slack limits = %v, %+v", err, e.store.reqs)
 	}
 	e.sl.findErr = nil

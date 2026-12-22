@@ -346,6 +346,7 @@ type Link struct {
 	CreatedAt          time.Time
 	// DirectMessageReason is empty when the Account link can receive Pages by direct message.
 	DirectMessageReason string
+	DirectUnreachableAt *time.Time
 }
 
 // LinkableConnection is a Connection a link can be made through, as the profile sees it: no other field is shown.
@@ -392,6 +393,10 @@ func (s *Service) List(ctx context.Context, userID int64) ([]Link, error) {
 			DisplayName: textPtr(r.DisplayName), LastUsedAt: timePtr(r.LastUsedAt), CreatedAt: r.CreatedAt,
 			DirectMessageReason: notificationrules.Qualify(&notificationrules.DirectLink{Messenger: r.Messenger,
 				ConnectionDeleted: r.ConnectionDeleted, BridgePages: notificationrules.BridgePages(r.BridgeInfo, r.BridgeInbound)}, r.DirectMessages)}
+		if out[i].DirectMessageReason == "" && r.DirectUnreachableAt.Valid {
+			out[i].DirectUnreachableAt = timePtr(r.DirectUnreachableAt)
+			out[i].DirectMessageReason = r.DirectUnreachableReason.String
+		}
 	}
 	return out, nil
 }

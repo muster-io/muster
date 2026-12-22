@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
 	adb "github.com/muster-io/muster/internal/audit/dbgen"
@@ -711,13 +712,16 @@ func TestDirectMessageRules(t *testing.T) {
 	for _, a := range []ActionInput{automatic, direct(first), direct(bridge), direct("invalid")} {
 		reject("/normal/0 account_link_required", a)
 	}
+	telegram.DirectUnreachableAt = pgtype.Timestamptz{Valid: true, Time: t0}
+	telegram.DirectUnreachableReason = pgtype.Text{Valid: true, String: "bot_blocked"}
 	f.links[ivan] = append(f.links[ivan], telegram)
 	got, err := save(rule(automatic, wait(60)), rule(mention()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a := got.Rules.Normal[0]; a.AccountLinkID != first || !a.Available || a.Reason != "" ||
-		a.AccountLink == nil || a.AccountLink.ConnectionName != "Alerts" {
+		a.AccountLink == nil || a.AccountLink.ConnectionName != "Alerts" ||
+		!a.AccountLink.UnreachableAt.Equal(t0) || a.AccountLink.UnreachableReason != "bot_blocked" {
 		t.Errorf("automatic link = %+v", a)
 	}
 	f.links[ivan] = append(f.links[ivan], slack)
