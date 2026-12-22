@@ -3226,19 +3226,21 @@ func TestIntegrationDirectSlackPlainRetry(t *testing.T) {
 	})
 }
 
-// A second worker receives and commits a 429 while one of the requests
-// leading up to a direct post is still in flight on the first replica.
+// An earlier request can still be in flight when another replica commits
+// a 429, the run stops, the User loses access or the Account link is removed.
 func TestIntegrationDirectMattermostInFlight(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		for _, step := range []string{"users/U1", "users/me", "channels/direct"} {
-			t.Run(step, func(t *testing.T) {
+		for _, tc := range []struct{ step, change string }{
+			{"users/U1", "hold"}, {"users/me", "hold"}, {"channels/direct", "hold"},
+			{"users/U1", "demoted"}, {"users/me", "stopped"}, {"channels/direct", "unlinked"},
+		} {
+			step := tc.step
+			t.Run(step+"/"+tc.change, func(t *testing.T) {
 				l := newDirectLive(t, s)
 				l.nativeConnection(t, delivery.TypeMattermost)
 				l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
                     VALUES($1,'AKAAAAAAAAAAA2',$2,'mattermost',$3,'U1',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
 				page := l.queue(t, "Private", true)
-				dest := l.nativeDestination(t, delivery.TypeMattermost)
-				l.attach(t, dest)
 				started, release := make(chan struct{}), make(chan struct{})
 				var calls atomic.Int32
 				resume := sync.OnceFunc(func() { close(release) })
@@ -3262,6 +3264,33 @@ func TestIntegrationDirectMattermostInFlight(t *testing.T) {
 					t.Fatalf("never reached %s: %v", step, err)
 				}
 				n := calls.Load()
+				if tc.change != "hold" {
+					state, reason := "not_delivered", groups.PageNoAccountLink
+					switch tc.change {
+					case "demoted":
+						l.exec(t, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+					case "stopped":
+						l.ack(t, page.GroupPublicID)
+						state, reason = "dropped", ""
+					case "unlinked":
+						l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+						reason = groups.PageAccountLinkDeleted
+					}
+					resume()
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+					l.want(t, page.Page, state, reason)
+					if calls.Load() != n || l.count(t, `SELECT count(*) FROM direct_messages
+						WHERE page_id=$1 AND attempts=0 AND last_error_class IS NULL`, page.Page) != 1 ||
+						l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+							AND subject_id=$1 AND tokens=999`, l.tg) != 1 {
+						t.Fatal("continued a stopped send or charged another token")
+					}
+					return
+				}
+				dest := l.nativeDestination(t, delivery.TypeMattermost)
+				l.attach(t, dest)
 				l.fire(t, "Concurrent", "Concurrent")
 				concurrent := l.count(t, `SELECT id FROM alert_groups WHERE public_id=$1`, l.group(t, "Concurrent"))
 				// The Page's settlement re-renders its own Alert Group. Only
@@ -3304,6 +3333,99 @@ func TestIntegrationDirectMattermostInFlight(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+}
+
+// Replica A has taken its one token and is looking up the Connection.
+// A second replica can hold the Connection or reclaim an expired lease.
+// Unlinking at this point must prevent even the first messenger request.
+func TestIntegrationDirectNativeLookup(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+			for _, edit := range []bool{false, true} {
+				for _, change := range []string{"hold", "reclaimed", "unlinked"} {
+					t.Run(fmt.Sprintf("%s/edit=%t/%s", messenger, edit, change), func(t *testing.T) {
+						l := newDirectLive(t, s)
+						l.nativeConnection(t, messenger)
+						account, requests := "U1", int32(4)
+						if messenger == delivery.TypeSlack {
+							account, requests = "U123", 1
+						}
+						l.link = l.count(t, `INSERT INTO account_links(org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+							VALUES($1,'AKAAAAAAAAAAA2',$2,$3,$4,$5,$6) RETURNING id`, l.orgID, l.user, messenger, l.tg, account, t0)
+						m := l.queue(t, "Lookup", true)
+						other := nativeLookupServer(t, l.b, messenger, l.tg, nil, nil)
+						if edit {
+							l.round(t, l.b)
+							l.want(t, m.Page, "sent", "")
+							l.ack(t, m.GroupPublicID)
+							requests = 1
+						}
+						before := other.Load()
+						ready, resume := make(chan struct{}), make(chan struct{})
+						release := sync.OnceFunc(func() { close(resume) })
+						defer release()
+						calls := nativeLookupServer(t, l.a, messenger, l.tg, nil, sync.OnceFunc(func() {
+							close(ready)
+							<-resume
+						}))
+						done := make(chan error, 1)
+						go func() { _, err := l.a.Round(t.Context()); done <- err }()
+						select {
+						case <-ready:
+						case err := <-done:
+							t.Fatalf("missing Connection lookup: %v", err)
+						}
+						until := l.business.Now().Add(9 * time.Second)
+						switch change {
+						case "hold":
+							l.exec(t, `UPDATE rate_limit_buckets SET tokens=1,refilled_at=$1
+								WHERE subject_kind='connection' AND subject_id=$2`, until, l.tg)
+							l.business.Advance(2 * time.Second)
+						case "reclaimed":
+							l.real.Advance(delivery.Lease)
+							l.round(t, l.b)
+						case "unlinked":
+							l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+						}
+						release()
+						if err := <-done; err != nil {
+							t.Fatal(err)
+						}
+						if calls.Load() != 0 || strings.Contains(l.log.String(), "direct_message_attempt_failed") {
+							t.Fatal("stale replica called the messenger or recorded a refusal")
+						}
+						if change == "hold" {
+							if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND lease_owner IS NULL
+								AND CASE WHEN $2::bool THEN edit_state='due' AND edit_next_attempt_at=$3 AND edit_attempts=0
+									ELSE state='waiting' AND next_attempt_at=$3 AND attempts=0 END`, m.Page, edit, until.Add(delivery.TokenMargin)) != 1 ||
+								l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+									AND subject_id=$1 AND refilled_at=$2 AND tokens=1`, l.tg, until) != 1 {
+								t.Fatal("changed the shared hold or charged an attempt")
+							}
+							l.business.Set(until.Add(delivery.TokenMargin))
+							l.round(t, l.b)
+						}
+						if change == "unlinked" {
+							if edit {
+								l.want(t, m.Page, "sent", "")
+								if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='none' AND edit_attempts=0`, m.Page) != 1 {
+									t.Fatal("did not retire the unlinked edit")
+								}
+							} else {
+								l.want(t, m.Page, "not_delivered", groups.PageAccountLinkDeleted)
+							}
+							return
+						}
+						l.want(t, m.Page, "sent", "")
+						if other.Load()-before != requests || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+							AND attempts=1 AND (NOT $2::bool OR (edit_state='edited' AND edit_attempts=1))`, m.Page, edit) != 1 {
+							t.Fatal("expected exactly one successful send or edit on the other replica")
+						}
+					})
+				}
+			}
 		}
 	})
 }

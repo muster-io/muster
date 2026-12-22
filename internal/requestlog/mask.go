@@ -745,14 +745,14 @@ func privateRecord(direction string, r outbound.Record) bool {
 			return privateAction(r.RequestBody, false)
 		case OperationInteractive:
 			if r.Method == MethodWebSocket || bytes.HasPrefix(bytes.TrimSpace(r.RequestBody), []byte("{")) {
-				return privateAction(r.RequestBody, true)
+				return PrivateSlackAction(r.RequestBody)
 			}
 			form, err := url.ParseQuery(string(r.RequestBody))
 			if err != nil || len(form["payload"]) == 0 {
 				return true
 			}
 			for _, payload := range form["payload"] {
-				if privateAction([]byte(payload), true) {
+				if PrivateSlackAction([]byte(payload)) {
 					return true
 				}
 			}
@@ -770,6 +770,12 @@ func privateRecord(direction string, r outbound.Record) bool {
 			(strings.HasPrefix(to.Channel, "U") || strings.HasPrefix(to.Channel, "W") || strings.HasPrefix(to.Channel, "D") || to.Channel == redacted)
 	}
 	return false
+}
+
+// PrivateSlackAction identifies private data in a Slack payload or envelope.
+// Use the same decision for the inbound record, answers and press errors.
+func PrivateSlackAction(body []byte) bool {
+	return privateAction(body, true)
 }
 
 // Inspect every occurrence, including duplicate keys and escaped values. A

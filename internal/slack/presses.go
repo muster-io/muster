@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // ParallelPresses is slack.parallel_presses: the most Slack presses one process handles at a time, over all its Slack
@@ -313,13 +314,19 @@ func (p *Presses) Handle(ctx context.Context, c Conn, payload []byte) {
 		return
 	}
 	r := p.slotted(ctx, c, in, err)
+	// The channel used to route an answer can disagree with an earlier
+	// channel field or the signed action. Mask according to the raw press.
+	mask := err == nil && requestlog.PrivateSlackAction(payload)
 	how := ""
 	if r.answer.text != "" && ctx.Err() == nil {
+		if mask {
+			ctx = requestlog.WithDirect(ctx, logging.Secret(r.answer.channel), logging.Secret(r.answer.user))
+		}
 		var answerErr error
 		how, answerErr = p.answer(ctx, c, r.answer)
 		r.err = errors.Join(r.err, answerErr)
 	}
-	if r.err != nil && strings.HasPrefix(in.to().channel, "D") {
+	if r.err != nil && mask {
 		r.err = errors.New("could not handle the direct message press")
 	}
 	p.log(ctx, c, r, how)

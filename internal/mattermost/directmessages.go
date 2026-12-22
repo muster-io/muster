@@ -22,6 +22,9 @@ var _ delivery.DirectMessenger = (*Adapter)(nil)
 // accepts both the channel and a post for a deactivated account (F-145).
 func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
 	conn, err := a.Conns.Connection(ctx, m.ConnectionPublicID)
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
+	}
 	if err != nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
@@ -39,8 +42,8 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	}
 	bot := conn.BotUserID
 	if bot == "" {
-		if hold := m.CheckHold(ctx); hold != nil {
-			return *hold
+		if stop := m.BeforeRequest(ctx); stop != nil {
+			return *stop
 		}
 		me, r := conn.Client.Me(ctx, c.Class)
 		if !r.OK() {
@@ -51,8 +54,8 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	if bot == "" {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
-	if hold := m.CheckHold(ctx); hold != nil {
-		return *hold
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
 	}
 	ch, r := conn.Client.createDirectChannel(ctx, c.Class, bot, m.Account)
 	if !r.OK() {
@@ -67,8 +70,8 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	if body == nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
-	if hold := m.CheckHold(ctx); hold != nil {
-		return *hold
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
 	}
 	sent, r := conn.Client.createPost(ctx, c.Class, post{ChannelID: ch.ID, Props: body})
 	if !r.OK() {
@@ -92,11 +95,14 @@ func directProps(m delivery.DirectContent, buttons []action) *props {
 // another user read nor a new channel, even if the post has been deleted.
 func (a *Adapter) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
 	conn, err := a.Conns.Connection(ctx, m.ConnectionPublicID)
+	body := directProps(m, nil)
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
+	}
 	if err != nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
 	ctx = requestlog.WithDirect(ctx, logging.Secret(m.Account), logging.Secret(m.ChatID))
-	body := directProps(m, nil)
 	if body == nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}

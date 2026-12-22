@@ -928,7 +928,7 @@ type DirectMessenger interface {
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
-	checkHold                   func(context.Context) (Outcome, error)
+	linkID                      int64
 	publicID, groupPublicID     string
 	plain                       bool
 	Messenger                   string
@@ -936,28 +936,23 @@ type DirectContent struct {
 	// ChatID and MessageID identify the sent message for its one edit.
 	ChatID, MessageID string
 	Message           messages.Message
-	// CheckTelegram runs after the bot lookup, immediately before sendMessage or editMessageText.
-	// A non-nil result prevents HTTP and goes back to the worker unchanged.
-	CheckTelegram func(context.Context) *DirectOutcome
+	// Check is supplied by the delivery worker. A non-nil result
+	// prevents HTTP and goes back to the worker unchanged.
+	Check func(context.Context) *DirectOutcome
 }
 
-// CheckHold rechecks the Connection before each further request of a
-// direct send. A non-nil answer ends the call without sending the Page.
-func (m DirectContent) CheckHold(ctx context.Context) *DirectOutcome {
-	if m.checkHold == nil {
+// BeforeRequest checks the lease, Account link and holds after a
+// Connection lookup and before each subsequent messenger request.
+func (m DirectContent) BeforeRequest(ctx context.Context) *DirectOutcome {
+	if m.Check == nil {
 		return nil
 	}
-	hold, err := m.checkHold(ctx)
-	if err != nil || hold.NotSent {
-		return &DirectOutcome{Outcome: hold, holdErr: err}
-	}
-	return nil
+	return m.Check(ctx)
 }
 
 // DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.
 type DirectOutcome struct {
 	Outcome
-	holdErr        error
 	ChatID, Reason string
 	abandoned      bool // The final lease check failed. Leave the row to its current or next owner.
 }

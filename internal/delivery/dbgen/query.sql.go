@@ -2130,7 +2130,7 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 }
 
 const getDirectAttempt = `-- name: GetDirectAttempt :one
-SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
+SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.account_link_id, m.attempts, m.first_failed_at,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
        m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
        coalesce(actor.name, sa.name, '')::text AS edit_actor,
@@ -2189,6 +2189,7 @@ type GetDirectAttemptRow struct {
 	PageID                 int64
 	UserID                 int64
 	ConnectionID           int64
+	AccountLinkID          pgtype.Int8
 	Attempts               int32
 	FirstFailedAt          pgtype.Timestamptz
 	ConnectionPublicID     string
@@ -2239,6 +2240,7 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.PageID,
 		&i.UserID,
 		&i.ConnectionID,
+		&i.AccountLinkID,
 		&i.Attempts,
 		&i.FirstFailedAt,
 		&i.ConnectionPublicID,

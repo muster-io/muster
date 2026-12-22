@@ -40,11 +40,14 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
 	conn, err := a.Conns.SlackLinkConnection(ctx, m.ConnectionPublicID)
+	req := directRequest(m, m.Account, "", c.Plain)
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
+	}
 	if err != nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
 	ctx = requestlog.WithDirect(ctx, logging.Secret(m.Account))
-	req := directRequest(m, m.Account, "", c.Plain)
 	if req.Text == "" {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
@@ -64,11 +67,14 @@ func (a *Adapter) EditDirect(ctx context.Context, c delivery.Call, m delivery.Di
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
 	conn, err := a.Conns.SlackLinkConnection(ctx, m.ConnectionPublicID)
+	req := directRequest(m, m.ChatID, m.MessageID, c.Plain)
+	if stop := m.BeforeRequest(ctx); stop != nil {
+		return *stop
+	}
 	if err != nil {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
 	ctx = requestlog.WithDirect(ctx, logging.Secret(m.Account), logging.Secret(m.ChatID))
-	req := directRequest(m, m.ChatID, m.MessageID, c.Plain)
 	if req.Text == "" {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}

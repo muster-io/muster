@@ -118,7 +118,7 @@ type directClaim struct {
 	owner string
 	edit  bool
 	// A single resend reuses the text and token of the rejected call.
-	plain *messages.Message
+	plain *DirectContent
 }
 
 func directConflict(err error) bool {
@@ -167,22 +167,17 @@ func (w *Worker) callDirect(ctx context.Context, org int64, c directClaim, conte
 	if !ok {
 		return DirectOutcome{Outcome: Outcome{Kind: OutcomeTransient}}, nil
 	}
-	switch content.Messenger {
-	case TypeTelegram:
-		account := content.Account
-		content.CheckTelegram = func(ctx context.Context) *DirectOutcome {
-			return w.recheckTelegram(ctx, org, c, account)
-		}
-	case TypeSlack, TypeMattermost:
-		content.checkHold = func(ctx context.Context) (Outcome, error) {
-			return w.connectionHold(ctx, w.Store.q(), org, c.ConnectionID)
-		}
-		if hold := content.CheckHold(ctx); hold != nil {
-			return *hold, hold.holdErr
+	if content.Messenger == TypeSlack || content.Messenger == TypeMattermost {
+		hold, err := w.connectionHold(ctx, w.Store.q(), org, c.ConnectionID)
+		if err != nil || hold.NotSent {
+			return DirectOutcome{Outcome: hold}, err
 		}
 	}
-	out := sendDirect(ctx, sender, *content, c.edit)
-	return out, out.holdErr
+	request := *content
+	request.Check = func(ctx context.Context) *DirectOutcome {
+		return w.recheckDirect(ctx, org, c, content)
+	}
+	return sendDirect(ctx, sender, request, c.edit), nil
 }
 
 // startDirect takes its token in rank order at its turn on the Connection, so
@@ -216,7 +211,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 				logging.F("error_class", string(OutcomeMarkupRejected)))
 			// Recheck the lease, stop, Account link and hold without
 			// charging a second token or settling the Page twice.
-			c.plain = &content.Message
+			c.plain = content
 			retry, err := w.directAttempt(ctx, org, c, nil)
 			if err != nil || retry == nil {
 				w.directFailed(ctx, err)
@@ -297,11 +292,11 @@ func (w *Worker) lockDirect(ctx context.Context, tx dbgen.DBTX, q queries, org i
 	return g, lease.Time, nil
 }
 
-// The bot lookup can outlive the lease or the permission to Page. Serialize
+// A lookup or earlier request can outlive the lease or permission to Page. Serialize
 // with hold writers first. The last read then sees changes committed during
 // any lock wait, with the group, message and both holds stable. Renew only
 // the original owner's live lease and release every lock before HTTP.
-func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, account string) *DirectOutcome {
+func (w *Worker) recheckDirect(ctx context.Context, org int64, c directClaim, content *DirectContent) *DirectOutcome {
 	var stopped *DirectOutcome
 	var until time.Time
 	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, q queries) error {
@@ -312,7 +307,13 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 		if _, err := q.LockTelegramBucket(ctx, dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: c.ConnectionID}); err != nil {
 			return err
 		}
-		holds, err := q.TelegramSendHold(ctx, dbgen.TelegramSendHoldParams{OrgID: org, ConnectionID: c.ConnectionID, ChatID: account})
+		var telegram dbgen.TelegramSendHoldRow
+		var connection time.Time
+		if content.Messenger == TypeTelegram {
+			telegram, err = q.TelegramSendHold(ctx, dbgen.TelegramSendHoldParams{OrgID: org, ConnectionID: c.ConnectionID, ChatID: content.Account})
+		} else {
+			connection, err = q.NativeConnectionHold(ctx, dbgen.NativeConnectionHoldParams{OrgID: org, ConnectionID: c.ConnectionID})
+		}
 		if err != nil {
 			return err
 		}
@@ -332,11 +333,19 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 		if err != nil {
 			return err
 		}
-		stopped = checkDirectCall(g, row, account, c.edit)
-		if stopped == nil {
-			if hold := telegramWait(holds, w.Lease.Clocks.Business.Now(), Outcome{}); hold.NotSent {
-				stopped = &DirectOutcome{Outcome: hold}
-			}
+		stopped = checkDirectCall(g, row, content, c.edit)
+		if stopped != nil {
+			return nil
+		}
+		now := w.Lease.Clocks.Business.Now()
+		var hold Outcome
+		if content.Messenger == TypeTelegram {
+			hold = telegramWait(telegram, now, Outcome{})
+		} else {
+			hold = connectionWait(connection, now)
+		}
+		if hold.NotSent {
+			stopped = &DirectOutcome{Outcome: hold}
 		}
 		return nil
 	})
@@ -351,13 +360,13 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 
 // An edit belongs to an already delivered Page. The change that stopped
 // the run is precisely what made the edit due.
-func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, account string, edit bool) *DirectOutcome {
+func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, content *DirectContent, edit bool) *DirectOutcome {
 	stop := &DirectOutcome{Outcome: Outcome{NotSent: true}}
 	if edit {
 		switch {
 		case row.Unlinked:
 			return stop
-		case !directChatMatches(row) || row.Account != account:
+		case !directChatMatches(row) || !content.sameTarget(row):
 			stop.Reason = groups.PageNoAccountLink
 		case row.Deleted:
 			stop.Reason = groups.PageConnectionDeleted
@@ -372,12 +381,18 @@ func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, account str
 		return stop
 	case reason != "":
 		stop.Reason = reason
-	case row.Account != account:
+	case !content.sameTarget(row):
 		stop.Reason = groups.PageAccountLinkDeleted
 	default:
 		return nil
 	}
 	return stop
+}
+
+// The Slack plain retry must stay on the same Account link and message too.
+func (m *DirectContent) sameTarget(row dbgen.GetDirectAttemptRow) bool {
+	return m.linkID == row.AccountLinkID.Int64 && m.Account == row.Account &&
+		m.ChatID == row.ChatID.String && m.MessageID == row.MessageID.String
 }
 
 // directAttempt prepares or settles a Page or its edit.
@@ -564,13 +579,17 @@ func (w *Worker) directGate(ctx context.Context, q queries, org int64, row dbgen
 	return until.Add(TokenMargin), nil
 }
 
-func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectAttemptParams, retry *messages.Message) (*DirectContent, error) {
+func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectAttemptParams, retry *DirectContent) (*DirectContent, error) {
 	if directStopped(g, row) {
 		p.State = "dropped"
 		return nil, nil
 	}
 	if reason := directRefusal(row); reason != "" {
 		p.State, p.Reason = "not_delivered", nonEmpty(reason)
+		return nil, nil
+	}
+	if retry != nil && !retry.sameTarget(row) {
+		p.State, p.Reason = "not_delivered", nonEmpty(groups.PageAccountLinkDeleted)
 		return nil, nil
 	}
 	// A critical Page may have arrived or become due since this claim.
@@ -600,7 +619,7 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 	}
 	var m messages.Message
 	if retry != nil {
-		m = *retry
+		m = retry.Message
 		m.Buttons, m.SnoozeSeconds = nil, nil
 	} else {
 		token, err := takeExistingTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.At)
@@ -640,7 +659,7 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner, durations); err != nil {
 		return nil, err
 	}
-	return &DirectContent{publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
+	return &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
 }
 
 func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string, durations []int64) (time.Time, error) {
@@ -812,8 +831,12 @@ func stopDirectEdit(row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditPara
 	return true
 }
 
-func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams, retry *messages.Message) (*DirectContent, error) {
+func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams, retry *DirectContent) (*DirectContent, error) {
 	if stopDirectEdit(row, p) {
+		return nil, nil
+	}
+	if retry != nil && !retry.sameTarget(row) {
+		p.State, p.Error = "failed", nonEmpty(groups.PageNoAccountLink)
 		return nil, nil
 	}
 	if row.Deleted {
@@ -842,7 +865,7 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 	}
 	var msg messages.Message
 	if retry != nil {
-		msg = *retry
+		msg = retry.Message
 	} else {
 		token, err := takeExistingTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.Due)
 		if err != nil {
@@ -860,7 +883,7 @@ func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Gro
 	if _, err := w.renewDirectEdit(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
 		return nil, err
 	}
-	return &DirectContent{publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
+	return &DirectContent{linkID: row.AccountLinkID.Int64, publicID: row.PublicID, groupPublicID: g.PublicID, plain: retry != nil, Messenger: row.Messenger, ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
 }
 
 func (w *Worker) renewDirectEdit(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {

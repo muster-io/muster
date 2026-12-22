@@ -1505,10 +1505,14 @@ func (w *Worker) connectionHold(ctx context.Context, q queries, org, connection 
 	if err != nil {
 		return Outcome{}, fmt.Errorf("read the Connection hold at the turn of a call: %w", err)
 	}
-	if wait := until.Sub(w.Lease.Clocks.Business.Now()); wait > 0 {
-		return Outcome{Kind: OutcomeRetryAfter, Scope: ScopeConnection, RetryAfter: wait, NotSent: true, heldUntil: until}, nil
+	return connectionWait(until, w.Lease.Clocks.Business.Now()), nil
+}
+
+func connectionWait(until, now time.Time) Outcome {
+	if wait := until.Sub(now); wait > 0 {
+		return Outcome{Kind: OutcomeRetryAfter, Scope: ScopeConnection, RetryAfter: wait, NotSent: true, heldUntil: until}
 	}
-	return Outcome{}, nil
+	return Outcome{}
 }
 
 func (w *Worker) publicationState(ctx context.Context, q queries, org, id int64) (dbgen.GetPublicationStateRow, error) {

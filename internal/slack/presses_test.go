@@ -1181,3 +1181,45 @@ func TestDirectMessagePress(t *testing.T) {
 		}
 	}
 }
+
+// The decoded channel decides how to answer. Earlier fields, even those
+// overwritten by a later occurrence, still identify the private press.
+func TestDirectMessagePressPrivacy(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		direct, mask bool
+	}{
+		{"channel conflicts with container", `"channel":{"id":"D0PRIVATE"},`, true, true},
+		{"overwritten container", `"container":{"channel_id":"D0PRIVATE"},`, false, true},
+		{"overwritten channel", `"channel":{"id":"D0PRIVATE"},"channel":{"id":"C0ALERTS"},`, false, true},
+		{"direct action only", "", true, true},
+		{"channel", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPressEnv(t)
+			value := "unknown"
+			if tc.direct {
+				value = e.sign(t, buttons.Action{Subject: buttons.SubjectDirect, PublicID: directID, Command: buttons.CommandAcknowledge})
+			}
+			payload := fmt.Sprintf(`{"type":"block_actions","user":{"id":"U0BOB"},%s
+				"container":{"message_ts":"1.000001","channel_id":"C0ALERTS"},
+				"actions":[{"value":%q}],"response_url":%q}`, tc.fields, value, e.responseURL())
+			echo := answerJSON(http.StatusOK, `{"ok":false,"error":"rejected_U0BOB_D0PRIVATE"}`)
+			e.answerWith(echo, echo)
+			e.presses.Handle(t.Context(), e.conn, []byte(payload))
+			lines := e.log.lines(t, "slack_press")
+			if len(lines) != 1 || field(lines[0], "outcome") != outcomeNotVerified || len(e.commands.ran()) != 0 {
+				t.Fatal("wrong press outcome")
+			}
+			records := e.rec.got()
+			if len(records) != 2 || records[0].Operation != "chat.postEphemeral" || records[1].Operation != "response_url" {
+				t.Fatal("expected both attempts to answer the refused press")
+			}
+			for _, value := range []string{string(records[0].RequestBody), string(records[0].ResponseBody), string(records[1].ResponseBody), field(lines[0], "error")} {
+				if value == "" || strings.Contains(value, "U0BOB") == tc.mask || tc.mask && strings.Contains(value, "D0PRIVATE") {
+					t.Fatal("wrong handling of the address in the answer or error")
+				}
+			}
+		})
+	}
+}

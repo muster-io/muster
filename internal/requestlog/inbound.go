@@ -154,7 +154,7 @@ func (w *Writer) RecordEnvelope(ctx context.Context, r EnvelopeRecord) {
 	// The confirmation repeats the envelope id, chosen by Slack. Protect
 	// it with the same decision as the envelope, keeping the original size.
 	body, size, cut := textOf(r.Confirmation)
-	if op == OperationInteractive && len(r.Confirmation) > 0 && privateAction(r.Envelope, true) {
+	if op == OperationInteractive && len(r.Confirmation) > 0 && PrivateSlackAction(r.Envelope) {
 		body, _, cut = recordTextOf(directJSON(r.Confirmation), false, "", size)
 	}
 	p.ResponseBody = pgtype.Text{String: body, Valid: true}

@@ -3499,7 +3499,7 @@ func TestDirectMessagePlainRetry(t *testing.T) {
 // a removed Account link, or a token overtaken by another replica's hold.
 func TestDirectMessageBeforePlainRetry(t *testing.T) {
 	for _, edit := range []bool{false, true} {
-		for _, change := range []string{"hold", "read failed", "unlink", "lease"} {
+		for _, change := range []string{"hold", "read failed", "unlink", "move", "lease"} {
 			t.Run(fmt.Sprintf("edit=%t/%s", edit, change), func(t *testing.T) {
 				e := roundEnv(t, 0)
 				var q *directQueue
@@ -3518,6 +3518,8 @@ func TestDirectMessageBeforePlainRetry(t *testing.T) {
 						e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: until}
 					case "read failed":
 						e.db.fail["NativeConnectionHold"] = errBoom
+					case "move":
+						q.row.Account = "U999"
 					case "unlink":
 						q.row.Account, q.row.Unlinked = "", true
 					case "lease":
@@ -3540,6 +3542,14 @@ func TestDirectMessageBeforePlainRetry(t *testing.T) {
 						}
 					} else if len(q.recorded) != 1 || q.recorded[0].Counted || !q.recorded[0].Due.Equal(want) {
 						t.Fatalf("send: %+v", q.recorded)
+					}
+				case "move":
+					if edit {
+						if len(q.edited) != 1 || q.edited[0].Error.String != groups.PageNoAccountLink {
+							t.Fatal("lost the edit refusal")
+						}
+					} else if len(q.ended) != 1 || q.ended[0].Reason != groups.PageAccountLinkDeleted {
+						t.Fatal("lost the send refusal")
 					}
 				case "unlink":
 					if edit {
@@ -3663,9 +3673,15 @@ func TestDirectMessageBeforeRootSettlement(t *testing.T) {
 	}
 }
 
-type directMattermost struct{ target mattermost.Target }
+type directMattermost struct {
+	target mattermost.Target
+	lookup func()
+}
 
 func (c directMattermost) Connection(context.Context, string) (mattermost.Connection, error) {
+	if c.lookup != nil {
+		c.lookup()
+	}
 	return mattermost.Connection{ID: c.target.ConnectionID, PublicID: c.target.ConnectionPublicID, Client: c.target.Client}, nil
 }
 
@@ -3682,7 +3698,7 @@ func nativeNetwork(t *testing.T, w *delivery.Worker, recorder outbound.Recorder)
 	return mattermost.Network{Policy: outbound.StaticPolicy(p), Log: w.Log, Real: w.Lease.Clocks.Real, Recorder: recorder}
 }
 
-func directMattermostServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) {
+func directMattermostServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) *directMattermost {
 	t.Helper()
 	s := httptest.NewServer(handler)
 	t.Cleanup(s.Close)
@@ -3691,8 +3707,9 @@ func directMattermostServer(t *testing.T, w *delivery.Worker, id int64, recorder
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := directMattermost{mattermost.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAM1", ChannelID: "C1"}}
+	source := &directMattermost{target: mattermost.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAM1", ChannelID: "C1"}}
 	w.Adapters[delivery.TypeMattermost] = &mattermost.Adapter{Conns: source, Targets: source, IngestURL: "https://example.org"}
+	return source
 }
 
 func mattermostStep(w http.ResponseWriter, r *http.Request) {
@@ -3704,7 +3721,7 @@ func mattermostStep(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"bot"}`))
 	case "/api/v4/channels/direct":
 		_, _ = w.Write([]byte(`{"id":"D1","type":"D"}`))
-	case "/api/v4/posts":
+	case "/api/v4/posts", "/api/v4/posts/P1/patch":
 		_, _ = w.Write([]byte(`{"id":"P1","channel_id":"D1"}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -3732,9 +3749,15 @@ func TestDirectMessageMattermostHoldReadFailure(t *testing.T) {
 	}
 }
 
-type directSlack struct{ slack.Target }
+type directSlack struct {
+	slack.Target
+	lookup func()
+}
 
 func (c directSlack) SlackLinkConnection(context.Context, string) (slack.Conn, error) {
+	if c.lookup != nil {
+		c.lookup()
+	}
 	return slack.Conn{ID: c.ConnectionID, PublicID: c.ConnectionPublicID, Client: c.Client}, nil
 }
 
@@ -3742,7 +3765,7 @@ func (c directSlack) SlackTarget(context.Context, int64) (slack.Target, error) {
 	return c.Target, nil
 }
 
-func directSlackServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) {
+func directSlackServer(t *testing.T, w *delivery.Worker, id int64, recorder outbound.Recorder, handler http.HandlerFunc) *directSlack {
 	t.Helper()
 	s := httptest.NewServer(handler)
 	t.Cleanup(s.Close)
@@ -3751,8 +3774,9 @@ func directSlackServer(t *testing.T, w *delivery.Worker, id int64, recorder outb
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := directSlack{slack.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAS1", ChannelID: "C1"}}
+	source := &directSlack{Target: slack.Target{ConnectionID: id, Client: c, ConnectionPublicID: "CNAAAAAAAAAAS1", ChannelID: "C1"}}
 	w.Adapters[delivery.TypeSlack] = &slack.Adapter{Conns: source, Targets: source}
+	return source
 }
 
 // Each synchronous write takes two seconds, including each request before
@@ -3908,6 +3932,130 @@ func TestDirectMessageOverlappingHolds(t *testing.T) {
 					t.Fatalf("second Page %+v, want hold until %v", p, until)
 				}
 			})
+		}
+	}
+}
+
+// Pause during the Connection lookup of the real adapter, after preparation.
+// Both adapters return D1 and P1 for the one edit.
+func nativeLookupServer(t *testing.T, w *delivery.Worker, messenger string, id int64, recorder outbound.Recorder, lookup func()) *atomic.Int32 {
+	t.Helper()
+	var calls atomic.Int32
+	handle := func(rw http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if messenger == delivery.TypeMattermost {
+			mattermostStep(rw, r)
+			return
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = rw.Write([]byte(`{"ok":true,"channel":"D1","ts":"P1"}`))
+	}
+	if messenger == delivery.TypeMattermost {
+		directMattermostServer(t, w, id, recorder, handle).lookup = lookup
+	} else {
+		directSlackServer(t, w, id, recorder, handle).lookup = lookup
+	}
+	return &calls
+}
+
+func TestDirectNativeBeforeRequest(t *testing.T) {
+	for _, messenger := range []string{delivery.TypeMattermost, delivery.TypeSlack} {
+		for _, edit := range []bool{false, true} {
+			for _, tc := range []struct{ change, send, sendReason, edit, editReason string }{
+				{"lost", "", "", "", ""},
+				{"expired at bucket", "", "", "", ""},
+				{"expired at commit", "", "", "", ""},
+				{"hold", "waiting", "", "due", ""},
+				{"unlinked", "not_delivered", groups.PageAccountLinkDeleted, "none", ""},
+				{"moved", "not_delivered", groups.PageAccountLinkDeleted, "failed", groups.PageNoAccountLink},
+				{"relinked", "not_delivered", groups.PageAccountLinkDeleted, "failed", groups.PageNoAccountLink},
+				{"deleted", "not_delivered", groups.PageConnectionDeleted, "failed", groups.PageConnectionDeleted},
+				{"stopped", "dropped", "", "edited", ""},
+				{"demoted", "not_delivered", groups.PageNoAccountLink, "edited", ""},
+				{"disabled", "not_delivered", groups.PageDirectMessagesDisabled, "edited", ""},
+				{"slow", "sent", "", "edited", ""},
+			} {
+				t.Run(fmt.Sprintf("%s/edit=%t/%s", messenger, edit, tc.change), func(t *testing.T) {
+					e := roundEnv(t, 0)
+					var q *directQueue
+					state, reason := tc.send, tc.sendReason
+					if edit {
+						q = addDirectEdit(e)
+						q.row.ChatID.String, q.row.MessageID.String = "D1", "P1"
+						state, reason = tc.edit, tc.editReason
+					} else {
+						q = addDirectQueue(e, 1)
+					}
+					q.row.Messenger, q.row.Account = messenger, "U1"
+					if messenger == delivery.TypeSlack {
+						q.row.Account = "U123"
+					}
+					until := e.business.Now().Add(7 * time.Second)
+					expire := func() { e.real.Advance(e.w.Lease.Duration) }
+					record := delayedRecord(func() {
+						if e.begin.open != 0 {
+							t.Error("transaction held across HTTP")
+						}
+						e.real.Advance(2 * time.Second)
+					})
+					calls := nativeLookupServer(t, e.w, messenger, q.row.ConnectionID, record, func() {
+						switch tc.change {
+						case "lost":
+							q.claimed.Owner = "another"
+						case "expired at bucket":
+							q.onLock = expire
+						case "expired at commit":
+							q.onStart = func() { e.begin.onCommit = expire }
+							q.onRenew = q.onStart
+						case "hold":
+							e.db.buckets[bucketKey{"connection", q.row.ConnectionID}] = &fakeBucket{tokens: 1, refilled: until}
+							e.business.Advance(time.Second)
+						case "unlinked":
+							q.row.Unlinked, q.row.Account = true, ""
+						case "moved":
+							q.row.Account = "U999"
+						case "relinked":
+							q.row.AccountLinkID = pgtype.Int8{Int64: 5, Valid: true}
+						case "deleted":
+							q.row.Deleted = true
+						case "stopped":
+							q.row.Stopped = true
+						case "demoted":
+							q.row.Eligible = false
+						case "disabled":
+							q.row.Enabled = false
+						case "slow":
+							e.real.Advance(e.w.Lease.Duration - time.Second)
+						}
+					})
+					e.round(t)
+					accepted := state == "sent" || state == "edited"
+					if (calls.Load() > 0) != accepted || e.db.calls["TakeTokens"] != 1 || e.db.calls["HoldBucket"] != 0 || !q.limitedAt.IsZero() {
+						t.Fatalf("requests %d, token checks %d, hold writes %d", calls.Load(), e.db.calls["TakeTokens"], e.db.calls["HoldBucket"])
+					}
+					if state == "" {
+						if len(q.recorded)+len(q.edited)+len(q.ended) != 0 {
+							t.Fatal("settled after lease loss")
+						}
+						return
+					}
+					var due time.Time
+					if edit {
+						if len(q.recorded)+len(q.ended) != 0 || len(q.edited) != 1 || q.edited[0].Counted != accepted || q.edited[0].State != state || q.edited[0].Error.String != reason {
+							t.Fatalf("edit: %+v", q.edited)
+						}
+						due = q.edited[0].Due
+					} else {
+						if len(q.recorded) != 1 || q.recorded[0].Counted != accepted || q.recorded[0].State != state || q.recorded[0].Reason.String != reason || q.recorded[0].ErrorClass.Valid {
+							t.Fatalf("send: %+v", q.recorded)
+						}
+						due = q.recorded[0].Due
+					}
+					if tc.change == "hold" && !due.Equal(until.Add(delivery.TokenMargin)) {
+						t.Fatalf("lost original deadline, due %v", due)
+					}
+				})
+			}
 		}
 	}
 }
