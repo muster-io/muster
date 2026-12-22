@@ -7,24 +7,33 @@
 // The Admin connects "Phone gateway" on https://bridge.example.org with the token of the fake bridge's gateway bot,
 // polling, which muster dev routes to the fake, and confirms the contact +7 900 123 45 00 there through the API. The
 // demo gateway "Example Gateway" is removed while the spec runs, so that the editor shows one gateway, and made again
-// after it. Nothing is saved: both editors are left with Cancel. The spec removes what it created.
+// after it. Both editors are left with Cancel. A separate Responder has a direct message in the important rule.
+// Capture the preview before a real Page reaches the fake Telegram bot, then the refusal on the Account link.
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   adminApi,
   BRIDGE_EXAMPLE_URL,
   checkConnection,
+  dropAssignees,
   ensureGateway,
+  ensureLocalUser,
+  ftg,
   GATEWAY_NAME,
   GATEWAY_TOKEN,
+  linkTelegram,
   openProfile,
+  pageBlockedTelegram,
   removeConnection,
   resetFakeBridge,
+  seedRouting,
   sentCode,
+  signIn,
   signInAdmin,
+  TEAM_SPEC_PASSWORD,
 } from "../support";
-import { capture, nav, organizationNav } from "./capture";
+import { capture, cardOf, lightTheme, nav, organizationNav, test } from "./capture";
 
 const DOCS = "concepts/notification-rules";
 const GATEWAY = "Phone gateway";
@@ -114,6 +123,8 @@ test("the editor of sequences in the profile and on Alert handling", async ({ pa
     "At once: a Mention in the Thread",
     `After 3 min: a call to +7 900 *** ** 00 through ${GATEWAY}`,
   ]);
+  // Both editors need room for the entire preview and the padding around the card.
+  await page.setViewportSize({ width: 1280, height: 1400 });
   await capture(page, DOCS, "01-editor", { locator: editor, padding: 16 });
   await editor.getByRole("button", { name: "Cancel" }).click();
   await expect(editor).toHaveCount(0);
@@ -127,10 +138,65 @@ test("the editor of sequences in the profile and on Alert handling", async ({ pa
   await expect(organization.getByTestId("rules-follow")).toHaveText(
     "Users who follow these rules follow a change at once.",
   );
-  // The editor of Alert handling's narrow column, one rule under the other, is taller than the viewport, and the image
-  // takes it whole.
-  await page.setViewportSize({ width: 1280, height: 1400 });
   await capture(page, DOCS, "02-organization-editor", { locator: organization, padding: 16 });
   await organization.getByRole("button", { name: "Cancel" }).click();
   await expect(organization).toHaveCount(0);
+});
+
+test("a direct message in the editor and the unreachable Account link", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const key = "docsprivate";
+  const login = key + "-ivan";
+  const telegramId = 7758;
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
+  const admin = await adminApi();
+  let restoreDisabled = false;
+  try {
+    await lightTheme(context);
+    const page = await context.newPage();
+    const org = await admin.call<{ direct_messages: boolean }>("GET", "/api/v1/organization");
+    if (!org.direct_messages) {
+      await admin.setDirectMessages(true);
+      restoreDisabled = true;
+    }
+    await dropAssignees(key);
+    const seed = await seedRouting(key);
+    const userId = await ensureLocalUser(admin, login, "responder");
+    const telegram = await linkTelegram(admin, login, telegramId);
+    await admin.setUserNotificationRules(userId, {
+      state: "custom",
+      normal: [{ kind: "mention" }],
+      important: [{ kind: "direct_message", account_link_id: telegram }],
+    });
+    await signIn(page, login, TEAM_SPEC_PASSWORD);
+    await page.goto("/profile");
+    const section = page.getByTestId("notification-rules-section");
+    await section.getByRole("button", { name: "Edit sequences" }).click();
+    const editor = section.getByTestId("notification-rules-editor");
+    await expect(editor.getByTestId("editor-important").getByTestId("preview-moment")).toHaveText(
+      "At once: a direct message in Telegram",
+    );
+    await expect(
+      editor.locator('[data-docs="field.notification_rules_direct_message"]'),
+    ).toBeVisible();
+    await capture(page, DOCS, "03-direct-message", { locator: editor, padding: 16 });
+    await editor.getByRole("button", { name: "Cancel" }).click();
+
+    await pageBlockedTelegram(admin, seed, userId, telegramId);
+    await page.reload();
+    const accounts = cardOf(page.getByRole("heading", { name: "Linked accounts", exact: true }));
+    await expect(accounts.getByTestId("link-unreachable")).toHaveText(
+      "The bot is blocked: direct messages do not reach you",
+    );
+    await capture(page, DOCS, "04-unreachable", { locator: accounts, padding: 16 });
+  } finally {
+    try {
+      if (restoreDisabled) await admin.setDirectMessages(false);
+      await ftg("PUT", `/people/${telegramId}`, { started: false, blocked: false });
+      await dropAssignees(key);
+    } finally {
+      await admin.dispose();
+      await context.close();
+    }
+  }
 });

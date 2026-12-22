@@ -173,8 +173,8 @@ For the people on call:
   Someone who only subscribed to the channel sees the Root messages, but not what happens to them later.
 - Muting does not hide a Mention from an ordinary member: on a locked phone, with the channel and the discussion group
   both muted, a comment that mentioned the member pushed at once, while a comment without a Mention did not (F-130);
-  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. In a Focus
-  mode of the phone, a push came at once but without sound (F-134, checked for a private message). The creator of the
+  F-129 had seen a Mention ring such a member, who had muted the group, on the desktop and on the phone. A Focus
+  mode was not tested for comments. The creator of the
   group, who is anonymous in it, was not rung by a Mention in a group they had muted, so a person who created the
   discussion group or is anonymous in it should not mute it. The Destination check cannot see that.
 
@@ -187,6 +187,18 @@ everyone in the chat. A person whom an entry names without a Telegram Account li
 A Quiet Root message is sent with `disable_notification`, which in Telegram silences the notification but does not
 remove it. Members of the discussion group still get a notification **with sound** for every new Alert Group, because
 Telegram notifies them about the copy of the post in the group, and that copy cannot be sent without sound.
+
+## Direct messages
+
+Press **Start** in the Connection's bot when [linking Telegram](account-links.md#link-telegram). Its private chat
+can then receive Pages, even without a discussion group. A Telegram link works across bots for Mentions, but a
+direct message uses the bot you linked through. Before Start Telegram refuses the send. A blocked bot or a missing
+chat also prevents delivery. Check [Linked accounts](account-links.md#direct-messages) and the Schedule for the
+reason. Unblock the bot and press **Start** again.
+
+Your notification settings apply. Muting this chat stopped the push. In a Focus mode a new message pushed at once
+without sound and an edit made no push (F-134). A button press gets a private answer in Telegram. A Page title may
+include `cluster=prod, namespace=payments`. Telegram keeps it under its own retention rules.
 
 ## What Muster sends
 

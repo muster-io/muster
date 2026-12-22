@@ -21,6 +21,7 @@ import { problemText } from "../lib/api";
 import { dayIn, useTimeFormat } from "../lib/time";
 import { bridgeMessengerName, useConnectionsById } from "./destination-label";
 import { unreachable } from "./destination-test-panel";
+import { DocsLink } from "./docs-link";
 import { elapsedSeconds, formatElapsed, useNow } from "./relative-time";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -154,12 +155,15 @@ function LinkRow({
         {summary.join(" · ")}
       </span>
       {warning && (
-        <span
-          data-testid="link-unreachable"
-          className="wrap-anywhere text-amber-700 dark:text-warning"
-        >
-          {warning}
-        </span>
+        <>
+          <span
+            data-testid="link-unreachable"
+            className="wrap-anywhere text-amber-700 dark:text-warning"
+          >
+            {warning}
+          </span>
+          <DocsLink to="problem.account_link_unreachable" kind="learn_more" about={warning} />
+        </>
       )}
       {via.length > 0 && (
         <span

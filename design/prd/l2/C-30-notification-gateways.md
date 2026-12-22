@@ -133,6 +133,12 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   [F-143](../../facts.md#edits-and-notifications), [F-150](../../facts.md#threads), with F-134, F-146 and F-153 for
   the quiet settings); the statement "only a Notification gateway is reliable at night" became the one above.
   _Revised for L2 (2026-11-28, journal D766):_ "not through a Focus mode of the phone" became what F-134 measured.
+  _Revised for L2 (2026-12-22):_ C-43.FR-25 adds direct messages beside Mentions. With default settings Telegram
+  (F-134) and Slack (F-153) pushed a new direct message to a locked phone. Do Not Disturb or muting a chat can
+  stop the push. In a Focus mode Telegram pushed the direct message at once without sound. A comment, Mattermost
+  and Slack were not checked in one. For Mattermost only the absence of a push under Do Not Disturb is established
+  (F-146). Edits pushed in none of the three. A Notification gateway reaches a person whatever their phone and
+  messenger do.
 
 ## UI
 

@@ -36,6 +36,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   adds the Team label (`organization.team_label`, C-25.FR-5) and the Working hours (`organization.working_hours`,
   C-25.FR-9) on the General page, and the button set (`organization.buttons`, C-28.FR-8) and the default Notification
   rules (`organization.notification_rules`, C-31.FR-2) on the page Alert handling.
+  _Revised for L2 (2026-12-22):_ C-43.FR-23 adds `organization.direct_messages` on Alert handling, on by default.
+  An Admin with `organization:write` changes it with an Audit log diff. Turning it off skips stored direct-message
+  actions and prevents new ones.
 - **C-20.FR-2** Changing Severity levels or Instance labels affects later evaluations only and never changes the status
   of an open Alert Group.
 - **C-20.FR-3** Admins edit the outbound address policy (standard or strict) and its lists of allowed and denied

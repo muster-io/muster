@@ -28,6 +28,8 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   "Mention in the Thread", "Call through a Notification gateway", which names the gateway when there is more than one,
   and "Wait N minutes". A rule has at least one action that Pages, and its lengths stay within
   `notification_rule.limits`.
+  _Revised for L2 (2026-12-22):_ C-43.FR-1 to C-43.FR-3 add “Direct message”, an action that Pages through one of
+  the person's Account links. Only the person's own rules can hold it. The Organization's default rules cannot.
 - **C-31.FR-2** The Organization sets the default rules (`organization.notification_rules`): normal — a Mention in the
   Thread; important — a Mention, a wait of 5 minutes and a second Mention. A User's rules are in one of four states. "As
   in the Organization", the default: the Organization's current rules, so that an Admin's change of them applies to the
@@ -47,6 +49,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   its step. When the next action of a run comes due late, such as after Muster was down, the Mentions overdue by then
   are made as one Page of its step instead of one each, as overdue notices collapse (C-17.FR-7), and the wait after
   them counts from that moment. The calls overdue by then are each still made.
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-5 each direct-message action makes a Page. A repeat sends a new
+  message. Only overdue actions of one run through the same Account link collapse into one. A stopped run drops an
+  unsent message with no reason and no count. A deleted link or Connection or a disabled setting skips the action
+  with its reason.
 - **C-31.FR-4** Each person changes their own rules in the profile from their web session (C-03.FR-27); an Admin sees
   and changes any User's rules on the User's page — the switch, or sequences, which make the rules custom — and the
   change is recorded in the Audit log with a before/after diff. A call is offered only while a Notification gateway
@@ -62,6 +68,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   profile), S-229 (a User's page and Organization → Alert handling) and S-230 (its documentation).
 - **C-31.FR-6** The documentation describes the rules, their defaults, how they combine with the steps of a chain, and
   that a Mention reaches a person only through an Account link in the Identity space of the Destination's Connection.
+  _Revised for L2 (2026-12-22):_ C-43.FR-2 and C-43.FR-25 distinguish a Mention, which needs a link in the
+  Identity space above, from a direct message, which can use any qualifying Account link named by the rule, even
+  without a Destination.
 
 ## UI
 

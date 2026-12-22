@@ -2116,24 +2116,37 @@ export async function windowsOf(
   return page.items;
 }
 
+/** The calendar date of an instant in Europe/Berlin as YYYY-MM-DD. */
+export function berlinDay(at: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: "Europe/Berlin",
+  }).format(at);
+}
+
 /**
  * A time of a Maintenance window as its banner and section show it in Berlin, the time zone of the browser and of the
- * profiles of the specs: "14:30" on the day of now, "Sat, Dec 12, 02:00" on another day.
+ * profiles of the specs: "14:30" today, "Sat, Dec 12, 02:00" this year, "Sat, Jan 2, 2027, 02:00" in another year.
  */
 export function windowTimeText(iso: string, now: Date, language: "en" | "ru" = "en"): string {
   const zone = "Europe/Berlin";
-  const day = (d: Date) =>
-    new Intl.DateTimeFormat("en-CA", {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      timeZone: zone,
-    }).format(d);
   const at = new Date(iso);
+  const day = berlinDay(at);
+  const today = berlinDay(now);
   const time = { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: zone } as const;
   return new Intl.DateTimeFormat(
     language,
-    day(at) === day(now) ? time : { weekday: "short", day: "numeric", month: "short", ...time },
+    day === today
+      ? time
+      : {
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }),
+          ...time,
+        },
   ).format(at);
 }
 

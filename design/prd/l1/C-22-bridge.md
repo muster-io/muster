@@ -141,6 +141,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   decides that a message is gone from a status code. A `407` of the Connection's proxy is no answer of the bridge: it
   counts as a request without an answer — Transient — and the checks of FR-2 and FR-3 report it as `proxy_refused`, as
   the Telegram check does (C-14.FR-11).
+  _Revised for L2 (2026-12-22):_ For a Page by direct message, `forbidden` with reason `bot_blocked` or
+  `account_unavailable` records that reason. Other `forbidden` answers record `direct_messages_not_accepted`. A
+  `rate_limited` answer holds the Connection. No Destination becomes Broken (C-43.FR-11 to C-43.FR-13 and
+  C-43.FR-17).
 - **C-22.FR-9** When `info` declares `limits.edit_max_age_seconds`, Muster does not edit a Root message once it is older
   than that less `bridge.edit_window_margin`, measured from its Publication on the business clock. When the status of
   its Alert Group changes after that, Muster publishes a new Root message Quietly, sends a Thread reply under the old one
@@ -186,6 +190,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   from an account without an Account link ("Your account is not linked to Muster. Link it in your profile: {link}"),
   a Viewer's or a disabled User's press (C-18.FR-8) and a press on a test message ("This is a test message; nothing was
   changed") are answered by FR-13.
+  _Revised for L2 (2026-12-22):_ C-43.FR-14 to C-43.FR-16 also bind a press on a direct message to the recipient's
+  linked account, Connection, returned chat and message. The event carries `direct_chat_id`, `message_id` and the
+  signed data. Only the recipient can act and answers stay private.
 - **C-22.FR-13** Muster answers the person behind an event with `answerEvent` — the event's `id` and a plain text of at
   most 500 characters — through the interactive path within `delivery.interactive_budget`; the bridge shows an answer
   to a press privately where its messenger allows, otherwise in the Thread; an answer to a Text command in its Thread;
@@ -281,6 +288,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   outside delivery and the interactive path, an exception ADR-0017 allows because it runs outside any installation.
   _Revised for L2 (2026-10-26):_ it also checks the role `gateway` with `sendNotification` (C-30.FR-2) and accepts
   `layout` (C-29.FR-8).
+  _Revised for L2 (2026-12-22):_ With `direct_messages.pages`, `bot_can_start` and a person found by `--handle`,
+  `direct_message_page` checks a Page with layout and any buttons, both returned ids and the edit that removes
+  buttons (C-43.FR-7, C-43.FR-8 and C-43.FR-13). Like other optional steps in AC-22 and AC-25, this step is
+  skipped where the bridge lacks the capability, including the example chat that supports Account link codes only.
 - **C-22.FR-22** The example bridge, in Go under the MIT licence, lives in the repository of the Go bridge library
   (FR-25) and is built on it — never in Muster's repository, binary, image or chart (ADR-0017): a small chat server with
   its own web page — channels, Threads, buttons, direct messages, users found by login — that offers every feature of

@@ -156,6 +156,10 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md); id
   reply: Slack posts a reply to it into the channel as an ordinary message and answers `ok` without `message.thread_ts`
   (F-091), so Muster deletes that message at once with `chat.delete` and starts the deleted Root message flow.
   `chat.getPermalink` is not a test of a deletion: it answers `ok` for a tombstone (F-088).
+  _Revised for L2 (2026-12-22):_ For direct messages, `messages_tab_disabled` and `cannot_dm_bot` map to
+  `direct_messages_not_accepted`. A missing user or chat (`user_not_found`, `channel_not_found`) or a deactivated
+  recipient maps to `account_unavailable` (C-43.FR-13 and C-43.FR-17, F-152). Slack's exact answer for a
+  deactivated recipient remains Pending. A bot token's `account_inactive` remains Fatal.
 - **C-24.FR-9** A Slack Connection receives presses in its event mode. **Socket Mode** (`socket`): the Leader holds one
   WebSocket connection for each Slack Connection in `socket` mode, as it polls Telegram and Bridges (ADR-0007) — through
   the outbound package and the Connection's proxy, an HTTP or HTTPS proxy by CONNECT, as F-103 saw through an HTTP

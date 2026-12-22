@@ -26,6 +26,7 @@ import {
   signInLocally,
   shownSecret,
   watchCsp,
+  withDirectPages,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -284,6 +285,44 @@ test("Learn more in the editor of Notification rules opens their page at the sec
   expect(requests).toEqual([{ url: `${DOCS}concepts/notification-rules/`, referer: undefined }]);
   await docs.close();
   await section.getByRole("button", { name: "Cancel" }).click();
+});
+
+test("Learn more for direct messages opens each section in a new tab without a Referer", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(180_000);
+  const requests = await answerSite(context);
+  await withDirectPages(page, 7757, "telegram", async (_, ru) => {
+    async function follow(key: string, path: string) {
+      const link = page.locator(`a[data-docs="${key}"]`);
+      await expect(link).toHaveText(ru ? "Подробнее" : "Learn more");
+      const url = `${DOCS}${path}/`;
+      await expect(link).toHaveAttribute("href", url + "#direct-messages");
+      expect(requests).toEqual([]);
+      const opened = context.waitForEvent("page");
+      await link.click();
+      const tab = await opened;
+      await expect(tab).toHaveURL(url + "#direct-messages");
+      await tab.waitForLoadState();
+      expect(requests.splice(0)).toEqual([{ url, referer: undefined }]);
+      await tab.close();
+    }
+
+    await page.goto("/profile");
+    await expect(page.getByTestId("link-unreachable")).toBeVisible();
+    await follow("problem.account_link_unreachable", "messengers/account-links");
+    await page
+      .getByTestId("notification-rules-section")
+      .getByRole("button", { name: ru ? "Редактировать цепочки" : "Edit sequences" })
+      .click();
+    await follow("field.notification_rules_direct_message", "concepts/notification-rules");
+    await page.goto("/admin/organization/alert-handling");
+    await expect(
+      page.getByRole("switch", { name: ru ? "Личные сообщения" : "Direct messages", exact: true }),
+    ).toBeChecked();
+    await follow("field.organization_direct_messages", "configure/organization");
+  });
 });
 
 test("the Test tab of a Destination links its step-by-step test and its Escalation chains to Testing a Destination", async ({

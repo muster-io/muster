@@ -81,6 +81,11 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md); id
   any age (F-065); "message to be replied not found" on a Thread reply → the lost Thread of FR-3, not an error of the
   Destination; `401` and "bot was kicked" or missing rights → Fatal; an error inside a `200` body (`ok: false`) is
   classified the same way; a non-JSON answer is a transport error (Transient); anything else → unknown.
+  _Revised for L2 (2026-12-22):_ For a direct message C-43.FR-11 holds the person's chat on RetryAfter and the
+  Connection after two different chats in 60 seconds. Under C-43.FR-13 and C-43.FR-17 “bot was blocked by the
+  user” maps to `bot_blocked`, “user is deactivated” or a missing chat to `account_unavailable`, and “can't
+  initiate conversation” to `direct_messages_not_accepted` (F-132). A bot kicked from a Destination's chat remains
+  Fatal.
 - **C-14.FR-8** The bot answers `/start <token>` for Account links (C-18).
 - **C-14.FR-9** The documentation covers creating the bot, enabling comments on the channel (which creates its
   discussion group), adding the bot as an admin to the channel — Telegram adds a bot to a channel only as an admin

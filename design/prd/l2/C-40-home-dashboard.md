@@ -74,17 +74,19 @@ decided by the maintainer in its review (#673).
   a person called through a Notification gateway, by a step or by a later action of their Notification rule
   (C-31.FR-3): "Paged", the Pages by Mention that named them; "Calls", the Pages by a call through a Notification
   gateway that named them, one per Page however many Alert Groups its call combined (C-30.FR-4); "Outside Working
-  hours", those Pages of both kinds that were made outside the Working hours of their chain's owning Team, else the
-  Organization's (C-25.FR-9, C-32.FR-3); "Not reached", the Pages of both kinds that ended without reaching them
+  hours", those Pages of every kind that were made outside the Working hours of their chain's owning Team, else the
+  Organization's (C-25.FR-9, C-32.FR-3); "Not reached", the Pages of every kind that ended without reaching them
   (C-32.FR-10); and "Acknowledged first", the Alert Groups of the selection whose first acknowledgement they made
   (C-09.FR-27). Whether a Page came outside Working hours is recorded on the Page when it is made, with the Working
   hours of that moment, so that a later change of Working hours never changes past counts; the Pages made before the
   version that records it count as inside Working hours, and the hint of the column says from when it counts. Pages of
-  a Team or of everyone in the chat name nobody and are not counted. Rows go by "Paged" plus "Calls", most first, then
+  a Team or of everyone in the chat name nobody and are not counted. Rows go by the sum of "Paged", "Calls" and "Direct messages", most first, then
   by name; every column sorts. Pages are kept with their Alert Group's summary row (`retention.alert_group_summaries`),
   so the table reaches as far back as the other parts. Time On-call from the Schedules is not shown: the Result of a
   past period is computed from the current Rotation layers and Overrides (C-27), so it would change whenever a
   Schedule changes.
+  _Revised for L2 (2026-12-22):_ C-43.FR-17 and C-43.FR-18 add “Direct messages” as a separate count. Both totals
+  cover Pages of every kind. A direct message dropped because the run stopped is excluded (C-43.FR-5).
 - **C-40.FR-7** **Noisy alerts** — the titles (C-09.FR-23) with the most Alert Groups in the period, ties by the sum of
   their Reopen counts, then by title, up to `dashboard.noisy_alerts`; titles with a single Alert Group are not listed.
   Each shows the number of Alert Groups; the Reopens, the sum of their Reopen counts; "Never acknowledged", those

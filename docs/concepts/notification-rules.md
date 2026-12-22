@@ -4,11 +4,12 @@ A **Notification rule** says how a Page reaches a person. Every User has two: th
 **important** rule. A rule is a short sequence of actions:
 
 - **Mention**: a Thread reply that mentions the person;
+- **[Direct message](#direct-messages)** from the bot to one linked account.
 - **Call**: a call through a [Notification gateway](../messengers/notification-gateways.md) to the person's confirmed
   contact there;
 - **Wait**: a pause of whole minutes before the next action.
 
-Actions without a wait between them happen at the same moment. Muster sends no direct messages to Page anyone. An
+Actions without a wait between them happen at the same moment. An
 [Escalation step](escalation-chains.md) decides whom to Page and when; the rule decides how, and
 [How an alert reaches people](how-an-alert-reaches-people.md) shows the two working together. The rules are read and
 changed through the API under `/api/v1/me/notification-rules` and `/api/v1/users/{user_id}/notification-rules`, listed
@@ -27,11 +28,11 @@ with `updateOrganization`, with the same checks; the change is recorded in the A
 `/notification_rules/normal` and `/notification_rules/important`. A call in the Organization's rules needs only an
 existing Notification gateway.
 
-A rule has at least one Mention or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
+A personal rule has at least one Mention, direct message or call and at most 10 actions, and a wait lasts from 1 to 60 minutes
 (`notification_rule.limits`). The API gives a wait in seconds, `wait_seconds`, a multiple of 60 from 60 to 3600: a wait
 of 5 minutes is `{"kind": "wait", "wait_seconds": 300}`. A rule outside the limits is refused with `422`: `out_of_range`
 at the rule for more than 10 actions or at its `wait_seconds` for a wait such as 90 or 3660, and `required` at the rule
-when it has no Mention or call.
+when it has no action that Pages. The Organization's rules need a Mention or call.
 
 A call names its gateway with `gateway_id`, which may be left out while only one Notification gateway exists. A call
 whose gateway is deleted later, or at which the person no longer has a confirmed contact, stays in the rule: a read
@@ -103,6 +104,11 @@ Each rule is a list of actions, and each action has its kind:
 **Mention in the Thread**
 :   A Thread reply that mentions the person.
 
+**Direct message**
+:   Choose the [Account link](../messengers/account-links.md#direct-messages) for the bot to use. With one available
+    link the editor selects it. With several, choose the messenger and, where needed, the Connection. A stored
+    action keeps its link even if you link another account later. Only personal rules offer this action.
+
 **Call through a Notification gateway**
 :   A call to the person's confirmed contact at a gateway. With more than one gateway, **Call through** chooses it.
 
@@ -120,7 +126,8 @@ The editor checks each rule as the API does (`notification_rule.limits`), while 
 - at most 10 actions, waits included: at 10, **Add action** is unavailable with "A rule has at most 10 actions, waits
   included.";
 - each wait a whole number of minutes from 1 to 60: "A wait is 1 to 60 minutes." at the wait;
-- at least one Mention or call: "A rule needs a Mention or a call." under the rule.
+- "A rule needs a Mention, a direct message or a call." under a personal rule with only waits. The Organization's
+  editor still says "A rule needs a Mention or a call."
 
 A problem shows at its action or rule, and **Save** stays unavailable while one remains, with "Fix the problems shown
 above to save.". A refusal of the server shows at the same places. Two things are allowed, as the API allows them and
@@ -130,7 +137,7 @@ and 30 minutes become one of 50. A warning never keeps **Save** unavailable.
 
 Under each rule, "What happens when you are Paged importantly" (or normally) previews a Page of that rule, from the
 moment an Escalation step Pages you: each moment, "At once" or "After N min", with what is made then — a Mention in the
-Thread, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
+Thread, a direct message in Telegram, a call to your contact, masked, through its named gateway, or the same again — and then "Stops as soon as
 someone acknowledges, snoozes or resolves the Alert Group, or the chain stops or starts over". The preview follows
 every change at once. The important rule Mention, a wait of 3 minutes, a call through the gateway "Phone gateway", a
 wait of 10 minutes and a second call reads:
@@ -207,8 +214,9 @@ may have set them yourself in the [editor](#editor), and **Reset to the Organiza
 An Admin sees and changes the rules of any User on the User's page, where custom rules read "These rules are custom:
 they were set by {name}, through the API or by an Admin.". **Edit sequences** opens the [editor of
 sequences](#editor) in both places.
-**Linked accounts**, the first section of the Profile, says what a Mention needs: "A Page is a Mention in the Thread; it
-reaches only a linked account."
+**Linked accounts** lists your accounts and shows [past refusals](../messengers/account-links.md#direct-messages).
+Open **Edit sequences** to see which links you can choose for a new **Direct message** action. For example,
+a bridge that sends Account link codes may lack support for Pages.
 
 ## With the steps of a chain
 
@@ -219,7 +227,7 @@ rule: it writes the Team mention, or the word for everyone in the chat, once. A 
 gateway" calls the persons it names through its gateway, whatever their rules say.
 
 The rule belongs to the Page that started it, and stops with it. It stops when the Alert Group is acknowledged,
-snoozed or resolved, and when its chain starts over; a Mention or a call that comes due after that is not made. A chain
+snoozed or resolved, and when its chain starts over; a Mention, direct message or call that comes due after that is not made. A chain
 that has only run out does not stop its rules: the later Mention of an important Page still comes due. The rule is read
 when the Page starts, so a change of a person's rules reaches their next Page and not the one that runs. The same person
 Paged by two steps, or by two chains, has two runs of their rule, each of its own.
@@ -233,14 +241,15 @@ A Mention of a rule is a Thread reply that names the person as their messenger u
 them only through an [Account link](../messengers/account-links.md) in the Identity space of the Connection of the
 Destination in whose Thread the reply is written. A person with no Account link there is named in a line "Page not
 delivered: @petr has no linked Mattermost account" instead, which mentions nobody, and their rule's Mentions of that
-Destination do not make them an Assignee. Their calls are not affected: a call needs a confirmed contact at a gateway,
+Destination do not make them an Assignee. A direct message can still reach them through another linked account.
+Their calls are not affected: a call needs a confirmed contact at a gateway,
 not an Account link.
 
 An Identity space is all of Telegram, one Mattermost Connection, one Slack Connection or one Bridge. A person with
 Account links in several of them is Mentioned in each Destination whose Connection lies in one of their spaces, and a
 person linked in one Mattermost Connection is not Mentioned in the Destinations of another. Where they are Mentioned,
 the Mention pushes to their phone in Mattermost, Slack and Telegram with their default settings, but not through Do Not
-Disturb or a Focus mode of the phone, and Muster cannot see whether the push arrived; a call through a Notification
+Disturb, and Muster cannot see whether the push arrived; a call through a Notification
 gateway reaches them whatever their phone and messenger do
 ([At night](../messengers/notification-gateways.md#at-night)).
 
@@ -267,3 +276,56 @@ over —, and is not sent when none is left. A call the gateway accepted makes t
 one that ends Not delivered records `page_not_delivered` and lets the chain and the rules go on
 ([Calls through a Notification gateway](escalation-chains.md#calls-through-a-notification-gateway)). When a rule
 comes due late, as after Muster was down, its overdue Mentions are made as one, and each overdue call is still made.
+
+## Direct messages { #direct-messages }
+
+A direct message goes to one person in a private chat with the bot. Anyone in the Destination can read a Mention
+in the Thread. The bot sends the direct message to the recipient's chat and writes nothing in the Thread.
+It needs an [Account link](../messengers/account-links.md#direct-messages) that can receive Pages and works
+even without a Destination or Root message. A call needs a confirmed contact at a Notification gateway instead.
+
+1. In **Profile → Linked accounts**, link the account where you want the bot to write.
+2. In **Personal notification rules → Edit sequences**, under **Important**, choose **Direct message**.
+   The preview shows “At once: a direct message in Telegram” for a Telegram link. To reach two messengers at
+   once, add another action and choose the second account, with no wait between them.
+3. Check both previews and **Save**. You or an Admin can put this action in your own rules. The Organization's
+   default rules cannot name a person's Account link. To stop these messages, **Remove** the action wherever it
+   appears and save, or **Reset to the Organization's rules**. Keep at least one action that Pages in each rule.
+
+![An important rule with a direct message in Telegram and the preview of when the bot sends it](../assets/screenshots/concepts/notification-rules/03-direct-message.png){ .screenshot }
+
+Through the API, use the id from `GET /api/v1/me/account-links`. For example, an important Page can Mention you
+in the Thread and send a direct message at the same time.
+
+```json
+{
+  "state": "custom",
+  "normal": [{"kind": "mention"}],
+  "important": [{"kind": "mention"}, {"kind": "direct_message", "account_link_id": "AK000000000001"}]
+}
+```
+
+Each action sends a new message for its Alert Group, including a repeat. After downtime, overdue actions of one
+run through the same link make one message. Different links still get one each. Sends to one person through one
+Connection are at least a second apart (`direct_message.person_spacing`). If the run stops before a waiting message
+goes out, Muster drops it. Other actions still run when a link goes missing or an Admin
+[turns direct messages off](../configure/organization.md#direct-messages).
+
+### What the bot sends
+
+In your profile language the message gives the Severity level, step, chain and reason you were Paged, the title,
+number and link to the Alert Group, its Route and any Team. It includes no individual Alerts, annotations, summary,
+description or separate labels. The title is cut to 200 characters (`direct_message.title`). It can include the
+`alertname` or Group key values such as `cluster=prod, namespace=payments`. The messenger keeps this text under its
+own retention rules and your devices may keep it too. Unlinking stops edits and leaves the messages in your chat.
+
+In Muster, anyone with `connections:read` can open the Connection's
+[Request log](../operations/request-log.md#who-may-read-it). It masks the recipient's id, but the message text,
+including the title, can appear in a request or response body.
+
+Use **Acknowledge** or **Snooze** for one of the Route's durations. Only the recipient can act from the original
+message, with the same Permissions as in Muster. Where buttons are unavailable, follow the link to act in Muster.
+The first acknowledgement, Snooze or resolution by anyone makes the bot edit the message once, showing that change
+and removing the buttons. A later Reopen leaves it alone. A new Page sends a new message.
+[Your notification settings](../messengers/notification-gateways.md#at-night) still apply. Delivery cannot tell
+you whether the phone rang.

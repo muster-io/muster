@@ -313,6 +313,16 @@ Slack email or name in their profile, and the bot sends a code by direct message
 code has 8 characters, is valid for 10 minutes and allows 5 attempts (`account_link.slack_code`). See [Link
 Slack](account-links.md#link-slack).
 
+## Direct messages
+
+To [Page a linked person](account-links.md#direct-messages), the bot needs `im:write` and the app's Messages tab
+enabled, as for Account link codes. Slack can open the chat with the tab off but refuses the message. Check the
+profile and the Schedule for that refusal or an unavailable account. A press can be answered privately in the chat.
+
+Personal notification settings apply. A new direct message pushed with its text with default settings. Pausing
+notifications stopped the push and an edit made no push (F-153). The title may include
+`cluster=prod, namespace=payments`. Slack keeps it under the workspace's retention rules.
+
 ## Where answers to presses show
 
 A successful press is not answered: the Root message changes. Whatever the person who pressed must read — that the press

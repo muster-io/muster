@@ -7,6 +7,7 @@
 // through a gateway with a confirmed contact and the others listed as unavailable; a kept call whose gateway was
 // deleted; the problems of the server at the action — in English and in Russian with its plurals.
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -26,7 +27,7 @@ import {
   newAction,
 } from "../lib/notification-rule-editor";
 import { accountLink, directAt } from "../test/fixtures/notification-rules";
-import { hasText } from "../test/fixtures/schedules";
+import { PETR, hasText, seedSession } from "../test/fixtures/schedules";
 import { NotificationRuleList } from "./notification-rule-list";
 
 const GW = { id: "CN00000000GW01", name: "Example Gateway" };
@@ -93,9 +94,13 @@ function Harness({ setup }: { setup: Setup }) {
 
 async function renderList(setup: Setup) {
   current = setup.actions;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  seedSession(queryClient, PETR, "responder", []);
   await render(
     <I18nextProvider i18n={i18n}>
-      <Harness setup={setup} />
+      <QueryClientProvider client={queryClient}>
+        <Harness setup={setup} />
+      </QueryClientProvider>
     </I18nextProvider>,
   );
 }
@@ -131,6 +136,14 @@ describe("the actions of a rule", () => {
       direct: directOffers([first, second], true),
     });
     await userEvent.selectOptions(select(1), "direct_message");
+    await expect
+      .element(
+        row(0).getByRole("link", { name: "Learn more: Direct message (opens in a new tab)" }),
+      )
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/concepts/notification-rules/#direct-messages",
+      );
     const links = page.getByRole("combobox", { name: "Account link: action 1" });
     await hasText(links, "in Mattermost · Example mattermost");
     await hasText(links, "in Mattermost · Backup");

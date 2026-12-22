@@ -28,6 +28,8 @@ import {
   advance,
   alertGroupOf,
   alignBrowserClock,
+  berlinDay,
+  berlinStamp,
   clearWindows,
   createRoute,
   deleteRoute,
@@ -58,7 +60,6 @@ const TEAM_INTEGRATION = "mw-team";
 const AM_PROD = "am-prod-mw";
 const RITA = "mw-rita";
 const VERA = "mw-vera";
-const ZONE = "Europe/Berlin";
 const TEAM_HINT =
   "Keeps back an Alert Group only while every Team of its Alerts is in a Maintenance window: Alert Groups shared with Teams outside a window are still delivered.";
 const END_REFUSED =
@@ -74,13 +75,7 @@ async function businessNow(): Promise<Date> {
 
 /** The day of next Saturday in Berlin after the business clock's today, as YYYY-MM-DD. */
 function nextSaturday(now: Date): string {
-  const today = new Intl.DateTimeFormat("en-CA", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    timeZone: ZONE,
-  }).format(now);
-  const noon = new Date(`${today}T12:00:00Z`);
+  const noon = new Date(`${berlinDay(now)}T12:00:00Z`);
   const ahead = (6 - noon.getUTCDay() + 7) % 7 || 7;
   noon.setUTCDate(noon.getUTCDate() + ahead);
   return noon.toISOString().slice(0, 10);
@@ -302,9 +297,12 @@ test("the Integration page shows the banner with its count, lists a planned wind
   const admin = await adminApi();
   try {
     const [read] = await windowsOf(admin, ids.amProd, "planned");
-    expect(read).toBeDefined();
-    const start = windowTimeText(read?.start ?? "", await businessNow());
-    expect(start).toMatch(/^Sat, [A-Z][a-z]{2} \d{1,2}, 02:00$/);
+    if (!read) throw new Error("Missing planned Maintenance window");
+    expect(berlinDay(new Date(read.start))).toBe(saturday);
+    expect(berlinDay(new Date(read.end))).toBe(saturday);
+    expect(berlinStamp(read.start)).toBe("Sat 02:00");
+    expect(berlinStamp(read.end)).toBe("Sat 04:00");
+    const start = windowTimeText(read.start, await businessNow());
     await expect(planned.getByTestId("maintenance-window-span")).toHaveText(`${start} – 04:00`);
   } finally {
     await admin.dispose();

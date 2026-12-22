@@ -1472,9 +1472,9 @@ API, so it has no backend story.
 | C-41.FR-9 | S-229 | complete |  |
 | C-41.FR-10 | S-228 (part), S-229 (part) | complete | the profile (S-228); the User page and Alert handling (S-229) |
 | C-41.FR-11 | S-230 | complete | with the revision marker on C-31.FR-5 |
-| C-41.AC-1 | S-228, S-254 (part) | complete | revised by C-43: a rule with a direct message (S-254) |
-| C-41.AC-2 | S-228 | complete |  |
-| C-41.AC-3 | S-228 (part), S-229 (part), S-254 (part) | complete | the profile's text (S-228); the User page's (S-229); revised by C-43: the unavailable direct message (S-254) |
+| C-41.AC-1 | S-228, S-254 (part), S-256 (part) | complete | revised by C-43: a rule with a direct message (S-254), the marker (S-256) |
+| C-41.AC-2 | S-228, S-256 (part) | complete | revised by C-43: the check accepts a direct message alone in a personal rule (S-256) |
+| C-41.AC-3 | S-228 (part), S-229 (part), S-254 (part), S-256 (part) | complete | the profile's text (S-228); the User page's (S-229); revised by C-43: the unavailable direct message (S-254), the marker (S-256) |
 | C-41.AC-4 | S-228 | complete |  |
 | C-41.AC-5 | S-228 | complete |  |
 | C-41.AC-6 | S-229 | complete |  |
@@ -1546,7 +1546,7 @@ repositories, S-244 in the Terraform provider's.
 | C-43.FR-21 | S-246 | complete |  |
 | C-43.FR-22 | S-247 (part), S-256 (part) | complete | the content of a message (S-247); the note in the documentation (S-256); P-99 provisional |
 | C-43.FR-23 | S-245 (part), S-246 (part), S-247 (part), S-254 (part), S-244 (part) | complete | the setting and its refusals (S-245); the skips (S-246); nothing sent (S-247); the switch (S-254); the provider (S-244) |
-| C-43.FR-24 | S-246 (part), S-247 (part), S-248 (part), S-249 (part), S-250 (part) | complete | the cascade and no text (S-246); the Request log by messenger; no edit once unlinked (S-248) |
+| C-43.FR-24 | S-246 (part), S-247 (part), S-248 (part), S-249 (part), S-250 (part), S-256 (part) | complete | the cascade and no text (S-246); the Request log by messenger; no edit once unlinked (S-248), the guides to retention and masking (S-256) |
 | C-43.FR-25 | S-256 | complete |  |
 | C-43.AC-1 | S-246 (part), S-247 (part) | complete | queued and dropped (S-246); sent and counted (S-247) |
 | C-43.AC-2 | S-247 (part), S-249 (part), S-250 (part) | complete | by messenger |

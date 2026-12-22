@@ -128,6 +128,9 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   gateway that is not made because its chain or rule run stopped first (C-30.FR-4) ends Not delivered with no reason
   and records no `page_not_delivered`; it is not counted in `muster_pages_total`. Thread replies that came due while a Destination was Broken, Pages among them, are not sent after it
   recovers (C-11.FR-19). Calls through a gateway depend on no Root message and keep working while a messenger is down.
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-17 and C-43.FR-18 a direct message that ends Not delivered records
+  `page_not_delivered` with the person and reason and writes nothing in the Thread. A message dropped before
+  sending when its run stops has no reason, failure event or count (C-43.FR-5).
 - **C-32.FR-11** How a Page reaches a person, by where it goes:
 
   | Where | A Page is | It reaches the person when |
@@ -138,7 +141,11 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   | Bridge | a Thread reply with a Mention marker (C-22.FR-16) | they have an Account link for the Connection, the bridge declares `native_mentions` and a Mention marker can be built for them; otherwise their plain name reaches nobody, as it does when the marker cannot be built (the external id is longer than 512 characters, or neither the link nor the person has a name to show) |
   | Outgoing webhook, events mode | the event `paged`, with the people as `mentions` data (C-15.FR-11) | never: the receiver acts on it, but Muster cannot know that it did, so the webhook counts nobody as reached |
   | Outgoing webhook, template mode | the "reply in thread" request, when it has one | the request is made, and the webhook counts everyone it names as reached |
+  | Direct message | a message from the bot in a private chat, with buttons | the person has an Account link in a messenger that qualifies and the messenger can reach them |
   | Notification gateway | a call to the confirmed contact (C-30.FR-4) | the gateway reaches them, whatever the messengers do |
+
+  _Revised for L2 (2026-12-22):_ The Direct message row follows C-43.FR-7 and C-43.FR-21. Where buttons are
+  unavailable the person follows the link to the Alert Group.
 
 - **C-32.FR-12** Until someone acknowledges, an Alert Group shows its Assignees: for each chain started on it, running
   or run out, the people its latest step Paging people by name — the On-call of a Schedule, chosen people, or a call
@@ -149,6 +156,8 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   dispatcher (ADR-0016), and nobody adds Assignees by hand — any Responder may acknowledge. The Root message names them
   before an acknowledgement (C-29.FR-1), as Mentions where their account is linked, and a new Quiet message with them
   may notify them. The Owner is named without a Team (P-89).
+  _Revised for L2 (2026-12-22):_ Under C-43.FR-18 a delivered direct message also reaches the person and makes
+  them an Assignee on the same terms. One that ends Not delivered makes none.
 - **C-32.FR-13** A step "Send to an outgoing webhook" sends the event `escalation_webhook` — the Alert Group as in every
   event, the chain and the step — to the outgoing webhook Destination it names, whether or not the Alert Group is
   delivered there, and that Destination receives no other event of the Alert Group unless it is one of its Destinations.
@@ -177,12 +186,14 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
 ### Pages, warnings and the UI
 
 - **C-32.FR-17** A Route that names a chain and no Destination, and does not deliver to Teams, shows the warning "Only a
-  Notification gateway can reach anyone from this Escalation chain: the Route has no Destination." The chain form warns
-  about a step for everyone in the chat that one of its Destinations' Connections cannot mention, such as Telegram.
+  Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no
+  Destination." The chain form warns about a step for everyone in the chat that one of its Destinations' Connections cannot mention, such as Telegram.
   _Revised for L2 (2026-11-16, #578):_ a chain whose steps Page nobody — none Pages the On-call, chosen people, a Team or
   everyone in the chat, or calls, as in an empty chain or one of waits, repeats and webhooks — is saved and warns that it
   Pages nobody (`pages_nobody`, a warning of the chain without a step); a step "Page a whole Team" whose Team was
   deleted since warns `team_deleted` with the step's number.
+  _Revised for L2 (2026-12-22):_ C-43.FR-20 adds a direct message to the Route warning because it can reach a
+  person without a Root message.
 - **C-32.FR-18** The Alert Group page shows its running chains — each with its current step and when its next step is
   due — and its Assignees with their Teams, and the Timeline shows each Page, skipped step and undelivered Page. The
   Alert Group list gains the column Assignees and the filter Assignee, a User or "me". The Home page lists, under "I am
@@ -194,10 +205,12 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   `escalation_step_skipped`.
 - **C-32.FR-19** Chains use optimistic locking and are recorded in the Audit log with a before/after diff. Each chain
   exports `muster_escalation_chain_info{chain,name}`; Pages are counted by `muster_pages_total{chain,kind,outcome}`,
-  where `kind` is `mention` or `call`; the stories register their log events and add the lifecycle events of this
-  capability to the [L2 lifecycle event table](../l1/reference.md#lifecycle-events-added-in-l2). The `mentions` of a
+  where `kind` is `mention`, `direct_message` or `call`; the stories register their log events and add the lifecycle
+  events of this capability to the [L2 lifecycle event table](../l1/reference.md#lifecycle-events-added-in-l2). The `mentions` of a
   Timeline entry, which L1 limits to eight symbolic names, gain `paged`, and the entry gains a field of its own for the
   people a Page names — expand steps of the schema (ADR-0006).
+  _Revised for L2 (2026-12-22):_ C-43.FR-17 and C-43.FR-18 add `direct_message` to Page kinds in the metric and
+  reads. The Timeline and “How it went” show the messenger, outcome and any reason.
 - **C-32.FR-20** The documentation has a page on Escalation chains — the steps, the table of FR-5, where chains Page,
   the table of FR-11, Assignees — and says that a Mention pushes to a phone in Mattermost, Slack and Telegram with the
   person's default settings, but not through Do Not Disturb; that in a Focus mode of the phone Telegram's push of a
@@ -208,6 +221,12 @@ Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.m
   the push was verified (F-130, F-143, F-150, with F-134, F-146 and F-153 for the quiet settings); the statement "until
   push for Mentions in Threads is verified, only a Notification gateway is reliable at night" became the one above.
   _Revised for L2 (2026-11-28, journal D766):_ "not through a Focus mode of the phone" became what F-134 measured.
+  _Revised for L2 (2026-12-22):_ C-43.FR-25 adds direct messages beside Mentions. With default settings Telegram
+  (F-134) and Slack (F-153) pushed a new direct message to a locked phone. Do Not Disturb or muting a chat can
+  stop the push. In a Focus mode Telegram pushed the direct message at once without sound. A comment, Mattermost
+  and Slack were not checked in one. For Mattermost only the absence of a push under Do Not Disturb is established
+  (F-146). Edits pushed in none of the three. A Notification gateway reaches a person whatever their phone and
+  messenger do.
 
 ## UI
 
@@ -288,8 +307,8 @@ C-11.
 - **C-32.AC-16** A chain that both the Route and a Team of the Alert Group name runs once and Pages in the Threads of
   both; a change of a chain's steps while it runs leaves that run on its old steps, and the next run takes the new ones.
 - **C-32.AC-17** A Route with a chain, no Destination and "Also to the Teams from the label" off shows "Only a
-  Notification gateway can reach anyone from this Escalation chain: the Route has no Destination."; with a Destination
-  named, the warning is gone. `escalation-chains/{id}/runs` lists the last run of the chain with its Pages and the
+  Notification gateway or a direct message can reach anyone from this Escalation chain: the Route has no
+  Destination."; with a Destination named, the warning is gone. `escalation-chains/{id}/runs` lists the last run of the chain with its Pages and the
   acknowledgement that stopped it.
 - **C-32.AC-18** On a firing Alert Group that nobody owns, saving a Team that its Alerts now belong to, turning "Run the
   Teams' Escalation chains" on, naming a new chain on its Route and raising its Route's Minimum severity to critical

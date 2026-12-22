@@ -178,6 +178,12 @@ describe("the Account links", () => {
       ),
     );
     await expect.element(rows().getByTestId("link-unreachable")).toHaveTextContent(message);
+    await expect
+      .element(rows().getByRole("link", { name: `Learn more: ${message} (opens in a new tab)` }))
+      .toHaveAttribute(
+        "href",
+        "https://muster-io.github.io/muster/latest/messengers/account-links/#direct-messages",
+      );
   });
 
   test("read a Telegram link as valid for all Telegram bots, a Mattermost link per Connection", async () => {

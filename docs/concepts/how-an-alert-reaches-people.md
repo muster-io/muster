@@ -77,18 +77,26 @@ only where the configuration asks for it, such as a call through a Notification 
    because "Run the Teams' Escalation chains" is on. Both start when the Alert Group is first published
    ([When chains run](escalation-chains.md#when-chains-run)). The Team `devops` is not a Team of this Alert, but its
    chain runs all the same: the Route names it.
-6. **Where each chain Pages.** A chain Pages only in the Threads of its own Destinations: `devops` in the Thread in
+6. **Where each chain Pages.** A chain writes Mentions only in the Threads of its own Destinations: `devops` in the Thread in
    `infra-notice`, `payments` in the Thread in `payments-notice`
    ([Where chains Page](escalation-chains.md#where-chains-page)). So a step that Pages everyone in a chat never rings
    another team's chat.
 7. **Pages.** A step Pages a person by one of their two Notification rules: normal or important. A Mention of the rule
    is a reply in the Thread, and it rings the person only where they have an Account link in the Identity space of that
-   Destination's Connection. A call of the rule goes through a Notification gateway to the person's confirmed contact,
+   Destination's Connection. A direct message uses the Account link named in the rule. A call of the rule goes through a Notification gateway to the person's confirmed contact,
    and needs no Root message and no messenger ([How a Page reaches a person](escalation-chains.md#how-a-page-reaches-a-person)).
 8. **Assignees.** A person whom a Page reached becomes an Assignee, and the Root messages and the Alert Group page name
    the Assignees until somebody acknowledges.
-9. **Acknowledge.** An acknowledgement from any Destination, from the web UI or from a call stops every chain and makes
+9. **Acknowledge.** An acknowledgement from a direct message, any Destination, the web UI or from a call stops every chain and makes
    the person the Owner.
+
+## How a Page reaches a person
+
+| Action | What arrives | What it needs |
+|---|---|---|
+| Mention | A reply everyone in the Thread can read | A Root message and an Account link in the Identity space of the Destination's Connection |
+| Direct message | A message from the bot in a private chat, with buttons | The person has an Account link in a messenger that qualifies and the messenger can reach them |
+| Call | A call through a Notification gateway | A confirmed contact at that gateway |
 
 ## The timeline of the chains
 
@@ -147,6 +155,15 @@ rule are not delivered, since he has no Account link; the call needs none. Once 
 an Assignee, as by a delivered Mention; a call the gateway refuses leaves the Assignees as they were. Calls to the same
 person through the same gateway that come due close together go in one call
 ([Calls through a Notification gateway](escalation-chains.md#calls-through-a-notification-gateway)).
+
+### A personal rule for Petr
+
+Keep the same critical Alert and step 3. Now Petr links Telegram and sets his own important rule to a Mention and
+a [direct message](notification-rules.md#direct-messages) at once, then a wait of 3 minutes and a call. The
+Mattermost Mention still fails. The Telegram bot writes to Petr in its own chat. When Telegram accepts the
+message, Petr becomes an Assignee. If he presses **Acknowledge** within those 3 minutes, both chains stop and the
+bot edits its message. Otherwise the call still goes to his confirmed contact, even if he muted the bot or blocked
+it. The Timeline shows a blocked bot as a failed Page. Nothing about that failure appears in the Thread.
 
 ## What the people see
 

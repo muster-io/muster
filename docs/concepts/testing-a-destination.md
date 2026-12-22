@@ -241,6 +241,9 @@ line says:
 - the actions of each person's [Notification rule](notification-rules.md), each with its own waits, so that a person
   with "mention, wait 5 minutes, mention" has two lines. **would mention** is such an action, and **would call** {person}
   **through** {gateway} is a call, written without the contact;
+- **would send a direct message to @petr in Telegram** for a [direct message](notification-rules.md#direct-messages).
+  An unreachable link shows its previous refusal because the next Page still tries it. A deleted link or an
+  Organization with direct messages turned off skips the action and shows why. Other actions still appear.
 - **skipped**, with the reason: only during Working hours, not for this Severity level, a gap in the Schedule, a gateway
   that is gone, no confirmed contact, a person who is a Viewer or is disabled;
 - **Page not delivered**, in the colour of errors, for a person whom a Page would not reach, with the reason, such as
