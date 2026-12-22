@@ -40,6 +40,8 @@ files_touched:
   - internal/telegram/classify.go
   - internal/telegram/adapter.go
   - internal/telegram/adapter_test.go
+  - internal/telegram/start.go
+  - internal/telegram/start_test.go
   - internal/telegram/testmsg.go
   - internal/telegram/testmsg_test.go
   - internal/telegram/teststeps.go
@@ -79,7 +81,7 @@ acceptance:
   - "[C-43.FR-6, C-43.FR-7, C-43.FR-22, C-43.AC-2] The message is plain text in the person's profile language, else English, in this order: \"Page · {Severity level}\"; \"Step {n} of the chain {chain} · On-call of {Team} {Schedule} · important\", or \"· important, again\" for a rule's later action, without the On-call part for a step of people; the title cut to 200 characters (`direct_message.title`); \"#{number}\" and the link to the Alert Group page; \"Route {Route} · Team {Team}\", without the Team where the Alert Group has none — and nothing else: a fixture with labels, Alerts, annotations, a description and an Instance label shows none of them; the keyboard has Acknowledge and one Snooze button per Snooze duration of the Alert Group's Route up to the 254 duration arguments of a Root message, never Resolve, Takeover, Unacknowledge or a Note; every text exists in English and Russian (`directmessage_test.go`, `directmessages_test.go` of `telegram`)."
   - "[C-43.FR-9, C-43.FR-10, C-11.FR-3, C-43.AC-8] Direct-message sends are a rank of their own, after the Root-message work of Urgent Alert Groups and before their configuration edits, critical Alert Groups first within it; a person's direct messages through one Connection go at most one per `direct_message.person_spacing` (1 s) and are never dropped for waiting: of ten Pages queued for one person within one second, the fake Telegram server receives ten messages, at least one second apart, the critical Alert Groups' first; a Page held by the spacing is still dropped by an Acknowledge (`rounds_test.go`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-12, C-43.FR-13, C-43.FR-17, C-43.FR-18, C-32.FR-10, C-43.AC-5] Telegram's answers end a direct message Not delivered with its reason, recorded once per Page as `page_not_delivered` with the person, never per retry: `403` \"bot was blocked by the user\" `bot_blocked`; `403` \"user is deactivated\" and `400` \"chat not found\" `account_unavailable`; `403` \"bot can't initiate conversation with a user\" `direct_messages_not_accepted`; other Fatal answers `direct_refused`, unknown ones `direct_unknown`; Transient answers are retried within `delivery.transient_backoff` until `delivery.transient_budget`, then `direct_budget_used`; `muster_pages_total{outcome=\"not_delivered\"}` counts each (`classify` tests in `directmessages_test.go` of `telegram`, `directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
-  - "[C-43.FR-11, C-14.FR-7, C-43.AC-5] A `429` with `retry_after` holds the person's private chat — that person's direct messages through the Connection — and the whole Connection only once two chats got one within 60 seconds, as for the chats of Destinations; held rows are due again at the hold's end and nothing is dropped (`directmessages_test.go` of `telegram`, `directmessages_integration_test.go`)."
+  - "[C-43.FR-11, C-14.FR-7, C-43.AC-5] A `429` with `retry_after` holds the person's private chat for Pages and Account link replies. Only two distinct chats limited within 60 seconds hold the whole Connection, as for the chats of Destinations. Held Pages are due again at the hold's end and nothing is dropped. The bot answers an Account link on the interactive path only when the chat and Connection allow it (`directmessages_test.go` and `start_test.go` of `telegram`, `directmessages_integration_test.go`)."
   - "[C-43.FR-12, C-43.AC-7] A Broken Destination of the same Connection withholds no direct message; no answer to a direct message, a Connection-wide Fatal one such as a revoked token included, makes a Destination, a Connection or a Notification gateway Broken or raises an Internal alert: each direct message through such a Connection ends `direct_refused` (`directmessages_integration_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-18, C-32.FR-12, C-43.AC-5] A delivered direct message makes its person an Assignee of the Page's run, as a delivered Mention does, and one that ends Not delivered makes none (`pages_test.go`, `test/e2e/direct_messages_telegram_test.go`)."
   - "[C-43.FR-5, C-43.FR-23, C-43.AC-9] At its attempt a direct message whose rule or chain stopped, and that was never sent, ends `dropped` uncounted; with `organization.direct_messages` off it ends `direct_messages_disabled`, with its link gone `account_link_deleted`, with its Connection deleted `connection_deleted`, and nothing is sent; turned on again, the next Page sends (`directmessages_integration_test.go`)."
@@ -193,7 +195,11 @@ issue: 932
   the business hold and a real-clock grace period of one `TelegramWindow` plus one delivery `Lease` expire,
   leaving the full 60-second comparison available to an answer waiting on a lock. A new send
   or future edit observes the hold across replicas, a restart and cancellation of the Page. Two Destinations
-  of the same chat count as one chat. Once Telegram has answered, preserve the shared hold even if a test
+  of the same chat count as one chat. In `internal/telegram/start.go` the bot answers an Account link
+  through the interactive path after the link decision. Before `sendMessage` check the same holds as
+  for a Page and record any new `429` against the same private chat. A held reply leaves the link
+  decision intact and never queues. Calls without a chat keep their existing scope.
+  Once Telegram has answered, preserve the shared hold even if a test
   budget or the caller's context ends while waiting for the Connection bucket. Use the existing Connection
   bucket, with no synthetic Destination. An ordinary post, edit or reply, including those of Destination
   tests, can wait for its turn after taking a token. Just before HTTP read both the chat and Connection
@@ -271,10 +277,16 @@ issue: 932
   overlapping and expired holds, edits, replies, Destination tests and the already-held path. Pause two
   prepared posts for one chat before their turns. Test a 30-second chat hold and a seven-second Connection
   hold in both orders. Both rows retry after the longer wait. When only the chat remains held, the
-  Connection token stays available to another chat.
+  Connection token stays available to another chat. Check shared holds between Account link replies
+  and Pages on the fake Telegram server with manual clocks.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
+
+`TestIntegrationTelegramAccountLinkHolds` in `internal/delivery` checks that a Page's hold prevents
+the bot from replying to `/start` in that chat. A reply's hold leaves a Page to a different chat
+free to send. Two seconds after a reply in chat A gets a one-second hold, a `429` on a Page in chat B
+holds the Connection for a Page in chat C. A reply and a Page limited in the same chat count once.
 
 `TestShortLivedPruningOfTelegramChatHolds` in `internal/leader` runs the Leader's `short_lived_pruning`
 task twice. Deleting two expired holds raises `muster_short_lived_rows_pruned_total{table="telegram_chat_holds"}`
