@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.5](https://github.com/muster-io/muster/compare/v0.2.4...v0.2.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* **helm:** accept extraVolumeMounts and preserve the 0.2.4 alias ([#982](https://github.com/muster-io/muster/issues/982)) ([c8afb20](https://github.com/muster-io/muster/commit/c8afb20976676899e0911ad3ba6e30d36153541d))
+
 ## [0.2.4](https://github.com/muster-io/muster/compare/v0.2.3...v0.2.4) (2026-12-22)
 
 
