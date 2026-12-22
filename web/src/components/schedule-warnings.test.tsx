@@ -62,6 +62,32 @@ beforeEach(async () => {
 });
 
 describe("Warnings", () => {
+  test("keeps different direct message failures once per person, messenger and reason", async () => {
+    const blocked = warning({
+      kind: "direct_unreachable",
+      user: PETR,
+      messenger: "telegram",
+      direct_reason: "bot_blocked",
+    });
+    await renderWarnings([
+      blocked,
+      { ...blocked, start: "2026-11-18T09:00:00Z" },
+      { ...blocked, messenger: "slack" },
+      { ...blocked, direct_reason: "account_unavailable" },
+      { ...blocked, user: OLGA, direct_reason: "direct_messages_not_accepted" },
+    ]);
+    const list = page.getByTestId("schedule-warnings");
+    expect(list.element().querySelectorAll("li")).toHaveLength(4);
+    await hasText(list, "@petr: Unreachable by direct message in Telegram: the bot is blocked.");
+    await hasText(list, "@petr: Unreachable by direct message in Slack: the bot is blocked.");
+    await hasText(list, "the account is unavailable.");
+    await hasText(
+      list,
+      "@olga: Unreachable by direct message in Telegram: the messenger does not accept direct messages from the bot.",
+    );
+    await i18n.changeLanguage("ru");
+    await hasText(list, "Недоступен для личных сообщений в Telegram: бот заблокирован.");
+  });
   test("lists a gap and a disabled person", async () => {
     await renderWarnings([DISABLED, GAP]);
     const list = page.getByTestId("schedule-warnings");
@@ -110,7 +136,11 @@ describe("Warnings", () => {
 
   test("follows an unreachable mark of a person a gateway reaches with the call that works", async () => {
     await renderWarnings([
-      { ...reach("payments-notice", "mattermost", "no_account_link"), gateway_reaches: true },
+      {
+        ...reach("payments-notice", "mattermost", "no_account_link"),
+        gateway_reaches: true,
+        direct_message_reaches: true,
+      },
       {
         ...reach("payments-hook", "webhook", "webhook_no_thread_reply"),
         user: OLGA,
@@ -119,7 +149,7 @@ describe("Warnings", () => {
     ]);
     const lines = page.getByTestId("schedule-warnings").element().querySelectorAll("li");
     expect(lines[0]?.textContent).toContain(
-      "Unreachable in Mattermost: no linked account. A call through the Notification gateway works.",
+      "Unreachable in Mattermost: no linked account. A call through the Notification gateway works. A direct message works.",
     );
     expect(lines[1]?.textContent).not.toContain("A call through the Notification gateway works.");
     await i18n.changeLanguage("ru");
@@ -197,15 +227,36 @@ describe("On call now", () => {
   test("follows the unreachable mark with the call that works when a gateway reaches the On-call", async () => {
     await renderNow({
       segments: [segment(FROM, "2026-11-16T18:00:00Z", PETR)],
-      warnings: [{ ...MATTERMOST, gateway_reaches: true }],
+      warnings: [{ ...MATTERMOST, gateway_reaches: true, direct_message_reaches: true }],
     });
     const marks = page.getByTestId("schedule-unreachable");
     await hasText(
       marks,
-      "Unreachable in Mattermost: no linked account. A call through the Notification gateway works.",
+      "Unreachable in Mattermost: no linked account. A call through the Notification gateway works. A direct message works.",
     );
     await i18n.changeLanguage("ru");
     await hasText(marks, "Звонок через шлюз оповещений доходит.");
+  });
+
+  test("marks only the direct message refusal of the current segment", async () => {
+    const blocked = warning({
+      kind: "direct_unreachable",
+      user: PETR,
+      messenger: "telegram",
+      direct_reason: "bot_blocked",
+      start: FROM,
+      end: "2026-11-16T10:00:00Z",
+    });
+    await renderNow({
+      segments: [segment(FROM, "2026-11-16T10:00:00Z", PETR)],
+      warnings: [
+        blocked,
+        { ...blocked, messenger: "slack", start: blocked.end, end: "2026-11-16T18:00:00Z" },
+      ],
+    });
+    const marks = page.getByTestId("schedule-unreachable");
+    await hasText(marks, "Unreachable by direct message in Telegram: the bot is blocked.");
+    expect(marks.element().textContent).not.toContain("Slack");
   });
 
   test("adds nothing to the unreachable mark without gateway_reaches", async () => {

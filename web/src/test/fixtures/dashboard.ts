@@ -196,3 +196,10 @@ export function acceptanceTitles(): AlertTitleStatisticsItem[] {
     titleItem({ title: "DiskFull", alert_group_count: 2, routes: [route] }),
   ];
 }
+
+/** A person Paged only by direct messages, including a blocked bot. */
+export const ANNA_DIRECT = pageItem({
+  user: actor({ id: "SR0000000000AN", name: "Anna", login: "anna" }),
+  direct_messages_count: 5,
+  not_reached_count: 1,
+});

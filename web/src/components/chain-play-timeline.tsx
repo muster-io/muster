@@ -36,6 +36,8 @@ function lineClass(line: TimelineLine): string | undefined {
     return "text-muted-foreground";
   }
   switch (line.entry.kind) {
+    case "direct_message":
+      return line.entry.direct_unreachable_reason === null ? undefined : "text-muted-foreground";
     case "skipped":
     case "repeats":
       return "text-muted-foreground";

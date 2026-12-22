@@ -40,9 +40,14 @@ import {
 import { problemText } from "../lib/api";
 import { objectTypeText, windowSpan } from "../lib/maintenance";
 import { eventName, notDeliveredReasonText, targetLabel } from "../lib/mention-entries";
+import {
+  directPageText,
+  notDeliveredText,
+  skipText,
+  type UndeliveredPage,
+} from "../lib/page-words";
 import { useTimeFormat } from "../lib/time";
 import { assigneesText, statusLabel } from "./alert-group-header";
-import { notDeliveredText, skipText, type UndeliveredPage } from "./escalation-chain-runs";
 import { reasonLabel } from "./integration-alerts";
 import { useDestinationLabels } from "./destination-label";
 import { useNow } from "./relative-time";
@@ -217,6 +222,15 @@ function pagedText(t: TFunction, entry: TimelineEscalationEntry): string {
   });
 }
 
+/** A rule can skip one action and still deliver another Page on the same step (C-43.FR-5). */
+function skippedDirectAction(entry: TimelineEscalationEntry): boolean {
+  return (
+    entry.skip_reason === "account_link_deleted" ||
+    entry.skip_reason === "connection_deleted" ||
+    entry.skip_reason === "direct_messages_disabled"
+  );
+}
+
 /**
  * The text of an entry of the kind "Escalation chains": a Page, an undelivered Page, a skipped step, a webhook or the
  * Assignees. It reads the entry alone, never the chain: the condition of a skipped step is the one its run's own copy
@@ -229,6 +243,23 @@ function escalationText(t: TFunction, language: string, entry: TimelineEscalatio
     name !== null && step !== null
       ? t("timeline.escalation.withChain", { number: step, chain: name, text })
       : text;
+  if (
+    (entry.event === "paged" || entry.event === "page_not_delivered") &&
+    entry.page_kind !== undefined
+  ) {
+    if (entry.page_kind !== "direct_message") {
+      return within(entry.page_kind);
+    }
+    return within(
+      directPageText(
+        t,
+        entry.paged_users,
+        entry.direct_connection,
+        entry.outcome ?? (entry.event === "page_not_delivered" ? "not_delivered" : undefined),
+        entry.reason,
+      ),
+    );
+  }
   switch (entry.event) {
     case "paged":
       return within(pagedText(t, entry));
@@ -244,6 +275,17 @@ function escalationText(t: TFunction, language: string, entry: TimelineEscalatio
     case "escalation_step_skipped": {
       const reason = entry.skip_reason ?? null;
       const words = () => skipText(t, reason, entry.severity_condition);
+      if (skippedDirectAction(entry)) {
+        const user = entry.paged_users[0];
+        return within(
+          user === undefined
+            ? t("timeline.escalation.directSkipped", { reason: words() })
+            : t("timeline.escalation.directSkippedFor", {
+                person: userName(t, user),
+                reason: words(),
+              }),
+        );
+      }
       if (step === null) {
         return reason === null
           ? t("timeline.escalation.stepSkippedUnnumberedNoReason")
@@ -663,10 +705,11 @@ function EntryDetails({ entry }: { entry: TimelineEntry }) {
       </Detail>,
     );
   }
-  // A step that was skipped, or a Page that was not delivered, does not name its chain in its text.
+  // A skipped action names its chain in the line. A skipped step names it in the details.
   if (
     entry.kind === "escalation" &&
     entry.event === "escalation_step_skipped" &&
+    !skippedDirectAction(entry) &&
     (entry.chain ?? null) !== null
   ) {
     rows.push(

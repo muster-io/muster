@@ -104,9 +104,44 @@ async function renderSection(permissions: Permission[]) {
       </QueryClientProvider>
     </I18nextProvider>,
   );
+  return queryClient;
 }
 
 describe("Schedules of a Team", () => {
+  test("clearing one direct message warning keeps the other messenger's line", async () => {
+    const client = await renderSection(["schedules:read"]);
+    const main = page.getByTestId("team-schedule").first();
+    await hasText(main, "Gap:");
+    const blocked = warning({
+      kind: "direct_unreachable",
+      user: PETR,
+      start: MAIN_ON_CALL.from,
+      end: MAIN_ON_CALL.to,
+      messenger: "telegram",
+      direct_reason: "bot_blocked",
+    });
+    const refused = warning({
+      ...blocked,
+      messenger: "slack",
+      direct_reason: "direct_messages_not_accepted",
+    });
+    const key = ["schedule-now", MAIN.id];
+    client.setQueryData(key, { ...MAIN_ON_CALL, warnings: [blocked, refused] });
+    const warnings = main.getByTestId("team-schedule-warnings");
+    await hasText(warnings, "Unreachable by direct message in Telegram: the bot is blocked.");
+    await hasText(
+      warnings,
+      "Unreachable by direct message in Slack: the messenger does not accept direct messages from the bot.",
+    );
+    const lines = warnings.getByRole("listitem");
+    expect(lines.elements()).toHaveLength(2);
+    const retained = lines.nth(1).element();
+    client.setQueryData(key, { ...MAIN_ON_CALL, warnings: [refused] });
+    await vi.waitFor(() => expect(lines.elements()).toHaveLength(1));
+    expect(lines.first().element()).toBe(retained);
+    await hasText(warnings, "Unreachable by direct message in Slack:");
+  });
+
   test("lists each Schedule with main, its Rotation layers, its On-call and its warnings", async () => {
     await renderSection(["schedules:read", "schedules:write"]);
     await expect.element(page.getByRole("heading", { name: "Schedules" })).toBeVisible();

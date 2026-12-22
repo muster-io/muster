@@ -32,6 +32,12 @@ import {
   shot,
   signIn,
   watchCsp,
+  withDirectPages,
+  chooseLanguage,
+  advance,
+  alertGroupOf,
+  teamIdOf,
+  createSchedule,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -920,4 +926,62 @@ test("the iCal subscription reads in Russian", async ({ browser }) => {
   await expect(section.getByRole("button", { name: "Новая ссылка" })).toBeVisible();
   await context.close();
   expect(csp).toEqual([]);
+});
+
+test("the Schedule clears a blocked link after delivery and On call now shows that a direct message works", async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  let schedule = "";
+  await withDirectPages(page, 7756, "telegram", async ({ admin, seed, userId, login }, ru) => {
+    if (!ru) {
+      const team = await teamIdOf(admin, seed.slugs.pay);
+      await admin.call("POST", `/api/v1/teams/${team}/users`, { user_id: userId });
+      await setTeamDestinations(admin, seed.slugs.pay, [
+        { destination_id: seed.destination("payments-notice").id },
+      ]);
+      schedule = await createSchedule(admin, team, "Main", userId);
+    }
+    await page.goto(`/schedules/${schedule}`);
+    const warnings = page.getByTestId("schedule-warnings");
+    const current = page.getByTestId("schedule-unreachable");
+    const blocked = ru
+      ? "Недоступен для личных сообщений в Telegram: бот заблокирован."
+      : "Unreachable by direct message in Telegram: the bot is blocked.";
+    await expect(warnings.locator('[data-kind="direct_unreachable"]')).toContainText(`@${login}`);
+    await expect(warnings).toContainText(blocked);
+    await expect(current).toContainText(blocked);
+    await expect(current.getByTestId("schedule-direct-reaches")).toHaveCount(0);
+    if (!ru) return;
+
+    // The fake has lifted the block. Pass the spacing of consecutive Pages and trigger a new run.
+    await advance(2);
+    const alertname = seed.alertName("Unblocked");
+    await seed.fire([{ alertname, team: seed.slugs.pay, severity: "warning" }]);
+    const group = await alertGroupOf(seed.integrationId, alertname);
+    await expect
+      .poll(
+        async () => {
+          const { items } = await admin.call<{
+            items: { direct_connection?: { type: string }; outcome?: string }[];
+          }>("GET", `/api/v1/alert-groups/${group}/timeline?kind=escalation`);
+          return items.find((entry) => entry.direct_connection?.type === "telegram")?.outcome;
+        },
+        { timeout: 60_000 },
+      )
+      .toBe("delivered");
+    for (const language of ["en", "ru"] as const) {
+      await page.goto("/profile");
+      await chooseLanguage(page, language);
+      await page.goto(`/schedules/${schedule}`);
+      const works = language === "ru" ? "Личное сообщение дойдёт." : "A direct message works.";
+      await expect(warnings.getByTestId("schedule-direct-reaches")).toHaveText(works);
+      await expect(warnings.locator('[data-kind="direct_unreachable"]')).toHaveCount(0);
+      await expect(current.getByTestId("schedule-direct-reaches")).toHaveText(works);
+      await page.goto("/");
+      const team = page.getByTestId("on-call-row").filter({ hasText: seed.slugs.pay });
+      await expect(team.getByTestId("on-call-unreachable")).toContainText("Mattermost");
+      await expect(team.getByTestId("on-call-direct-reaches")).toHaveText(works);
+    }
+  });
 });

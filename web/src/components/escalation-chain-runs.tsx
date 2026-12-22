@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 // "How it went" on the Escalation chain page (C-32.FR-18, AC-17): the recent runs of the chain, newest first, each with
-// its Alert Group, the steps it made with their Pages — by Mention in the Threads, and calls through a Notification
+// its Alert Group, the steps it made with their Pages — by Mention, by direct message, and calls through a Notification
 // gateway with the gateway's name —, the Pages that were not delivered with the reason, the steps it skipped with the
 // reason, and what stopped it: the Command and the person, or that it ran out. A Page has an outcome of its own, and
 // each person it names one of theirs (C-32.FR-10, FR-12): when one of them differs from the Page's, as for a Page
@@ -23,12 +23,17 @@ import type {
   EscalationRunPage,
   EscalationRunPagePerson,
   EscalationRunStep,
-  NullableSeverityCondition,
-  UserRef,
 } from "../api/gen/model";
 import { problemText } from "../lib/api";
 import { kindName } from "../lib/escalation-steps";
-import { messengerName } from "../lib/mention-entries";
+import {
+  directPageText,
+  messengersText,
+  nameOf,
+  peopleOf,
+  notDeliveredText,
+  skipText,
+} from "../lib/page-words";
 import { useTimeFormat } from "../lib/time";
 
 /** The most runs "How it went" lists. */
@@ -41,23 +46,6 @@ function person(t: TFunction, actor: ActorRef | null): string {
   const text = actor.login !== undefined && actor.login !== "" ? `@${actor.login}` : actor.name;
   return actor.deactivated ? t("alertGroups.deactivated", { name: text }) : text;
 }
-
-function nameOf(u: UserRef): string {
-  return u.login !== undefined && u.login !== "" ? `@${u.login}` : u.name;
-}
-
-function peopleOf(page: UndeliveredPage): string {
-  return page.users.map(nameOf).join(", ");
-}
-
-/**
- * What the text of an undelivered Page reads: its kind, the people it names, its reason and the types of the
- * Destinations it wrote in.
- */
-export type UndeliveredPage = Pick<
-  EscalationRunPage,
-  "kind" | "users" | "reason" | "destination_types"
->;
 
 /** What stopped a run, or that it runs on or ran out. */
 export function runEnd(t: TFunction, run: EscalationRun): string {
@@ -79,106 +67,6 @@ export function runEnd(t: TFunction, run: EscalationRun): string {
       return t("escalation.runs.startedOver");
     default:
       return run.stopped_by.command;
-  }
-}
-
-/**
- * Why a step was skipped, in words. The reason `severity` names the Severity condition the run's own copy of the step
- * had, which a change of the chain since leaves as it was.
- */
-export function skipText(
-  t: TFunction,
-  reason: EscalationRunStep["reason"],
-  condition: NullableSeverityCondition | undefined,
-): string {
-  switch (reason) {
-    case "outside_working_hours":
-      return t("escalation.skip.outsideWorkingHours");
-    case "severity":
-      if (condition === "critical") {
-        return t("escalation.skip.onlyCritical");
-      }
-      return condition === "below_critical"
-        ? t("escalation.skip.onlyBelowCritical")
-        : t("escalation.skip.severity");
-    case "schedule_gap":
-      return t("escalation.skip.scheduleGap");
-    case "viewer":
-      return t("escalation.skip.viewer");
-    case "disabled":
-      return t("escalation.skip.disabled");
-    case "destination_deleted":
-      return t("escalation.skip.destinationDeleted");
-    case "webhook_events_required":
-      return t("escalation.skip.webhookEventsRequired");
-    case "no_mention_possible":
-      return t("escalation.skip.noMentionPossible");
-    case "gateway_deleted":
-      return t("escalation.skip.gatewayDeleted");
-    case "no_confirmed_contact":
-      return t("escalation.skip.noConfirmedContact");
-    default:
-      // A reason a later version added shows as it is.
-      return reason === null || reason === undefined ? t("escalation.skip.unknown") : reason;
-  }
-}
-
-/**
- * The messengers of the Destinations a Page wrote its Thread replies in, as a list in the reader's language —
- * "Mattermost or Telegram" —, each once; undefined when it wrote in none that has Account links, as an outgoing webhook.
- */
-export function messengersText(
-  t: TFunction,
-  language: string,
-  types: readonly DestinationType[] | undefined,
-): string | undefined {
-  const names = [...new Set(types ?? [])]
-    .filter((type) => type !== "webhook")
-    .map((type) => messengerName(t, type));
-  if (names.length === 0) {
-    return undefined;
-  }
-  try {
-    return new Intl.ListFormat(language, { type: "disjunction" }).format(names);
-  } catch {
-    return names.join(", ");
-  }
-}
-
-/** A Page that was not delivered, with its reason: one reason for all the people it names. */
-export function notDeliveredText(t: TFunction, language: string, page: UndeliveredPage): string {
-  const people = peopleOf(page);
-  const count = Math.max(1, page.users.length);
-  switch (page.reason) {
-    case "no_account_link": {
-      const messenger = messengersText(t, language, page.destination_types);
-      return messenger === undefined
-        ? t("escalation.pages.noAccountLinkHere", { people, count })
-        : t("escalation.pages.noAccountLink", { people, messenger, count });
-    }
-    case "no_root_message":
-      return t("escalation.pages.noRootMessage");
-    case "not_delivered":
-      return t("escalation.pages.threadNotDelivered");
-    case "call_refused":
-      return t("escalation.pages.callRefused");
-    case "call_unknown":
-      return t("escalation.pages.callUnknown");
-    case "call_budget_used":
-      return t("escalation.pages.callBudgetUsed");
-    case "no_confirmed_contact":
-      return t("escalation.pages.noConfirmedContact", { people, count });
-    case "gateway_deleted":
-      return t("escalation.pages.gatewayDeleted");
-    case "gateway_broken":
-      return t("escalation.pages.gatewayBroken");
-    case null:
-    case undefined:
-      return page.kind === "call"
-        ? t("escalation.pages.callNotDelivered")
-        : t("escalation.pages.severalReasons", { people });
-    default:
-      return t("escalation.pages.other", { reason: page.reason });
   }
 }
 
@@ -276,6 +164,27 @@ function pageWhat(t: TFunction, page: EscalationRunPage): string {
 
 function PageLine({ page }: { page: EscalationRunPage }) {
   const { t, i18n } = useTranslation();
+  // A direct message has exactly one recipient. A stop before sending has no failure reason.
+  if (page.kind === "direct_message") {
+    return (
+      <li
+        className="min-w-0 text-sm wrap-anywhere"
+        data-testid="run-page"
+        data-outcome={page.outcome}
+        data-kind={page.kind}
+      >
+        <span
+          className={
+            page.outcome === "not_delivered" && page.reason !== null
+              ? "text-destructive"
+              : undefined
+          }
+        >
+          {directPageText(t, page.users, page.direct_connection, page.outcome, page.reason)}
+        </span>
+      </li>
+    );
+  }
   const asPage = peopleAsPage(page);
   return (
     <li

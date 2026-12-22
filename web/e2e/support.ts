@@ -578,6 +578,10 @@ export class Api {
     await this.call("PUT", path, change, { "If-Match": res.headers().etag ?? "" });
   }
 
+  async setDirectMessages(enabled: boolean): Promise<void> {
+    await this.patchOrganization({ direct_messages: enabled });
+  }
+
   /** Changes fields of the Organization: reads it, and writes it back with the fields, at the version read. */
   private async patchOrganization(patch: Record<string, unknown>): Promise<void> {
     const res = await this.context.get("/api/v1/organization");
@@ -2017,7 +2021,7 @@ export async function dropAssignees(key: string): Promise<void> {
     }
     await removeChains(admin, `${k}-`);
     // Deleting a User deletes their Account links, which the Connection of dropRouting needs gone.
-    for (const login of [`${k}-ivan`, `${k}-petr`, `${k}-olga`]) {
+    for (const login of [`${k}-ivan`, `${k}-petr`, `${k}-olga`, `${k}-anna`]) {
       const found = await admin.call<{ items: { id: string; login?: string }[] }>(
         "GET",
         `/api/v1/user-directory?q=${encodeURIComponent(login)}`,
@@ -2246,4 +2250,128 @@ export async function clearWindows(admin: Api, objectId: string): Promise<void> 
   for (const w of await windowsOf(admin, objectId, "planned")) {
     await admin.call("DELETE", `/api/v1/maintenance-windows/${w.id}`);
   }
+}
+
+interface DirectPages {
+  admin: Api;
+  telegram: string;
+  seed: RoutingSeed;
+  userId: string;
+  login: string;
+  group: string;
+  chain: string;
+}
+
+/** C-43 scenario 3. Read the outcomes of the actual Pages before opening views that load them once. */
+export async function withDirectPages(
+  page: Page,
+  telegramId: number,
+  messengers: "both" | "telegram",
+  check: (data: DirectPages, ru: boolean) => Promise<void>,
+): Promise<void> {
+  const key = `direct${telegramId}`;
+  const login = `${key}-anna`;
+  const admin = await adminApi();
+  let restoreDisabled = false;
+  const cleanup = async () => {
+    await removeSchedulesOf(admin, [`payments-${key}`]);
+    await dropAssignees(key);
+  };
+  try {
+    const org = await admin.call<{ direct_messages: boolean }>("GET", "/api/v1/organization");
+    if (!org.direct_messages) {
+      await admin.setDirectMessages(true);
+      restoreDisabled = true;
+    }
+    await cleanup();
+    const seed = await seedRouting(key);
+    // Use a disposable Admin for both languages so that the bootstrap Admin's preferences stay intact.
+    const userId = await ensureLocalUser(admin, login, "admin");
+    const telegram = await linkTelegram(admin, login, telegramId);
+    const important = [{ kind: "direct_message", account_link_id: telegram }];
+    if (messengers === "both") {
+      await linkMattermost(login, seed.connectionId, "dana", "u-dana");
+      const links = await admin.call<{ items: { id: string; messenger: string }[] }>(
+        "GET",
+        `/api/v1/users/${userId}/account-links`,
+      );
+      const link = links.items.find((l) => l.messenger === "mattermost");
+      if (!link) throw new Error("Missing Mattermost Account link");
+      important.push({ kind: "direct_message", account_link_id: link.id });
+    }
+    const owner = await Api.signIn(login, TEAM_SPEC_PASSWORD);
+    try {
+      await owner.call("PUT", "/api/v1/me", { name: "Anna", language: "en" });
+      await admin.setUserNotificationRules(userId, {
+        state: "custom",
+        normal: [{ kind: "mention" }],
+        important,
+      });
+      const group = await pageBlockedTelegram(admin, seed, userId, telegramId);
+      let chain = "";
+      await expect
+        .poll(
+          async () => {
+            const { items } = await admin.call<{
+              items: {
+                event: string;
+                page_kind?: string;
+                direct_connection?: { type: string };
+                outcome?: string;
+                reason?: string;
+                chain?: { id: string };
+              }[];
+            }>("GET", `/api/v1/alert-groups/${group}/timeline?kind=escalation`);
+            const pages = items.filter(
+              (item) => item.event === "paged" && item.page_kind === "direct_message",
+            );
+            chain = pages[0]?.chain?.id ?? "";
+            return pages
+              .map((item) => [item.direct_connection?.type, item.outcome, item.reason ?? ""])
+              .toSorted(([a], [b]) => (a ?? "").localeCompare(b ?? ""));
+          },
+          { timeout: 60_000 },
+        )
+        .toEqual([
+          ...(messengers === "both" ? [["mattermost", "delivered", ""]] : []),
+          ["telegram", "not_delivered", "bot_blocked"],
+        ]);
+      expect(chain).not.toBe("");
+      const data = { admin, seed, userId, login, group, chain, telegram };
+      await signIn(page, login, TEAM_SPEC_PASSWORD);
+      await check(data, false);
+      await owner.call("PUT", "/api/v1/me", { name: "Anna", language: "ru" });
+      await check(data, true);
+    } finally {
+      await owner.dispose();
+    }
+  } finally {
+    try {
+      if (restoreDisabled) await admin.setDirectMessages(false);
+      await ftg("PUT", `/people/${telegramId}`, { started: false, blocked: false });
+      await cleanup();
+    } finally {
+      await admin.dispose();
+    }
+  }
+}
+
+/** Both entries of the refused Page and the delivered Page of the same step. */
+export async function checkDirectTimeline(page: Page, group: string, ru: boolean): Promise<void> {
+  await page.goto(`/alert-groups/${group}`);
+  const texts = page.getByTestId("timeline-text");
+  await expect(
+    texts.filter({
+      hasText: ru
+        ? "Личное сообщение Anna в Telegram: не доставлено: бот заблокирован в Telegram"
+        : "Direct message to Anna in Telegram: not delivered: the bot is blocked in Telegram",
+    }),
+  ).toHaveCount(2);
+  await expect(
+    texts.filter({
+      hasText: ru
+        ? "Личное сообщение Anna в Mattermost: доставлено"
+        : "Direct message to Anna in Mattermost: delivered",
+    }),
+  ).toHaveCount(1);
 }

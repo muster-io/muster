@@ -40,6 +40,7 @@ import {
   teamIdOf,
   watchCsp,
   type RoutingSeed,
+  withDirectPages,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -170,7 +171,7 @@ test("an Admin builds the chain of the Team with its seven steps, names it on th
     "Any step may be limited to working hours and to a Severity condition. Steps through a Notification gateway do not depend on a messenger, but need the gateway.",
   );
   await expect(page.getByTestId("chain-importance")).toContainText(
-    "Normal and important. What exactly happens is decided by each person's Notification rules. Muster sends no direct messages: a Page is a Mention in the Thread of the Root message.",
+    "Normal and important. Each person's Notification rules decide how to Page them.",
   );
 
   // Scenario 1 of C-32: the seven steps of payments.
@@ -623,4 +624,25 @@ test("a chain that a Team names cannot be deleted, and one that nobody names can
   await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page).toHaveURL(/\/escalation-chains$/);
   await expect(page.getByRole("link", { name: CHAIN, exact: true })).toHaveCount(0);
+});
+
+test("How it went shows the blocked and delivered direct messages in English and Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withDirectPages(page, 7753, "both", async ({ chain }, ru) => {
+    await page.goto(`/escalation-chains/${chain}`);
+    const pages = page.getByTestId("chain-runs").getByTestId("run-page");
+    await expect(pages).toHaveCount(2);
+    await expect(pages.filter({ hasText: "Telegram" })).toHaveText(
+      ru
+        ? "Личное сообщение Anna в Telegram: не доставлено: бот заблокирован в Telegram"
+        : "Direct message to Anna in Telegram: not delivered: the bot is blocked in Telegram",
+    );
+    await expect(pages.filter({ hasText: "Mattermost" })).toHaveText(
+      ru
+        ? "Личное сообщение Anna в Mattermost: доставлено"
+        : "Direct message to Anna in Mattermost: delivered",
+    );
+  });
 });

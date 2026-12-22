@@ -37,6 +37,8 @@ import {
   sql,
   waitAssignees,
   watchCsp,
+  withDirectPages,
+  checkDirectTimeline,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -684,4 +686,58 @@ test.describe("running chains and Assignees", () => {
     await expectNoHorizontalScroll(page);
     expect(csp).toEqual([]);
   });
+});
+
+test("the Timeline shows both direct messages of a step in English and Russian", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  let unlinked = "";
+  await withDirectPages(
+    page,
+    7751,
+    "both",
+    async ({ group, admin, seed, userId, telegram }, ru) => {
+      await checkDirectTimeline(page, group, ru);
+      // A stored action loses its link. The other action of this very step still delivers.
+      if (!ru) {
+        await admin.call("DELETE", `/api/v1/users/${userId}/account-links/${telegram}`);
+        await advance(2);
+        const alertname = seed.alertName("Unlinked");
+        await seed.fire([{ alertname, team: seed.slugs.pay, severity: "warning" }]);
+        unlinked = await alertGroupOf(seed.integrationId, alertname);
+        await expect
+          .poll(
+            async () => {
+              const { items } = await admin.call<{
+                items: { direct_connection?: { type: string }; outcome?: string }[];
+              }>("GET", `/api/v1/alert-groups/${unlinked}/timeline?kind=escalation`);
+              return items.find((item) => item.direct_connection?.type === "mattermost")?.outcome;
+            },
+            { timeout: 60_000 },
+          )
+          .toBe("delivered");
+      }
+      await page.goto(`/alert-groups/${unlinked}`);
+      const step = `${ru ? "Шаг" : "Step"} 1 · ${seed.prefix}-direct: `;
+      await expect(
+        timelineText(
+          page,
+          step +
+            (ru
+              ? "Личное сообщение Anna пропущено: привязка аккаунта удалена"
+              : "Direct message to Anna skipped: the account link was deleted"),
+        ),
+      ).toHaveCount(1);
+      await expect(
+        timelineText(
+          page,
+          step +
+            (ru
+              ? "Личное сообщение Anna в Mattermost: доставлено"
+              : "Direct message to Anna in Mattermost: delivered"),
+        ),
+      ).toHaveCount(1);
+    },
+  );
 });

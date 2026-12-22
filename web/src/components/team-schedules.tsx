@@ -21,7 +21,7 @@ import { problemText } from "../lib/api";
 import { stampNear } from "../lib/schedule-time";
 import { useCan } from "./app-shell";
 import { personLabel } from "./schedule-view";
-import { distinctWarnings, warningText } from "./schedule-warnings";
+import { distinctWarnings, warningKey, warningText } from "./schedule-warnings";
 import { buttonVariants } from "./ui/button";
 
 /** How often the section reads the Schedules again, so that it follows the business clock. */
@@ -91,11 +91,7 @@ function ScheduleRow({ schedule, data }: { schedule: Schedule; data: ScheduleOnC
         ) : (
           <ul className="flex flex-col gap-0.5" data-testid="team-schedule-warnings">
             {warnings.map((w) => (
-              <li
-                key={`${w.kind}-${w.user?.id}-${w.start}-${w.destination?.id}-${w.reason}-${w.rotation_layer?.id}-${w.override_id}`}
-                className="flex items-start gap-2 text-sm"
-                data-kind={w.kind}
-              >
+              <li key={warningKey(w)} className="flex items-start gap-2 text-sm" data-kind={w.kind}>
                 <TriangleAlertIcon
                   aria-hidden="true"
                   className={

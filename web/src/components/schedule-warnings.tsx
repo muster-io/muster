@@ -11,16 +11,28 @@ import { TriangleAlertIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { ScheduleWarning } from "../api/gen/model";
+import { directReason } from "../lib/page-words";
 import { stamp, stampNear } from "../lib/schedule-time";
 import { unreachable } from "./destination-test-panel";
 import { destinationTypeName } from "./destination-health";
 import { personLabel } from "./schedule-view";
 
-type Reachable = Pick<ScheduleWarning, "destination" | "messenger" | "reason">;
+type Reachable = Pick<
+  ScheduleWarning,
+  "destination" | "messenger" | "reason" | "direct_reason" | "kind"
+>;
 
 /** The text of an unreachable On-call: "Unreachable in Mattermost: no linked account." and the other reasons. */
 export function unreachableText(t: TFunction, warning: Reachable): string {
   const { destination, messenger, reason } = warning;
+  if (warning.kind === "direct_unreachable") {
+    return messenger === null || warning.direct_reason === null
+      ? ""
+      : t("schedule.warnings.direct", {
+          messenger: destinationTypeName(t, messenger),
+          reason: directReason(t, warning.direct_reason),
+        });
+  }
   if (destination === null || messenger === null || reason === null) {
     return "";
   }
@@ -38,7 +50,7 @@ export function unreachableText(t: TFunction, warning: Reachable): string {
   }
 }
 
-/** The text of a warning of one of the five kinds. */
+/** The text of a warning of one of the six kinds. */
 export function warningText(
   t: TFunction,
   warning: ScheduleWarning,
@@ -63,28 +75,31 @@ export function warningText(
     case "not_in_team":
       return t("schedule.warnings.notInTeam", { who });
     case "unreachable":
-      return t("schedule.warnings.unreachableFor", { who, reason: unreachableText(t, warning) });
     case "direct_unreachable":
-      // The localized refusal is supplied with the direct message views.
-      return t("schedule.warnings.unreachableFor", {
-        who,
-        reason: warning.messenger === null ? "" : destinationTypeName(t, warning.messenger),
-      });
+      return t("schedule.warnings.unreachableFor", { who, reason: unreachableText(t, warning) });
     default:
       return unreachable(warning.kind);
   }
 }
 
-/** One line per gap, one per person who may not be Paged and one per On-call a Destination cannot reach. */
+/** Keep each messenger and reason once per person across segments. */
+export function warningKey(w: ScheduleWarning): string {
+  switch (w.kind) {
+    case "gap":
+      return `gap|${w.start}|${w.end}`;
+    case "unreachable":
+      return `unreachable|${w.user?.id}|${w.destination?.id}|${w.reason}`;
+    case "direct_unreachable":
+      return `direct_unreachable|${w.user?.id}|${w.messenger}|${w.direct_reason}`;
+    default:
+      return `${w.kind}|${w.user?.id}|${w.rotation_layer?.id}|${w.override_id}`;
+  }
+}
+
 export function distinctWarnings(warnings: readonly ScheduleWarning[]): ScheduleWarning[] {
   const seen = new Set<string>();
   return warnings.filter((w) => {
-    const key =
-      w.kind === "gap"
-        ? `gap|${w.start}|${w.end}`
-        : w.kind === "unreachable"
-          ? `unreachable|${w.user?.id}|${w.destination?.id}|${w.reason}`
-          : `${w.kind}|${w.user?.id}|${w.rotation_layer?.id}|${w.override_id}`;
+    const key = warningKey(w);
     if (seen.has(key)) {
       return false;
     }
@@ -115,11 +130,7 @@ export function ScheduleWarnings({
       ) : (
         <ul className="flex flex-col gap-1" data-testid="schedule-warnings">
           {shown.map((w) => (
-            <li
-              key={`${w.kind}-${w.user?.id}-${w.start}-${w.destination?.id}-${w.reason}-${w.rotation_layer?.id}-${w.override_id}`}
-              className="flex items-start gap-2 text-sm"
-              data-kind={w.kind}
-            >
+            <li key={warningKey(w)} className="flex items-start gap-2 text-sm" data-kind={w.kind}>
               <TriangleAlertIcon
                 aria-hidden="true"
                 className={
@@ -130,17 +141,38 @@ export function ScheduleWarnings({
               />
               <span className="wrap-anywhere">
                 {warningText(t, w, zone, locale)}
-                {w.kind === "unreachable" && w.gateway_reaches === true && (
-                  <>
-                    {" "}
-                    <span data-testid="schedule-gateway-reaches">{t("gatewayReaches.note")}</span>
-                  </>
-                )}
+                <ReachNotes warning={w} />
               </span>
             </li>
           ))}
         </ul>
       )}
     </section>
+  );
+}
+
+/** A Destination cannot mention this person, but their other ways of being Paged may still work. */
+export function ReachNotes({ warning }: { warning: ScheduleWarning }) {
+  const { t } = useTranslation();
+  if (warning.kind !== "unreachable") return null;
+  return (
+    <>
+      {warning.gateway_reaches && (
+        <>
+          {" "}
+          <span className="text-foreground" data-testid="schedule-gateway-reaches">
+            {t("gatewayReaches.note")}
+          </span>
+        </>
+      )}
+      {warning.direct_message_reaches && (
+        <>
+          {" "}
+          <span className="text-foreground" data-testid="schedule-direct-reaches">
+            {t("directReaches.note")}
+          </span>
+        </>
+      )}
+    </>
   );
 }

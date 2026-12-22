@@ -361,6 +361,71 @@ describe("entryText", () => {
     }
   });
 
+  test("reads the same direct Page outcome on both events and distinguishes a stop from pending", async () => {
+    const direct = {
+      page_kind: "direct_message",
+      paged_users: [PETR],
+      direct_connection: { id: "CN0000000000TG", type: "telegram" as const, name: "Example bot" },
+    } satisfies Partial<TimelineEscalationEntry>;
+    const failed = { ...direct, outcome: "not_delivered", reason: "bot_blocked" } as const;
+    for (const event of ["paged", "page_not_delivered"] as const) {
+      expect(text(escalation(event, failed))).toBe(
+        "Direct message to Petr in Telegram: not delivered: the bot is blocked in Telegram",
+      );
+    }
+    expect(text(escalation("paged", { ...direct, outcome: "not_delivered" }))).toBe(
+      "Direct message to Petr in Telegram: not made",
+    );
+    expect(text(escalation("paged", { ...direct, outcome: "pending" }))).toBe(
+      "Direct message to Petr in Telegram: pending",
+    );
+    expect(text(escalation("paged", { ...direct, outcome: "delivered" }))).toBe(
+      "Direct message to Petr in Telegram: delivered",
+    );
+    expect(
+      text(
+        escalation("escalation_step_skipped", { step: 2, skip_reason: "direct_messages_disabled" }),
+      ),
+    ).toBe("Direct message skipped: direct messages are turned off");
+    await i18n.changeLanguage("ru");
+    expect(text(escalation("page_not_delivered", failed))).toBe(
+      "Личное сообщение Petr в Telegram: не доставлено: бот заблокирован в Telegram",
+    );
+  });
+
+  test("a skipped direct message names the person and leaves the step's other Pages intact", async () => {
+    const step = { step: 1, chain: PAYMENTS_CHAIN, paged_users: [PETR] };
+    const skipped = escalation("escalation_step_skipped", {
+      ...step,
+      skip_reason: "account_link_deleted",
+    });
+    const delivered = escalation("paged", {
+      ...step,
+      page_kind: "direct_message",
+      direct_connection: { id: "CN0000000000TG", type: "telegram", name: "Example Telegram" },
+      outcome: "delivered",
+    });
+    expect(text(skipped)).toBe(
+      "Step 1 · payments: Direct message to Petr skipped: the account link was deleted",
+    );
+    expect(text(delivered)).toBe(
+      "Step 1 · payments: Direct message to Petr in Telegram: delivered",
+    );
+    expect(
+      text(escalation("escalation_step_skipped", { ...step, skip_reason: "connection_deleted" })),
+    ).toBe("Step 1 · payments: Direct message to Petr skipped: the Connection was deleted");
+    expect(
+      text(
+        escalation("escalation_step_skipped", { ...step, skip_reason: "direct_messages_disabled" }),
+      ),
+    ).toBe("Step 1 · payments: Direct message to Petr skipped: direct messages are turned off");
+    await i18n.changeLanguage("ru");
+    expect(text(skipped)).toBe(
+      "Шаг 1 · payments: Личное сообщение Petr пропущено: привязка аккаунта удалена",
+    );
+    expect(text(delivered)).toBe("Шаг 1 · payments: Личное сообщение Petr в Telegram: доставлено");
+  });
+
   test("says each Page of a chain with its step, its people and how they were Paged, in English and Russian", async () => {
     const petr = escalation("paged", {
       chain: PAYMENTS_CHAIN,

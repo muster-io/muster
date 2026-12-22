@@ -69,6 +69,8 @@ import {
   signInAdmin,
   waitAssignees,
   watchCsp,
+  withDirectPages,
+  checkDirectTimeline,
 } from "./support";
 
 test.describe.configure({ mode: "serial" });
@@ -1562,4 +1564,13 @@ test("Attach and Detach fit 360 px: the dialog, the notice, the section, the lis
     await dropAttach("atp");
   }
   expect(csp).toEqual([]);
+});
+
+test("direct messages in the Timeline fit 360 px in English and Russian", async ({ page }) => {
+  test.setTimeout(120_000);
+  await withDirectPages(page, 7752, "both", async ({ group }, ru) => {
+    await checkDirectTimeline(page, group, ru);
+    await expectNoHorizontalScroll(page);
+    await shot(page, ru ? "direct-timeline-ru-360" : "direct-timeline-en-360");
+  });
 });

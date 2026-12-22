@@ -32,6 +32,7 @@ import type {
 import { isApiError, problemText } from "./api";
 import { unreachable } from "./destination-test";
 import { messengerName } from "./mention-entries";
+import { directReason } from "./page-words";
 import { fromLocalInput } from "./schedule-time";
 
 /** The steps a run makes at most (`escalation.MaxStepsPerRun`), where a chain that repeats without end stops. */
@@ -163,7 +164,11 @@ export function targetText(t: TFunction, language: string, target: ChainPlayTarg
 }
 
 /** Why a step is skipped, or a person not reached, without naming the person: "only during Working hours"… */
-export function skipReasonText(t: TFunction, reason: ChainPlayReason): string {
+export function skipReasonText(
+  t: TFunction,
+  reason: ChainPlayReason,
+  action?: ChainPlayEntry["action"],
+): string {
   switch (reason) {
     case "account_link_deleted":
       return t("destinationTest.chains.reasons.accountLinkDeleted");
@@ -194,7 +199,9 @@ export function skipReasonText(t: TFunction, reason: ChainPlayReason): string {
     case "no_root_message":
       return t("destinationTest.chains.reasons.noRootMessage");
     case "no_account_link":
-      return t("destinationTest.chains.reasons.noAccountLink");
+      return action === "direct_message"
+        ? directReason(t, reason)
+        : t("destinationTest.chains.reasons.noAccountLink");
     case "not_delivered":
       return t("destinationTest.chains.reasons.notDelivered");
     case null:
@@ -225,7 +232,7 @@ export function personSkipText(t: TFunction, entry: ChainPlayEntry): string {
     default:
       return t("destinationTest.chains.person.other", {
         person,
-        reason: skipReasonText(t, entry.reason),
+        reason: skipReasonText(t, entry.reason, entry.action),
       });
   }
 }
@@ -345,11 +352,19 @@ export function entryWords(
         ruleText(t, entry.importance),
         whereText(t, language, entry),
       ].join(" ");
-    case "direct_message":
-      return t("destinationTest.chains.entry.wouldDirectMessage", {
+    case "direct_message": {
+      const action = t("destinationTest.chains.entry.wouldDirectMessage", {
         person: entry.person === null ? "" : personText(entry.person),
         messenger: entry.messenger === null ? "" : messengerName(t, entry.messenger),
       });
+      // A refusal on the link is evidence of a previous failure. The next Page still tries.
+      return entry.direct_unreachable_reason === null
+        ? action
+        : t("destinationTest.chains.entry.previousRefusal", {
+            action,
+            reason: directReason(t, entry.direct_unreachable_reason),
+          });
+    }
     case "call": {
       const person = calleeText(t, language, entry);
       const call =
@@ -361,7 +376,7 @@ export function entryWords(
     case "skipped": {
       if (entry.person === null) {
         return t("destinationTest.chains.entry.skipped", {
-          reason: skipReasonText(t, entry.reason),
+          reason: skipReasonText(t, entry.reason, entry.action),
         });
       }
       const reason = personSkipText(t, entry);

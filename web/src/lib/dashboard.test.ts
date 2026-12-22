@@ -9,7 +9,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import i18n from "../i18n";
-import { PERIOD, pageItem, statisticsDay, statisticsHour } from "../test/fixtures/dashboard";
+import {
+  ANNA_DIRECT,
+  PERIOD,
+  pageItem,
+  statisticsDay,
+  statisticsHour,
+} from "../test/fixtures/dashboard";
 import { actor } from "../test/fixtures/statistics";
 import { alertGroupSearchSchema, countParams, tabStatuses } from "./alert-group-search";
 import {
@@ -245,9 +251,11 @@ const PETR = actor({ id: "SR0000000000PE", name: "Petr", login: "petr" });
 const OLGA = actor({ id: "SR0000000000OL", name: "olga", login: "olga" });
 const IVAN = actor({ id: "SR0000000000IV", name: "Ivan", login: "ivan" });
 
-/** Petr 2 + 2, olga 4 + 0 and Ivan 1 + 3, three people with 4 Pages each, and anna 1 + 0, in no particular order. */
+/** Ivan, olga and Petr have four Pages each in the order returned by the API. Anna has one. */
 function people() {
   return [
+    pageItem({ user: IVAN, paged_count: 1, calls_count: 3, acknowledged_first_count: 4 }),
+    pageItem({ user: OLGA, paged_count: 4, outside_working_hours_count: 1 }),
     pageItem({
       user: PETR,
       paged_count: 2,
@@ -256,8 +264,6 @@ function people() {
       not_reached_count: 1,
       acknowledged_first_count: 1,
     }),
-    pageItem({ user: OLGA, paged_count: 4, outside_working_hours_count: 1 }),
-    pageItem({ user: IVAN, paged_count: 1, calls_count: 3, acknowledged_first_count: 4 }),
     pageItem({ user: actor({ id: "SR0000000000AN", name: "anna" }), paged_count: 1 }),
   ];
 }
@@ -265,11 +271,49 @@ function people() {
 const names = (rows: ReturnType<typeof people>) => rows.map((r) => r.user.name);
 
 describe("the order of Who was Paged", () => {
-  test("goes by Paged plus Calls, most first, then by name regardless of case", () => {
+  test("keeps the API order for equal totals across accents and identical names, including numeric column ties", () => {
+    // Go lowercases İ to i. In JavaScript it becomes i followed by a combining dot.
+    const ipek = pageItem({
+      user: actor({ id: "SR0000000000IP", name: "İpek" }),
+      direct_messages_count: 2,
+    });
+    const ivan = pageItem({ user: IVAN, direct_messages_count: 2 });
+    const zoe = pageItem({
+      user: actor({ id: "SR0000000000AA", name: "Zoe" }),
+      direct_messages_count: 2,
+    });
+    const eva = pageItem({ user: actor({ id: "SR0000000000BB", name: "Éva" }), calls_count: 2 });
+    const other = pageItem({ user: actor({ id: "SR0000000000CC", name: "Zoe" }), paged_count: 2 });
+    expect(sortPaged([zoe, eva], undefined)).toEqual([zoe, eva]);
+    const lower = pageItem({ user: actor({ id: "SR0000000000DD", name: "zoe" }), calls_count: 2 });
+    const rows = [ipek, ivan, zoe, other, lower, eva];
+    expect(sortPaged(rows, undefined)).toEqual(rows);
+    expect(sortPaged(rows, { column: "direct_messages", descending: true })).toEqual(rows);
+    expect(sortPaged(rows, { column: "direct_messages", descending: false })).toEqual([
+      other,
+      lower,
+      eva,
+      ipek,
+      ivan,
+      zoe,
+    ]);
+  });
+
+  test("counts direct messages alongside Mentions and calls and preserves name order on ties", () => {
+    const rows = [...people().slice(0, 3), ANNA_DIRECT];
+    expect(names(sortPaged(rows, undefined))).toEqual(["Anna", "Ivan", "olga", "Petr"]);
+    expect(names(sortPaged(rows, { column: "direct_messages", descending: false }))).toEqual([
+      "Ivan",
+      "olga",
+      "Petr",
+      "Anna",
+    ]);
+  });
+  test("goes by total Pages, most first, then by name regardless of case", () => {
     expect(names(sortPaged(people(), undefined))).toEqual(["Ivan", "olga", "Petr", "anna"]);
   });
 
-  test("a column sorts both ways, its ties in the order of Paged plus Calls", () => {
+  test("a column sorts both ways, its ties in the order of total Pages", () => {
     expect(names(sortPaged(people(), { column: "calls", descending: true }))).toEqual([
       "Ivan",
       "Petr",
