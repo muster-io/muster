@@ -114,7 +114,7 @@ issue: 933
   `edit_next_attempt_at` and counts `edit_attempts` from `edit_first_failed_at` within `delivery.transient_backoff` and
   `delivery.transient_budget`, and the edit ends `edited`, or `failed` with `edit_error` after a Fatal answer or the
   budget. Sends and edits use the same per-person lease and check its owner and expiry before the call and
-  at settlement. HTTP runs outside both transactions. Edits share a batch with Thread replies in due order
+  at settlement. HTTP runs outside all transactions. Edits share a batch with Thread replies in due order
   (`threads.go`), observe the chat and Connection holds of S-247 and recheck the exact Account link after any
   wait. Distinguish a removed Account link from a link whose id survives a move to another
   Connection. Only a null `account_link_id` can retire an edit and clear its first change.
@@ -124,6 +124,18 @@ issue: 933
   edit stays `edited`. Keep the delivered Page and any Telegram hold. Check two bots before
   and during the edit, a change during the send, and unlinking. Returning to the original
   bot and resolving the Alert Group must never replace the first change or trigger another edit.
+  After the bot lookup, even a failed lookup, repeat the checks of S-247 before `editMessageText`.
+  Lock the Alert Group, leased message and Connection bucket in that order. Check both Telegram holds,
+  renew only the current owner's live edit lease and read the original Account link and Connection
+  again. Retire an unlinked edit under that lease. A moved link or a deleted Connection fails the
+  edit before any wait. The Page stays delivered, with its recipient, message ids and Snooze buttons
+  unchanged. The stop and eligibility checks of a new Page do not apply to this edit.
+  Release all locks and check expiry again before HTTP. A worker that lost its lease neither calls
+  Telegram nor settles. Take no second token. For a hold observed before HTTP, return `NotSent`
+  and defer the edit until the later active deadline. Keep only the Connection deadline at the
+  local gate and record no new receipt, attempt or failure. Test changes during lookup, renewal and
+  lock waits in `rounds_test.go` and `directmessages_integration_test.go`, including a hold from an
+  Account link reply, expiry, unlinking and a successful edit after a slow lookup.
   A short batch can expose another due edit of the same person. Recheck those heads within a
   bounded visit at the rank of Thread replies before configuration edits of non-urgent Alert Groups.
   A later Thread reply or another person's later edit must leave the next token on that Connection to
