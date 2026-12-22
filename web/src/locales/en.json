@@ -1353,7 +1353,7 @@
         "inThreads": "in the Threads of {{destinations}}",
         "nobody": "skipped: nobody it names may be Paged",
         "normally": "normally",
-        "previousRefusal": "{{action}} (last attempt: {{reason}})",
+        "previousRefusal": "{{action}} (earlier refusal: {{reason}})",
         "repeats_one": "repeats: {{count}} more pass after the first, folded into this line",
         "repeats_other": "repeats: {{count}} more passes after the first, folded into this line",
         "skipped": "skipped: {{reason}}",

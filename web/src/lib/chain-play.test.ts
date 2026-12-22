@@ -452,7 +452,7 @@ describe("the timeline", () => {
     ];
     expect(entries()).toEqual([
       "devops · Step 1 · would send a direct message to @ivan in Telegram",
-      "devops · Step 1 · would send a direct message to @ivan in Telegram (last attempt: the bot is blocked)",
+      "devops · Step 1 · would send a direct message to @ivan in Telegram (earlier refusal: the bot is blocked)",
       "devops · Step 1 · skipped: @ivan: the Account link was removed",
       "devops · Step 1 · skipped: @ivan: the Connection was deleted",
       "devops · Step 1 · skipped: @ivan: the Organization turned off direct messages",
@@ -461,7 +461,7 @@ describe("the timeline", () => {
     await i18n.changeLanguage("ru");
     expect(entries()).toEqual([
       "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram",
-      "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram (прошлая попытка: бот заблокирован)",
+      "devops · Шаг 1 · отправит личное сообщение @ivan в Telegram (предыдущий отказ: бот заблокирован)",
       "devops · Шаг 1 · пропущен: @ivan: привязка аккаунта удалена",
       "devops · Шаг 1 · пропущен: @ivan: подключение удалено",
       "devops · Шаг 1 · пропущен: @ivan: личные сообщения отключены в организации",

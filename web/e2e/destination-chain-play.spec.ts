@@ -757,8 +757,8 @@ test("Play shows a direct message and its earlier refusal in English and Russian
         section.getByTestId("chain-play-entry").filter({ hasText: "Telegram" }),
       ).toContainText(
         ru
-          ? `отправит личное сообщение @${login} в Telegram (прошлая попытка: бот заблокирован)`
-          : `would send a direct message to @${login} in Telegram (last attempt: the bot is blocked)`,
+          ? `отправит личное сообщение @${login} в Telegram (предыдущий отказ: бот заблокирован)`
+          : `would send a direct message to @${login} in Telegram (earlier refusal: the bot is blocked)`,
       );
     },
   );

@@ -110,7 +110,7 @@ describe("the timeline", () => {
     await expect
       .element(entries.first())
       .toHaveTextContent(
-        "devops · Step 1 · would send a direct message to @anna in Telegram (last attempt: the bot is blocked)",
+        "devops · Step 1 · would send a direct message to @anna in Telegram (earlier refusal: the bot is blocked)",
       );
     await expect
       .element(entries.nth(1))
@@ -119,7 +119,7 @@ describe("the timeline", () => {
     await expect
       .element(entries.first())
       .toHaveTextContent(
-        "devops · Шаг 1 · отправит личное сообщение @anna в Telegram (прошлая попытка: бот заблокирован)",
+        "devops · Шаг 1 · отправит личное сообщение @anna в Telegram (предыдущий отказ: бот заблокирован)",
       );
   });
   test("shows C-42 scenario 5 from Saturday 03:00 as moments one under the other, ending Unclaimed", async () => {
