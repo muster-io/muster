@@ -421,8 +421,22 @@ helm-check: $(HELM) $(KUBECONFORM) ## Lint, render and validate the chart; check
 	else \
 		echo "helm template failed with the extra volumes"; failed=1; \
 	fi; \
+	echo "extraVolumesMounts and extraVolumeMounts render the same manifest"; \
+	sed 's/^extraVolumeMounts:/extraVolumesMounts:/' $(CHART)/ci/extra-volumes-values.yaml >"$$tmp/legacy-values.yaml" && \
+		$(HELM) template muster $(CHART) -f "$$tmp/legacy-values.yaml" >"$$tmp/legacy.yaml" && \
+		cmp "$$tmp/volumes.yaml" "$$tmp/legacy.yaml" || \
+		{ echo "the deprecated volume mounts changed the manifest"; failed=1; }; \
+	if $(HELM) template muster $(CHART) -f $(CHART)/ci/extra-volumes-values.yaml -f "$$tmp/legacy-values.yaml" \
+		>"$$tmp/conflict.yaml" 2>&1 || ! grep -q 'set only one of extraVolumeMounts and extraVolumesMounts' "$$tmp/conflict.yaml"; then \
+		echo "expected a conflict between the two volume mount lists"; failed=1; \
+	fi; \
 	for invalid in 'extraVolumes[0].name=secrets' \
+		'extraVolumeMounts[0].name=secrets' \
+		'extraVolumesMounts[0].name=secrets' \
+		'extraVolumeMounts[0].name=missing,extraVolumeMounts[0].mountPath=/other' \
 		'extraVolumesMounts[0].name=missing,extraVolumesMounts[0].mountPath=/other' \
+		'extraVolumeMounts[0].name=secrets,extraVolumeMounts[0].mountPath=/etc/muster/secrets' \
+		'extraVolumeMounts[0].name=secrets,extraVolumeMounts[0].mountPath=/etc/muster/secrets/' \
 		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets' \
 		'extraVolumesMounts[0].name=secrets,extraVolumesMounts[0].mountPath=/etc/muster/secrets/'; do \
 		if $(HELM) template muster $(CHART) --set existingSecret=muster --set "$$invalid" >"$$tmp/invalid.yaml" 2>&1; then \

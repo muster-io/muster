@@ -25,10 +25,16 @@ existingSecret. */ -}}
 {{- if hasKey $volumes .name }}{{ fail (printf "extraVolumes: duplicate volume name %q" .name) }}{{ end }}
 {{- $_ := set $volumes .name true }}
 {{- end }}
-{{- range .Values.extraVolumesMounts }}
-{{- if not (hasKey $volumes .name) }}{{ fail (printf "extraVolumesMounts: unknown volume %q" .name) }}{{ end }}
+{{- $mountKey := "extraVolumeMounts" }}
+{{- if .Values.extraVolumesMounts }}
+{{- if .Values.extraVolumeMounts }}{{ fail "set only one of extraVolumeMounts and extraVolumesMounts (deprecated)" }}{{ end }}
+{{- $mountKey = "extraVolumesMounts" }}
+{{- end }}
+{{- $mounts := index .Values $mountKey }}
+{{- range $mounts }}
+{{- if not (hasKey $volumes .name) }}{{ fail (printf "%s: unknown volume %q" $mountKey .name) }}{{ end }}
 {{- $path := clean .mountPath }}
-{{- if hasKey $paths $path }}{{ fail (printf "extraVolumesMounts: duplicate mountPath %q" .mountPath) }}{{ end }}
+{{- if hasKey $paths $path }}{{ fail (printf "%s: duplicate mountPath %q" $mountKey .mountPath) }}{{ end }}
 {{- $_ := set $paths $path true }}
 {{- end }}
 {{- /* The environment of the muster container and of the migrate init container. */ -}}
@@ -163,7 +169,7 @@ spec:
               mountPath: /etc/muster/database
               readOnly: true
             {{- end }}
-            {{- with .Values.extraVolumesMounts }}
+            {{- with $mounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       # The preStop sleep of 5 s and process.shutdown_grace of 20 s fit in the 30 s before the pod is killed.
@@ -228,7 +234,7 @@ spec:
               mountPath: /etc/muster/database
               readOnly: true
             {{- end }}
-            {{- with .Values.extraVolumesMounts }}
+            {{- with $mounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
       volumes:

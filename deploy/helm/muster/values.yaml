@@ -44,6 +44,8 @@ bootstrapAdmin:
 
 extraEnv: []
 extraVolumes: []
+extraVolumeMounts: []
+# Deprecated alias from 0.2.4. Use extraVolumeMounts instead.
 extraVolumesMounts: []
 
 resources: {}

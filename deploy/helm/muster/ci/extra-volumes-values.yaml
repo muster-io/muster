@@ -11,7 +11,7 @@ extraVolumes:
       name: postgres-ca
   - name: scratch
     emptyDir: {}
-extraVolumesMounts:
+extraVolumeMounts:
   - name: postgres-ca
     mountPath: /etc/muster/postgres-ca
     readOnly: true

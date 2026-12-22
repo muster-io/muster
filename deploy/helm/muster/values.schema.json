@@ -150,7 +150,7 @@
         }
       }
     },
-    "extraVolumesMounts": {
+    "extraVolumeMounts": {
       "description": "Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.",
       "type": "array",
       "items": {
@@ -161,6 +161,12 @@
           "mountPath": { "type": "string", "minLength": 1 }
         }
       }
+    },
+    "extraVolumesMounts": {
+      "description": "Deprecated alias for extraVolumeMounts from chart 0.2.4. Only one of the two lists may be nonempty.",
+      "deprecated": true,
+      "type": "array",
+      "items": { "$ref": "#/properties/extraVolumeMounts/items" }
     },
     "resources": {
       "description": "The resource requests and limits of the Muster containers.",
