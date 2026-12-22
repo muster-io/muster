@@ -126,7 +126,7 @@ the example bridge are not in this repository: they live in `muster-io/muster-br
   Audit log → Timeline → re-render. Transports (UI, API, Mattermost, Telegram) are thin adapters that build a Command;
   system transitions use the same dispatcher with Muster as the actor and the Transport `system`.
 - **Messenger messages change only through delivery** (ADR-0005): the delivery worker reconciles Root messages to the
-  Desired state and sends Pages by direct message. The interactive path answers people. Nothing else sends or edits,
+  Desired state and sends Pages by direct message and edits each once. The interactive path answers people. Nothing else sends or edits,
   with one exception: the CLI
   command `muster bridge check` runs the Bridge protocol against a bridge that a person names, outside any installation
   and without a database, calling the protocol client directly (ADR-0017); lint 3 checks the adapters' calls, not the
@@ -161,7 +161,7 @@ the example bridge are not in this repository: they live in `muster-io/muster-br
 |---|---|
 | 1 | a query on a table with `org_id` does not filter by it, at every query level, with a value from a parameter or an outer query |
 | 2 | `alert_groups`, `alert_group_alerts`, `alert_group_teams`, `alert_group_assignees`, `timeline_entries`, `notes` or `alert_group_counters` is written outside `internal/groups`, or `internal/groups/dbgen` is imported outside it |
-| 3 | a messenger send or edit through `delivery.Adapter` (`Publish`, `Update`, `Reply`) is called outside the delivery worker and the interactive path, or a notification through `delivery.Gateway.Notify` outside the interactive path and the gateway sender, or a direct message through `delivery.DirectMessenger.SendDirect` outside `internal/delivery/directmessages.go`; the messenger clients beneath the adapters, which `muster bridge check` calls directly, are not checked |
+| 3 | a messenger send or edit through `delivery.Adapter` (`Publish`, `Update`, `Reply`) is called outside the delivery worker and the interactive path, or a notification through `delivery.Gateway.Notify` outside the interactive path and the gateway sender, or a direct message through `delivery.DirectMessenger.SendDirect` or `EditDirect` outside `internal/delivery/directmessages.go`; the messenger clients beneath the adapters, which `muster bridge check` calls directly, are not checked |
 | 4 | an `http.Client` or `http.Transport`, `http.DefaultClient` or `http.Get`/`Post`/`Head`/`PostForm` is used, or a WebSocket is dialled with `websocket.Dial` of `github.com/coder/websocket`, outside `internal/outbound` (fakes, dev mode, the load test, the generated client and tests excepted) |
 | 5 | a known secret value reaches a log line or a returned error |
 | 6 | `context.Background()` or `context.TODO()` is used outside `cmd/`, `internal/runtime`, `internal/cli`, `test/load/main.go` and tests |
@@ -233,7 +233,9 @@ Go version (go.mod), Node version (`.node-version`) and pnpm version (`packageMa
   person.
   For a private Telegram chat, `PUT /_fake/people/{user}` with `{"started":false}` or `{"blocked":true}`
   makes the bot answer that the person never started it or has blocked it. Use `{"started":true}` to undo
-  either. An optional `bot` selects the bot by id. On every fake, a fault with `body_contains` matches
+  either. An optional `bot` selects the bot by id. To press a direct message's button, send
+  `POST /_fake/press` with `chat`, `message_id`, `button` and `from` (a Sender). `GET /_fake/answers` lists the
+  private answers and `GET /_fake/messages` lists the edits. On every fake, a fault with `body_contains` matches
   only requests whose body contains that text as well as matching the path. For Telegram, a `429` with
   `retry_after_seconds` sets the Bot API answer's `parameters.retry_after`.
   The fake bridge serves three bots: `muster-dev-bridge-token`, which the demo Connection "Example Bridge" uses in poll

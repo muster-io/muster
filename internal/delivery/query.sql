@@ -1082,9 +1082,11 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 -- Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 -- back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
+-- A direct message edit and a Thread reply compete on due time in the same
+-- batch. Lock up to a batch of each, then lease only the first @lim of both.
 -- name: ClaimDueReplies :many
-WITH due AS MATERIALIZED (
-    SELECT x.id
+WITH replies AS MATERIALIZED (
+    SELECT x.id, x.next_attempt_at, ds.connection_id
     FROM thread_replies x
     JOIN deliveries d ON d.org_id = x.org_id AND d.id = x.delivery_id
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
@@ -1107,6 +1109,15 @@ WITH due AS MATERIALIZED (
                                    OR CASE WHEN sqlc.narg('skip_connections')::bigint[] IS NULL THEN true
                                            ELSE h.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[])
                                       END)) END
+      -- Recheck replies after this Connection's earliest edit once its
+      -- turn has ended. A reply at the same time wins the tie.
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+               ELSE NOT EXISTS (
+                 SELECT 1 FROM (
+                   SELECT unnest(sqlc.narg('stop_connections')::bigint[]) AS connection_id,
+                          unnest(@stop_at::timestamptz[]) AS through
+                 ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
+               ) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
@@ -1114,11 +1125,95 @@ WITH due AS MATERIALIZED (
     ORDER BY x.next_attempt_at, x.id
     LIMIT @lim
     FOR UPDATE OF x SKIP LOCKED
+), due AS MATERIALIZED (
+    SELECT id, next_attempt_at, connection_id, false AS edit FROM replies
+    UNION ALL
+    SELECT 0::bigint, unnest(@edit_times::timestamptz[]), NULL::bigint, true AS edit
+    ORDER BY next_attempt_at, edit, id
+    LIMIT @lim
+), chosen AS MATERIALIZED (
+    -- Keep one turn on a line with an edit due. Count before shortening
+    -- the batch so a later edit cannot take a place ahead of these replies.
+    SELECT id, connection_id, row_number() OVER (PARTITION BY connection_id ORDER BY next_attempt_at, id) AS position
+    FROM due WHERE NOT edit
 )
 UPDATE thread_replies r
 SET lease_owner = @owner::text, lease_until = @lease_until::timestamptz, state = 'pending'
-WHERE r.org_id = @org_id AND r.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING r.id, r.next_attempt_at, r.delivery_id;
+WHERE r.org_id = @org_id AND r.id = ANY (ARRAY(
+    SELECT c.id FROM chosen c WHERE c.position = 1 OR c.connection_id IS NULL
+        OR sqlc.narg('stop_connections')::bigint[] IS NULL
+        OR c.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[])
+))
+RETURNING r.id, r.next_attempt_at, r.delivery_id,
+          coalesce((SELECT c.connection_id FROM chosen c WHERE c.id = r.id), 0)::bigint AS connection_id,
+          (SELECT count(*) FROM chosen) AS chosen_count;
+
+-- Only the first edit on a Connection can take its turn immediately.
+-- The person's lease still excludes a concurrent send on any replica.
+-- name: LockDueDirectEdits :many
+WITH edits AS MATERIALIZED (
+    -- A due Page precedes the edit even between leases. Only a live
+    -- owner can finish an attempt that this round might wait for.
+    SELECT m.id, m.edit_next_attempt_at AS due_at, m.connection_id, m.user_id, m.alert_group_id,
+           busy.id IS NOT NULL AS leased,
+           CASE WHEN busy.lease_until > @now::timestamptz THEN busy.lease_owner ELSE '' END AS blocker,
+           EXISTS (SELECT 1 FROM direct_messages page
+                   WHERE page.org_id = m.org_id AND page.connection_id = m.connection_id
+                     AND page.user_id = m.user_id AND page.state IN ('waiting', 'sending')
+                     AND page.next_attempt_at <= @due::timestamptz) AS page_due
+    FROM direct_messages m
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = @org_id AND m.edit_state = 'due' AND m.edit_next_attempt_at <= @due
+      AND (m.lease_until IS NULL OR m.lease_until <= @now)
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+), hidden AS MATERIALIZED (
+    -- The earliest hidden edit on each Connection keeps its place
+    -- ahead of later work without taking a place in the batch.
+    SELECT DISTINCT ON (connection_id) id, due_at, connection_id, user_id, alert_group_id, blocker
+    FROM edits
+    WHERE blocker <> '' OR page_due
+    ORDER BY connection_id, due_at, id
+), heads AS MATERIALIZED (
+    SELECT DISTINCT ON (m.connection_id) m.id, m.due_at, m.connection_id, m.user_id, m.alert_group_id
+    FROM edits m
+    WHERE NOT m.leased AND NOT m.page_due
+      -- A send can finish between the Page claim and this comparison.
+      -- Leave the next token to the Page that just became eligible.
+      AND NOT EXISTS (SELECT 1 FROM hidden h
+                      WHERE h.connection_id = m.connection_id AND (h.blocker = '' OR h.due_at < m.due_at))
+    ORDER BY m.connection_id, m.due_at, m.id
+), claimed AS (
+    SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
+           -- Bound a drain even if new edits arrive at the very same clock instant.
+           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = @org_id
+              AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= @due) AS due_count,
+           ''::text AS blocker
+    FROM direct_messages d
+    JOIN heads h ON h.id = d.id
+    WHERE d.org_id = @org_id AND d.edit_state = 'due'
+      AND d.edit_next_attempt_at <= @due AND (d.lease_until IS NULL OR d.lease_until <= @now)
+    ORDER BY d.edit_next_attempt_at, d.id
+    LIMIT @lim::bigint
+    FOR NO KEY UPDATE OF d SKIP LOCKED
+)
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden, false AS deferred FROM claimed
+UNION ALL
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true, false FROM hidden
+UNION ALL
+-- The live pass has no second batch. Keep the Connections of the
+-- remaining heads out of configuration work without locking them.
+SELECT h.id, h.due_at, h.connection_id, h.user_id, h.alert_group_id, 0::bigint, ''::text, false, true
+FROM heads h
+WHERE @live::boolean AND NOT EXISTS (SELECT 1 FROM claimed c WHERE c.id = h.id)
+ORDER BY due_at, id;
+
+-- name: LeaseDirectEdits :execrows
+UPDATE direct_messages
+SET lease_owner = @owner::text, lease_until = @lease_until::timestamptz
+WHERE org_id = @org_id AND id = ANY(@ids::bigint[]) AND edit_state = 'due';
 
 -- RecordThreadRef stores the `thread_ref` a bridge returned for a Thread reply as the Thread anchor of its delivery,
 -- which the next reply sends (C-22.FR-6); a Root message published again meanwhile, with another message id, is left
@@ -1287,15 +1382,22 @@ RETURNING id;
 -- deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
 -- (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
 -- that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
+-- While a direct send or edit hides another due edit, keep its lease
+-- expiry in the wake calculation. Only later edits, later replies and
+-- non-urgent configuration edits wait for it, here and in NextLeasedWork.
 -- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
-    SELECT 'direct' AS kind, m.next_attempt_at AS at, m.lease_until, NULL::bigint AS destination_id
+    SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
+           m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
-    WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+    WHERE m.org_id = @org_id AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+      AND (m.lease_until IS NOT NULL OR m.edit_state <> 'due' OR CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE m.edit_next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], m.connection_id)], 'infinity'::timestamptz) END)
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
@@ -1308,6 +1410,8 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = @org_id AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
@@ -1324,6 +1428,8 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                           AND (y.desired_retire OR y.published_at IS NULL)
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
@@ -1349,6 +1455,9 @@ WITH due AS (
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
        AND ds.health = 'healthy'
+       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE y.next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
        AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                 ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
        AND (ds.connection_id IS NULL
@@ -1423,6 +1532,9 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = p.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE p.at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE p.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
@@ -1465,6 +1577,9 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = u.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
+      AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
+              ELSE u.at <= coalesce((@stop_at::timestamptz[])[array_position(
+                  sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE u.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
       AND (ds.connection_id IS NULL
@@ -1527,6 +1642,8 @@ WITH RECURSIVE reply_first AS (
                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                          AND y.next_attempt_at < 'infinity'
                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                         AND (sqlc.narg('stop_connections')::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL (sqlc.narg('stop_connections')::bigint[]))
                          AND CASE WHEN ds.deleted_at IS NULL THEN true
                                   ELSE y.desired_retire OR y.published_at IS NULL END
                          AND (y.lease_until IS NULL OR y.lease_until <= @now::timestamptz)
@@ -3349,55 +3466,81 @@ WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
   AND m.next_attempt_at <= @due::timestamptz;
 
 -- Pick a single head before skipping locks so another replica never takes a second
--- row of a person. The partial unique index covers concurrent inserts and future edits.
+-- row of a person. A Page can take over an expired edit lease. Lock the two
+-- rows together, then release the edit before inserting the Page's unique
+-- lease. An expired send still has to recover its own attempt first.
 -- name: ClaimDueDirectMessages :many
 WITH heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
       AND m.next_attempt_at <= @due::timestamptz
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
-      AND (m.lease_until <= @real_now::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
-          SELECT 1 FROM direct_messages busy
-          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
-            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+      AND (m.lease_until IS NULL OR m.lease_until <= @real_now::timestamptz)
+      AND (busy.id IS NULL OR (busy.edit_state = 'due' AND busy.lease_until <= @real_now))
     ORDER BY m.connection_id, m.user_id, m.critical DESC, m.next_attempt_at, m.id
 ), due AS MATERIALIZED (
-    SELECT d.id FROM direct_messages d
+    SELECT d.id, h.edit_id FROM direct_messages d
     JOIN heads h ON h.id = d.id
+    JOIN direct_messages holder ON holder.org_id = d.org_id AND holder.id = coalesce(h.edit_id, d.id)
     WHERE d.org_id = @org_id AND d.state IN ('waiting', 'sending')
       AND d.next_attempt_at <= @due::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= @real_now)
+      AND (h.edit_id IS NULL OR (holder.edit_state = 'due' AND holder.lease_until <= @real_now))
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
     LIMIT @batch_size::bigint
-    FOR NO KEY UPDATE OF d SKIP LOCKED
+    FOR NO KEY UPDATE OF d, holder SKIP LOCKED
+), released AS (
+    UPDATE direct_messages e SET lease_owner = NULL, lease_until = NULL
+    FROM due
+    WHERE e.org_id = @org_id AND e.id = due.edit_id AND e.edit_state = 'due' AND e.lease_until <= @real_now
+    RETURNING e.id
 ), claimed AS (
     UPDATE direct_messages x
     SET lease_owner = @owner::text, lease_until = @until::timestamptz
-    FROM due
-    WHERE x.org_id = @org_id AND x.id = due.id
+    FROM due LEFT JOIN released ON released.id = due.edit_id
+    WHERE x.org_id = @org_id AND x.id = due.id AND (due.edit_id IS NULL OR released.id IS NOT NULL)
     RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
 )
 SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical DESC, next_attempt_at, id;
 
+-- A send in flight keeps the first change provisional until its outcome.
+-- Only a sent message goes due. Later changes cannot overwrite either.
+-- name: CaptureDirectEdits :execrows
+UPDATE direct_messages
+SET edit_status = @status::text, edit_actor_user_id = sqlc.narg('actor_user_id')::bigint,
+    edit_actor_service_account_id = sqlc.narg('actor_service_account_id')::bigint,
+    edit_at = @at::timestamptz, edit_until = sqlc.narg('until')::timestamptz,
+    edit_state = CASE WHEN state = 'sent' THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN state = 'sent' THEN @due::timestamptz END
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND account_link_id IS NOT NULL
+  AND edit_status IS NULL AND (state = 'sent' OR (state = 'sending' AND lease_until IS NOT NULL));
+
 -- Lock only after the dispatcher locked the Alert Group. Check expiry after acquiring the lock.
 -- name: LockDirectMessage :one
 SELECT lease_until FROM direct_messages
-WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND state IN ('waiting', 'sending')
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text
+  AND (state IN ('waiting', 'sending') OR edit_state = 'due')
 FOR NO KEY UPDATE;
 
 -- Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
 -- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
+       coalesce(actor.name, sa.name, '')::text AS edit_actor,
+       coalesce(u.time_zone, o.time_zone)::text AS time_zone,
        (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       (m.account_link_id IS NULL)::boolean AS unlinked,
        coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
        (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
        p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
        coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
-       rt.name AS route, rt.snooze_durations_seconds,
+       rt.name AS route, coalesce(m.snooze_button_seconds, rt.snooze_durations_seconds)::bigint[] AS snooze_durations_seconds,
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
@@ -3418,6 +3561,8 @@ FROM direct_messages m
 JOIN organizations o ON o.id = m.org_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
+LEFT JOIN users actor ON actor.org_id = m.org_id AND actor.id = m.edit_actor_user_id
+LEFT JOIN service_accounts sa ON sa.org_id = m.org_id AND sa.id = m.edit_actor_service_account_id
 JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
 JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
 JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
@@ -3429,7 +3574,8 @@ LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
 WHERE m.org_id = @org_id AND m.id = @id;
 
 -- name: StartDirectSend :execrows
-UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz
+UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz,
+    snooze_button_seconds = coalesce(snooze_button_seconds, @button_seconds::bigint[])
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
 
 -- A refusal by the limiter or a 429 does not spend a retry.
@@ -3438,6 +3584,14 @@ UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_o
     ended_at = CASE WHEN @state = 'waiting' THEN NULL ELSE @at::timestamptz END,
     next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
     sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
+    snooze_buttons_confirmed = (@state = 'sent'),
+    edit_state = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN @state = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN @at::timestamptz END,
+    edit_status = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
+    edit_at = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_at END,
+    edit_until = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_until END,
+    edit_actor_user_id = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN @state = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
     attempts = attempts + CASE WHEN @counted::boolean THEN 1 ELSE 0 END,
     last_error_class = sqlc.narg('error_class')::text,
     first_failed_at = CASE WHEN sqlc.narg('error_class')::text = 'transient'
@@ -3527,3 +3681,58 @@ WHERE h.org_id = @org_id AND (h.connection_id, h.chat_id, h.limited_at) IN (
     WHERE v.org_id = @org_id AND v.limited_at < @before::timestamptz AND v.held_until <= @due::timestamptz
     ORDER BY v.limited_at, v.connection_id, v.chat_id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
 );
+
+-- After the bot lookup the worker reads the Account link again under this
+-- lease. An unlink during the lookup needs the same owner to retire the edit.
+-- name: RenewDirectEdit :execrows
+UPDATE direct_messages SET lease_until = @until::timestamptz
+WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
+  AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
+
+-- Only a removed Account link can discard the first change. A link
+-- moved to another Connection still has its id. No change touches the Page.
+-- name: RecordDirectEdit :execrows
+UPDATE direct_messages
+SET lease_owner = NULL, lease_until = NULL, edit_state = @state,
+    edit_error = sqlc.narg('error')::text,
+    edit_next_attempt_at = CASE WHEN @state = 'due' THEN @due::timestamptz END,
+    edit_attempts = edit_attempts + CASE WHEN @counted::boolean THEN 1 ELSE 0 END,
+    edit_first_failed_at = coalesce(edit_first_failed_at, sqlc.narg('failed_at')::timestamptz),
+    edit_status = CASE WHEN @state <> 'none' THEN edit_status END,
+    edit_at = CASE WHEN @state <> 'none' THEN edit_at END,
+    edit_until = CASE WHEN @state <> 'none' THEN edit_until END,
+    edit_actor_user_id = CASE WHEN @state <> 'none' THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN @state <> 'none' THEN edit_actor_service_account_id END
+WHERE org_id = @org_id AND id = @id AND edit_state = 'due'
+  AND (@state <> 'none' OR account_link_id IS NULL)
+  AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
+
+-- A press on an unlinked message still gets a private answer.
+-- name: GetDirectBinding :one
+SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
+       coalesce(u.language, 'en')::text AS language,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS snooze_durations_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.state = 'sent' AND m.connection_id = @connection_id
+  AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text;
+
+-- Recheck the exact sent message and the original Account link in the
+-- dispatcher's transaction. A new link to the same person cannot substitute.
+-- name: LockDirectPress :one
+SELECT u.role, u.status, r.snooze_durations_seconds,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.user_id = m.user_id
+    AND a.connection_id = m.connection_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+JOIN routes r ON r.org_id = m.org_id AND r.id = @route_id
+WHERE m.org_id = @org_id AND m.public_id = @public_id AND m.alert_group_id = @alert_group_id
+  AND m.user_id = @user_id AND m.account_link_id = @link_id::bigint AND m.state = 'sent'
+  AND m.connection_id = @connection_id AND m.chat_id = @chat_id::text AND m.message_id = @message_id::text
+  AND a.identity_space = @identity_space AND a.external_id = @external_id
+FOR SHARE OF a, m, u, r
+FOR KEY SHARE OF c;

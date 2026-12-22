@@ -10,11 +10,13 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +26,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // The timeouts of a call and the largest answer read.
@@ -385,23 +388,12 @@ type sentMessage struct {
 
 // sendMessage sends m. Only the adapter calls it, from the delivery worker and the interactive path (lint 3).
 func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
-	if id, ok := m.ChatID.(int64); ok && id > 0 {
-		// A person's Telegram id is the private chat address. Mask it in the
-		// entire outbound record, including echoes in an error or response header.
-		secrets := []logging.Secret{logging.Secret(strconv.FormatInt(id, 10))}
-		// A short numeric id can occur inside a signed action. Redact complete
-		// signatures before replacing the id so it cannot obscure their shape.
-		if m.ReplyMarkup != nil {
-			for _, row := range m.ReplyMarkup.InlineKeyboard {
-				for _, button := range row {
-					secrets = append(secrets, logging.Secret(button.CallbackData))
-				}
-			}
-		}
-		ctx = outbound.WithSecrets(ctx, secrets...)
-	}
+	return c.sendText(ctx, class, "sendMessage", m)
+}
+
+func (c *Client) sendText(ctx context.Context, class outbound.Class, method string, m outgoing) (sentMessage, Result) {
 	var out sentMessage
-	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "sendMessage", m, &out)
+	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, method, m, &out)
 }
 
 // sendPrivate sends text as plain text, without link previews, to the private chat chatID of a person with the bot,
@@ -414,16 +406,131 @@ func (c *Client) sendPrivate(ctx context.Context, class outbound.Class, chatID i
 // editMessageText edits the message m names to m, which notifies nobody (F-012) and keeps only the keyboard it
 // carries (F-011).
 func (c *Client) editMessageText(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
-	var out sentMessage
-	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "editMessageText", m, &out)
+	return c.sendText(ctx, class, "editMessageText", m)
+}
+
+type callbackAnswer struct {
+	ID      string `json:"callback_query_id"`
+	Text    string `json:"text"`
+	private bool
 }
 
 // answerCallbackQuery answers the press id with text, which the person who pressed sees on the button (C-14.FR-5);
 // Telegram refuses it about 15 seconds after the press (F-010). Only the press handler calls it, inside the answer of
 // the interactive path.
-func (c *Client) answerCallbackQuery(ctx context.Context, class outbound.Class, id, text string) Result {
+func (c *Client) answerCallbackQuery(ctx context.Context, class outbound.Class, id, text string, private bool) Result {
 	return c.call(ctx, clientKey{class: class}, http.MethodPost, "answerCallbackQuery",
-		map[string]any{"callback_query_id": id, "text": text}, nil)
+		callbackAnswer{ID: id, Text: text, private: private}, nil)
+}
+
+var (
+	callbackID = outbound.NewMemberMasker("callback_query_id")
+	decimalID  = regexp.MustCompile(`[0-9]+`)
+)
+
+func maskPrivateAnswer(r *outbound.Record) {
+	r.RequestBody = []byte(callbackID.Mask(string(r.RequestBody)))
+	maskPrivateResponse(r, nil)
+}
+
+// Remove the address and every callback by field before generic
+// redaction. A short chat id must not corrupt a different number
+// in the text, message id or response.
+func (m outgoing) maskPrivateMessage(r *outbound.Record) {
+	var logged outgoing
+	if json.Unmarshal(r.RequestBody, &logged) != nil {
+		r.RequestBody = []byte(`"[redacted]"`)
+		maskPrivateResponse(r, nil)
+		return
+	}
+	logged.ChatID = "[redacted]"
+	if logged.ReplyMarkup != nil {
+		for _, row := range logged.ReplyMarkup.InlineKeyboard {
+			for i := range row {
+				if data := row[i].CallbackData; data != "" {
+					logged.Text = strings.ReplaceAll(logged.Text, data, "[redacted]")
+				}
+				row[i].CallbackData = "[redacted]"
+			}
+		}
+	}
+	account := fmt.Sprint(m.ChatID)
+	logged.Text = decimalID.ReplaceAllStringFunc(logged.Text, func(n string) string {
+		if n == account {
+			return "[redacted]"
+		}
+		return n
+	})
+	r.RequestBody, _ = json.Marshal(logged)
+	m.Text = logged.Text
+	maskPrivateResponse(r, &m)
+}
+
+// Only the request is ours. A provider can echo any part of an earlier
+// update in a header, an error, an unknown field or broken JSON. Keep
+// the normal success response and only typed diagnostics otherwise.
+func maskPrivateResponse(r *outbound.Record, sent *outgoing) {
+	if r.Error != "" {
+		r.Error = "[redacted]"
+	}
+	if r.Status == 0 {
+		return
+	}
+	h := make(http.Header)
+	if ct := r.ResponseHeader.Get("Content-Type"); ct == "application/json" || ct == "application/json; charset=utf-8" {
+		h.Set("Content-Type", ct)
+	}
+	if value := r.ResponseHeader.Get("Retry-After"); value != "" {
+		if seconds, err := strconv.ParseUint(value, 10, 31); err == nil {
+			h.Set("Retry-After", strconv.FormatUint(seconds, 10))
+		} else if at, err := http.ParseTime(value); err == nil {
+			h.Set("Retry-After", at.UTC().Format(http.TimeFormat))
+		}
+	}
+	r.ResponseHeader = h
+	if len(r.ResponseBody) == 0 {
+		return
+	}
+	// No duplicate or extra member can hide behind a later true value.
+	var compact bytes.Buffer
+	if sent == nil && json.Compact(&compact, r.ResponseBody) == nil {
+		switch compact.String() {
+		case `{"ok":true,"result":true}`, `{"result":true,"ok":true}`:
+			return
+		}
+	}
+	var info struct {
+		OK         bool            `json:"ok"`
+		Result     json.RawMessage `json:"result"`
+		Code       int             `json:"error_code"`
+		Parameters struct {
+			RetryAfter int64 `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	if json.Unmarshal(r.ResponseBody, &info) != nil {
+		r.ResponseBody = []byte(`"[redacted]"`)
+		return
+	}
+	if info.OK && r.Outcome == outbound.OutcomeOK && sent != nil {
+		var msg Message
+		if json.Unmarshal(info.Result, &msg) == nil && msg.Chat.Type == "private" && msg.Chat.ID == sent.ChatID &&
+			msg.MessageID > 0 && (sent.MessageID == 0 || msg.MessageID == sent.MessageID) {
+			result := map[string]any{"message_id": msg.MessageID, "chat": map[string]string{"id": "[redacted]", "type": "private"}}
+			if msg.Text == sent.Text {
+				result["text"] = sent.Text
+			}
+			r.ResponseBody, _ = json.Marshal(map[string]any{"ok": true, "result": result})
+			return
+		}
+	}
+	body := map[string]any{"ok": info.OK, "description": "[redacted]"}
+	if info.Code >= 100 && info.Code < 600 {
+		body["error_code"] = info.Code
+	}
+	if delay := info.Parameters.RetryAfter; r.Outcome == outbound.OutcomeRetryAfter && delay > 0 {
+		body["parameters"] = map[string]int64{"retry_after": delay}
+	}
+	r.ResponseBody, _ = json.Marshal(body)
 }
 
 // DryProbe is `GET <base>/bot0:x/getMe` without the token (C-14.FR-11): a Bot API answers it 401 with a JSON body.
@@ -465,10 +572,6 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 		}
 		header.Set("Content-Type", "application/json")
 	}
-	var skip func(int, []byte) bool
-	if method == "getUpdates" {
-		skip = noUpdates
-	}
 	var received, business time.Time
 	var onRetryAfter func(time.Time)
 	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText") {
@@ -476,9 +579,23 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 			received, business = at, c.settings.Business.Now()
 		}
 	}
-	res, err := oc.Do(ctx, outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
+	req := outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
-		SkipRecord: skip, OnRetryAfter: onRetryAfter})
+		OnRetryAfter: onRetryAfter}
+	if method == "getUpdates" {
+		req.SkipRecord, req.MaskRecord = noUpdates, requestlog.MaskTelegramPoll
+	}
+	switch m := body.(type) {
+	case callbackAnswer:
+		if m.private {
+			req.MaskRecord = maskPrivateAnswer
+		}
+	case outgoing:
+		if id, ok := m.ChatID.(int64); ok && id > 0 {
+			req.MaskRecord = m.maskPrivateMessage
+		}
+	}
+	res, err := oc.Do(ctx, req)
 	r := resultOf(res, err)
 	if !received.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
 		r.Outcome.DateRetryAfter(received, business)

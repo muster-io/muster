@@ -1594,3 +1594,31 @@ func TestPersonAndRetryAfter(t *testing.T) {
 		t.Fatalf("429 = %d %q", status, v)
 	}
 }
+
+func TestPrivatePagePressAndEdit(t *testing.T) {
+	f, base := start(t)
+	if s, _, _ := call(t, http.MethodPost, base+"/_fake/private", `{"token":"`+token+`","from":{"id":5001},"text":"/start"}`); s != http.StatusOK {
+		t.Fatalf("private chat: %d", s)
+	}
+	updates(t, base)
+	if s, _ := bot(t, base, "sendMessage", `{"chat_id":5001,"text":"Page","reply_markup":{"inline_keyboard":[[{"text":"Ack","callback_data":"action"}]]}}`); s != http.StatusOK {
+		t.Fatalf("Page %d", s)
+	}
+	msgs := f.Messages(5001)
+	id := msgs[len(msgs)-1].ID
+	body := fmt.Sprintf(`{"chat":5001,"message_id":%d,"from":{"id":6001},"button":"Ack"}`, id)
+	if s, _ := press(t, base, body); s != http.StatusOK {
+		t.Fatalf("press %d", s)
+	}
+	q := pressOf(t, updates(t, base)[0])
+	if q.Message.Chat.Type != "private" || q.Message.Chat.ID != 5001 || q.Message.MessageID != id || q.From.ID != 6001 || q.Data != "action" {
+		t.Fatalf("private press %+v", q)
+	}
+	if s, _ := bot(t, base, "editMessageText", fmt.Sprintf(`{"chat_id":5001,"message_id":%d,"text":"Resolved"}`, id)); s != http.StatusOK {
+		t.Fatalf("edit %d", s)
+	}
+	msgs = f.Messages(5001)
+	if s, _ := press(t, base, body); s != http.StatusNotFound || len(msgs[len(msgs)-1].Edits) != 1 || len(msgs[len(msgs)-1].ReplyMarkup) != 0 {
+		t.Fatal("edit failed to remove the buttons")
+	}
+}

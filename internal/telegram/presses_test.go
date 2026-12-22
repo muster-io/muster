@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -94,9 +97,11 @@ type replyKey struct {
 }
 
 type pressBindings struct {
-	bound   map[[3]int64]delivery.Binding
-	replies map[replyKey]delivery.Binding
-	err     error
+	directMessage string
+	directLink    int64
+	bound         map[[3]int64]delivery.Binding
+	replies       map[replyKey]delivery.Binding
+	err           error
 }
 
 func (f *pressBindings) TelegramReplyBinding(_ context.Context, conn int64, group string, chat, message int64) (
@@ -951,5 +956,289 @@ func TestPressRunTestMessage(t *testing.T) {
 	if l := e.last(t, "telegram_press"); text != want || l["outcome"] != "test" ||
 		l["error"] != "the runs could not be read" || len(e.commands.calls) != 0 {
 		t.Errorf("a press the runs could not record: answer %q, %v", text, l)
+	}
+}
+
+func (f *pressBindings) DirectBinding(_ context.Context, conn int64, id, chat, message string) (delivery.Binding, error) {
+	if f.err != nil {
+		return delivery.Binding{}, f.err
+	}
+	if conn != pressConn || id != "DM0000000000D1" || chat != "5001" || message != f.directMessage {
+		return delivery.Binding{}, delivery.ErrNotBound
+	}
+	return delivery.Binding{Language: "en", SnoozeSeconds: []int64{3600, 14400}, Direct: &delivery.DirectPress{GroupPublicID: pressGroup, UserID: bobUser.ID, LinkID: f.directLink}}, nil
+}
+
+func TestDirectMessagePress(t *testing.T) {
+	e := newPressEnv(t)
+	if _, _, err := e.fake.SendPrivate(t.Context(), faketelegram.Private{Token: testToken, From: faketelegram.Sender{ID: bobTG, FirstName: "Bob"}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	id := e.send(t, bobTG, 0, e.keyboard(t, e.keys, buttons.SubjectDirect, "DM0000000000D1"))
+	e.bindings.directMessage, e.bindings.directLink = fmt.Sprint(id), 1
+	press := func(from int64, label string) Update {
+		t.Helper()
+		return e.press(t, fmt.Sprintf(`{"chat":5001,"message_id":%d,"from":{"id":%d},"button":%q}`, id, from, label))
+	}
+	check := func(u Update, text, outcome string) {
+		t.Helper()
+		got := e.handle(t, u)
+		line := e.last(t, "telegram_press")
+		if !strings.Contains(got, text) || line["outcome"] != outcome || line["direct_message"] != "DM0000000000D1" {
+			t.Fatalf("answer %q, event %v", got, line)
+		}
+	}
+	check(press(bobTG, "Ack"), "Done: Acknowledge", "done")
+	check(press(bobTG, "Snooze 4 h"), "Done: Snooze", "done")
+	if len(e.commands.calls) != 2 || e.commands.calls[1].end == nil || !e.commands.calls[1].end.Until.Equal(press0.Add(4*time.Hour)) {
+		t.Fatalf("commands %+v", e.commands.calls)
+	}
+	for _, call := range e.commands.calls {
+		if call.group != pressGroup || call.caller.Actor.ID != bobUser.ID || call.caller.Transport != audit.TransportTelegram || !call.caller.NoTakeover || call.caller.CheckPress == nil {
+			t.Fatalf("caller %+v", call)
+		}
+	}
+	for _, button := range []string{"Resolve", "Unack", "Unsnooze", "Snooze 24 h", "Until tomorrow 09:00"} {
+		check(press(bobTG, button), "could not be verified", "not_verified")
+	}
+	wrongChat := press(bobTG, "Ack")
+	wrongChat.CallbackQuery.Message.Chat.Type = "group"
+	check(wrongChat, "could not be verified", "not_verified")
+	wrongMessage := press(bobTG, "Ack")
+	wrongMessage.CallbackQuery.Message.MessageID++
+	check(wrongMessage, "could not be verified", "not_verified")
+	check(press(carolTG, "Ack"), "/profile", "not_linked")
+	e.links.users["6001"] = accountlinks.User{ID: 8, Status: accountlinks.StatusActive}
+	check(press(carolTG, "Ack"), "This message was not sent to you", "other_user")
+	e.links.users["5001"] = accountlinks.User{ID: 7, Status: accountlinks.StatusDisabled}
+	check(press(bobTG, "Ack"), "Your Muster account is disabled", "disabled")
+	e.links.users["5001"] = bobUser
+	e.bindings.directLink = 0
+	check(press(bobTG, "Ack"), "could not be verified", "not_verified")
+	e.bindings.directLink = 1
+	if len(e.commands.calls) != 2 {
+		t.Fatalf("invalid press reached dispatcher: %+v", e.commands.calls)
+	}
+	e.commands.err = &groups.RefusedError{Code: groups.CodeOwnedByOther, OwnerName: "Alice"}
+	check(press(bobTG, "Ack"), "Already taken by Alice", "refused")
+	check(press(bobTG, "Snooze 1 h"), "Already taken by Alice", "refused")
+	e.commands.err = delivery.ErrNotBound
+	check(press(bobTG, "Ack"), "could not be verified", "not_verified")
+	e.commands.err = delivery.ErrDirectDisabled
+	check(press(bobTG, "Ack"), "Your Muster account is disabled", "disabled")
+	e.bindings.err = errors.New("chat 5001")
+	check(press(bobTG, "Ack"), "could not run this command", "failed")
+	if strings.Contains(e.log.String(), "5001") {
+		t.Fatal("account id in the log")
+	}
+}
+
+// Failed verification leaves no signed subject to log. The chat still
+// marks the answer private if Telegram echoes the rejected data in a 400.
+func TestPrivateTelegramRejectedPress(t *testing.T) {
+	e := newPressEnv(t)
+	rec := &records{}
+	n := network(t, e.log)
+	n.Recorder = rec
+	client, err := NewClient(n, Settings{BaseURL: e.fake.URL(), Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &CallbackQuery{ID: "private-query", Data: "invalid-private-action", From: User{ID: 500190823},
+		Message: &Message{MessageID: 42, Chat: Chat{ID: 500190824, Type: "private"}}}
+	fault(t, e.fake, "answerCallbackQuery", 400, fmt.Sprintf(`{"ok":false,"error_code":400,"description":"Bad Request: %s %s %d %d"}`, q.ID, q.Data, q.From.ID, q.Message.Chat.ID), 1)
+	if err := e.presses.Handle(t.Context(), Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: client}, Update{CallbackQuery: q}); err != nil {
+		t.Fatal(err)
+	}
+	event := e.last(t, "telegram_press")
+	if event["outcome"] != outcomeNotVerified || event["direct_message"] != "" || event["error"] == nil || len(e.commands.calls) > 0 {
+		t.Fatal("a rejected press must log the failed answer without attributing a message or running a command")
+	}
+	got := rec.got()
+	if len(got) != 1 || got[0].Status != 400 || got[0].Operation != "answerCallbackQuery" || !strings.Contains(string(got[0].ResponseBody), "[redacted]") {
+		t.Fatal("expected a masked 400 record of the refused answer")
+	}
+	for _, value := range []string{q.ID, q.Data, fmt.Sprint(q.From.ID), fmt.Sprint(q.Message.Chat.ID)} {
+		if strings.Contains(e.log.String(), value) || strings.Contains(fmt.Sprint(e.path.outcomes), value) {
+			t.Error("the provider's echo reached the event log")
+		}
+		if strings.Contains(fmt.Sprint(got[0].RequestHeader, string(got[0].RequestBody), got[0].ResponseHeader, string(got[0].ResponseBody), got[0].Error), value) {
+			t.Error("private press data reached the Request log")
+		}
+	}
+}
+
+// The webhook and polling both use ParseUpdate. A repeated field can
+// replace the marker and any of the secrets before the press is handled.
+func TestPrivateTelegramParsedPress(t *testing.T) {
+	const (
+		initial = `"id":"original-query","data":"original-action","from":{"id":500190823,"username":"original-user"}`
+		final   = `"I\u0044":"final-query","DATA":"invalid-direct-action","FROM":{"ID":500190825,"username":"final-user"}`
+		private = `"message":{"message_id":42,"chat":{"ID":500190824,"TYPE":"pri\u0076ate"}}`
+		channel = `"message":{"message_id":43,"chat":{"id":-100190826,"type":"channel"}}`
+		success = `{"ok":true,"result":true}`
+	)
+	values := []string{"original-query", "original-action", "500190823", "original-user", "500190824",
+		"final-query", "invalid-direct-action", "500190825", "final-user", "-100190826"}
+
+	for _, tc := range []struct {
+		name, fields string
+		ordinary     bool
+	}{
+		{"chat type replaced", initial + `,"message":{"message_id":42,"chat":{"id":500190824,"type":"private","TYPE":"channel"}}`, false},
+		{"split", initial + `}, "CaLLBaCk_\u0051ueRY":{` + private + `}, "callback_query":{` + final + "," + channel, false},
+		{"null message", initial + "," + private + `,"MESSAGE":null,` + final, false},
+		{"null between parts", initial + "," + private + `},"CALLBACK_QUERY":null,"callback_query":{` + final, false},
+		{"channel", final + "," + channel, true},
+	} {
+		for _, status := range []int{200, 400} {
+			t.Run(fmt.Sprintf("%s/%d", tc.name, status), func(t *testing.T) {
+				e := newPressEnv(t)
+				rec := &records{}
+				n := network(t, e.log)
+				n.Recorder = rec
+				client, err := NewClient(n, Settings{BaseURL: e.fake.URL(), Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := `{"update_id":1,"callback_query":{` + tc.fields + `}}`
+				u, err := ParseUpdate([]byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u.CallbackQuery == nil || u.CallbackQuery.Message != nil && u.CallbackQuery.Message.Chat.Type == "private" {
+					t.Fatal("expected the decoded message to lose the private marker")
+				}
+				body := success
+				if status == 400 {
+					var echo []string
+					for _, v := range values {
+						if strings.Contains(raw, v) {
+							echo = append(echo, v)
+						}
+					}
+					body = fmt.Sprintf(`{"ok":false,"error_code":400,"description":"Bad Request: %s"}`, strings.Join(echo, " "))
+					if tc.name == "null message" {
+						body = strings.NewReplacer("query", `que\u0072y`, "action", `act\u0069on`,
+							"50019082", `5001\u0039082`, "user", `us\u0065r`).Replace(body)
+					}
+				}
+				fault(t, e.fake, "answerCallbackQuery", status, body, 1)
+				if err := e.presses.Handle(t.Context(), Conn{ID: pressConn, PublicID: "CN0000000000T1", Client: client}, u); err != nil {
+					t.Fatal(err)
+				}
+				event := e.last(t, "telegram_press")
+				got := rec.got()
+				if event["outcome"] != outcomeNotVerified || event["direct_message"] != "" || (event["error"] != nil) != (status == 400) || len(e.commands.calls) != 0 {
+					t.Fatal("an invalid action must stay unverified")
+				}
+				if len(got) != 1 || got[0].Status != status || got[0].Operation != "answerCallbackQuery" ||
+					!strings.Contains(string(got[0].RequestBody), "could not be verified") ||
+					status == 200 && string(got[0].ResponseBody) != success ||
+					status == 400 && !strings.Contains(string(got[0].ResponseBody), `"error_code":400`) {
+					t.Fatal("lost diagnostics of the answer")
+				}
+				r := got[0]
+				record := fmt.Sprint(r.RequestHeader, string(r.RequestBody), r.ResponseHeader, string(r.ResponseBody), r.Error)
+				if tc.ordinary {
+					if !strings.Contains(string(r.RequestBody), u.CallbackQuery.ID) ||
+						status == 400 && (string(r.ResponseBody) != body || !strings.Contains(fmt.Sprint(event["error"]), "final-query")) {
+						t.Error("lost ordinary channel diagnostics")
+					}
+					return
+				}
+				if !strings.Contains(string(r.RequestBody), "[redacted]") ||
+					status == 400 && !strings.Contains(string(r.ResponseBody), "[redacted]") {
+					t.Error("missing redaction of a private answer")
+				}
+				var answer envelope
+				if json.Unmarshal(r.ResponseBody, &answer) != nil || status == 400 && answer.ErrorCode != 400 {
+					t.Fatal("lost the Telegram error code")
+				}
+				for _, v := range values {
+					if strings.Contains(record, v) || strings.Contains(answer.Description, v) ||
+						strings.Contains(e.log.String(), v) || strings.Contains(fmt.Sprint(e.path.outcomes), v) {
+						t.Error("a private callback field reached an answer record, outcome or event")
+						break
+					}
+				}
+			})
+		}
+	}
+}
+
+// An answer can echo the private update in headers or arbitrary bytes.
+// Check the record after a real call and the original client result.
+func TestPrivateTelegramAnswerRecord(t *testing.T) {
+	const (
+		normal  = " { \"result\": true, \"ok\": true }\n"
+		echo    = `untrusted-echo`
+		escaped = `untr\u0075sted-echo`
+	)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		kind   delivery.OutcomeKind
+		code   int
+	}{
+		{"normal", 200, normal, delivery.OutcomeOK, 0},
+		{"duplicates", 200, `{"ok":true,"result":"untrusted-echo","result":true,"other":"untr\u0075sted-echo"}`, delivery.OutcomeOK, 0},
+		{"refused", 400, `{"ok":false,"error_code":400,"description":"untrusted-echo","descript\u0069on":"untr\u0075sted-echo"}`, delivery.OutcomeUnknown, 400},
+		{"limited", 200, `{"ok":false,"error_code":429,"description":"untr\u0075sted-echo","parameters":{"retry_after":14,"detail":"untrusted-echo"}}`, delivery.OutcomeRetryAfter, 429},
+		{"malformed", 400, `{"description":"untr\u0075sted-echo`, delivery.OutcomeTransient, 0},
+		{"too large", 400, echo + strings.Repeat("x", maxAnswerBytes), delivery.OutcomeUnknown, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				b, _ := io.ReadAll(r.Body)
+				if string(b) != `{"callback_query_id":"4","text":"Wait 14 seconds"}` {
+					t.Error("masking changed the actual answer")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "13")
+				w.Header().Set("X-Echo", escaped)
+				w.Header().Set("X-"+echo, echo)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			rec := &records{}
+			n := network(t, nil)
+			n.Recorder = rec
+			c, err := NewClient(n, Settings{BaseURL: srv.URL, Token: testToken, Owner: outbound.Owner{Connection: pressConn}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := c.answerCallbackQuery(t.Context(), outbound.ClassInteractive, "4", "Wait 14 seconds", true)
+			if res.Status != tc.status || res.Outcome.Kind != tc.kind || res.Code != tc.code ||
+				len(tc.body) <= maxAnswerBytes && string(res.Body) != tc.body ||
+				tc.code != 0 && res.Description != echo || tc.code == 429 && res.Outcome.RetryAfter != 14*time.Second {
+				t.Fatal("private record masking changed the client outcome")
+			}
+			got := rec.got()
+			if len(got) != 1 {
+				t.Fatal("expected one answer record")
+			}
+			r := got[0]
+			if r.Status != tc.status || r.ResponseHeader.Get("Retry-After") != "13" ||
+				r.ResponseHeader.Get("Content-Type") != "application/json" ||
+				string(r.RequestBody) != `{"callback_query_id":"[redacted]","text":"Wait 14 seconds"}` ||
+				r.ResponseBodyBytes != int64(min(len(tc.body), maxAnswerBytes+1)) ||
+				tc.body == normal && string(r.ResponseBody) != normal {
+				t.Fatal("lost answer diagnostics or changed regular text")
+			}
+			record := strings.ToLower(fmt.Sprint(r.ResponseHeader, r.Error, string(r.ResponseBody)))
+			if strings.Contains(record, echo) || strings.Contains(record, escaped) {
+				t.Fatal("private echo in the recorded body, header or error")
+			}
+			if tc.code != 0 {
+				var env envelope
+				if json.Unmarshal(r.ResponseBody, &env) != nil || env.ErrorCode != tc.code || env.Description != "[redacted]" ||
+					tc.code == 429 && env.Parameters.RetryAfter != 14 {
+					t.Fatal("lost private refusal or retry diagnostics")
+				}
+			}
+		})
 	}
 }

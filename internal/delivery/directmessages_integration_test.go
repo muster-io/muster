@@ -20,8 +20,10 @@ import (
 
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
+	connectiondb "github.com/muster-io/muster/internal/connections/dbgen"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -153,11 +155,13 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 
 type directRecorder struct {
 	*deliverytest.Recorder
-	send func(delivery.DirectContent) delivery.DirectOutcome
+	sendConnection string
+	send           func(delivery.DirectContent) delivery.DirectOutcome
+	edit           func(delivery.DirectContent) delivery.DirectOutcome
 }
 
 func (r directRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
-	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || len(m.Message.Buttons) == 0 || m.ConnectionPublicID != "CN0000000000TG" {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || len(m.Message.Buttons) == 0 || m.ConnectionPublicID != r.sendConnection {
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
 	}
 	return r.send(m)
@@ -179,7 +183,7 @@ func newDirectLive(t *testing.T, s dbtest.Server) *directLive {
 	l.user = l.count(t, `SELECT id FROM users WHERE login='alice'`)
 	l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
  VALUES ($1,'AKAAAAAAAAAAA1',$2,'telegram',$3,'85296374',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
-	l.sender = directRecorder{Recorder: l.rec, send: acceptedDirect}
+	l.sender = directRecorder{Recorder: l.rec, sendConnection: "CN0000000000TG", send: acceptedDirect}
 	for _, w := range []*delivery.Worker{l.a, l.b} {
 		w.DirectKeys, w.DirectPages = l.keys, l.groups
 		w.MaxWait = time.Hour
@@ -819,6 +823,85 @@ func TestIntegrationTelegramPreparedPage(t *testing.T) {
 	})
 }
 
+// Pause the edit after taking its token. Another replica can claim an
+// expired lease, or hold the original chat through an Account link reply.
+func TestIntegrationTelegramPreparedEdit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, change := range []string{"slow lookup", "reclaimed", "unlinked", "changed chat", "reply"} {
+			t.Run(change, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				const chat = 85296374
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, delayedRecord(func() {
+					l.real.Advance(2 * time.Second)
+				}), 7)
+				f.ResetFaults()
+				reply := l.accountLinkReply(t, a)
+				if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: chat}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				l.a.Adapters[delivery.TypeTelegram] = a
+				m := l.queue(t, "PreparedEdit", true)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				l.business.Advance(time.Second)
+				l.ack(t, m.GroupPublicID)
+				finish := l.pauseTelegramPage(t, a)
+				state, reason, edits, requests := "edited", "", 1, 2
+				switch change {
+				case "slow lookup":
+					// The request finishes past the original lease.
+					l.real.Advance(delivery.Lease - time.Second)
+					l.resolve(t, m.GroupPublicID)
+				case "reclaimed":
+					l.real.Advance(delivery.Lease)
+					l.round(t, l.b)
+				case "unlinked":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+					state, edits, requests = "none", 0, 1
+				case "changed chat":
+					l.exec(t, `UPDATE account_links SET external_id='85296375' WHERE id=$1`, l.link)
+					state, reason, edits, requests = "failed", groups.PageNoAccountLink, 0, 1
+				case "reply":
+					if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: 7, Times: 1}); err != nil {
+						t.Fatal(err)
+					}
+					reply(chat)
+					until := l.business.Now().Add(7 * time.Second)
+					l.business.Advance(2 * time.Second)
+					if err := finish(); err != nil {
+						t.Fatal(err)
+					}
+					l.want(t, m.Page, "sent", "")
+					if len(f.Requests()) != 2 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != 1 ||
+						l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due'
+ AND edit_next_attempt_at=$2 AND edit_attempts=0 AND edit_first_failed_at IS NULL`, m.Page, until) != 1 {
+						t.Fatal("the edit lost the hold deadline or recorded a second receipt")
+					}
+					l.business.Set(until)
+					l.round(t, l.b)
+					requests++
+				}
+				if err := finish(); err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, m.Page, "sent", "")
+				msgs := f.Messages(chat)
+				if len(f.Requests()) != requests || len(msgs) != 2 || len(msgs[1].Edits) != edits ||
+					l.count(t, `SELECT count(*) FROM direct_messages d JOIN page_users u ON u.page_id=d.page_id AND u.user_id=d.user_id
+ WHERE d.page_id=$1 AND d.chat_id='85296374' AND d.message_id=$2 AND d.attempts=1 AND d.snooze_buttons_confirmed
+ AND d.snooze_button_seconds IS NOT NULL AND u.outcome='delivered' AND d.edit_state=$3 AND d.edit_attempts=$4
+ AND coalesce(d.edit_error,'')=$5 AND d.edit_next_attempt_at IS NULL
+ AND ((d.account_link_id IS NULL AND d.edit_status IS NULL) OR (d.account_link_id=$6 AND d.edit_status='acknowledged'))`,
+						m.Page, fmt.Sprint(msgs[1].ID), state, edits, reason, l.link) != 1 {
+					t.Fatalf("%s: expected %s with %d edits and the original delivered Page", change, state, edits)
+				}
+			})
+		}
+	})
+}
+
 func TestIntegrationDirectBudget(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		l := newDirectLive(t, s)
@@ -897,6 +980,10 @@ func TestIntegrationDirectLongSnoozeList(t *testing.T) {
 		l.business.Advance(time.Second)
 		l.round(t, l.b)
 		l.want(t, next.Page, "sent", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE snooze_buttons_confirmed
+            AND cardinality(snooze_button_seconds)=$1`, buttons.MaxSnoozeDurations) != 2 {
+			t.Fatal("stored durations not on the keyboard")
+		}
 	})
 }
 
@@ -1574,4 +1661,1298 @@ func (l *directLive) preparedHold(t *testing.T, chat, connection int) {
 	if int64(len(f.Requests())) != want || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != want {
 		t.Fatal("the prepared delivery did not publish once after expiry")
 	}
+}
+
+func (r directRecorder) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || len(m.Message.Buttons) != 0 || m.ConnectionPublicID != "CN0000000000TG" || m.ChatID != "85296374" || m.MessageID != "81" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	if r.edit != nil {
+		return r.edit(m)
+	}
+	return acceptedDirect(m)
+}
+
+// Block the HTTP response while the other replica changes the Alert Group.
+// Only acceptance of the send can turn the first status change into one edit.
+func TestIntegrationDirectEditDuringSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"ack and reopen", "indefinite snooze", "not sent", "unlink"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, `UPDATE users SET time_zone='Europe/Moscow' WHERE id=$1`, l.user)
+				m := l.queue(t, "Inflight", false)
+				started, release := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				l.sender.send = func(content delivery.DirectContent) delivery.DirectOutcome {
+					close(started)
+					<-release
+					if name == "not sent" {
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+					}
+					return acceptedDirect(content)
+				}
+				var lines []string
+				l.sender.edit = func(content delivery.DirectContent) delivery.DirectOutcome {
+					lines = append(lines, content.Message.Lines[1])
+					return acceptedDirect(content)
+				}
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(t.Context()); done <- err }()
+				select {
+				case <-started:
+				case err := <-done:
+					t.Fatalf("send never started: %v", err)
+				}
+				want, status := "Acknowledged by alice at 15:00", "acknowledged"
+				if name == "indefinite snooze" {
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionSnooze)
+					if _, err := l.groups.Snooze(t.Context(), who, m.GroupPublicID, groups.SnoozeEnd{NoEnd: true}); err != nil {
+						t.Fatal(err)
+					}
+					want, status = "Snoozed by alice indefinitely", "snoozed"
+				} else {
+					l.ack(t, m.GroupPublicID)
+				}
+				if name == "ack and reopen" {
+					l.business.Advance(time.Minute)
+					l.snapshotOf(t, "Inflight", "resolved", "2026-10-07T11:00:00Z", "Inflight")
+					l.business.Advance(time.Minute)
+					l.snapshotOf(t, "Inflight", "firing", "2026-10-07T12:02:00Z", "Inflight")
+					if l.count(t, `SELECT reopen_count FROM alert_groups WHERE id=$1`, m.Group) != 1 {
+						t.Fatal("no Reopen during send")
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sending' AND edit_state='none'
+                    AND edit_status=$2 AND edit_at=$3 AND edit_actor_user_id=$4 AND edit_until IS NULL AND edit_next_attempt_at IS NULL`, m.Page, status, t0, l.user) != 1 {
+					t.Fatal("lost or changed the first status while sending")
+				}
+				if name == "unlink" {
+					l.exec(t, "DELETE FROM account_links WHERE id=$1", l.link)
+				}
+				l.round(t, l.b)
+				unblock()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.round(t, l.b)
+				if name == "not sent" || name == "unlink" {
+					if len(lines) != 0 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='none' AND edit_status IS NULL AND edit_at IS NULL AND edit_actor_user_id IS NULL AND lease_until IS NULL`, m.Page) != 1 {
+						t.Fatal("kept a provisional edit")
+					}
+					if name == "not sent" {
+						l.want(t, m.Page, "dropped", "")
+					} else {
+						l.want(t, m.Page, "sent", "")
+					}
+					return
+				}
+				l.want(t, m.Page, "sent", "")
+				l.resolve(t, m.GroupPublicID)
+				l.both(t)
+				if !slices.Equal(lines, []string{want}) || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1 AND edit_at=$2`, m.Page, t0) != 1 {
+					t.Fatalf("one edit, got %v", lines)
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectEdit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"accepted", "fatal", "unlinked", "budget", "retry", "follow"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, "UPDATE organizations SET time_zone='Asia/Tokyo'")
+				m := l.queue(t, "DirectEdit", false)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				var edits atomic.Int32
+				var line string
+				l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+					line = m.Message.Lines[1]
+					n := edits.Add(1)
+					switch name {
+					case "fatal":
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "account"}}
+					case "budget":
+						return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+					case "retry":
+						if n == 1 {
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+						}
+						if n == 2 {
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+						}
+					}
+					return acceptedDirect(m)
+				}
+				if name == "follow" {
+					l.fire(t, "Main", "Main")
+					mainID := l.group(t, "Main")
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionAttach)
+					if _, err := l.groups.Attach(t.Context(), who, m.GroupPublicID, mainID); err != nil {
+						t.Fatal(err)
+					}
+					l.ack(t, mainID)
+				} else {
+					l.ack(t, m.GroupPublicID)
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_status='acknowledged' AND edit_actor_user_id=$2`, m.Page, l.user) != 1 {
+					t.Fatal("no due edit in the dispatcher's transaction")
+				}
+				if name == "unlinked" {
+					l.exec(t, "DELETE FROM account_links WHERE id=$1", l.link)
+				}
+				if name == "budget" {
+					l.exec(t, "UPDATE direct_messages SET edit_attempts=$1 WHERE page_id=$2", delivery.TransientBudgetAttempts-1, m.Page)
+				}
+				l.both(t)
+				state, attempts, calls := "edited", 1, int32(1)
+				switch name {
+				case "fatal":
+					state = "failed"
+				case "unlinked":
+					state, attempts, calls = "none", 0, 0
+				case "budget":
+					state, attempts = "failed", int(delivery.TransientBudgetAttempts)
+				case "retry":
+					l.business.Advance(6 * time.Second)
+					next := l.queue(t, "AfterRateLimit", false)
+					l.round(t, l.b)
+					l.want(t, next.Page, "waiting", "")
+					if edits.Load() != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_attempts=0 AND edit_next_attempt_at=$2`, m.Page, t0.Add(7*time.Second)) != 1 {
+						t.Fatal("429 did not hold the edit and next send together")
+					}
+					l.business.Advance(time.Second)
+					l.round(t, l.a)
+					l.want(t, next.Page, "sent", "")
+					if edits.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_attempts=1 AND edit_first_failed_at=$2`, m.Page, l.business.Now()) != 1 {
+						t.Fatal("retry lost the Transient budget or followed send spacing")
+					}
+					l.business.Advance(time.Minute)
+					l.round(t, l.b)
+					attempts, calls = 2, 3
+				}
+				l.round(t, l.b)
+				l.want(t, m.Page, "sent", "")
+				if edits.Load() != calls || (calls != 0 && line != "Acknowledged by alice at 21:00") || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state=$2 AND edit_attempts=$3 AND edit_next_attempt_at IS NULL AND coalesce(edit_error,'')<>'account' AND chat_id='85296374' AND message_id='81'`, m.Page, state, attempts) != 1 {
+					t.Fatalf("edit %q, calls %d, want %s in %d attempts: %s", line, edits.Load(), state, attempts, l.log.String())
+				}
+			})
+		}
+	})
+}
+
+func (l *directLive) secondBot(t *testing.T) int64 {
+	t.Helper()
+	return l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
+ bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+ VALUES ($1,'CN0000000000B8','telegram','second pager','http://tg2','long_polling','\x02','k1',$2,15,1,$2,$2) RETURNING id`, l.orgID, t0)
+}
+
+// Re-linking the same Telegram account through another bot retains the
+// Account link id. Moving it back must never make Resolve replace Ack.
+func TestIntegrationDirectEditRelink(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"before", "sending", "transient", "429", "blocked 429", "accepted", "unlink", "chat"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				other := l.secondBot(t)
+				m := l.queue(t, "Relink", false)
+				unblock, started := make(chan struct{}), make(chan struct{})
+				release := sync.OnceFunc(func() { close(unblock) })
+				defer release()
+				if name == "sending" {
+					l.sender.send = func(c delivery.DirectContent) delivery.DirectOutcome {
+						close(started)
+						<-unblock
+						return acceptedDirect(c)
+					}
+				} else {
+					l.round(t, l.a)
+					l.want(t, m.Page, "sent", "")
+					l.ack(t, m.GroupPublicID)
+				}
+				var calls atomic.Int32
+				l.sender.edit = func(c delivery.DirectContent) delivery.DirectOutcome {
+					if calls.Add(1) == 1 && name != "sending" {
+						close(started)
+						<-unblock
+						switch name {
+						case "transient", "unlink":
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+						case "429", "blocked 429":
+							return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+						}
+					}
+					return acceptedDirect(c)
+				}
+				done := make(chan struct{})
+				var workErr error
+				before := name == "before" || name == "chat"
+				if !before {
+					go func() { defer close(done); _, workErr = l.a.Round(t.Context()) }()
+					select {
+					case <-started:
+					case <-done:
+						t.Fatalf("call never started: %v", workErr)
+					}
+					if name == "sending" {
+						l.ack(t, m.GroupPublicID)
+					}
+				}
+				switch name {
+				case "blocked 429":
+					// The call has started. Let its answer wait on the bucket,
+					// then move the link before the worker can store the hold.
+					l.withBucketLocked(t, func() {
+						release()
+						<-done
+					}, func(tx groups.DBTX) error {
+						_, err := tx.Exec(t.Context(), `UPDATE account_links SET connection_id=$1 WHERE id=$2`, other, l.link)
+						return err
+					})
+				case "unlink":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+				case "chat":
+					l.exec(t, `UPDATE account_links SET external_id='85296375' WHERE id=$1`, l.link)
+				default:
+					l.exec(t, `UPDATE account_links SET connection_id=$1 WHERE id=$2`, other, l.link)
+				}
+				release()
+				if !before {
+					<-done
+					if workErr != nil {
+						t.Fatal(workErr)
+					}
+				}
+				l.round(t, l.b)
+				l.want(t, m.Page, "sent", "")
+				state, reason, attempts, edits := "failed", groups.PageNoAccountLink, 1, int32(1)
+				switch name {
+				case "before", "sending", "chat":
+					attempts, edits = 0, 0
+				case "accepted":
+					state, reason = "edited", ""
+				case "unlink":
+					state, reason = "none", ""
+				case "429", "blocked 429":
+					attempts = 0
+					if l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1 AND chat_id='85296374' AND held_until=$2`, l.tg, t0.Add(7*time.Second)) != 1 {
+						t.Error("lost the original chat hold")
+					}
+				}
+				check := func(stage string) {
+					t.Helper()
+					if calls.Load() != edits || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent'
+ AND connection_id=$2 AND chat_id='85296374' AND message_id='81' AND edit_state=$3 AND coalesce(edit_error,'')=$4
+ AND edit_attempts=$5 AND edit_next_attempt_at IS NULL AND lease_until IS NULL
+ AND ((account_link_id=$6 AND edit_status='acknowledged' AND edit_at=$7 AND edit_actor_user_id=$8 AND edit_state<>'none')
+ OR (account_link_id IS NULL AND edit_state='none' AND edit_status IS NULL AND edit_at IS NULL AND edit_actor_user_id IS NULL))`,
+						m.Page, l.tg, state, reason, attempts, l.link, t0, l.user) != 1 {
+						t.Errorf("%s: want %s/%s in %d attempts, calls %d, want %d", stage, state, reason, attempts, calls.Load(), edits)
+					}
+				}
+				check("first change")
+				if name == "unlink" {
+					l.exec(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+ VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296374',$4)`, l.orgID, l.user, l.tg, t0)
+				} else {
+					l.exec(t, `UPDATE account_links SET connection_id=$1,external_id='85296374' WHERE id=$2`, l.tg, l.link)
+				}
+				l.business.Advance(time.Minute)
+				l.resolve(t, m.GroupPublicID)
+				l.both(t)
+				check("Resolve after moving back")
+				l.want(t, m.Page, "sent", "")
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectEditLease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		t.Run("late answer after recovery", func(t *testing.T) { checkDirectEditLease(t, s, false) })
+		t.Run("one token at expiry", func(t *testing.T) { checkDirectEditLease(t, s, true) })
+	})
+}
+
+func checkDirectEditLease(t *testing.T, s dbtest.Server, oneToken bool) {
+	t.Helper()
+	l := newDirectLive(t, s)
+	m := l.queue(t, "Lease", false)
+	l.round(t, l.a)
+	l.ack(t, m.GroupPublicID)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Hour}}
+		}
+		return acceptedDirect(m)
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	done := make(chan error, 1)
+	go func() { _, err := l.a.Round(t.Context()); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("edit never started: %v", err)
+	}
+	l.business.Advance(2 * time.Second)
+	next := l.queue(t, "New", true)
+	ctx := t.Context()
+	wait, err := l.b.Round(ctx)
+	l.want(t, next.Page, "waiting", "")
+	if err != nil || wait <= 0 || wait > delivery.Lease || calls.Load() != 1 {
+		t.Fatalf("shared lease lost or replica would spin: wait %s, calls %d, err %v", wait, calls.Load(), err)
+	}
+	l.real.Advance(delivery.Lease)
+	now := l.business.Now()
+	if oneToken {
+		l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=1, refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+		// Another replica at the edit rank must leave the expired lease to
+		// the Page. A lock held by a late settlement must skip both rows.
+		q := dbgen.New(l.d.Pool)
+		edits, err := q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: l.orgID, Due: now, Now: l.real.Now(), Lim: 1})
+		if err != nil || len(edits) != 1 || !edits[0].Hidden || edits[0].Blocker != "" ||
+			edits[0].ConnectionID != l.tg || !edits[0].DueAt.Equal(now.Add(-2*time.Second)) {
+			t.Fatalf("expected the edit boundary without a live owner at expiry: %v, %v", edits, err)
+		}
+		if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			if _, err := tx.Exec(ctx, `SELECT id FROM direct_messages WHERE page_id=$1 FOR NO KEY UPDATE`, m.Page); err != nil {
+				return err
+			}
+			pages, err := q.ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{
+				OrgID: l.orgID, Due: now, RealNow: l.real.Now(), BatchSize: 1, Owner: "other", Until: l.real.Now().Add(delivery.Lease),
+			})
+			if len(pages) != 0 {
+				return errors.New("claimed a Page while its expired edit lease was locked")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.round(t, l.b)
+	l.want(t, next.Page, "sent", "")
+	checkDue := func() {
+		t.Helper()
+		if calls.Load() != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent'
+			AND edit_state='due' AND edit_attempts=0 AND edit_status='acknowledged' AND edit_next_attempt_at=$2
+			AND lease_owner IS NULL AND lease_until IS NULL`, m.Page, now.Add(time.Second+delivery.TokenMargin)) != 1 ||
+			l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 0 {
+			t.Fatal("the Page must take the only token and leave the original edit due")
+		}
+	}
+	if oneToken {
+		checkDue()
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if oneToken {
+		checkDue()
+		l.business.Advance(time.Second + delivery.TokenMargin)
+		l.round(t, l.b)
+	}
+	if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, m.Page) != 1 || l.count(t, "SELECT count(*) FROM telegram_chat_holds") != 0 {
+		t.Fatal("stale settlement changed the edit or chat hold")
+	}
+}
+
+func (l *directLive) binding(t *testing.T, page int64) delivery.Binding {
+	t.Helper()
+	var id string
+	if err := l.d.Pool.QueryRow(t.Context(), `SELECT public_id FROM direct_messages WHERE page_id=$1`, page).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	b, err := l.svc.DirectBinding(t.Context(), l.tg, id, "85296374", "81")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func (l *directLive) presser(b delivery.Binding) groups.Caller {
+	who := l.alice
+	who.Transport, who.NoTakeover = audit.TransportTelegram, true
+	roles := auth.Roles{"responder": {groups.PermissionAcknowledge, groups.PermissionSnooze}}
+	who.Permissions = roles.Permissions("responder")
+	who.CheckPress = b.CheckDirect("telegram", "85296374", l.user, roles, 0)
+	return who
+}
+
+// A changed or removed duration cannot give a previously signed index a new
+// meaning. Even if an earlier attempt reached the messenger, retries show the
+// same durations. Earlier replicas cannot confirm a keyboard on settlement.
+func TestIntegrationDirectButtonDurations(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Buttons", false)
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600,14400}' WHERE id=$1`, l.routeID)
+		var labels []string
+		l.sender.send = func(content delivery.DirectContent) delivery.DirectOutcome {
+			for _, b := range content.Message.Buttons {
+				labels = append(labels, b.Label)
+			}
+			if len(labels) == 3 {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Second}}
+			}
+			return acceptedDirect(content)
+		}
+		l.round(t, l.a)
+		l.want(t, m.Page, "waiting", "")
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds='{7200}' WHERE id=$1`, l.routeID)
+		l.business.Advance(2 * time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+		if len(labels) != 6 || !slices.Equal(labels[:3], labels[3:]) {
+			t.Fatalf("retry buttons %v", labels)
+		}
+		ctx := t.Context()
+		until := l.business.Now().Add(time.Hour)
+		for _, step := range []string{"changed", "removed", "older"} {
+			switch step {
+			case "removed":
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{}' WHERE id=$1`, l.routeID)
+			case "older":
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
+				l.exec(t, `UPDATE direct_messages SET snooze_buttons_confirmed=false WHERE page_id=$1`, m.Page)
+			}
+			b := l.binding(t, m.Page)
+			if step == "older" && len(b.SnoozeSeconds) != 0 || step != "older" && !slices.Equal(b.SnoozeSeconds, []int64{3600, 14400}) {
+				t.Fatalf("%s: %v", step, b.SnoozeSeconds)
+			}
+			who := l.presser(b)
+			if _, err := l.groups.Snooze(ctx, who, m.GroupPublicID, groups.SnoozeEnd{Until: &until}); !errors.Is(err, delivery.ErrNotBound) {
+				t.Fatalf("%s: %v", step, err)
+			}
+		}
+		if _, err := l.groups.Acknowledge(ctx, l.presser(l.binding(t, m.Page)), m.GroupPublicID); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// The messenger found a live User and binding. An Admin commits a change
+// before the dispatcher can acquire the User lock. Both Commands must see it.
+func TestIntegrationDirectPressRace(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"viewer", "disabled", "deleted", "relinked", "connection", "message", "chat", "duration", "owned ack", "owned snooze"} {
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Press", false)
+				l.exec(t, `UPDATE routes SET snooze_durations_seconds='{3600}' WHERE id=$1`, l.routeID)
+				l.round(t, l.a)
+				who := l.presser(l.binding(t, m.Page))
+				var other int64
+				if strings.HasPrefix(name, "owned") {
+					other = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+                        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+				}
+				var pressErr error
+				done := make(chan struct{})
+				err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+					var pid int32
+					if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM users WHERE id=$1 FOR UPDATE`, l.user).Scan(&pid); err != nil {
+						return err
+					}
+					go func() {
+						defer close(done)
+						if name == "duration" || name == "owned snooze" || name == "disabled" {
+							until := l.business.Now().Add(time.Hour)
+							_, pressErr = l.groups.Snooze(ctx, who, m.GroupPublicID, groups.SnoozeEnd{Until: &until})
+						} else {
+							_, pressErr = l.groups.Acknowledge(ctx, who, m.GroupPublicID)
+						}
+					}()
+					if !l.blockedOrDone(t, done, pid) {
+						return errors.New("press passed the held User lock")
+					}
+					var err error
+					switch name {
+					case "viewer":
+						_, err = tx.Exec(ctx, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+					case "disabled":
+						_, err = tx.Exec(ctx, `UPDATE users SET status='disabled' WHERE id=$1`, l.user)
+					case "deleted", "relinked":
+						if _, err = tx.Exec(ctx, `DELETE FROM account_links WHERE id=$1`, l.link); err != nil {
+							return err
+						}
+						if name == "deleted" {
+							_, err = tx.Exec(ctx, `UPDATE users SET status='deleted',deleted_at=$2 WHERE id=$1`, l.user, t0)
+						} else {
+							_, err = tx.Exec(ctx, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+                                VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296374',$4)`, l.orgID, l.user, l.tg, t0)
+						}
+					case "connection":
+						_, err = tx.Exec(ctx, `UPDATE connections SET deleted_at=$2 WHERE id=$1`, l.tg, t0)
+					case "message":
+						_, err = tx.Exec(ctx, `UPDATE direct_messages SET message_id='82' WHERE page_id=$1`, m.Page)
+					case "chat":
+						_, err = tx.Exec(ctx, `UPDATE direct_messages SET chat_id='85296375' WHERE page_id=$1`, m.Page)
+					case "duration":
+						_, err = tx.Exec(ctx, `UPDATE routes SET snooze_durations_seconds='{7200}' WHERE id=$1`, l.routeID)
+					case "owned ack", "owned snooze":
+						bob := l.alice
+						bob.Actor = audit.User(other, "SR0000000000B1")
+						_, err = l.groups.Acknowledge(ctx, bob, m.GroupPublicID)
+					}
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-done
+				var forbidden *groups.ForbiddenError
+				var refused *groups.RefusedError
+				switch name {
+				case "viewer":
+					if !errors.As(pressErr, &forbidden) {
+						t.Fatalf("viewer: %v", pressErr)
+					}
+				case "disabled":
+					if !errors.Is(pressErr, delivery.ErrDirectDisabled) {
+						t.Fatalf("disabled: %v", pressErr)
+					}
+				case "owned ack", "owned snooze":
+					if !errors.As(pressErr, &refused) || refused.Code != groups.CodeOwnedByOther || refused.OwnerName != "Bob" ||
+						l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status='acknowledged' AND owner_user_id=$2`, m.Group, other) != 1 {
+						t.Fatalf("Owner after delayed press: %v", pressErr)
+					}
+					return
+				default:
+					if !errors.Is(pressErr, delivery.ErrNotBound) {
+						t.Fatalf("stale binding: %v", pressErr)
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status='firing'`, m.Group) != 1 {
+					t.Fatal("press changed state")
+				}
+				if name == "deleted" || name == "relinked" {
+					l.resolve(t, m.GroupPublicID)
+					l.round(t, l.b)
+					if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent' AND account_link_id IS NULL
+                        AND message_id='81' AND chat_id='85296374' AND edit_state='none' AND edit_attempts=0`, m.Page) != 1 {
+						t.Fatal("lost or edited a message of a removed link")
+					}
+				}
+			})
+		}
+	})
+}
+
+// With one place in the batch, the earlier job of either kind wins. Replies
+// win ties. A claim on the next round must not see a stray lease on the loser.
+func TestIntegrationDirectEditRank(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+			t.Run(offset.String(), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch = 1
+				m := l.queue(t, "Edit", false)
+				l.round(t, l.a)
+				l.ack(t, m.GroupPublicID)
+				l.attach(t, l.dests[0])
+				l.fire(t, "Reply", "Reply")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				// Defer the edit while the unrelated Root message is published.
+				l.exec(t, `UPDATE direct_messages SET edit_next_attempt_at=$2 WHERE page_id=$1`, m.Page, t0.Add(time.Minute))
+				l.round(t, l.a)
+				l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+                    event_seqs, loudness, state, next_attempt_at, created_at)
+                    SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+                    FROM deliveries WHERE destination_id=$2`, t0.Add(time.Minute+offset), l.dests[0])
+				l.business.Advance(2 * time.Minute)
+				before := -1
+				l.sender.edit = func(content delivery.DirectContent) delivery.DirectOutcome {
+					before = l.rec.Count(deliverytest.MethodReply)
+					return acceptedDirect(content)
+				}
+				l.round(t, l.a)
+				if l.rec.Count(deliverytest.MethodReply) != 1 || before < 0 || (before == 0) != (offset > 0) {
+					t.Fatalf("replies before edit: %d, all calls %s", before, methods(l.rec.Calls()))
+				}
+			})
+		}
+	})
+}
+
+// Only deletion upgrades a Connection save's lock to conflict with the
+// dispatcher's key share. Check both orders against the actual deletion SQL.
+func TestIntegrationDirectPressDeletion(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, first := range []string{"delete", "press"} {
+			t.Run(first, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Delete", false)
+				l.round(t, l.a)
+				who := l.presser(l.binding(t, m.Page))
+				ctx := t.Context()
+				remove := func(tx groups.DBTX) error {
+					q := connectiondb.New(tx)
+					if _, err := q.LockConnection(ctx, connectiondb.LockConnectionParams{OrgID: l.orgID, PublicID: "CN0000000000TG"}); err != nil {
+						return err
+					}
+					return q.MarkConnectionDeleted(ctx, connectiondb.MarkConnectionDeletedParams{OrgID: l.orgID, ID: l.tg, Now: t0})
+				}
+				ack := func() error {
+					_, err := l.groups.Acknowledge(ctx, who, m.GroupPublicID)
+					return err
+				}
+				var later error
+				done := make(chan struct{})
+				wait := func(tx groups.DBTX, run func() error) error {
+					var pid int32
+					if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+						return err
+					}
+					go func() { defer close(done); later = run() }()
+					if !l.blockedOrDone(t, done, pid) {
+						return errors.New("the second writer passed the first writer's lock")
+					}
+					return nil
+				}
+				want := "firing"
+				if first == "delete" {
+					if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+						if err := remove(tx); err != nil {
+							return err
+						}
+						return wait(tx, ack)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					<-done
+					if !errors.Is(later, delivery.ErrNotBound) {
+						t.Fatalf("press after deletion: %v", later)
+					}
+				} else {
+					want = "acknowledged"
+					check := who.CheckPress
+					who.CheckPress = func(ctx context.Context, tx groups.DBTX, g *groups.Group, p auth.Permission) error {
+						if err := check(ctx, tx, g, p); err != nil {
+							return err
+						}
+						return wait(tx, func() error { return pgxTx(t, l.live, remove) })
+					}
+					if err := ack(); err != nil {
+						t.Fatal(err)
+					}
+					<-done
+					if later != nil {
+						t.Fatal(later)
+					}
+				}
+				if l.count(t, `SELECT count(*) FROM alert_groups WHERE id=$1 AND status=$2`, m.Group, want) != 1 ||
+					l.count(t, `SELECT count(*) FROM connections WHERE id=$1 AND deleted_at IS NOT NULL`, l.tg) != 1 {
+					t.Fatalf("wrong final state after %s first", first)
+				}
+			})
+		}
+	})
+}
+
+// A short batch has one head despite two overdue edits. Both must take
+// their tokens before a non-urgent configuration edit on the same Connection.
+func TestIntegrationDirectEditHeads(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, concurrency := range []int{1, 4} {
+			t.Run(fmt.Sprint(concurrency), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch, l.a.Concurrency = 8, concurrency
+				dest := l.destination(t)
+				l.attach(t, dest)
+				l.fire(t, "Config", "Config")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				l.round(t, l.a)
+				l.fire(t, "Config", "Config", "Config/b")
+				// This additional Alert also queues a Thread reply. It must
+				// not consume one of the two tokens reserved for this check.
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, t0.Add(time.Hour), dest)
+				config := l.count(t, `UPDATE deliveries SET urgent=false,configuration_only=true,next_attempt_at=$1
+                    WHERE destination_id=$2 AND state='pending' AND published_at IS NOT NULL RETURNING id`, t0.Add(time.Hour), dest)
+				l.attach(t)
+				first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
+				l.round(t, l.a)
+				l.business.Advance(time.Second)
+				l.round(t, l.a)
+				l.want(t, first.Page, "sent", "")
+				l.want(t, second.Page, "sent", "")
+				l.ack(t, first.GroupPublicID)
+				l.ack(t, second.GroupPublicID)
+				l.attach(t, dest)
+				l.business.Advance(time.Minute)
+				now := l.business.Now()
+				l.exec(t, `UPDATE deliveries SET next_attempt_at=$1 WHERE id=$2`, now, config)
+				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+				l.round(t, l.a)
+				edits := l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1`)
+				updates := l.rec.Count(deliverytest.MethodUpdate)
+				waiting := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`, config, now.Add(time.Second+delivery.TokenMargin))
+				if edits != 2 || updates != 0 || waiting != 1 {
+					delay := l.count(t, `SELECT (1000*extract(epoch FROM next_attempt_at-$1::timestamptz))::bigint FROM deliveries WHERE id=$2`, now, config)
+					tokens := l.count(t, `SELECT tokens::bigint FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1`, l.tg)
+					t.Fatalf("edits %d/2, configuration updates %d/0, waiting until refill %d/1, delay %d ms, tokens %d, calls %s", edits, updates, waiting, delay, tokens, methods(l.rec.Calls()))
+				}
+				l.business.Advance(time.Second + delivery.TokenMargin)
+				l.round(t, l.a)
+				if l.rec.Count(deliverytest.MethodUpdate) != 1 {
+					t.Fatal("the configuration edit did not get the next token")
+				}
+			})
+		}
+	})
+}
+
+// Rendering can wait for Route locks across a minute boundary. The line uses
+// the change recorded in the transaction, while scheduling starts after the wait.
+func TestIntegrationDirectEditTransitionTime(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{"ack", "resolve", "follow", "snooze"} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Transition", false)
+				l.round(t, l.a)
+				l.want(t, m.Page, "sent", "")
+				group := m.GroupPublicID
+				if name == "follow" {
+					l.fire(t, "Main", "Main")
+					group = l.group(t, "Main")
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionAttach)
+					if _, err := l.groups.Attach(t.Context(), who, m.GroupPublicID, group); err != nil {
+						t.Fatal(err)
+					}
+				}
+				l.business.Advance(59 * time.Second)
+				changed := l.business.Now()
+				l.groups.SetRerender(func(ctx context.Context, tx groups.DBTX, r groups.Rendering) error {
+					if r.Group.ID == m.Group {
+						l.business.Advance(2 * time.Second)
+					}
+					return l.svc.Enqueue(ctx, tx, r)
+				})
+				switch name {
+				case "resolve":
+					l.resolve(t, group)
+				case "snooze":
+					who := l.alice
+					who.Permissions = append(slices.Clone(who.Permissions), groups.PermissionSnooze)
+					if _, err := l.groups.Snooze(t.Context(), who, group, groups.SnoozeEnd{NoEnd: true}); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					l.ack(t, group)
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages d JOIN alert_groups g ON g.id=d.alert_group_id
+                    WHERE d.page_id=$1 AND d.edit_at=$2 AND d.edit_at=g.last_changed_at AND d.edit_next_attempt_at=$3`,
+					m.Page, changed, changed.Add(2*time.Second)) != 1 {
+					t.Fatal("edit time or due time changed with the rendering delay")
+				}
+			})
+		}
+	})
+}
+
+// Edits are due two seconds apart. Only the first edit of a person can
+// hold a lease. Newly exposed edits still precede later work on the same
+// Connection, even if the first claim had room for both kinds of work.
+func TestIntegrationDirectEditReplyOrder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, concurrency := range []int{1, 4} {
+			for _, tc := range []struct {
+				name    string
+				batch   int32
+				after   int
+				limited bool
+				before  []int
+			}{
+				{"before", 8, -1, false, []int{1, 1}},
+				{"between", 8, 1, false, []int{0, 1}},
+				{"after", 8, 3, false, []int{0, 0}},
+				{"two tokens", 8, 3, true, []int{0, 0}},
+				{"full", 1, 3, true, []int{0, 0}},
+				{"three edits", 8, 3, false, []int{0, 0, 1}},
+			} {
+				t.Run(fmt.Sprintf("%d/%s", concurrency, tc.name), func(t *testing.T) {
+					l := newDirectLive(t, s)
+					l.a.Batch, l.a.Concurrency = tc.batch, concurrency
+					dest := l.destination(t)
+					l.attach(t, dest)
+					l.fire(t, "Reply", "Reply")
+					l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+					l.round(t, l.a)
+					l.attach(t)
+					var pages []delivery.DirectMessage
+					for i := range tc.before {
+						pages = append(pages, l.queue(t, fmt.Sprintf("Edit%d", i), false))
+					}
+					for _, page := range pages {
+						l.round(t, l.a)
+						l.want(t, page.Page, "sent", "")
+						l.business.Advance(time.Second)
+					}
+					due := l.business.Now().Add(time.Duration(tc.after) * time.Second)
+					for _, page := range pages {
+						l.ack(t, page.GroupPublicID)
+						l.business.Advance(2 * time.Second)
+					}
+					l.attach(t, dest)
+					l.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event,
+                        event_seqs, loudness, state, next_attempt_at, created_at)
+                        SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+                        FROM deliveries WHERE destination_id=$2`, due, dest)
+					l.business.Advance(time.Minute)
+					if tc.limited {
+						l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+						l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, l.business.Now(), l.tg)
+					}
+					var before []int
+					l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+						before = append(before, l.rec.Count(deliverytest.MethodReply))
+						return acceptedDirect(m)
+					}
+					l.round(t, l.a)
+					if !slices.Equal(before, tc.before) {
+						t.Fatalf("reply counts before each private edit %v, want %v, calls %s", before, tc.before, methods(l.rec.Calls()))
+					}
+					if tc.limited {
+						if l.rec.Count(deliverytest.MethodReply) != 0 || l.count(t, `SELECT count(*) FROM thread_replies WHERE destination_id=$1 AND state='pending' AND next_attempt_at=$2`, dest, l.business.Now().Add(time.Second+delivery.TokenMargin)) != 1 {
+							t.Fatal("the later reply should wait for the third token")
+						}
+						l.business.Advance(time.Second + delivery.TokenMargin)
+						l.round(t, l.a)
+					}
+					if l.rec.Count(deliverytest.MethodReply) != 1 || len(before) != len(tc.before) {
+						t.Fatalf("expected one reply and %d edits, got %v, calls %s", len(tc.before), before, methods(l.rec.Calls()))
+					}
+				})
+			}
+		}
+	})
+}
+
+func (l *directLive) bob(t *testing.T) *directLive {
+	t.Helper()
+	bob := &directLive{live: l.live, tg: l.tg}
+	bob.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+        VALUES ($1,'SR0000000000B1','bob','Bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+	bob.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+        VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, bob.user, l.tg, t0)
+	return bob
+}
+
+// With room for one edit the live pass reports both Connections. A
+// second replica can lock the second edit while the first stays locked.
+func TestIntegrationDirectEditLiveLimit(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		first := l.queue(t, "First", false)
+		l.round(t, l.a)
+		l.want(t, first.Page, "sent", "")
+		bob := l.bob(t)
+		bob.tg = l.secondBot(t)
+		l.exec(t, `UPDATE account_links SET connection_id=$1 WHERE id=$2`, bob.tg, bob.link)
+		l.sender.sendConnection = "CN0000000000B8"
+		second := bob.queue(t, "Second", false)
+		l.round(t, l.a)
+		l.want(t, second.Page, "sent", "")
+		l.ack(t, first.GroupPublicID)
+		l.business.Advance(time.Second)
+		l.ack(t, second.GroupPublicID)
+
+		ctx := t.Context()
+		p := dbgen.LockDueDirectEditsParams{OrgID: l.orgID, Due: l.business.Now(), Now: l.real.Now(), Lim: 1}
+		other := dbgen.New(l.d.Pool)
+		if rows, err := other.LockDueDirectEdits(ctx, p); err != nil || len(rows) != 1 || rows[0].ConnectionID != l.tg || rows[0].Deferred {
+			t.Fatalf("bounded edit claim: %v, %v", rows, err)
+		}
+		if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			live := p
+			live.Live = true
+			rows, err := dbgen.New(tx).LockDueDirectEdits(ctx, live)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 2 || rows[0].ConnectionID != l.tg || rows[0].Deferred || rows[0].Hidden ||
+				rows[1].ConnectionID != bob.tg || !rows[1].Deferred || rows[1].Hidden || rows[1].Blocker != "" {
+				return fmt.Errorf("live edit claim: %v", rows)
+			}
+			free, err := other.LockDueDirectEdits(ctx, p)
+			if err != nil {
+				return err
+			}
+			if len(free) != 1 || free[0].ID != rows[1].ID || free[0].Deferred || free[0].Hidden {
+				return fmt.Errorf("expected only the deferred edit to be free: %v", free)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// Two of Alice's edits precede Bob's edit. The two visible heads fill
+// the batch, but Bob must wait. A reply on another Connection can finish
+// even while the first edit is still in flight.
+func TestIntegrationDirectEditPeople(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.a.Batch, l.a.Concurrency = 2, 4
+		dest := l.dests[0]
+		l.attach(t, dest)
+		l.fire(t, "Other", "Other")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.attach(t)
+		first, second := l.queue(t, "First", false), l.queue(t, "Second", false)
+		third := l.bob(t).queue(t, "Third", false)
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+		l.round(t, l.a)
+		for _, page := range []delivery.DirectMessage{first, second, third} {
+			l.want(t, page.Page, "sent", "")
+			l.ack(t, page.GroupPublicID)
+			l.business.Advance(time.Second)
+		}
+		l.attach(t, dest)
+		l.exec(t, `INSERT INTO thread_replies (org_id,delivery_id,alert_group_id,destination_id,event,
+            event_seqs,loudness,state,next_attempt_at,created_at)
+            SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',$1,$1
+            FROM deliveries WHERE destination_id=$2`, l.business.Now(), dest)
+		l.business.Advance(time.Minute)
+		l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, l.business.Now(), l.tg)
+		replied := make(chan struct{})
+		reply := deliverytest.OK()
+		reply.Then = func() { close(replied) }
+		l.rec.Script(deliverytest.MethodReply, reply)
+		l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+			<-replied
+			return acceptedDirect(m)
+		}
+		l.round(t, l.a)
+		if l.rec.Count(deliverytest.MethodReply) != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id IN ($1,$2) AND edit_state='edited' AND edit_attempts=1`, first.Page, second.Page) != 2 ||
+			l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND edit_next_attempt_at=$2 AND lease_owner IS NULL`, third.Page, l.business.Now().Add(time.Second+delivery.TokenMargin)) != 1 {
+			t.Fatal("the third edit must wait for the next token while the independent reply is sent")
+		}
+	})
+	for _, tc := range []struct {
+		name                    string
+		batch                   int32
+		workers, edits, replies int
+		send                    bool
+	}{
+		{"Alice Bob Bob", 3, 4, 3, 0, false},
+		{"two heads", 2, 2, 2, 0, false},
+		{"short batch", 8, 2, 3, 0, false},
+		{"one place", 1, 2, 2, 0, false},
+		{"reply first", 3, 2, 2, 1, false},
+		{"two replies first", 2, 2, 2, 2, false},
+		{"send first", 3, 2, 1, 0, true},
+		{"send before full batch", 1, 2, 1, 0, true},
+		{"serial", 1, 1, 3, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+				checkDirectEditLines(t, s, tc.batch, tc.workers, tc.edits, tc.replies, tc.send)
+			})
+		})
+	}
+}
+
+// A Page of higher rank leases the same person as an older message due
+// for its edit. After the send only one token remains. A second Page
+// takes precedence over the competing replies and edits.
+func TestIntegrationDirectEditBehindSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, name := range []string{
+			"earlier reply", "later reply", "second replica",
+			"transient before reply", "transient before configuration", "transient before earlier reply",
+			"transient before earlier edit", "transient before tied edit",
+		} {
+			t.Run(name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.a.Batch, l.a.Concurrency = 8, 4
+				dest, other := l.destination(t), l.dests[0]
+				l.attach(t, dest, other)
+				l.fire(t, "Reply", "Reply")
+				l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""), publishedAs("42", ""))
+				l.round(t, l.a)
+				l.fire(t, "Reply", "Reply", "Reply/b")
+				l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1`, t0.Add(time.Hour))
+				l.exec(t, `UPDATE deliveries SET urgent=false,configuration_only=true,next_attempt_at=$1
+                    WHERE state='pending' AND published_at IS NOT NULL`, t0.Add(time.Hour))
+				l.attach(t)
+				original := l.queue(t, "Original", false)
+				var bob delivery.DirectMessage
+				if strings.HasSuffix(name, " edit") {
+					bob = l.bob(t).queue(t, "Bob", false)
+				}
+				l.round(t, l.a)
+				l.want(t, original.Page, "sent", "")
+				l.business.Advance(2 * time.Second)
+				if bob.Page != 0 {
+					l.want(t, bob.Page, "sent", "")
+					l.ack(t, bob.GroupPublicID)
+					if name == "transient before earlier edit" {
+						l.business.Advance(time.Second)
+					}
+				}
+				l.ack(t, original.GroupPublicID)
+				// Keep both Destinations off the Route while the Page is
+				// settled. The existing replies remain due, and settling
+				// the Page cannot introduce higher-ranked Publications.
+				next := l.queue(t, "Next", true)
+				earlier := strings.HasSuffix(name, "earlier reply")
+				due := l.business.Now().Add(time.Second)
+				if earlier {
+					due = l.business.Now().Add(-time.Second)
+				}
+				if name != "transient before configuration" {
+					l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, due, dest)
+				}
+				var second delivery.DirectMessage
+				if strings.HasPrefix(name, "transient") {
+					second = l.queue(t, "Second", true)
+				} else {
+					l.exec(t, `UPDATE thread_replies SET next_attempt_at=$1 WHERE destination_id=$2`, l.business.Now().Add(2*time.Second), other)
+				}
+				l.business.Advance(time.Minute)
+				now := l.business.Now()
+				config := l.count(t, `UPDATE deliveries SET next_attempt_at=$1 WHERE destination_id=$2 AND state='pending' RETURNING id`, now, dest)
+				l.exec(t, `UPDATE connections SET limiter_limit=2,limiter_per_seconds=2 WHERE id=$1`, l.tg)
+				l.exec(t, `UPDATE rate_limit_buckets SET tokens=2,refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+				l.rec.Reset()
+				if second.Page != 0 {
+					l.checkPageAfterTransient(t, original.Page, next.Page, second.Page, config, bob.Page)
+					return
+				}
+				release, replied := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+					<-release
+					return acceptedDirect(m)
+				}
+				answer := deliverytest.OK()
+				answer.Then = func() {
+					close(replied)
+					if name != "second replica" {
+						unblock()
+					}
+				}
+				l.rec.Script(deliverytest.MethodReply, answer)
+				done := make(chan error, 1)
+				go func() { _, err := l.a.Round(t.Context()); done <- err }()
+				select {
+				case <-replied:
+				case err := <-done:
+					t.Fatalf("no reply on the other Connection: %v", err)
+				}
+				if name == "second replica" {
+					// The other replica has no local attempt to wait for. Neither
+					// the later reply nor the configuration edit should wake it.
+					l.b.Lease.Owner = l.a.Lease.Owner
+					wait, err := l.b.Round(t.Context())
+					if err != nil || wait <= 0 || wait > delivery.Lease ||
+						l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1 AND tokens=1`, l.tg) != 1 {
+						t.Errorf("second replica took a token or would spin while the send held the lease: wait %s, err %v", wait, err)
+					}
+					unblock()
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, next.Page, "sent", "")
+				calls := l.rec.Calls()
+				if len(calls) == 0 || calls[0].Method != deliverytest.MethodReply || calls[0].Destination.ID != other ||
+					l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config) != 1 {
+					t.Fatalf("other reply or configuration edit out of order: %s", methods(calls))
+				}
+				refill := now.Add(time.Second + delivery.TokenMargin)
+				if earlier {
+					if l.rec.Count(deliverytest.MethodReply) != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND edit_next_attempt_at=$2`, original.Page, refill) != 1 {
+						t.Fatal("an older Thread reply should take the second token")
+					}
+				} else if l.rec.Count(deliverytest.MethodReply) != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page) != 1 ||
+					l.count(t, `SELECT count(*) FROM thread_replies WHERE destination_id=$1 AND state='pending' AND next_attempt_at=$2`, dest, refill) != 1 {
+					t.Fatal("the older edit should take the second token")
+				}
+				l.business.Advance(time.Second + delivery.TokenMargin)
+				l.round(t, l.a)
+				edits := l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, original.Page)
+				pending := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config)
+				replies, updates := l.rec.Count(deliverytest.MethodReply), l.rec.Count(deliverytest.MethodUpdate)
+				if replies != 2 || edits != 1 || updates != 0 || pending != 1 || l.rec.Count(deliverytest.MethodPublish) != 0 {
+					var got []string
+					for _, c := range l.rec.Calls() {
+						got = append(got, fmt.Sprintf("%s(%d)", c.Method, c.Destination.ID))
+					}
+					t.Fatalf("third token on Destination %d: %d/2 replies, %d/1 private edits, %d/0 updates, %d/1 pending configuration edits, calls %v", dest, replies, edits, updates, pending, got)
+				}
+			})
+		}
+	})
+}
+
+// No independent reply here. Claiming one would revisit the Page rank
+// and could hide a missing boundary depending on when the send settles.
+func (l *directLive) checkPageAfterTransient(t *testing.T, original, first, second, config, bob int64) {
+	t.Helper()
+	// Another replica may already be comparing edits and replies
+	// before the Page gets its lease. Neither can take its token.
+	if _, rows, err := l.b.AttemptKeys(t.Context(), l.orgID); err != nil || len(rows) != 0 {
+		t.Fatalf("competing claims before the Page lease: %v, %v", rows, err)
+	}
+	edit := l.count(t, `SELECT id FROM direct_messages WHERE page_id=$1`, original)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+		if event == delivery.RoundWaits && id == edit {
+			unblock()
+		}
+	})
+	var sends atomic.Int32
+	l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+		if sends.Add(1) == 1 {
+			<-release
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+		}
+		return acceptedDirect(m)
+	}
+	if _, err := l.a.Round(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t, first, "waiting", "")
+	l.want(t, second, "sent", "")
+	if bob != 0 && l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='due' AND edit_attempts=0 AND lease_owner IS NULL`, bob) != 1 {
+		t.Fatal("another person's edit took the token before the second Page")
+	}
+	if sends.Load() != 2 || len(l.rec.Calls()) != 0 ||
+		l.count(t, `SELECT count(*) FROM direct_messages WHERE id=$1 AND edit_state='due' AND edit_attempts=0 AND lease_owner IS NULL`, edit) != 1 ||
+		l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND lease_owner IS NULL`, config) != 1 {
+		t.Fatalf("second token must go to the next Page: %d sends, calls %s", sends.Load(), methods(l.rec.Calls()))
+	}
+}
+
+// The first edit is for Alice and any others are for Bob. Either an
+// earlier send to Bob, a Thread reply or Alice's edit holds the line.
+// The only release is the reply on another Connection. A serial worker
+// has just the Telegram Connection and must finish the same work.
+func checkDirectEditLines(t *testing.T, s dbtest.Server, batch int32, workers, edits, replies int, send bool) {
+	t.Helper()
+	l := newDirectLive(t, s)
+	dest, other := l.destination(t), l.dests[0]
+	if workers > 1 {
+		l.attach(t, other)
+		l.fire(t, "Other", "Other")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("40", ""))
+		l.round(t, l.a)
+	}
+	l.attach(t, dest)
+	for i := range replies {
+		name := fmt.Sprintf("Reply%d", i)
+		l.fire(t, name, name)
+		l.rec.Script(deliverytest.MethodPublish, publishedAs(fmt.Sprint(41+i), ""))
+		l.round(t, l.a)
+	}
+	l.attach(t)
+	pages := []delivery.DirectMessage{l.queue(t, "Alice", false)}
+	bob := l.bob(t)
+	for i := 1; i < edits; i++ {
+		pages = append(pages, bob.queue(t, fmt.Sprintf("Bob%d", i), false))
+	}
+	for range pages {
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+	}
+	earlier := l.business.Now().Add(-time.Second)
+	for _, page := range pages {
+		l.want(t, page.Page, "sent", "")
+		l.ack(t, page.GroupPublicID)
+		l.business.Advance(time.Second)
+	}
+	if send {
+		bob.queue(t, "Page", true)
+	}
+	l.exec(t, `INSERT INTO thread_replies (org_id,delivery_id,alert_group_id,destination_id,event,
+        event_seqs,loudness,state,next_attempt_at,created_at)
+        SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','pending',
+               CASE WHEN destination_id=$1 THEN $2::timestamptz ELSE $3::timestamptz END,$2
+        FROM deliveries WHERE destination_id IN ($1,$4)`, dest, earlier, l.business.Now(), other)
+	l.business.Advance(time.Minute)
+	l.a.Batch, l.a.Concurrency = batch, workers
+	started, release := make(chan struct{}), make(chan struct{})
+	hold := sync.OnceFunc(func() {
+		if workers > 1 {
+			close(started)
+			<-release
+		}
+	})
+	independent := deliverytest.OK()
+	independent.Then = func() { <-started; close(release) }
+	l.rec.Script(deliverytest.MethodReply, independent)
+	var mu sync.Mutex
+	var order []string
+	record := func(what string) {
+		mu.Lock()
+		order = append(order, what)
+		mu.Unlock()
+		hold()
+	}
+	l.sender.Recorder = &deliverytest.Recorder{Clock: l.business}
+	for range replies {
+		answer := deliverytest.OK()
+		answer.Then = func() { record("reply") }
+		l.sender.Script(deliverytest.MethodReply, answer)
+	}
+	l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+		record("send")
+		return acceptedDirect(m)
+	}
+	l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+		record(m.ChatID)
+		return acceptedDirect(m)
+	}
+	l.a.Adapters[delivery.TypeTelegram] = twoPeople{&l.sender}
+	l.round(t, l.a)
+	var want []string
+	if send {
+		want = append(want, "send")
+	}
+	for range replies {
+		want = append(want, "reply")
+	}
+	want = append(want, "85296374")
+	for i := 1; i < edits; i++ {
+		want = append(want, "85296375")
+	}
+	if !slices.Equal(order, want) || (workers > 1 && l.rec.Count(deliverytest.MethodReply) != 1) ||
+		l.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state='edited' AND edit_attempts=1 AND lease_owner IS NULL`) != int64(edits) {
+		t.Fatalf("calls %v, want %v and progress on the independent Connection", order, want)
+	}
+}
+
+type twoPeople struct{ *directRecorder }
+
+func (r twoPeople) EditDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || len(m.Message.Buttons) != 0 || m.ConnectionPublicID != "CN0000000000TG" ||
+		m.ChatID != m.Account || m.MessageID != "81" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return r.edit(m)
 }

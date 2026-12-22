@@ -643,13 +643,14 @@ var TelegramPress = newEvent("telegram_press", LevelInfo, "C-14",
 		"before the Root message was edited: connection is the public_id of the Connection; group the public_id of "+
 		"the Alert Group and command the Command, once the button data is verified; outcome done or unchanged for a "+
 		"Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; "+
+		"direct_message is the public_id of a private Page message, empty otherwise. other_user means another User pressed it. "+
 		"expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, "+
 		"answered that the button has expired; test for a press of a test message, answered that nothing changed; "+
 		"failed when a read or the Command failed. error, when present, says why the press failed or why its answer "+
 		"was not made — no limiter token within the interactive budget, or Telegram refusing an answer that came too "+
 		"late — masked of the bot token. The update is confirmed whatever the outcome, so that a press never runs "+
 		"twice.",
-	"connection", "group", "command", "outcome", "error")
+	"connection", "group", "command", "outcome", "direct_message", "error")
 
 // TelegramPressDropped is logged when a Telegram button press was dropped as too old (C-14.FR-4, AC-4).
 var TelegramPressDropped = newEvent("telegram_press_dropped", LevelInfo, "C-14",
@@ -895,6 +896,12 @@ var DirectMessageNotDelivered = newEvent("direct_message_not_delivered", LevelWa
 var DirectMessageAttemptFailed = newEvent("direct_message_attempt_failed", LevelWarn, "C-43",
 	"A direct message will be retried. The error class identifies a Transient answer or RetryAfter.",
 	"public_id", "connection", "group", "error_class")
+
+var DirectMessageEdited = newEvent("direct_message_edited", LevelInfo, "C-43",
+	"The messenger accepted the single edit of a Page by direct message.", "public_id", "connection", "group")
+
+var DirectMessageEditFailed = newEvent("direct_message_edit_failed", LevelWarn, "C-43",
+	"The edit of a direct message failed. The Page stays delivered.", "public_id", "connection", "group", "error_class")
 
 // GatewayCallQueued is logged for each Page queued as a call through a Notification gateway (C-30.FR-4, FR-10).
 var GatewayCallQueued = newEvent("gateway_call_queued", LevelInfo, "C-30",

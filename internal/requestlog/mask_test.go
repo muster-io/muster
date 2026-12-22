@@ -473,3 +473,146 @@ func TestPrivateTelegramRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateTelegramEditAndPress(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
+	press := `{"callback_query":{"data":"` + action + `","chat_instance":"ci-500190824","from":{"id":500190823,"first_name":"Presser 500190823"},"message":{"chat":{"id":500190824,"type":"private"},"message_id":42}}}`
+	for _, r := range []outbound.Record{
+		{Operation: "editMessageText", RequestBody: []byte(`{"chat_id":500190824,"message_id":42}`), Status: 400, ResponseBody: []byte(`{"description":"refused 500190824"}`), Error: "failed 500190824"},
+		{Operation: OperationUpdate, RequestBody: []byte(press)},
+		{Operation: "getUpdates", Status: 200, ResponseBody: []byte(`{"ok":true,"result":[` + press + `]}`)},
+	} {
+		row := w.paramsOf(DirectionOutbound, r)
+		text := row.RequestBody + row.ResponseBody.String + row.Error.String
+		if strings.Contains(text, "50019082") || strings.Contains(text, action) || !strings.Contains(text, `"message_id":42`) {
+			t.Errorf("%s: sensitive fields were not masked", r.Operation)
+		}
+	}
+}
+
+func TestPrivateTelegramEscapedCallbacks(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	channel := `{"callback_query": {"from":{"id":8765,"username":"other"},"message":{"chat":{"type":"channel","id":-1234}}}}`
+	private := `{"\u0063allback_qu\u0065ry":{"\u0069d":"cq-500190823","chat_instanc\u0065":"ci-500190824","d\u0061ta":"private-value",` +
+		`"fr\u006fm":{"i\u0064":500190823,"u\u0073ername":"private-user","first_n\u0061me":"private-name"},` +
+		`"m\u0065ssage":{"ch\u0061t":{"t\u0079pe":"pri\u0076ate","\u0069d":"500190824"},"message_id":42,"text":"Page"}}}`
+	mixed := `{"CaLlBaCk_Query":{"Id":"cq-500190823","CHAT_Instance":"ci-500190824","DATA":"private-value",` +
+		`"From":{"ID":500190823,"USERNAME":"private-user","fIRSt_Name":"private-name"},` +
+		`"MESSAGE":{"ChAt":{"Type":"private","iD":500190824},"message_id":42,"text":"Page"}}}`
+	for _, op := range []string{OperationUpdate, "getUpdates"} {
+		for _, input := range []string{mixed, private, strings.Replace(mixed, "CaLlBaCk_Query", `\u0043ALLBACK_QUEry`, 1)} {
+			for _, long := range []bool{false, true} {
+				body := input
+				if long {
+					body = strings.Replace(body, `"text":"Page"`, `"text":"Page`+strings.Repeat("a", BodyMax)+`"`, 1)
+				}
+				direction := DirectionInbound
+				r := outbound.Record{Operation: op, RequestBody: []byte(body)}
+				if op == "getUpdates" {
+					direction = DirectionOutbound
+					body = `{"ok":true,"result":[` + channel + "," + body + `]}`
+					r.RequestBody = nil
+					r.Status = 200
+					r.ResponseBody = []byte(body)
+				}
+				row := w.paramsOf(direction, r)
+				got, cut, size := row.RequestBody, row.RequestBodyTruncated, row.RequestBodyBytes
+				if op == "getUpdates" {
+					got, cut, size = row.ResponseBody.String, row.ResponseBodyTruncated, row.ResponseBodyBytes
+					if !strings.Contains(got, channel) {
+						t.Error("masked an unrelated channel update")
+					}
+				}
+				if cut != long || size != int64(len(body)) || !strings.Contains(got, redacted) ||
+					strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
+					!strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
+					(!long && !json.Valid([]byte(got))) {
+					t.Errorf("%s, truncated %t: did not protect the private callback", op, long)
+				}
+			}
+		}
+	}
+	for _, malformed := range []string{
+		`{"callback_query":{"message":{"chat":{"type":"private","id":500190824`,
+		`{"\u0043allback_que\u0072y":{"From":{"I\u0044":500190823,"UserNAME":"private-user"},"MESSAGE":{"chat":{"type":"pri\u0076ate"`,
+		`{"update_id":[redacted],"CALLBA\u0043K_QUERY":{"FROM":{"Id":500190823,"USERNAME":"private-user"`,
+		`{"ok":true,"result":[{"callback_query":{"from":{"ID":500190823},"message":{"chat":{"TYPE":"pri\u00`,
+	} {
+		if got, _, _ := textOf([]byte(malformed)); strings.Contains(got, "50019") || strings.Contains(got, "private-user") || !strings.Contains(got, redacted) {
+			t.Fatal("incomplete private callback leaked")
+		}
+	}
+	other := `{"label":"callback_query","id":123,"chat":{"type":"private"},"result":[` + channel + `]}`
+	if got, _, _ := textOf([]byte(other)); got != other {
+		t.Fatal("unrelated record changed")
+	}
+}
+
+// Telegram merges repeated callback_query, message, chat and from keys.
+// The part holding the account need not carry the chat type.
+func TestPrivateTelegramCallbackParts(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	person := `"callback_query":{"from":{"id":500190823},"FROM":{"username":"private-user"},"DATA":"private-button","ID":"private-callback"}`
+	chat := `"CaLLBaCk_\u0051ueRY":{"message":{"chat":{"t\u0059pe":"private"},"CHAT":{"I\u0044":500190824}},"MESSAGE":{"message_id":42,"text":"Page"}}`
+	channel := `{"update_id":8,"callback_query":{"from":{"id":8765},"message":{"chat":{"id":-1234,"type":"channel"}}}}`
+	action := signed(t, buttons.SubjectDirect, buttons.CommandSnooze)
+	keyboard := `"message":{"message_id":42,"text":"Page","reply_markup":{"inline_keyboard":[[{"callb\u0061ck_data":"` + action + `"}]]}}`
+	for i, parts := range []string{
+		person + `,"CALLBACK_QUERY":{` + keyboard + `}`,
+		`"callback_query":{"data":"` + action + `","data":null,"message":{"message_id":42,"text":"Page"}},` + person,
+		person + `,"callback_query":{"data":"` + action + `","DATA":1,"message":{"message_id":42,"text":"Page"}}`,
+		person + "," + chat, chat + "," + person,
+		person + `,"callback_query":{"message":{"chat":{"type":"private"}},"message":{"chat":{"id":500190824},"message_id":42,"text":"Page"}}`,
+		`"CALLBACK_QUERY":{"message":{"chat":{"id":500190824}},"from":{"ID":500190823}},"callback_query":{"MESSAGE":{"chat":{"type":"private"},"message_id":42,"text":"Page"},"DATA":"private-button"}`,
+		person + `,"callback_query":{"message":{"chat":{"type":"private","id":500190824},"CHAT":1,"message_id":42,"text":"Page"}}`,
+		person + `,"callback_query":{"message":{"chat":{"TYPE":"pri\u0076ate","type":"channel","id":500190824},"message_id":42,"text":"Page"}}`,
+		`"callback_query":{"message":{"chat":{"type":"private"},"chat":{"type":"channel","id":500190824},"message_id":42,"text":"Page"}},` + person,
+		`"callback_query":{"message":{"chat":{"ty\u0070e":"private","type":1},"message_id":42,"text":"Page"},"MESSAGE":false},` + person,
+		person + `,"CALLBACK_QUERY":{"message":1,"MESSAGE":{"chat":{"TYPE":false,"TyPe":"private"},"message_id":42,"text":"Page"}}`,
+	} {
+		update := `{"update_id":9,` + parts + `}`
+		for _, poll := range []bool{false, true} {
+			var got string
+			if poll {
+				body := `{"ok":true,"result":[` + channel + "," + update + "," + channel + `]}`
+				got = w.paramsOf(DirectionOutbound, outbound.Record{Operation: "getUpdates", Status: 200, ResponseBody: []byte(body)}).ResponseBody.String
+			} else {
+				got = w.paramsOf(DirectionInbound, outbound.Record{Operation: OperationUpdate, RequestBody: []byte(update)}).RequestBody
+			}
+			if !PrivateTelegramPress([]byte(update)) || !json.Valid([]byte(got)) || strings.Contains(got, action) ||
+				strings.Contains(got, "50019082") || strings.Contains(got, "private-") ||
+				!strings.Contains(got, redacted) || !strings.Contains(got, `"message_id":42`) || !strings.Contains(got, "Page") ||
+				(poll && strings.Count(got, channel) != 2) {
+				t.Errorf("callback parts %d, polling %t: private data exposed or unrelated data changed", i, poll)
+			}
+		}
+	}
+	if PrivateTelegramPress([]byte(channel)) {
+		t.Error("channel press was mistaken for a private one")
+	}
+	cut := `{"update_id":9,` + person + `,"CaLlBaCk_\u0051uery":{"data":"` + action[:18]
+	r := outbound.Record{ResponseBody: []byte(`{"ok":true,"result":[` + cut)}
+	MaskTelegramPoll(&r)
+	for _, body := range []string{maskPrivatePresses(cut), string(r.ResponseBody)} {
+		if strings.Contains(body, "50019082") || strings.Contains(body, action[:18]) || strings.Contains(body, "private-") || !strings.Contains(body, redacted) {
+			t.Error("incomplete press exposed private data")
+		}
+	}
+}
+
+// A private answer's record may hold only the provider's diagnostics.
+func TestPrivateTelegramAnswerSize(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	for _, n := range []int64{500, BodyMax, BodyMax + 1} {
+		r := outbound.Record{Operation: "answerCallbackQuery", RequestBody: []byte(`{"callback_query_id":"[redacted]"}`), Status: 400,
+			ResponseBody:     []byte(`{"ok":false,"error_code":400,"description":"[redacted]"}`),
+			RequestBodyBytes: n, ResponseBodyBytes: n + 1, Outcome: outbound.OutcomeUnknown}
+		row := w.paramsOf(DirectionOutbound, r)
+		if row.RequestBodyBytes != n || row.RequestBodyTruncated != (n > BodyMax) || row.ResponseBodyBytes != n+1 ||
+			row.ResponseBodyTruncated != (n+1 > BodyMax) || row.ResponseBody.String != string(r.ResponseBody) ||
+			row.RequestBody != string(r.RequestBody) || row.Status.Int32 != 400 || row.ErrorClass.String != "unknown" {
+			t.Fatal("lost private answer diagnostics after masking")
+		}
+	}
+}

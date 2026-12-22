@@ -335,12 +335,15 @@ func maskNotification(s string) string {
 // its marker and mask other user and chat ids, including a partial answer. Keep
 // the text and message_id as for a channel post.
 var (
-	privateChat = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
-	privateID   = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
+	callbackKey   = regexp.MustCompile(`(?i)"callback_query"\s*:`)
+	memberKey     = regexp.MustCompile(`("(?:[^"\\]|\\.)*")\s*:`)
+	privateFields = []string{"id", "user_id", "chat_id", "first_name", "last_name", "username", "chat_instance", "data", "callback_data"}
+	privateChat   = regexp.MustCompile(`\"chat_id\"\s*:\s*\"?([1-9][0-9]*|\[redacted\])`)
+	privateID     = regexp.MustCompile(`("(?:chat_id|id|user_id)"\s*:\s*)\"?(?:[0-9]+|\[redacted\])\"?`)
 )
 
 func telegramAccount(operation string, request []byte) string {
-	if operation == "sendMessage" {
+	if operation == "sendMessage" || operation == "editMessageText" {
 		if m := privateChat.FindSubmatch(request); m != nil {
 			return string(m[1])
 		}
@@ -357,11 +360,18 @@ func textOf(body []byte) (text string, full int64, cut bool) {
 
 // maskedTextOf is textOf, with the members of a notification masked too when notification is set.
 func maskedTextOf(body []byte, notification bool) (text string, full int64, cut bool) {
-	return recordTextOf(body, notification, "")
+	return recordTextOf(body, notification, "", 0)
 }
 
-func recordTextOf(body []byte, notification bool, account string) (text string, full int64, cut bool) {
-	text = clean(string(body))
+func recordTextOf(body []byte, notification bool, account string, original int64) (text string, full int64, cut bool) {
+	text = string(body)
+	// An operation mask supplies the original size. It already inspected
+	// the JSON before secret substitution, which can split even a number.
+	// On a webhook inspect the original here, before any shape masking.
+	if original == 0 && account == "" {
+		text = maskPrivatePresses(text)
+	}
+	text = clean(text)
 	if account != "" {
 		text = privateID.ReplaceAllString(text, `${1}"[redacted]"`)
 		if account != redacted {
@@ -371,13 +381,178 @@ func recordTextOf(body []byte, notification bool, account string) (text string, 
 	if notification {
 		text = maskNotification(text)
 	}
-	full = int64(len(body))
+	full = original
+	if full == 0 {
+		full = int64(len(body))
+	}
 	if len(text) <= BodyMax {
-		return text, full, false
+		return text, full, original > BodyMax
 	}
 	i := BodyMax
 	for i > 0 && !utf8.RuneStart(text[i]) {
 		i--
 	}
 	return text[:i], full, true
+}
+
+// MaskTelegramPoll protects private callbacks, signed actions and /start
+// tokens before general Secrets can overwrite part of the original JSON.
+func MaskTelegramPoll(r *outbound.Record) {
+	if len(r.ResponseBody) != 0 {
+		r.ResponseBody = []byte(maskShape(maskPrivatePresses(string(r.ResponseBody))))
+	}
+}
+
+// Inspect decoded keys, chat types and actions in both webhook updates and
+// getUpdates. Replace only the private callback object. Neighbouring channel
+// updates, whitespace, numeric ids and message text keep their original bytes.
+func maskPrivatePresses(s string) string {
+	if !strings.Contains(s, `\u`) && !callbackKey.MatchString(s) {
+		return s
+	}
+	if !json.Valid([]byte(s)) {
+		return maskIncompleteCallback(s)
+	}
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	// A Telegram update may split a single press across repeated members.
+	// Group them by the opening brace of their enclosing object. A private
+	// chat or direct action protects all parts, including earlier ones.
+	type part struct {
+		update   int64
+		from, to int
+		data     any
+	}
+	var parts []part
+	var objects []int64
+	private := make(map[int64]bool)
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			break
+		}
+		switch tok {
+		case json.Delim('{'):
+			objects = append(objects, d.InputOffset())
+		case json.Delim('}'):
+			objects = objects[:len(objects)-1]
+		}
+		if key, ok := tok.(string); !ok || !strings.EqualFold(key, "callback_query") {
+			continue
+		}
+		const space = " \t\r\n"
+		rest := strings.TrimLeft(s[d.InputOffset():], space)
+		if !strings.HasPrefix(rest, ":") {
+			continue // The string was a value.
+		}
+		start := len(s) - len(strings.TrimLeft(rest[1:], space))
+		var v any
+		if d.Decode(&v) != nil {
+			break
+		}
+		update := objects[len(objects)-1]
+		if !private[update] && privateCallbackMarker(s[start:d.InputOffset()]) {
+			private[update] = true
+		}
+		parts = append(parts, part{update: update, from: start, to: int(d.InputOffset()), data: v})
+	}
+	var out strings.Builder
+	last := 0
+	for _, p := range parts {
+		if !private[p.update] {
+			continue
+		}
+		maskPrivateFields(p.data)
+		out.WriteString(s[last:p.from])
+		masked, _ := json.Marshal(p.data) // The value came from JSON with UseNumber.
+		out.Write(masked)
+		last = p.to
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// PrivateTelegramPress checks one original update with the same rule
+// as the Request log, even if the final message is missing.
+func PrivateTelegramPress(update []byte) bool {
+	var u struct {
+		Press privateCallback `json:"callback_query"`
+	}
+	return len(update) > 0 && json.Unmarshal(update, &u) == nil && bool(u.Press)
+}
+
+type privateCallback bool
+
+// UnmarshalJSON sees each callback_query member in order, even null.
+func (p *privateCallback) UnmarshalJSON(raw []byte) error {
+	if !bool(*p) && privateCallbackMarker(string(raw)) {
+		*p = true
+	}
+	return nil
+}
+
+// Scan the original callback tokens, including every repeated key.
+// A later member can overwrite a private marker or fail type checking
+// altogether. Either way the earlier account still needs masking.
+func privateCallbackMarker(s string) bool {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := tok.(string)
+		if !ok {
+			continue
+		}
+		chat := strings.EqualFold(key, "type")
+		action := strings.EqualFold(key, "data") || strings.EqualFold(key, "callback_data")
+		if (!chat && !action) || !strings.HasPrefix(strings.TrimLeft(s[d.InputOffset():], " \t\r\n"), ":") {
+			continue
+		}
+		value, _ := d.Token()
+		text, _ := value.(string)
+		if chat && text == "private" || action && buttons.LooksDirect(text) {
+			return true
+		}
+	}
+}
+
+func maskPrivateFields(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, field := range x {
+			if slices.ContainsFunc(privateFields, func(name string) bool { return strings.EqualFold(name, k) }) {
+				x[k] = redacted
+			} else {
+				maskPrivateFields(field)
+			}
+		}
+	case []any:
+		for _, field := range x {
+			maskPrivateFields(field)
+		}
+	}
+}
+
+// A cut or malformed record may end before the chat type, or an upstream
+// mask may already have replaced a number with an unquoted marker. Keep
+// the prefix but drop the incomplete callback from its first member key.
+func maskIncompleteCallback(s string) string {
+	for rest := s; len(rest) > 0; {
+		match := memberKey.FindStringSubmatchIndex(rest)
+		if match == nil {
+			break
+		}
+		var key string
+		if json.Unmarshal([]byte(rest[match[2]:match[3]]), &key) == nil && strings.EqualFold(key, "callback_query") {
+			return s[:len(s)-len(rest)+match[1]] + quote(redacted)
+		}
+		rest = rest[match[1]:]
+	}
+	return s
 }

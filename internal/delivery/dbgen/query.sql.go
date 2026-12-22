@@ -349,6 +349,47 @@ func (q *Queries) ButtonKeyInUse(ctx context.Context, arg ButtonKeyInUseParams) 
 	return in_use, err
 }
 
+const captureDirectEdits = `-- name: CaptureDirectEdits :execrows
+UPDATE direct_messages
+SET edit_status = $1::text, edit_actor_user_id = $2::bigint,
+    edit_actor_service_account_id = $3::bigint,
+    edit_at = $4::timestamptz, edit_until = $5::timestamptz,
+    edit_state = CASE WHEN state = 'sent' THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN state = 'sent' THEN $6::timestamptz END
+WHERE org_id = $7 AND alert_group_id = $8 AND account_link_id IS NOT NULL
+  AND edit_status IS NULL AND (state = 'sent' OR (state = 'sending' AND lease_until IS NOT NULL))
+`
+
+type CaptureDirectEditsParams struct {
+	Status                string
+	ActorUserID           pgtype.Int8
+	ActorServiceAccountID pgtype.Int8
+	At                    time.Time
+	Until                 pgtype.Timestamptz
+	Due                   time.Time
+	OrgID                 int64
+	AlertGroupID          int64
+}
+
+// A send in flight keeps the first change provisional until its outcome.
+// Only a sent message goes due. Later changes cannot overwrite either.
+func (q *Queries) CaptureDirectEdits(ctx context.Context, arg CaptureDirectEditsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, captureDirectEdits,
+		arg.Status,
+		arg.ActorUserID,
+		arg.ActorServiceAccountID,
+		arg.At,
+		arg.Until,
+		arg.Due,
+		arg.OrgID,
+		arg.AlertGroupID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimBrokenProbes = `-- name: ClaimBrokenProbes :many
 WITH due AS MATERIALIZED (
     SELECT x.id
@@ -706,31 +747,38 @@ func (q *Queries) ClaimDueDeliveriesPastBroken(ctx context.Context, arg ClaimDue
 
 const claimDueDirectMessages = `-- name: ClaimDueDirectMessages :many
 WITH heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
       AND m.next_attempt_at <= $2::timestamptz
       AND ($3::bigint[] IS NULL
            OR m.connection_id <> ALL ($3::bigint[]))
-      AND (m.lease_until <= $4::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
-          SELECT 1 FROM direct_messages busy
-          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
-            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+      AND (m.lease_until IS NULL OR m.lease_until <= $4::timestamptz)
+      AND (busy.id IS NULL OR (busy.edit_state = 'due' AND busy.lease_until <= $4))
     ORDER BY m.connection_id, m.user_id, m.critical DESC, m.next_attempt_at, m.id
 ), due AS MATERIALIZED (
-    SELECT d.id FROM direct_messages d
+    SELECT d.id, h.edit_id FROM direct_messages d
     JOIN heads h ON h.id = d.id
+    JOIN direct_messages holder ON holder.org_id = d.org_id AND holder.id = coalesce(h.edit_id, d.id)
     WHERE d.org_id = $1 AND d.state IN ('waiting', 'sending')
       AND d.next_attempt_at <= $2::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= $4)
+      AND (h.edit_id IS NULL OR (holder.edit_state = 'due' AND holder.lease_until <= $4))
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
     LIMIT $5::bigint
-    FOR NO KEY UPDATE OF d SKIP LOCKED
+    FOR NO KEY UPDATE OF d, holder SKIP LOCKED
+), released AS (
+    UPDATE direct_messages e SET lease_owner = NULL, lease_until = NULL
+    FROM due
+    WHERE e.org_id = $1 AND e.id = due.edit_id AND e.edit_state = 'due' AND e.lease_until <= $4
+    RETURNING e.id
 ), claimed AS (
     UPDATE direct_messages x
     SET lease_owner = $6::text, lease_until = $7::timestamptz
-    FROM due
-    WHERE x.org_id = $1 AND x.id = due.id
+    FROM due LEFT JOIN released ON released.id = due.edit_id
+    WHERE x.org_id = $1 AND x.id = due.id AND (due.edit_id IS NULL OR released.id IS NOT NULL)
     RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
 )
 SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical DESC, next_attempt_at, id
@@ -754,7 +802,9 @@ type ClaimDueDirectMessagesRow struct {
 }
 
 // Pick a single head before skipping locks so another replica never takes a second
-// row of a person. The partial unique index covers concurrent inserts and future edits.
+// row of a person. A Page can take over an expired edit lease. Lock the two
+// rows together, then release the edit before inserting the Page's unique
+// lease. An expired send still has to recover its own attempt first.
 func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirectMessagesParams) ([]ClaimDueDirectMessagesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueDirectMessages,
 		arg.OrgID,
@@ -789,59 +839,90 @@ func (q *Queries) ClaimDueDirectMessages(ctx context.Context, arg ClaimDueDirect
 }
 
 const claimDueReplies = `-- name: ClaimDueReplies :many
-WITH due AS MATERIALIZED (
-    SELECT x.id
+WITH replies AS MATERIALIZED (
+    SELECT x.id, x.next_attempt_at, ds.connection_id
     FROM thread_replies x
     JOIN deliveries d ON d.org_id = x.org_id AND d.id = x.delivery_id
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
-    WHERE x.org_id = $3 AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= $4::timestamptz
-      AND (x.lease_until IS NULL OR x.lease_until <= $5::timestamptz) AND d.published_at IS NOT NULL
+    WHERE x.org_id = $3 AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= $5::timestamptz
+      AND (x.lease_until IS NULL OR x.lease_until <= $6::timestamptz) AND d.published_at IS NOT NULL
       AND ds.health = 'healthy'
-      AND CASE WHEN $6::bigint[] IS NULL THEN true
-               ELSE x.destination_id <> ALL ($6::bigint[]) END
+      AND CASE WHEN $7::bigint[] IS NULL THEN true
+               ELSE x.destination_id <> ALL ($7::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $7::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($7::bigint[]) END)
-      AND CASE WHEN $6::bigint[] IS NULL
-                    AND $7::bigint[] IS NULL THEN true
+           OR CASE WHEN $8::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($8::bigint[]) END)
+      AND CASE WHEN $7::bigint[] IS NULL
+                    AND $8::bigint[] IS NULL THEN true
                ELSE EXISTS (SELECT 1
                             FROM destinations h
                             WHERE h.org_id = $3 AND h.health = 'healthy'
-                              AND CASE WHEN $6::bigint[] IS NULL THEN true
-                                       ELSE h.id <> ALL ($6::bigint[]) END
+                              AND CASE WHEN $7::bigint[] IS NULL THEN true
+                                       ELSE h.id <> ALL ($7::bigint[]) END
                               AND (h.connection_id IS NULL
-                                   OR CASE WHEN $7::bigint[] IS NULL THEN true
-                                           ELSE h.connection_id <> ALL ($7::bigint[])
+                                   OR CASE WHEN $8::bigint[] IS NULL THEN true
+                                           ELSE h.connection_id <> ALL ($8::bigint[])
                                       END)) END
+      -- Recheck replies after this Connection's earliest edit once its
+      -- turn has ended. A reply at the same time wins the tie.
+      AND CASE WHEN $4::bigint[] IS NULL THEN true
+               ELSE NOT EXISTS (
+                 SELECT 1 FROM (
+                   SELECT unnest($4::bigint[]) AS connection_id,
+                          unnest($9::timestamptz[]) AS through
+                 ) stop WHERE stop.connection_id = ds.connection_id AND x.next_attempt_at > stop.through
+               ) END
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies p
                       WHERE p.org_id = x.org_id AND p.delivery_id = x.delivery_id AND p.state = 'pending'
                         AND p.id < x.id)
     ORDER BY x.next_attempt_at, x.id
-    LIMIT $8
+    LIMIT $10
     FOR UPDATE OF x SKIP LOCKED
+), due AS MATERIALIZED (
+    SELECT id, next_attempt_at, connection_id, false AS edit FROM replies
+    UNION ALL
+    SELECT 0::bigint, unnest($11::timestamptz[]), NULL::bigint, true AS edit
+    ORDER BY next_attempt_at, edit, id
+    LIMIT $10
+), chosen AS MATERIALIZED (
+    -- Keep one turn on a line with an edit due. Count before shortening
+    -- the batch so a later edit cannot take a place ahead of these replies.
+    SELECT id, connection_id, row_number() OVER (PARTITION BY connection_id ORDER BY next_attempt_at, id) AS position
+    FROM due WHERE NOT edit
 )
 UPDATE thread_replies r
 SET lease_owner = $1::text, lease_until = $2::timestamptz, state = 'pending'
-WHERE r.org_id = $3 AND r.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING r.id, r.next_attempt_at, r.delivery_id
+WHERE r.org_id = $3 AND r.id = ANY (ARRAY(
+    SELECT c.id FROM chosen c WHERE c.position = 1 OR c.connection_id IS NULL
+        OR $4::bigint[] IS NULL
+        OR c.connection_id <> ALL ($4::bigint[])
+))
+RETURNING r.id, r.next_attempt_at, r.delivery_id,
+          coalesce((SELECT c.connection_id FROM chosen c WHERE c.id = r.id), 0)::bigint AS connection_id,
+          (SELECT count(*) FROM chosen) AS chosen_count
 `
 
 type ClaimDueRepliesParams struct {
 	Owner            string
 	LeaseUntil       time.Time
 	OrgID            int64
+	StopConnections  []int64
 	Due              time.Time
 	Now              time.Time
 	SkipDestinations []int64
 	SkipConnections  []int64
+	StopAt           []time.Time
 	Lim              int32
+	EditTimes        []time.Time
 }
 
 type ClaimDueRepliesRow struct {
 	ID            int64
 	NextAttemptAt time.Time
 	DeliveryID    int64
+	ConnectionID  int64
+	ChosenCount   int64
 }
 
 // ClaimDueReplies leases the due Thread replies whose delivery has a Root message, of healthy Destinations, one
@@ -858,16 +939,21 @@ type ClaimDueRepliesRow struct {
 // them, and now reads none. No index finds the replies of one Destination, so it looks for no due reply there, and a
 // Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 // back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
+// A direct message edit and a Thread reply compete on due time in the same
+// batch. Lock up to a batch of each, then lease only the first @lim of both.
 func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams) ([]ClaimDueRepliesRow, error) {
 	rows, err := q.db.Query(ctx, claimDueReplies,
 		arg.Owner,
 		arg.LeaseUntil,
 		arg.OrgID,
+		arg.StopConnections,
 		arg.Due,
 		arg.Now,
 		arg.SkipDestinations,
 		arg.SkipConnections,
+		arg.StopAt,
 		arg.Lim,
+		arg.EditTimes,
 	)
 	if err != nil {
 		return nil, err
@@ -876,7 +962,13 @@ func (q *Queries) ClaimDueReplies(ctx context.Context, arg ClaimDueRepliesParams
 	items := []ClaimDueRepliesRow{}
 	for rows.Next() {
 		var i ClaimDueRepliesRow
-		if err := rows.Scan(&i.ID, &i.NextAttemptAt, &i.DeliveryID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.NextAttemptAt,
+			&i.DeliveryID,
+			&i.ConnectionID,
+			&i.ChosenCount,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -2040,13 +2132,17 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 const getDirectAttempt = `-- name: GetDirectAttempt :one
 SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
+       coalesce(actor.name, sa.name, '')::text AS edit_actor,
+       coalesce(u.time_zone, o.time_zone)::text AS time_zone,
        (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       (m.account_link_id IS NULL)::boolean AS unlinked,
        coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
        (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
        r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
        p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
        coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
-       rt.name AS route, rt.snooze_durations_seconds,
+       rt.name AS route, coalesce(m.snooze_button_seconds, rt.snooze_durations_seconds)::bigint[] AS snooze_durations_seconds,
        coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
                  FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
                  WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
@@ -2067,6 +2163,8 @@ FROM direct_messages m
 JOIN organizations o ON o.id = m.org_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
+LEFT JOIN users actor ON actor.org_id = m.org_id AND actor.id = m.edit_actor_user_id
+LEFT JOIN service_accounts sa ON sa.org_id = m.org_id AND sa.id = m.edit_actor_service_account_id
 JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
 JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
 JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
@@ -2096,8 +2194,18 @@ type GetDirectAttemptRow struct {
 	ConnectionPublicID     string
 	ConnectionName         string
 	Messenger              string
+	ChatID                 pgtype.Text
+	MessageID              pgtype.Text
+	EditStatus             pgtype.Text
+	EditAt                 pgtype.Timestamptz
+	EditUntil              pgtype.Timestamptz
+	EditAttempts           int32
+	EditFirstFailedAt      pgtype.Timestamptz
+	EditActor              string
+	TimeZone               string
 	Deleted                bool
 	Enabled                bool
+	Unlinked               bool
 	Account                string
 	Language               string
 	Eligible               bool
@@ -2136,8 +2244,18 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.ConnectionPublicID,
 		&i.ConnectionName,
 		&i.Messenger,
+		&i.ChatID,
+		&i.MessageID,
+		&i.EditStatus,
+		&i.EditAt,
+		&i.EditUntil,
+		&i.EditAttempts,
+		&i.EditFirstFailedAt,
+		&i.EditActor,
+		&i.TimeZone,
 		&i.Deleted,
 		&i.Enabled,
+		&i.Unlinked,
 		&i.Account,
 		&i.Language,
 		&i.Eligible,
@@ -2154,6 +2272,56 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.Teams,
 		&i.CriticalAt,
 		&i.LastSentAt,
+	)
+	return i, err
+}
+
+const getDirectBinding = `-- name: GetDirectBinding :one
+SELECT m.user_id, m.account_link_id, m.alert_group_id, g.public_id AS group_public_id,
+       coalesce(u.language, 'en')::text AS language,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS snooze_durations_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+WHERE m.org_id = $1 AND m.public_id = $2 AND m.state = 'sent' AND m.connection_id = $3
+  AND m.chat_id = $4::text AND m.message_id = $5::text
+`
+
+type GetDirectBindingParams struct {
+	OrgID        int64
+	PublicID     string
+	ConnectionID int64
+	ChatID       string
+	MessageID    string
+}
+
+type GetDirectBindingRow struct {
+	UserID                 int64
+	AccountLinkID          pgtype.Int8
+	AlertGroupID           int64
+	GroupPublicID          string
+	Language               string
+	SnoozeDurationsSeconds []int64
+}
+
+// A press on an unlinked message still gets a private answer.
+func (q *Queries) GetDirectBinding(ctx context.Context, arg GetDirectBindingParams) (GetDirectBindingRow, error) {
+	row := q.db.QueryRow(ctx, getDirectBinding,
+		arg.OrgID,
+		arg.PublicID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.MessageID,
+	)
+	var i GetDirectBindingRow
+	err := row.Scan(
+		&i.UserID,
+		&i.AccountLinkID,
+		&i.AlertGroupID,
+		&i.GroupPublicID,
+		&i.Language,
+		&i.SnoozeDurationsSeconds,
 	)
 	return i, err
 }
@@ -3626,6 +3794,32 @@ func (q *Queries) JoinStorm(ctx context.Context, arg JoinStormParams) (JoinStorm
 		&i.UrgentCount,
 	)
 	return i, err
+}
+
+const leaseDirectEdits = `-- name: LeaseDirectEdits :execrows
+UPDATE direct_messages
+SET lease_owner = $1::text, lease_until = $2::timestamptz
+WHERE org_id = $3 AND id = ANY($4::bigint[]) AND edit_state = 'due'
+`
+
+type LeaseDirectEditsParams struct {
+	Owner      string
+	LeaseUntil time.Time
+	OrgID      int64
+	Ids        []int64
+}
+
+func (q *Queries) LeaseDirectEdits(ctx context.Context, arg LeaseDirectEditsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, leaseDirectEdits,
+		arg.Owner,
+		arg.LeaseUntil,
+		arg.OrgID,
+		arg.Ids,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const leaseOldestWaiting = `-- name: LeaseOldestWaiting :one
@@ -5236,7 +5430,8 @@ func (q *Queries) LockDeliveryThread(ctx context.Context, arg LockDeliveryThread
 
 const lockDirectMessage = `-- name: LockDirectMessage :one
 SELECT lease_until FROM direct_messages
-WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text AND state IN ('waiting', 'sending')
+WHERE org_id = $1 AND id = $2 AND lease_owner = $3::text
+  AND (state IN ('waiting', 'sending') OR edit_state = 'due')
 FOR NO KEY UPDATE
 `
 
@@ -5252,6 +5447,191 @@ func (q *Queries) LockDirectMessage(ctx context.Context, arg LockDirectMessagePa
 	var lease_until pgtype.Timestamptz
 	err := row.Scan(&lease_until)
 	return lease_until, err
+}
+
+const lockDirectPress = `-- name: LockDirectPress :one
+SELECT u.role, u.status, r.snooze_durations_seconds,
+       (CASE WHEN m.snooze_buttons_confirmed THEN m.snooze_button_seconds ELSE '{}' END)::bigint[] AS button_seconds
+FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
+JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.user_id = m.user_id
+    AND a.connection_id = m.connection_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+JOIN routes r ON r.org_id = m.org_id AND r.id = $1
+WHERE m.org_id = $2 AND m.public_id = $3 AND m.alert_group_id = $4
+  AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
+  AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
+  AND a.identity_space = $10 AND a.external_id = $11
+FOR SHARE OF a, m, u, r
+FOR KEY SHARE OF c
+`
+
+type LockDirectPressParams struct {
+	RouteID       int64
+	OrgID         int64
+	PublicID      string
+	AlertGroupID  int64
+	UserID        int64
+	LinkID        int64
+	ConnectionID  int64
+	ChatID        string
+	MessageID     string
+	IdentitySpace string
+	ExternalID    string
+}
+
+type LockDirectPressRow struct {
+	Role                   string
+	Status                 string
+	SnoozeDurationsSeconds []int64
+	ButtonSeconds          []int64
+}
+
+// Recheck the exact sent message and the original Account link in the
+// dispatcher's transaction. A new link to the same person cannot substitute.
+func (q *Queries) LockDirectPress(ctx context.Context, arg LockDirectPressParams) (LockDirectPressRow, error) {
+	row := q.db.QueryRow(ctx, lockDirectPress,
+		arg.RouteID,
+		arg.OrgID,
+		arg.PublicID,
+		arg.AlertGroupID,
+		arg.UserID,
+		arg.LinkID,
+		arg.ConnectionID,
+		arg.ChatID,
+		arg.MessageID,
+		arg.IdentitySpace,
+		arg.ExternalID,
+	)
+	var i LockDirectPressRow
+	err := row.Scan(
+		&i.Role,
+		&i.Status,
+		&i.SnoozeDurationsSeconds,
+		&i.ButtonSeconds,
+	)
+	return i, err
+}
+
+const lockDueDirectEdits = `-- name: LockDueDirectEdits :many
+WITH edits AS MATERIALIZED (
+    -- A due Page precedes the edit even between leases. Only a live
+    -- owner can finish an attempt that this round might wait for.
+    SELECT m.id, m.edit_next_attempt_at AS due_at, m.connection_id, m.user_id, m.alert_group_id,
+           busy.id IS NOT NULL AS leased,
+           CASE WHEN busy.lease_until > $1::timestamptz THEN busy.lease_owner ELSE '' END AS blocker,
+           EXISTS (SELECT 1 FROM direct_messages page
+                   WHERE page.org_id = m.org_id AND page.connection_id = m.connection_id
+                     AND page.user_id = m.user_id AND page.state IN ('waiting', 'sending')
+                     AND page.next_attempt_at <= $2::timestamptz) AS page_due
+    FROM direct_messages m
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = $3 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $2
+      AND (m.lease_until IS NULL OR m.lease_until <= $1)
+      AND ($4::bigint[] IS NULL
+           OR m.connection_id <> ALL ($4::bigint[]))
+), hidden AS MATERIALIZED (
+    -- The earliest hidden edit on each Connection keeps its place
+    -- ahead of later work without taking a place in the batch.
+    SELECT DISTINCT ON (connection_id) id, due_at, connection_id, user_id, alert_group_id, blocker
+    FROM edits
+    WHERE blocker <> '' OR page_due
+    ORDER BY connection_id, due_at, id
+), heads AS MATERIALIZED (
+    SELECT DISTINCT ON (m.connection_id) m.id, m.due_at, m.connection_id, m.user_id, m.alert_group_id
+    FROM edits m
+    WHERE NOT m.leased AND NOT m.page_due
+      -- A send can finish between the Page claim and this comparison.
+      -- Leave the next token to the Page that just became eligible.
+      AND NOT EXISTS (SELECT 1 FROM hidden h
+                      WHERE h.connection_id = m.connection_id AND (h.blocker = '' OR h.due_at < m.due_at))
+    ORDER BY m.connection_id, m.due_at, m.id
+), claimed AS (
+    SELECT d.id, d.edit_next_attempt_at::timestamptz AS due_at, d.connection_id, d.user_id, d.alert_group_id,
+           -- Bound a drain even if new edits arrive at the very same clock instant.
+           (SELECT count(*) FROM direct_messages all_due WHERE all_due.org_id = $3
+              AND all_due.edit_state = 'due' AND all_due.edit_next_attempt_at <= $2) AS due_count,
+           ''::text AS blocker
+    FROM direct_messages d
+    JOIN heads h ON h.id = d.id
+    WHERE d.org_id = $3 AND d.edit_state = 'due'
+      AND d.edit_next_attempt_at <= $2 AND (d.lease_until IS NULL OR d.lease_until <= $1)
+    ORDER BY d.edit_next_attempt_at, d.id
+    LIMIT $5::bigint
+    FOR NO KEY UPDATE OF d SKIP LOCKED
+)
+SELECT id, due_at, connection_id, user_id, alert_group_id, due_count, blocker, false AS hidden, false AS deferred FROM claimed
+UNION ALL
+SELECT id, due_at, connection_id, user_id, alert_group_id, 0::bigint, blocker, true, false FROM hidden
+UNION ALL
+SELECT h.id, h.due_at, h.connection_id, h.user_id, h.alert_group_id, 0::bigint, ''::text, false, true
+FROM heads h
+WHERE $6::boolean AND NOT EXISTS (SELECT 1 FROM claimed c WHERE c.id = h.id)
+ORDER BY due_at, id
+`
+
+type LockDueDirectEditsParams struct {
+	Now             time.Time
+	Due             time.Time
+	OrgID           int64
+	SkipConnections []int64
+	Lim             int64
+	Live            bool
+}
+
+type LockDueDirectEditsRow struct {
+	ID           int64
+	DueAt        time.Time
+	ConnectionID int64
+	UserID       int64
+	AlertGroupID int64
+	DueCount     int64
+	Blocker      string
+	Hidden       bool
+	Deferred     bool
+}
+
+// Only the first edit on a Connection can take its turn immediately.
+// The person's lease still excludes a concurrent send on any replica.
+// The live pass has no second batch. Keep the Connections of the
+// remaining heads out of configuration work without locking them.
+func (q *Queries) LockDueDirectEdits(ctx context.Context, arg LockDueDirectEditsParams) ([]LockDueDirectEditsRow, error) {
+	rows, err := q.db.Query(ctx, lockDueDirectEdits,
+		arg.Now,
+		arg.Due,
+		arg.OrgID,
+		arg.SkipConnections,
+		arg.Lim,
+		arg.Live,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockDueDirectEditsRow{}
+	for rows.Next() {
+		var i LockDueDirectEditsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.DueAt,
+			&i.ConnectionID,
+			&i.UserID,
+			&i.AlertGroupID,
+			&i.DueCount,
+			&i.Blocker,
+			&i.Hidden,
+			&i.Deferred,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockPostCopy = `-- name: LockPostCopy :exec
@@ -5616,12 +5996,16 @@ func (q *Queries) MarkProbeOnNextDelivery(ctx context.Context, arg MarkProbeOnNe
 const nextDeliveryWork = `-- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
-    SELECT 'direct' AS kind, m.next_attempt_at AS at, m.lease_until, NULL::bigint AS destination_id
+    SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
+           m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
-    WHERE m.org_id = $2 AND m.state IN ('waiting', 'sending')
+    WHERE m.org_id = $2 AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND ($3::bigint[] IS NULL
            OR m.connection_id <> ALL ($3::bigint[]))
+      AND (m.lease_until IS NOT NULL OR m.edit_state <> 'due' OR CASE WHEN $4::bigint[] IS NULL THEN true
+              ELSE m.edit_next_attempt_at <= coalesce(($5::timestamptz[])[array_position(
+                  $4::bigint[], m.connection_id)], 'infinity'::timestamptz) END)
       AND (m.lease_until IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
@@ -5634,11 +6018,13 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND ($4::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL ($4::bigint[]))
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN $4::bigint[] IS NULL THEN true
-               ELSE ds.id <> ALL ($4::bigint[]) END
+      AND CASE WHEN $6::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($6::bigint[]) END
       AND (ds.connection_id IS NULL
            OR CASE WHEN $3::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($3::bigint[]) END)
@@ -5650,13 +6036,15 @@ WITH due AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.next_attempt_at < 'infinity'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                          AND ($4::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL ($4::bigint[]))
                           AND (y.desired_retire OR y.published_at IS NULL)
                         ORDER BY y.next_attempt_at
                         LIMIT 1) f
     WHERE ds.org_id = $2 AND ds.deleted_at IS NOT NULL
       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN $4::bigint[] IS NULL THEN true
-               ELSE ds.id <> ALL ($4::bigint[]) END
+      AND CASE WHEN $6::bigint[] IS NULL THEN true
+               ELSE ds.id <> ALL ($6::bigint[]) END
       AND (ds.connection_id IS NULL
            OR CASE WHEN $3::bigint[] IS NULL THEN true
                    ELSE ds.connection_id <> ALL ($3::bigint[]) END)
@@ -5676,7 +6064,10 @@ WITH due AS (
      WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
        AND ds.health = 'healthy'
        AND CASE WHEN $4::bigint[] IS NULL THEN true
-                ELSE y.destination_id <> ALL ($4::bigint[]) END
+              ELSE y.next_attempt_at <= coalesce(($5::timestamptz[])[array_position(
+                  $4::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
+       AND CASE WHEN $6::bigint[] IS NULL THEN true
+                ELSE y.destination_id <> ALL ($6::bigint[]) END
        AND (ds.connection_id IS NULL
             OR CASE WHEN $3::bigint[] IS NULL THEN true
                     ELSE ds.connection_id <> ALL ($3::bigint[]) END)
@@ -5692,8 +6083,8 @@ WITH due AS (
      JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
      WHERE e.org_id = $2 AND e.state = 'pending' AND ds.deleted_at IS NULL
        AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-       AND CASE WHEN $4::bigint[] IS NULL THEN true
-                ELSE e.destination_id <> ALL ($4::bigint[]) END
+       AND CASE WHEN $6::bigint[] IS NULL THEN true
+                ELSE e.destination_id <> ALL ($6::bigint[]) END
        AND NOT EXISTS (SELECT 1
                        FROM webhook_events p
                        WHERE p.org_id = e.org_id AND p.destination_id = e.destination_id
@@ -5717,6 +6108,8 @@ type NextDeliveryWorkParams struct {
 	Now              time.Time
 	OrgID            int64
 	SkipConnections  []int64
+	StopConnections  []int64
+	StopAt           []time.Time
 	SkipDestinations []int64
 }
 
@@ -5761,11 +6154,16 @@ type NextDeliveryWorkRow struct {
 // deliveries a Maintenance window holds cost nothing (C-34.FR-11): each is due at 'infinity' while it is held
 // (held_by_maintenance), so the range of a Destination ends before them (next_attempt_at < 'infinity'), and a window
 // that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
+// While a direct send or edit hides another due edit, keep its lease
+// expiry in the wake calculation. Only later edits, later replies and
+// non-urgent configuration edits wait for it, here and in NextLeasedWork.
 func (q *Queries) NextDeliveryWork(ctx context.Context, arg NextDeliveryWorkParams) (NextDeliveryWorkRow, error) {
 	row := q.db.QueryRow(ctx, nextDeliveryWork,
 		arg.Now,
 		arg.OrgID,
 		arg.SkipConnections,
+		arg.StopConnections,
+		arg.StopAt,
 		arg.SkipDestinations,
 	)
 	var i NextDeliveryWorkRow
@@ -5791,11 +6189,14 @@ WITH RECURSIVE reply_first AS (
     JOIN destinations ds ON ds.org_id = $1 AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
       AND CASE WHEN $3::bigint[] IS NULL THEN true
-               ELSE p.destination_id <> ALL ($3::bigint[]) END
+              ELSE p.at <= coalesce(($4::timestamptz[])[array_position(
+                  $3::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
+      AND CASE WHEN $5::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL ($5::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $4::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
-      AND (p.lease_until IS NULL OR p.lease_until <= $5::timestamptz)
+           OR CASE WHEN $6::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($6::bigint[]) END)
+      AND (p.lease_until IS NULL OR p.lease_until <= $7::timestamptz)
       AND NOT EXISTS (SELECT 1
                       FROM thread_replies q
                       WHERE q.org_id = $1 AND q.delivery_id = p.delivery_id AND q.state = 'pending'
@@ -5833,22 +6234,25 @@ WITH RECURSIVE reply_first AS (
     JOIN destinations ds ON ds.org_id = $1 AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
       AND CASE WHEN $3::bigint[] IS NULL THEN true
-               ELSE u.destination_id <> ALL ($3::bigint[]) END
+              ELSE u.at <= coalesce(($4::timestamptz[])[array_position(
+                  $3::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
+      AND CASE WHEN $5::bigint[] IS NULL THEN true
+               ELSE u.destination_id <> ALL ($5::bigint[]) END
       AND (ds.connection_id IS NULL
-           OR CASE WHEN $4::bigint[] IS NULL THEN true
-                   ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+           OR CASE WHEN $6::bigint[] IS NULL THEN true
+                   ELSE ds.connection_id <> ALL ($6::bigint[]) END)
 ), event_first AS (
     SELECT p.at
     FROM (SELECT e.destination_id, e.alert_group_id, e.sequence, e.next_attempt_at AS at, e.lease_until
           FROM webhook_events e
-          WHERE e.org_id = $1 AND e.state = 'pending' AND $6::boolean
+          WHERE e.org_id = $1 AND e.state = 'pending' AND $8::boolean
           ORDER BY e.next_attempt_at
           LIMIT 100) p
     JOIN destinations ds ON ds.org_id = $1 AND ds.id = p.destination_id
     WHERE ds.deleted_at IS NULL AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-      AND CASE WHEN $3::bigint[] IS NULL THEN true
-               ELSE p.destination_id <> ALL ($3::bigint[]) END
-      AND (p.lease_until IS NULL OR p.lease_until <= $5::timestamptz)
+      AND CASE WHEN $5::bigint[] IS NULL THEN true
+               ELSE p.destination_id <> ALL ($5::bigint[]) END
+      AND (p.lease_until IS NULL OR p.lease_until <= $7::timestamptz)
       AND NOT EXISTS (SELECT 1
                       FROM webhook_events q
                       WHERE q.org_id = $1 AND q.destination_id = p.destination_id
@@ -5861,10 +6265,10 @@ WITH RECURSIVE reply_first AS (
                     FROM destinations ds
                     WHERE ds.org_id = $1 AND ds.id = e.destination_id AND ds.deleted_at IS NULL
                       AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-                      AND CASE WHEN $3::bigint[] IS NULL THEN true
-                               ELSE ds.id <> ALL ($3::bigint[]) END) AS work
+                      AND CASE WHEN $5::bigint[] IS NULL THEN true
+                               ELSE ds.id <> ALL ($5::bigint[]) END) AS work
      FROM webhook_events e
-     WHERE e.org_id = $1 AND e.state = 'pending' AND $6::boolean AND NOT EXISTS (SELECT 1 FROM event_first)
+     WHERE e.org_id = $1 AND e.state = 'pending' AND $8::boolean AND NOT EXISTS (SELECT 1 FROM event_first)
      ORDER BY e.destination_id, e.alert_group_id, e.sequence
      LIMIT 1)
     UNION ALL
@@ -5876,8 +6280,8 @@ WITH RECURSIVE reply_first AS (
                                        WHERE ds.org_id = $1 AND ds.id = e.destination_id
                                          AND ds.deleted_at IS NULL
                                          AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-                                         AND CASE WHEN $3::bigint[] IS NULL THEN true
-                                                  ELSE ds.id <> ALL ($3::bigint[])
+                                         AND CASE WHEN $5::bigint[] IS NULL THEN true
+                                                  ELSE ds.id <> ALL ($5::bigint[])
                                              END) AS work
                         FROM webhook_events e
                         WHERE e.org_id = $1 AND e.state = 'pending'
@@ -5894,9 +6298,11 @@ WITH RECURSIVE reply_first AS (
                        WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                          AND y.next_attempt_at < 'infinity'
                          AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
+                         AND ($3::bigint[] IS NULL OR y.urgent OR NOT y.configuration_only
+                               OR ds.connection_id IS NULL OR ds.connection_id <> ALL ($3::bigint[]))
                          AND CASE WHEN ds.deleted_at IS NULL THEN true
                                   ELSE y.desired_retire OR y.published_at IS NULL END
-                         AND (y.lease_until IS NULL OR y.lease_until <= $5::timestamptz)
+                         AND (y.lease_until IS NULL OR y.lease_until <= $7::timestamptz)
                        ORDER BY y.next_attempt_at
                        LIMIT 1) n ON true
     CROSS JOIN LATERAL (SELECT min(y.lease_until) AS lease_end
@@ -5904,21 +6310,21 @@ WITH RECURSIVE reply_first AS (
                         WHERE y.org_id = ds.org_id AND y.destination_id = ds.id AND y.state = 'pending'
                           AND y.held_by_storm_id IS NULL AND NOT y.held_by_maintenance
                           AND (ds.deleted_at IS NULL OR y.desired_retire OR y.published_at IS NULL)
-                          AND y.lease_until > $5::timestamptz
+                          AND y.lease_until > $7::timestamptz
                           AND y.next_attempt_at < coalesce(n.at, 'infinity')) l
-    WHERE ds.org_id = $1 AND ds.id = ANY ($7::bigint[])
+    WHERE ds.org_id = $1 AND ds.id = ANY ($9::bigint[])
     UNION ALL
     SELECT f.at, (SELECT min(y.lease_until)
                   FROM thread_replies y
                   JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
                   JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
                   WHERE y.org_id = $1 AND y.state IN ('collecting', 'pending') AND y.next_attempt_at < f.at
-                    AND y.lease_until > $5::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
-                    AND CASE WHEN $3::bigint[] IS NULL THEN true
-                             ELSE y.destination_id <> ALL ($3::bigint[]) END
+                    AND y.lease_until > $7::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
+                    AND CASE WHEN $5::bigint[] IS NULL THEN true
+                             ELSE y.destination_id <> ALL ($5::bigint[]) END
                     AND (ds.connection_id IS NULL
-                         OR CASE WHEN $4::bigint[] IS NULL THEN true
-                                 ELSE ds.connection_id <> ALL ($4::bigint[]) END)
+                         OR CASE WHEN $6::bigint[] IS NULL THEN true
+                                 ELSE ds.connection_id <> ALL ($6::bigint[]) END)
                     AND NOT EXISTS (SELECT 1
                                     FROM thread_replies q
                                     WHERE q.org_id = y.org_id AND q.delivery_id = y.delivery_id
@@ -5927,18 +6333,18 @@ WITH RECURSIVE reply_first AS (
     UNION ALL
     SELECT x.free_at, (SELECT min(h.lease_until)
                        FROM reply_work h
-                       WHERE h.lease_until > $5::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
-    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $5::timestamptz) AS free_at
+                       WHERE h.lease_until > $7::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $7::timestamptz) AS free_at
           FROM reply_work h) x
     UNION ALL
     SELECT f.at, (SELECT min(e.lease_until)
                   FROM webhook_events e
                   JOIN destinations ds ON ds.org_id = e.org_id AND ds.id = e.destination_id
                   WHERE e.org_id = $1 AND e.state = 'pending' AND e.next_attempt_at < f.at
-                    AND e.lease_until > $5::timestamptz AND ds.deleted_at IS NULL
+                    AND e.lease_until > $7::timestamptz AND ds.deleted_at IS NULL
                     AND (ds.health = 'healthy' OR ds.next_probe_at = 'infinity')
-                    AND CASE WHEN $3::bigint[] IS NULL THEN true
-                             ELSE e.destination_id <> ALL ($3::bigint[]) END
+                    AND CASE WHEN $5::bigint[] IS NULL THEN true
+                             ELSE e.destination_id <> ALL ($5::bigint[]) END
                     AND NOT EXISTS (SELECT 1
                                     FROM webhook_events q
                                     WHERE q.org_id = e.org_id AND q.destination_id = e.destination_id
@@ -5948,8 +6354,8 @@ WITH RECURSIVE reply_first AS (
     UNION ALL
     SELECT x.free_at, (SELECT min(h.lease_until)
                        FROM event_heads h
-                       WHERE h.work AND h.lease_until > $5::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
-    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $5::timestamptz) AS free_at
+                       WHERE h.work AND h.lease_until > $7::timestamptz AND h.at < coalesce(x.free_at, 'infinity'))
+    FROM (SELECT min(h.at) FILTER (WHERE h.lease_until IS NULL OR h.lease_until <= $7::timestamptz) AS free_at
           FROM event_heads h
           WHERE h.work) x
 )
@@ -5961,6 +6367,8 @@ FROM work
 type NextLeasedWorkParams struct {
 	OrgID            int64
 	Replies          bool
+	StopConnections  []int64
+	StopAt           []time.Time
 	SkipDestinations []int64
 	SkipConnections  []int64
 	Now              time.Time
@@ -6003,6 +6411,8 @@ func (q *Queries) NextLeasedWork(ctx context.Context, arg NextLeasedWorkParams) 
 	row := q.db.QueryRow(ctx, nextLeasedWork,
 		arg.OrgID,
 		arg.Replies,
+		arg.StopConnections,
+		arg.StopAt,
 		arg.SkipDestinations,
 		arg.SkipConnections,
 		arg.Now,
@@ -6345,6 +6755,14 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
     next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
     sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
+    snooze_buttons_confirmed = ($1 = 'sent'),
+    edit_state = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
+    edit_next_attempt_at = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN $3::timestamptz END,
+    edit_status = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
+    edit_at = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_at END,
+    edit_until = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_until END,
+    edit_actor_user_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
     attempts = attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
     last_error_class = $8::text,
     first_failed_at = CASE WHEN $8::text = 'transient'
@@ -6378,6 +6796,55 @@ func (q *Queries) RecordDirectAttempt(ctx context.Context, arg RecordDirectAttem
 		arg.MessageID,
 		arg.Counted,
 		arg.ErrorClass,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordDirectEdit = `-- name: RecordDirectEdit :execrows
+UPDATE direct_messages
+SET lease_owner = NULL, lease_until = NULL, edit_state = $1,
+    edit_error = $2::text,
+    edit_next_attempt_at = CASE WHEN $1 = 'due' THEN $3::timestamptz END,
+    edit_attempts = edit_attempts + CASE WHEN $4::boolean THEN 1 ELSE 0 END,
+    edit_first_failed_at = coalesce(edit_first_failed_at, $5::timestamptz),
+    edit_status = CASE WHEN $1 <> 'none' THEN edit_status END,
+    edit_at = CASE WHEN $1 <> 'none' THEN edit_at END,
+    edit_until = CASE WHEN $1 <> 'none' THEN edit_until END,
+    edit_actor_user_id = CASE WHEN $1 <> 'none' THEN edit_actor_user_id END,
+    edit_actor_service_account_id = CASE WHEN $1 <> 'none' THEN edit_actor_service_account_id END
+WHERE org_id = $6 AND id = $7 AND edit_state = 'due'
+  AND ($1 <> 'none' OR account_link_id IS NULL)
+  AND lease_owner = $8::text AND lease_until > $9::timestamptz
+`
+
+type RecordDirectEditParams struct {
+	State    string
+	Error    pgtype.Text
+	Due      time.Time
+	Counted  bool
+	FailedAt pgtype.Timestamptz
+	OrgID    int64
+	ID       int64
+	Owner    string
+	RealNow  time.Time
+}
+
+// Only a removed Account link can discard the first change. A link
+// moved to another Connection still has its id. No change touches the Page.
+func (q *Queries) RecordDirectEdit(ctx context.Context, arg RecordDirectEditParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordDirectEdit,
+		arg.State,
+		arg.Error,
+		arg.Due,
+		arg.Counted,
+		arg.FailedAt,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,
@@ -7313,6 +7780,36 @@ func (q *Queries) RenewDeliveryLease(ctx context.Context, arg RenewDeliveryLease
 		arg.Owner,
 	)
 	return err
+}
+
+const renewDirectEdit = `-- name: RenewDirectEdit :execrows
+UPDATE direct_messages SET lease_until = $1::timestamptz
+WHERE org_id = $2 AND id = $3 AND edit_state = 'due'
+  AND lease_owner = $4::text AND lease_until > $5::timestamptz
+`
+
+type RenewDirectEditParams struct {
+	Until   time.Time
+	OrgID   int64
+	ID      int64
+	Owner   string
+	RealNow time.Time
+}
+
+// After the bot lookup the worker reads the Account link again under this
+// lease. An unlink during the lookup needs the same owner to retire the edit.
+func (q *Queries) RenewDirectEdit(ctx context.Context, arg RenewDirectEditParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewDirectEdit,
+		arg.Until,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const renewHeldDeliveryLease = `-- name: RenewHeldDeliveryLease :execrows
@@ -8290,21 +8787,24 @@ func (q *Queries) SpaceDirectMessages(ctx context.Context, arg SpaceDirectMessag
 }
 
 const startDirectSend = `-- name: StartDirectSend :execrows
-UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz
-WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz
+UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz,
+    snooze_button_seconds = coalesce(snooze_button_seconds, $2::bigint[])
+WHERE org_id = $3 AND id = $4 AND lease_owner = $5::text AND lease_until > $6::timestamptz
 `
 
 type StartDirectSendParams struct {
-	Until   time.Time
-	OrgID   int64
-	ID      int64
-	Owner   string
-	RealNow time.Time
+	Until         time.Time
+	ButtonSeconds []int64
+	OrgID         int64
+	ID            int64
+	Owner         string
+	RealNow       time.Time
 }
 
 func (q *Queries) StartDirectSend(ctx context.Context, arg StartDirectSendParams) (int64, error) {
 	result, err := q.db.Exec(ctx, startDirectSend,
 		arg.Until,
+		arg.ButtonSeconds,
 		arg.OrgID,
 		arg.ID,
 		arg.Owner,

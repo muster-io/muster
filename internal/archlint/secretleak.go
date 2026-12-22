@@ -1691,6 +1691,17 @@ func probeTelegramPresses(ctx context.Context, router *telegram.Router, k *keyri
 		_, err = router.Route(ctx, conn, u)
 		errs = append(errs, err)
 	}
+	direct, _, err := buttons.Sign(k, buttons.Action{Subject: buttons.SubjectDirect, PublicID: "DMAAAAAAAAAAA1", Command: buttons.CommandAcknowledge})
+	if err != nil {
+		return err
+	}
+	u, err := telegram.ParseUpdate(fmt.Appendf(nil, `{"update_id":105,"callback_query":{"id":"q5","from":{"id":5001},
+        "message":{"message_id":1,"chat":{"id":5001,"type":"private"}},"data":%q}}`, direct))
+	if err != nil {
+		return err
+	}
+	_, err = router.Route(ctx, conn, u)
+	errs = append(errs, err)
 	return errors.Join(errs...)
 }
 
@@ -1706,6 +1717,10 @@ func (probeTGLinks) Lookup(ctx context.Context, space, external string) (account
 
 // probeTGBindings bind every Telegram press to Destination 1.
 type probeTGBindings struct{}
+
+func (probeTGBindings) DirectBinding(context.Context, int64, string, string, string) (delivery.Binding, error) {
+	return delivery.Binding{Language: "en", Direct: &delivery.DirectPress{GroupPublicID: "AGAAAAAAAAAAA1", UserID: 1, LinkID: 1}}, nil
+}
 
 func (probeTGBindings) TelegramPressBinding(context.Context, int64, string, int64, int64) (delivery.Binding, error) {
 	conn := int64(1)
@@ -6024,6 +6039,10 @@ func probeRequestLog(ctx context.Context, secrets []string, log io.Writer) error
 	if out.Kind != delivery.OutcomeFatal || out.Reason != groups.PageBotBlocked || out.Error != "" || out.ChatID != "" || out.MessageID != "" {
 		return &probeIncomplete{"a refused Telegram direct message did not return only its reason and class"}
 	}
+	out = delivery.ProbeDirect(ctx, tga, delivery.DirectContent{ConnectionPublicID: "CNAAAAAAAAAAA1", Account: privateTelegramAccount, ChatID: privateTelegramAccount, MessageID: "42", Message: delivery.Message{Lines: []string{"Edit probe"}}})
+	if out.Kind != delivery.OutcomeFatal || out.Error != "" || out.ChatID != "" || out.MessageID != "" {
+		return &probeIncomplete{"a refused Telegram edit did not hide the private chat"}
+	}
 	// Mattermost: an answer that redirects below the server URL's path prefix and echoes it in its body.
 	_, _ = mm.Team(ctx, outbound.ClassInteractive, "t")
 	// Bridge: a batch with the token of an account_link event and a press.
@@ -6161,7 +6180,7 @@ func (p *probeRLServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	person := map[string]any{"external_id": "u-bob", "display_name": "Bob", "handle": "bob"}
 	echo := "echo " + r.URL.Path + " " + string(body) + " " + r.Header.Get("Authorization") + " " + p.token
 	switch rest := r.URL.Path; {
-	case strings.HasSuffix(rest, "/sendMessage") && bytes.Contains(body, []byte(privateTelegramAccount)):
+	case (strings.HasSuffix(rest, "/sendMessage") || strings.HasSuffix(rest, "/editMessageText")) && bytes.Contains(body, []byte(privateTelegramAccount)):
 		w.Header().Set("X-Echo", privateTelegramAccount)
 		answer(http.StatusForbidden, map[string]any{"ok": false, "error_code": 403, "description": "Forbidden: bot was blocked by the user " + echo})
 	case strings.HasPrefix(rest, "/"+p.tg+"/"):
@@ -6308,7 +6327,7 @@ func (p *probeRLRows) verdict(stand *probeRLServer, signed string, extra ...prob
 		stored = append(stored, r.values...)
 	}
 	var missing []string
-	for _, op := range []string{"getMe", "setWebhook", "getUpdates", "sendMessage", "getInfo", "postMessage",
+	for _, op := range []string{"getMe", "setWebhook", "getUpdates", "sendMessage", "editMessageText", "getInfo", "postMessage",
 		"pollEvents", "getUserByUsername", "createDirectChannel", "getTeam", "findUsers", "sendDirectMessage", "event"} {
 		if ops[op] == 0 {
 			missing = append(missing, op)

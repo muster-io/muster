@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -1881,6 +1882,13 @@ func TestRoundMakesAttemptsAtOnceWithABacklog(t *testing.T) {
 type directQueue struct {
 	delivery.Adapter
 	remaining, next      int64
+	behindLease          int64
+	editDue              bool
+	editCount            int64
+	editBlocker          func() (string, bool)
+	otherHeads           []dbgen.LockDueDirectEditsRow
+	edits                int
+	edited               []dbgen.RecordDirectEditParams
 	due                  time.Time
 	row                  dbgen.GetDirectAttemptRow
 	claimed              dbgen.ClaimDueDirectMessagesParams
@@ -1898,6 +1906,7 @@ type directQueue struct {
 	onLock               func()
 	onHoldRead           func()
 	onStart              func()
+	onRenew              func()
 	fail                 string
 }
 
@@ -1923,7 +1932,7 @@ func (q *directQueue) CountDueDirectMessages(_ context.Context, p dbgen.CountDue
 	if p.OrgID != orgID || q.due.After(p.Due) {
 		return 0, nil
 	}
-	return q.remaining, q.failure("count")
+	return q.remaining + q.behindLease, q.failure("count")
 }
 
 func (q *directQueue) ClaimDueDirectMessages(_ context.Context, p dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error) {
@@ -1954,6 +1963,9 @@ func (q *directQueue) LockDirectMessage(_ context.Context, p dbgen.LockDirectMes
 func (q *directQueue) GetDirectAttempt(_ context.Context, p dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error) {
 	r := q.row
 	r.ID, r.UserID, r.PageID = p.ID, p.ID, p.ID
+	if p.ID == q.row.ID {
+		r.UserID = q.row.UserID
+	}
 	return r, q.failure("read")
 }
 
@@ -2548,5 +2560,817 @@ func TestTelegramReceiptBeforeRecorder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func (q *directQueue) CaptureDirectEdits(context.Context, dbgen.CaptureDirectEditsParams) (int64, error) {
+	return 0, nil
+}
+
+func (q *directQueue) RenewDirectEdit(_ context.Context, p dbgen.RenewDirectEditParams) (int64, error) {
+	if q.fail == "expired" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	if q.onRenew != nil {
+		q.onRenew()
+	}
+	q.claimed.Until = p.Until
+	return 1, q.failure("renew")
+}
+
+func (q *directQueue) RecordDirectEdit(_ context.Context, p dbgen.RecordDirectEditParams) (int64, error) {
+	if q.fail == "late" || p.Owner != q.claimed.Owner {
+		return 0, nil
+	}
+	if err := q.failure("record"); err != nil {
+		return 0, err
+	}
+	q.edited = append(q.edited, p)
+	return 1, nil
+}
+
+func (q *directQueue) EditDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Quiet || outbound.LinksOf(ctx).AlertGroup == 0 ||
+		m.ChatID != "85296374" || m.MessageID != "41" || len(m.Message.Buttons) > 0 || !strings.HasPrefix(m.Message.Lines[1], "Resolved at ") {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	q.edits++
+	if q.onSend != nil {
+		q.onSend()
+	}
+	return q.answer
+}
+
+func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error) {
+	if p.OrgID != orgID {
+		return nil, nil
+	}
+	// Each other head is on a different Connection and earlier than
+	// the edit this queue can settle. Hidden edits take no batch slot.
+	var rows []dbgen.LockDueDirectEditsRow
+	var locked int64
+	add := func(head dbgen.LockDueDirectEditsRow) {
+		if !head.Hidden {
+			// A preset Deferred models a row skipped under another lock.
+			if head.Deferred || locked >= p.Lim {
+				if !p.Live {
+					return
+				}
+				head.Deferred, head.DueCount = true, 0
+			} else {
+				locked++
+			}
+		}
+		rows = append(rows, head)
+	}
+	for _, head := range q.otherHeads {
+		if !head.DueAt.After(p.Due) && !slices.Contains(p.SkipConnections, head.ConnectionID) {
+			add(head)
+		}
+	}
+	if !q.editDue || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
+		return rows, nil
+	}
+	row := dbgen.LockDueDirectEditsRow{ID: q.row.ID, UserID: q.row.UserID, AlertGroupID: q.row.ID, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
+	if q.editBlocker != nil {
+		row.Blocker, row.Hidden = q.editBlocker()
+	}
+	add(row)
+	return rows, nil
+}
+
+func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
+	if p.OrgID != orgID || !slices.Equal(p.Ids, []int64{q.row.ID}) || p.Owner == "" {
+		return 0, errors.New("wrong edit claim")
+	}
+	q.editDue = false
+	q.claimed.Owner, q.claimed.Until = p.Owner, p.LeaseUntil
+	return 1, nil
+}
+
+func addDirectEdit(e *eventsEnv) *directQueue {
+	q := addDirectQueue(e, 0)
+	q.editDue = true
+	q.editCount = 1
+	q.row.ID, q.row.UserID = 11, 11
+	q.due = e.business.Now()
+	q.row.ChatID = pgtype.Text{String: q.row.Account, Valid: true}
+	q.row.MessageID = pgtype.Text{String: "41", Valid: true}
+	q.row.LastSentAt = q.due // edits need no spacing
+	q.row.EditStatus = pgtype.Text{String: "resolved", Valid: true}
+	q.row.EditAt = pgtype.Timestamptz{Time: q.due, Valid: true}
+	return q
+}
+
+func TestTelegramEditBeforeCall(t *testing.T) {
+	for _, tc := range []struct{ change, state, reason string }{
+		{"new owner", "", ""}, {"expired at bucket", "", ""}, {"expired at commit", "", ""},
+		{"cancelled", "", ""}, {"renewal failed", "", ""}, {"hold read failed", "", ""},
+		{"unlinked", "none", ""}, {"moved during renewal", "failed", groups.PageNoAccountLink},
+		{"chat changed", "failed", groups.PageNoAccountLink}, {"deleted Connection", "failed", groups.PageConnectionDeleted},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.row.ConnectionID = connID
+			q.onStart = func() { t.Error("an edit started a Page send") }
+			a, f := telegram429(t, connID, e.svc)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			expire := func() { e.real.Advance(e.w.Lease.Duration) }
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil = e.business.Now().Add(time.Minute)
+				switch tc.change {
+				case "new owner":
+					q.claimed.Owner = "another"
+				case "expired at bucket":
+					q.onLock = expire
+				case "expired at commit":
+					q.onRenew = func() { e.begin.onCommit = expire }
+				case "cancelled":
+					q.onHoldRead = cancel
+				case "renewal failed":
+					q.fail = "renew"
+				case "hold read failed":
+					q.fail = "held"
+				case "unlinked":
+					q.row.Account, q.row.Unlinked = "", true
+				case "moved during renewal":
+					q.onRenew = func() {
+						q.row.Account = ""
+						// The link moves back before settlement.
+						e.begin.onCommit = func() { q.row.Account = q.row.ChatID.String }
+					}
+				case "chat changed":
+					q.row.Account = "85296375"
+				case "deleted Connection":
+					q.row.Deleted = true
+				}
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if e.db.calls["TakeTokens"] != 1 || len(f.Requests()) != 0 || !q.limitedAt.IsZero() || len(q.recorded)+len(q.ended) != 0 {
+				t.Fatal("sent an edit, recorded a hold or changed the delivered Page")
+			}
+			if tc.state == "" {
+				if len(q.edited) != 0 {
+					t.Fatalf("settled an abandoned edit: %+v", q.edited)
+				}
+			} else if len(q.edited) != 1 || q.edited[0].Counted || q.edited[0].State != tc.state || q.edited[0].Error.String != tc.reason {
+				t.Fatalf("unexpected edit settlement: %+v", q.edited)
+			}
+		})
+	}
+}
+
+func TestTelegramEditLease(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectEdit(e)
+	q.row.ConnectionID, q.row.Stopped = connID, true
+	a, f := telegram429Recorded(t, connID, e.svc, e.w.Lease.Clocks, delayedRecord(func() {
+		if e.begin.open != 0 {
+			t.Error("a transaction crossed the edit request")
+		}
+		e.real.Advance(2 * time.Second)
+	}), 7)
+	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/editMessageText", Status: 200, Times: 1,
+		Body: `{"ok":true,"result":{"message_id":41,"chat":{"id":85296374,"type":"private"}}}`}); err != nil {
+		t.Fatal(err)
+	}
+	a.Conns = duringTelegramLookup{a.Conns, func() { e.real.Advance(e.w.Lease.Duration - time.Second) }}
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.round(t)
+	if len(f.Requests()) != 1 || e.db.calls["TakeTokens"] != 1 || len(q.edited) != 1 || q.edited[0].State != "edited" ||
+		!q.edited[0].Counted || len(q.recorded)+len(q.ended) != 0 {
+		t.Fatalf("lost an accepted edit after a slow lookup: %+v", q.edited)
+	}
+}
+
+func TestTelegramPreparedEdit(t *testing.T) {
+	for _, tc := range []struct{ chat, connection int }{{7, 0}, {0, 7}, {9, 7}, {7, 9}} {
+		t.Run(fmt.Sprintf("chat %d Connection %d", tc.chat, tc.connection), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.row.ConnectionID, q.row.Stopped, q.row.Eligible, q.row.Enabled = connID, true, false, false
+			a, f := telegram429(t, connID, e.svc)
+			now := e.business.Now()
+			chat := now.Add(time.Duration(tc.chat) * time.Second)
+			connection := now.Add(time.Duration(tc.connection) * time.Second)
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil, q.connectionUntil = chat, connection
+				q.onRenew = func() { e.begin.onCommit = func() { e.business.Advance(2 * time.Second) } }
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			e.round(t)
+			if !e.business.Now().Equal(now.Add(2*time.Second)) || len(f.Requests()) != 0 || e.db.calls["TakeTokens"] != 1 ||
+				!q.limitedAt.IsZero() || !q.holdUntil.Equal(chat) || len(q.edited) != 1 || len(q.recorded)+len(q.ended) != 0 {
+				t.Fatalf("prepared edit: %d requests, receipt %v, records %+v", len(f.Requests()), q.limitedAt, q.edited)
+			}
+			due := now.Add(time.Duration(max(tc.chat, tc.connection)) * time.Second)
+			if p := q.edited[0]; p.State != "due" || !p.Due.Equal(due) || p.Counted || p.FailedAt.Valid || p.Error.Valid {
+				t.Fatalf("edit should wait until %v without an attempt: %+v", due, p)
+			}
+		})
+	}
+}
+
+func TestDirectMessageEditRound(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		edits       int
+		delay       time.Duration
+	}{
+		{"edit", "edited", 1, 0}, {"deleted", "failed", 0, 0}, {"unlink", "none", 0, 0},
+		{"hold", "due", 0, 7 * time.Second}, {"busy", "due", 0, delivery.TelegramPressEditDelay}, {"limited", "due", 0, time.Second + delivery.TokenMargin},
+		{"429", "due", 1, 7 * time.Second}, {"retry", "due", 1, 2 * time.Second}, {"fatal", "failed", 1, 0},
+		{"budget", "failed", 1, 0}, {"removed", "none", 1, 0},
+		{"moved", "failed", 0, 0}, {"changed chat", "failed", 1, 0}, {"accepted after move", "edited", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			at := e.business.Now()
+			want := at.Add(tc.delay)
+			switch tc.name {
+			case "deleted":
+				q.row.Deleted = true
+			case "unlink":
+				q.row.Account, q.row.Unlinked = "", true
+			case "moved":
+				q.row.Account = ""
+			case "accepted after move":
+				q.onSend = func() { q.row.Account = "" }
+			case "changed chat":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				q.onSend = func() { q.row.Account = "85296375" }
+			case "hold":
+				q.holdUntil = want
+			case "busy":
+				e.db.busyConns = map[int64]bool{q.row.ConnectionID: true}
+			case "limited":
+				e.db.buckets[bucketKey{"connection", 33}] = &fakeBucket{tokens: 1, refilled: at.Add(time.Second)}
+			case "429":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: tc.delay}}
+			case "retry", "budget", "removed":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				if tc.name == "budget" {
+					q.row.EditAttempts = delivery.TransientBudgetAttempts - 1
+				}
+				if tc.name == "removed" {
+					q.onSend = func() { q.row.Account, q.row.Unlinked = "", true }
+				}
+			case "fatal":
+				q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "private 85296374"}}
+			}
+			e.round(t)
+			if q.edits != tc.edits || q.sends != 0 || len(q.edited) != 1 || len(q.recorded) > 0 || len(q.ended) > 0 || strings.Contains(e.log.String(), "85296374") {
+				t.Fatalf("attempts %d, edit records %+v, sends %d", q.edits, q.edited, q.sends)
+			}
+			p := q.edited[0]
+			if p.State != tc.state || !p.Due.Equal(want) || p.Counted != (tc.edits > 0 && tc.name != "429") || p.Error.Valid != (tc.state == "failed") ||
+				((tc.name == "moved" || tc.name == "changed chat") && p.Error.String != groups.PageNoAccountLink) ||
+				(tc.name == "429" && !q.holdUntil.Equal(want)) || (tc.name == "budget" && p.Error.String != groups.PageDirectBudgetUsed) {
+				t.Fatalf("edit %+v, want state %s and due %s", p, tc.state, want)
+			}
+		})
+	}
+}
+
+func TestDirectMessageEditErrors(t *testing.T) {
+	for _, name := range []string{"held", "TryShareUpdateLock", "TakeTokens", "renew", "expired", "late", "record"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectEdit(e)
+			q.fail = name
+			e.db.fail[name] = errBoom
+			e.round(t)
+			if len(q.edited) > 0 || strings.Contains(e.log.String(), "85296374") ||
+				(name == "expired" || name == "late") == strings.Contains(e.log.String(), "could not process a direct message") {
+				t.Fatalf("failed edit %s was settled, leaked an account or logged incorrectly", name)
+			}
+		})
+	}
+}
+
+func TestDirectMessageWakeAfterSend(t *testing.T) {
+	for _, name := range []string{"sent", "no change", "unlinked", "moved", "retry"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			before := e.db.notified
+			q.onSend = func() {
+				q.row.EditStatus = pgtype.Text{String: "resolved", Valid: name != "no change"}
+				if name == "unlinked" || name == "moved" {
+					q.row.Account, q.row.Unlinked = "", name == "unlinked"
+				}
+				if name == "retry" {
+					q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+				}
+			}
+			e.round(t)
+			expected := 0
+			if name == "sent" || name == "moved" {
+				expected = 1
+			}
+			if q.sends != 1 || e.db.notified-before != expected {
+				t.Fatalf("sent %d, wakes %d", q.sends, e.db.notified-before)
+			}
+		})
+	}
+}
+
+// An edit becomes due while the first configuration call holds its line.
+// The other Connection can use the second worker, but the next configuration
+// edit on the busy Connection must leave its last token for the direct message.
+func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := roundEnv(t, 1)
+		for i := range 2 {
+			e.enqueue(t, newGroup(e.env, i, "initial"), groups.System, created())
+		}
+		e.enqueue(t, groupOn(e.env, routeOther, 1, "initial"), groups.System, created())
+		e.round(t)
+		e.rec.Reset()
+		for _, g := range []*groups.Group{newGroup(e.env, 0, "first"), newGroup(e.env, 1, "last"),
+			groupOn(e.env, routeOther, 1, "independent")} {
+			if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.w.Concurrency = 2
+		e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+		e.db.connLimits[connID] = [2]int64{2, 2}
+		e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 2, refilled: e.business.Now()}
+		q := addDirectEdit(e)
+		q.editDue, q.row.ConnectionID = false, connID
+		started, release := make(chan struct{}), make(chan struct{})
+		first := deliverytest.OK()
+		first.Then = func() { close(started); <-release }
+		e.rec.Script(deliverytest.MethodUpdate, first)
+		id := e.db.deliveries[0].id
+		ctx := delivery.WithRoundHook(t.Context(), func(event string, row int64) {
+			if event == delivery.RoundPrepared && row == id {
+				<-started
+				q.editDue = true
+			}
+		})
+		var next time.Duration
+		var err error
+		go func() { next, err = e.w.Round(ctx) }()
+		synctest.Wait()
+		during := e.rec.Calls()
+		close(release)
+		synctest.Wait()
+		if err != nil || next > 0 || len(during) != 2 || during[0].Destination.ID != destMM || during[1].Destination.ID != destOther ||
+			len(e.rec.Calls()) != 2 || !q.editDue || e.db.deliveries[1].owner != "" {
+			t.Fatalf("busy line: %d calls before release, %d total, edit due %t, next %s, err %v", len(during), len(e.rec.Calls()), q.editDue, next, err)
+		}
+		e.round(t)
+		if q.edits != 1 || len(q.edited) != 1 || q.edited[0].State != "edited" || len(e.rec.Calls()) != 2 {
+			t.Fatal("the direct message edit did not get the second token")
+		}
+		e.business.Advance(time.Second + delivery.TokenMargin)
+		e.round(t)
+		if calls := e.rec.Calls(); len(calls) != 3 || !strings.Contains(textOf(calls[2]), "last") {
+			t.Fatal("the deferred configuration edit did not get the next token")
+		}
+	})
+}
+
+// An earlier Thread reply takes the only place in the live batch.
+// The edit it displaced on another Connection still precedes that
+// Connection's configuration edit, even with no attempts in flight.
+func TestLiveReplyDisplacesDirectEdit(t *testing.T) {
+	t.Run("within limit", func(t *testing.T) { checkLiveReplyDisplacesDirectEdit(t, false) })
+	t.Run("past limit", func(t *testing.T) { checkLiveReplyDisplacesDirectEdit(t, true) })
+}
+
+func checkLiveReplyDisplacesDirectEdit(t *testing.T, pastLimit bool) {
+	t.Helper()
+	e := roundEnv(t, 1)
+	e.w.Concurrency = 1
+	configs := []*groups.Group{newGroup(e.env, 0, "first"), groupOn(e.env, routeOther, 1, "last")}
+	threads := []*groups.Group{newGroup(e.env, 2, "reply")}
+	if pastLimit {
+		// A free Connection can still take its configuration turn,
+		// followed by another live pass with the same waiting edits.
+		configs = append(configs, newGroup(e.env, 3, "independent"))
+		threads = append(threads, newGroup(e.env, 4, "another reply"))
+	}
+	for _, g := range slices.Concat(configs, threads) {
+		e.enqueue(t, g, groups.System, created())
+	}
+	e.round(t)
+	now := e.business.Now()
+	for _, thread := range threads {
+		e.enqueue(t, thread, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+	}
+	for _, r := range e.repliesTo(destMM) {
+		r.next = now.Add(time.Second)
+	}
+	e.round(t)
+	e.rec.Reset()
+	for _, g := range configs {
+		g.Title = "configuration"
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.db.connLimits[connOther] = [2]int64{1, 1}
+	e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 1, refilled: now}
+	q := addDirectEdit(e)
+	q.row.ConnectionID, q.due = connOther, now.Add(2*time.Second)
+	if pastLimit {
+		q.otherHeads = []dbgen.LockDueDirectEditsRow{{ID: 14, UserID: 14, ConnectionID: 14, DueAt: now.Add(1500 * time.Millisecond)}}
+	}
+	answer := deliverytest.OK()
+	answer.Then = func() { e.business.Advance(2 * time.Second) }
+	e.rec.Script(deliverytest.MethodUpdate, answer)
+	before := e.db.calls["ClaimDueReplies"]
+	next := e.round(t)
+	calls := e.rec.Calls()
+	claims := e.db.calls["ClaimDueReplies"] - before
+	if next > 0 || !q.editDue || q.edits != 0 || claims != 1+len(threads) || len(calls) != 2*len(threads) {
+		t.Fatalf("next %s, edit due %t, edits %d, reply claims %d, calls %d", next, q.editDue, q.edits, claims, len(calls))
+	}
+	for i := range threads {
+		if calls[2*i].Method != deliverytest.MethodUpdate || calls[2*i].Destination.ID != destMM ||
+			calls[2*i+1].Method != deliverytest.MethodReply {
+			t.Fatalf("expected an independent configuration edit and one reply in batch %d", i)
+		}
+	}
+	// Another replica settles the earlier head before this round.
+	q.otherHeads = nil
+	e.round(t)
+	if len(q.edited) != 1 || q.edited[0].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != len(threads) {
+		t.Fatal("the displaced edit did not get the last token on the next round")
+	}
+	e.business.Advance(time.Second + delivery.TokenMargin)
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 2*len(threads)+1 || calls[len(calls)-1].Destination.ID != destOther {
+		t.Fatal("configuration edit did not get the token after refill")
+	}
+}
+
+// A reply and an edit on one Connection can occupy both places in
+// the SQL result. They take only one turn. Fill the remaining place
+// before configuration can take the other Connection's only token.
+func TestLiveReplyFillsIndependentTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		firstReplies int
+		firstEdit    time.Duration
+		otherEdit    time.Duration
+	}{
+		{"displaced edit", 1, 2 * time.Second, 0},
+		{"reply wins tie", 1, time.Second, 0},
+		{"several replies before edit", 3, 2 * time.Second, 0},
+		{"independent edit first", 1, 2 * time.Second, 2500 * time.Millisecond},
+		{"independent reply ties", 3, time.Second, 3 * time.Second},
+		{"independent reply first", 1, 2 * time.Second, 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 2)
+			e.w.Concurrency = 1
+			configs := []*groups.Group{newGroup(e.env, 0, "first"), newGroup(e.env, 1, "second"),
+				groupOn(e.env, routeOther, 2, "last")}
+			threads := []*groups.Group{groupOn(e.env, routeOther, 3, "independent")}
+			for i := range tc.firstReplies {
+				threads = append(threads, newGroup(e.env, 4+i, "early"))
+			}
+			for _, g := range slices.Concat(configs, threads) {
+				e.enqueue(t, g, groups.System, created())
+			}
+			e.round(t)
+			now := e.business.Now()
+			for _, g := range threads {
+				e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+			}
+			for _, r := range e.repliesTo(destMM) {
+				r.next = now.Add(time.Second)
+			}
+			for _, r := range e.repliesTo(destOther) {
+				r.next = now.Add(3 * time.Second)
+			}
+			e.round(t)
+			e.rec.Reset()
+			for _, g := range configs {
+				g.Title = "configuration"
+				if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.db.connLimits[connOther] = [2]int64{1, 1}
+			e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 1, refilled: now}
+			q := addDirectEdit(e)
+			q.row.ConnectionID, q.due, q.editDue = connOther, now.Add(tc.otherEdit), tc.otherEdit > 0
+			q.otherHeads = []dbgen.LockDueDirectEditsRow{{ID: 14, UserID: 14, ConnectionID: connID, DueAt: now.Add(tc.firstEdit)}}
+			answer := deliverytest.OK()
+			answer.Then = func() { e.business.Advance(4 * time.Second) }
+			e.rec.Script(deliverytest.MethodUpdate, answer)
+			before := e.db.calls["ClaimDueReplies"]
+			e.round(t)
+			calls := e.rec.Calls()
+			claims := e.db.calls["ClaimDueReplies"] - before
+			if claims > 3 || len(calls)+q.edits != 4 || e.rec.Count(deliverytest.MethodUpdate) != 2 ||
+				calls[2].Method != deliverytest.MethodReply || calls[2].Destination.ID != destMM {
+				t.Fatalf("two turns after two configuration edits: %d claims, %d calls, %d edits", claims, len(calls), q.edits)
+			}
+			if tc.otherEdit > 0 && tc.otherEdit < 3*time.Second {
+				if q.edits != 1 {
+					t.Fatal("the earlier independent edit missed its turn")
+				}
+			} else if q.edits != 0 || calls[3].Method != deliverytest.MethodReply || calls[3].Destination.ID != destOther {
+				t.Fatal("the independent reply missed its turn")
+			}
+		})
+	}
+}
+
+// The live claim sees just one head on a free Connection. Finishing it
+// exposes a second edit of the same person ahead of configuration work.
+func TestDirectMessageEditsOnFreeConnectionBetweenConfigurationBatches(t *testing.T) {
+	e := roundEnv(t, 2)
+	e.w.Concurrency = 1
+	configs := []*groups.Group{newGroup(e.env, 0, "initial"), newGroup(e.env, 1, "initial"),
+		groupOn(e.env, routeOther, 1, "initial")}
+	for _, g := range configs {
+		e.enqueue(t, g, groups.System, created())
+	}
+	e.round(t)
+	e.rec.Reset()
+	for _, g := range configs {
+		g.Title = "configuration"
+		if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.db.connLimits[connOther] = [2]int64{2, 2}
+	e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 2, refilled: e.business.Now()}
+	q := addDirectEdit(e)
+	q.editDue, q.row.ConnectionID = false, connOther
+	first := deliverytest.OK()
+	first.Then = func() { q.editDue, q.editCount = true, 2 }
+	e.rec.Script(deliverytest.MethodUpdate, first)
+	q.onSend = func() {
+		if q.edits == 1 {
+			q.row.ID, q.editDue, q.editCount = 12, true, 1
+		}
+	}
+	if next := e.round(t); next > 0 || q.edits != 1 || !q.editDue || e.rec.Count(deliverytest.MethodUpdate) != 2 {
+		t.Fatalf("live batch: next %s, edits %d, due %t, configuration edits %d", next, q.edits, q.editDue, e.rec.Count(deliverytest.MethodUpdate))
+	}
+	e.round(t)
+	if len(q.edited) != 2 || q.edited[0].ID != 11 || q.edited[1].ID != 12 ||
+		q.edited[0].State != "edited" || q.edited[1].State != "edited" || e.rec.Count(deliverytest.MethodUpdate) != 2 {
+		t.Fatalf("two tokens: edits %+v, configuration edits %d", q.edited, e.rec.Count(deliverytest.MethodUpdate))
+	}
+	e.business.Advance(time.Second + delivery.TokenMargin)
+	e.round(t)
+	if calls := e.rec.Calls(); len(calls) != 3 || calls[2].Destination.ID != destOther {
+		t.Fatal("configuration edit did not get the token after refill")
+	}
+}
+
+// Busy direct message edits must leave room in the live batch for a
+// free Connection. Its last tokens go to replies or an earlier eligible
+// edit, even with configuration edits competing on every Connection.
+func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		batch     int32
+		busy      int
+		editAfter time.Duration
+		early     string
+	}{
+		{"one busy", 1, 1, 0, ""}, {"two busy", 1, 2, 0, ""}, {"two replies", 2, 2, 0, ""},
+		{"eligible edit first", 1, 2, time.Second, ""}, {"reply wins tie", 1, 1, 2 * time.Second, ""},
+		{"busy locked head", 1, 1, 0, "locked"}, {"busy hidden head", 1, 1, 0, "hidden"},
+		{"busy beyond limit", 1, 1, 0, "deferred"}, {"free skipped head", 1, 1, 0, "skipped"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := roundEnv(t, tc.batch)
+				// One Destination per busy Connection and one more
+				// with an edit hidden by another replica's send.
+				var heads []dbgen.LockDueDirectEditsRow
+				var configs []*groups.Group
+				now := e.business.Now()
+				for i := range tc.busy + 1 {
+					id, route := int64(14+i), int64(4+i)
+					dest := *e.db.dests[destOther]
+					dest.id, dest.publicID, dest.connection = id, fmt.Sprintf("DS%012d", id), &id
+					e.db.dests[id] = &dest
+					e.db.routes[route], e.db.routeDests[route] = e.db.routes[routeOther], []int64{id}
+					g := groupOn(e.env, route, 50+i, "initial")
+					e.enqueue(t, g, groups.System, created())
+					configs = append(configs, g)
+					heads = append(heads, dbgen.LockDueDirectEditsRow{ID: id, ConnectionID: id, UserID: id, DueAt: now})
+				}
+				heads[tc.busy].Blocker, heads[tc.busy].Hidden = "other replica", true
+				free := groupOn(e.env, routeOther, 1, "initial")
+				e.enqueue(t, free, groups.System, created())
+				configs = append(configs, free)
+				var threads []*groups.Group
+				for i := range int(tc.batch) {
+					g := groupOn(e.env, routeOther, 10+i, "reply")
+					e.enqueue(t, g, groups.System, created())
+					threads = append(threads, g)
+				}
+				advance := 2 * time.Second
+				earlyDest := int64(14)
+				var remaining []dbgen.LockDueDirectEditsRow
+				if tc.early != "" {
+					// A reply due at +1 must leave the slot to the free
+					// Connection at +2. Its own line is busy or has a
+					// yet earlier edit the claim skipped under a lock.
+					advance = 5 * time.Second
+					route := int64(4)
+					head := heads[0]
+					heads = heads[1:]
+					head.DueAt = now.Add(advance)
+					switch tc.early {
+					case "hidden":
+						head.Hidden, head.Blocker = true, "other replica"
+					case "deferred":
+						// The batch and the extra slot for the busy
+						// Connection both fill before its edit at +5.
+						remaining = append(slices.Clone(heads), head)
+						for i := range 2 {
+							id := int64(20 + i)
+							heads = append(heads, dbgen.LockDueDirectEditsRow{ID: id, ConnectionID: id, UserID: id,
+								DueAt: now.Add(time.Duration(3+i) * time.Second)})
+						}
+					case "skipped":
+						route, earlyDest = routeID, destMM
+						heads = append(heads, dbgen.LockDueDirectEditsRow{ID: 20, ConnectionID: connID, UserID: 20,
+							DueAt: now.Add(500 * time.Millisecond), Deferred: true})
+					}
+					heads = append(heads, head)
+					g := groupOn(e.env, route, 100, "early")
+					e.enqueue(t, g, groups.System, created())
+					threads = append(threads, g)
+				}
+				e.round(t)
+				for _, g := range threads {
+					e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+				}
+				for _, r := range e.repliesTo(destOther) {
+					r.next = now.Add(2 * time.Second)
+				}
+				for _, r := range e.repliesTo(earlyDest) {
+					r.next = now.Add(time.Second)
+				}
+				e.round(t)
+				e.rec.Reset()
+				for _, g := range configs {
+					g.Title = "configuration"
+					if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.w.Concurrency = tc.busy + 1
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				e.db.connLimits[connOther] = [2]int64{int64(tc.batch), 1}
+				q := addDirectEdit(e)
+				q.editDue, q.row.ConnectionID, q.due = false, connOther, now.Add(tc.editAfter)
+				if remaining != nil {
+					// Another replica settles both earlier edits while
+					// the reply holds the last worker slot.
+					reply := deliverytest.OK()
+					reply.Then = func() { q.otherHeads = remaining }
+					e.rec.Script(deliverytest.MethodReply, reply)
+				}
+				started, release := make(chan struct{}), make(chan struct{})
+				for range tc.busy {
+					answer := deliverytest.OK()
+					answer.Then = func() { started <- struct{}{}; <-release }
+					e.rec.Script(deliverytest.MethodUpdate, answer)
+				}
+				last := e.db.deliveries[tc.busy-1].id
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					if event == delivery.RoundPrepared && id == last {
+						for range tc.busy {
+							<-started
+						}
+						q.otherHeads, q.editDue = heads, tc.editAfter > 0
+						e.business.Advance(advance)
+					}
+				})
+				var err error
+				go func() { _, err = e.w.Round(ctx) }()
+				synctest.Wait()
+				var replies int
+				for _, call := range e.rec.Calls() {
+					if call.Method == deliverytest.MethodReply && call.Destination.ID == destOther {
+						replies++
+					}
+				}
+				close(release)
+				synctest.Wait()
+				wantReplies, wantEdits := int(tc.batch), 0
+				if tc.editAfter == time.Second {
+					wantReplies, wantEdits = 0, 1
+				}
+				if err != nil || replies != wantReplies || q.edits != wantEdits || e.rec.Count(deliverytest.MethodUpdate) != tc.busy {
+					t.Fatalf("while busy: replies %d/%d, direct edits %d/%d, configuration calls %d/%d, err %v",
+						replies, wantReplies, q.edits, wantEdits, e.rec.Count(deliverytest.MethodUpdate), tc.busy, err)
+				}
+			})
+		})
+	}
+}
+
+// Each completion exposes another head while the clock stays still.
+// The round must stop after the two edits due when the visit began.
+func TestDirectMessageEditBoundedVisit(t *testing.T) {
+	e := roundEnv(t, 0)
+	e.w.Batch, e.w.Concurrency = 8, 4
+	e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+	q := addDirectEdit(e)
+	q.editCount = 2
+	q.onSend = func() { q.editDue = q.edits < 3 }
+	e.round(t)
+	if q.edits != 2 || len(q.edited) != 2 || !q.editDue {
+		t.Fatalf("private edits %d, recorded %d, more due %t", q.edits, len(q.edited), q.editDue)
+	}
+}
+
+// The live attempt and the lease must match exactly. An abandoned
+// lease with the same worker name cannot cause another claim in a loop.
+func TestDirectMessageEditBehindSend(t *testing.T) {
+	for _, name := range []string{"released", "abandoned", "foreign", "waiting Page"} {
+		t.Run(name, func(t *testing.T) {
+			e := roundEnv(t, 8)
+			e.w.Concurrency = 4
+			e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+			q := addDirectEdit(e)
+			q.row.LastSentAt = time.Time{}
+			q.next, q.remaining = 10, 1
+			release := make(chan struct{})
+			q.onSend = func() { <-release }
+			reads := 0
+			q.editBlocker = func() (string, bool) {
+				reads++
+				if reads == 1 {
+					close(release)
+				}
+				if reads > 2 {
+					return "", false
+				}
+				if name == "foreign" {
+					return e.w.Lease.Owner + "/another", true
+				}
+				if reads == 1 || name == "abandoned" {
+					return q.claimed.Owner, true
+				}
+				return "", name == "waiting Page"
+			}
+			e.round(t)
+			wantReads, wantEdits := 2, 0
+			if name == "released" {
+				wantEdits = 1
+			}
+			if name == "foreign" {
+				wantReads = 1
+			}
+			if q.sends != 1 || q.edits != wantEdits || reads != wantReads {
+				t.Fatalf("sends %d, edits %d/%d, reads %d/%d", q.sends, q.edits, wantEdits, reads, wantReads)
+			}
+		})
+	}
+}
+
+// Only one of two due Pages can start. A third arrives at the same
+// clock instant. Releasing the first must give the second its turn
+// before comparing edits again without extending the original drain.
+func TestDirectMessageEditResumesPages(t *testing.T) {
+	e := roundEnv(t, 8)
+	e.w.Concurrency = 4
+	e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+	q := addDirectEdit(e)
+	q.row.LastSentAt = time.Time{}
+	q.next, q.remaining, q.behindLease = 10, 1, 1
+	q.answer = delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	release := make(chan struct{})
+	q.onSend = func() { <-release }
+	reads := 0
+	q.editBlocker = func() (string, bool) {
+		reads++
+		if reads == 1 {
+			q.remaining, q.behindLease = 2, 0
+			close(release)
+			return q.claimed.Owner, true
+		}
+		if q.remaining != 1 {
+			t.Errorf("before comparing edits again, %d Pages left, want 1", q.remaining)
+		}
+		return "", true
+	}
+	e.round(t)
+	if q.sends != 2 || q.edits != 0 || reads != 2 {
+		t.Fatalf("sends %d, edits %d, reads %d", q.sends, q.edits, reads)
 	}
 }

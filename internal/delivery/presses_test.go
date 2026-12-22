@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -1131,5 +1132,114 @@ func TestPressTexts(t *testing.T) {
 	if got := delivery.RefusalText("ru", &groups.RefusedError{Code: groups.CodeAlreadyResolved,
 		Message: "already resolved"}); got != "Already resolved." {
 		t.Errorf("another refusal = %q", got)
+	}
+}
+
+func (f *fakeDB) GetDirectBinding(_ context.Context, arg dbgen.GetDirectBindingParams) (dbgen.GetDirectBindingRow, error) {
+	if err := f.call("GetDirectBinding"); err != nil {
+		return dbgen.GetDirectBindingRow{}, err
+	}
+	if arg.OrgID == orgID && arg.ConnectionID == connID && arg.PublicID == "DM0000000000D1" && arg.ChatID == "5001" && arg.MessageID == "81" {
+		return dbgen.GetDirectBindingRow{GroupPublicID: "AG0000000000A1", UserID: 11, AccountLinkID: pgtype.Int8{Int64: 12, Valid: true}, AlertGroupID: 13, Language: "ru", SnoozeDurationsSeconds: []int64{3600}}, nil
+	}
+	return dbgen.GetDirectBindingRow{}, pgx.ErrNoRows
+}
+
+func TestDirectBinding(t *testing.T) {
+	e := newEnv(t)
+	const id = "DM0000000000D1"
+	b, err := e.svc.DirectBinding(t.Context(), connID, id, "5001", "81")
+	if err != nil || b.Direct == nil || b.Direct.GroupPublicID != "AG0000000000A1" || b.Direct.UserID != 11 || b.Direct.LinkID != 12 || b.AlertGroup != 13 || b.Language != "ru" || !slices.Equal(b.SnoozeSeconds, []int64{3600}) {
+		t.Fatalf("binding %+v, %v", b, err)
+	}
+	for _, tc := range []struct {
+		conn              int64
+		id, chat, message string
+	}{
+		{connID + 1, id, "5001", "81"}, {connID, "DM0000000000D2", "5001", "81"}, {connID, id, "5002", "81"}, {connID, id, "5001", "82"},
+	} {
+		if _, err := e.svc.DirectBinding(t.Context(), tc.conn, tc.id, tc.chat, tc.message); !errors.Is(err, delivery.ErrNotBound) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	e.db.fail["GetDirectBinding"] = errBoom
+	if _, err := e.svc.DirectBinding(t.Context(), connID, id, "5001", "81"); !errors.Is(err, errBoom) {
+		t.Fatalf("binding read: %v", err)
+	}
+	if got := delivery.RefusalText("en", &groups.RefusedError{Code: groups.CodeOwnedByOther}); got != "Already taken by another user" {
+		t.Errorf("unknown Owner %q", got)
+	}
+}
+
+type lockedPress struct {
+	groups.DBTX
+	role, status       string
+	durations, buttons []int64
+	args               []any
+	err                error
+}
+
+func (r *lockedPress) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	r.args = args
+	return r
+}
+
+func (r *lockedPress) Scan(dst ...any) error {
+	if r.err != nil {
+		return r.err
+	}
+	*dst[0].(*string), *dst[1].(*string) = r.role, r.status
+	*dst[2].(*[]int64), *dst[3].(*[]int64) = r.durations, r.buttons
+	return nil
+}
+
+func TestDirectBindingLocked(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	b, err := e.svc.DirectBinding(ctx, connID, "DM0000000000D1", "5001", "81")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &groups.Group{ID: 13, PublicID: b.Direct.GroupPublicID, RouteID: 21}
+	roles := auth.Roles{"responder": {groups.PermissionAcknowledge, groups.PermissionSnooze}}
+	for _, name := range []string{"same", "role", "disabled", "missing", "read", "duration", "index", "keyboard", "recipient", "ack"} {
+		t.Run(name, func(t *testing.T) {
+			tx := &lockedPress{role: "responder", status: "active", durations: []int64{3600}, buttons: []int64{3600}}
+			user, index := int64(11), 0
+			permission := groups.PermissionSnooze
+			var want error
+			switch name {
+			case "role":
+				tx.role = "viewer"
+			case "disabled":
+				tx.status, want = "disabled", delivery.ErrDirectDisabled
+			case "missing":
+				tx.err, want = pgx.ErrNoRows, delivery.ErrNotBound
+			case "read":
+				tx.err, want = errBoom, errBoom
+			case "duration":
+				tx.durations, want = []int64{7200}, delivery.ErrNotBound
+			case "index":
+				index, want = 1, delivery.ErrNotBound
+			case "keyboard":
+				tx.buttons, want = nil, delivery.ErrNotBound
+			case "recipient":
+				user, want = 12, delivery.ErrNotBound
+			case "ack":
+				tx.buttons, permission = nil, groups.PermissionAcknowledge
+			}
+			check := b.CheckDirect("telegram", "5001", user, roles, index)
+			err := check(ctx, tx, g, permission)
+			if name == "role" {
+				if f, ok := errors.AsType[*groups.ForbiddenError](err); !ok || f.Permission != permission {
+					t.Fatalf("role: %v", err)
+				}
+			} else if !errors.Is(err, want) {
+				t.Fatalf("locked press: %v, want %v", err, want)
+			}
+			if name != "recipient" && !slices.Equal(tx.args, []any{g.RouteID, int64(orgID), "DM0000000000D1", g.ID, user, int64(12), int64(connID), "5001", "81", "telegram", "5001"}) {
+				t.Fatal("the locked check used a different message, person or link")
+			}
+		})
 	}
 }

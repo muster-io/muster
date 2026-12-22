@@ -4,6 +4,7 @@
 package outbound
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -145,6 +146,9 @@ type Record struct {
 	Status         int
 	ResponseHeader http.Header
 	ResponseBody   []byte
+	// A per-request mask may replace a whole body. Preserve its size for
+	// truncation in the Request log. Zero otherwise.
+	RequestBodyBytes, ResponseBodyBytes int64
 	// Latency is measured on the client's real clock.
 	Latency time.Duration
 	Via     string
@@ -187,19 +191,30 @@ func (c *Client) record(ctx context.Context, req Request, u *url.URL, n int, res
 		red = newRedactor(append(slices.Clone(c.recordSecrets), extra...))
 	}
 	r := Record{Owner: c.cfg.Owner, Links: LinksOf(ctx), Operation: req.Operation,
-		Method: cmp.Or(req.Method, http.MethodGet), URL: c.displayWith(red, u),
-		RequestHeader: MaskHeaders(ex.header, red.redact), RequestBody: redactBytes(red, req.Body),
+		Method:        cmp.Or(req.Method, http.MethodGet),
+		RequestHeader: ex.header, RequestBody: req.Body,
 		Latency: elapsed, Via: ViaDirect, Attempt: n, Outcome: res.Outcome}
 	if c.cfg.Proxy != nil {
 		r.Via = ViaProxy
 	}
 	if ex.answered {
-		r.Status, r.ResponseHeader, r.ResponseBody = ex.status, c.answerHeader(red, u, ex.respHeader),
-			redactBytes(red, ex.body)
+		r.Status, r.ResponseHeader, r.ResponseBody = ex.status, ex.respHeader, ex.body
 	}
 	if e, ok := errors.AsType[*Error](err); ok {
-		r.Network, r.Error = e.Network, red.redact(e.msg)
+		r.Network, r.Error = e.Network, e.msg
 	}
+	if req.MaskRecord != nil {
+		r.RequestHeader, r.ResponseHeader = r.RequestHeader.Clone(), r.ResponseHeader.Clone()
+		r.RequestBody, r.ResponseBody = bytes.Clone(r.RequestBody), bytes.Clone(r.ResponseBody)
+		req.MaskRecord(&r)
+		r.RequestBodyBytes, r.ResponseBodyBytes = int64(len(req.Body)), int64(len(ex.body))
+	}
+	// Redact the mask's output too. Without a per-operation mask these
+	// are the only copies, as for an ordinary request.
+	r.URL = c.displayWith(red, u)
+	r.RequestHeader, r.RequestBody = MaskHeaders(r.RequestHeader, red.redact), redactBytes(red, r.RequestBody)
+	r.ResponseHeader, r.ResponseBody = c.answerHeader(red, u, r.ResponseHeader), redactBytes(red, r.ResponseBody)
+	r.Error = red.redact(r.Error)
 	c.cfg.Recorder.Record(ctx, r)
 }
 

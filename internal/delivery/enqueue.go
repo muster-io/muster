@@ -293,7 +293,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		later = func(f func(ctx context.Context)) { f(ctx) }
 	}
 	var replies []reply
-	var created, moved, createdLoud bool
+	var created, moved, createdLoud, statusChanged bool
 	for _, e := range r.Events {
 		row, ok := rowOf(e, r.Actor)
 		if !ok {
@@ -304,6 +304,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			created, createdLoud = true, e.Loudness == groups.Loud
 		}
 		moved = moved || e.Event == groups.EventMovedToDefaultRoute
+		statusChanged = statusChanged || e.Event == groups.EventAcknowledged || e.Event == groups.EventSnoozed ||
+			e.Event == groups.EventResolved || e.Event == groups.EventAttached || e.Event == groups.EventStatusFollowed
 		if row.Form.replies() && (e.Event != groups.EventMaintenanceEnded || releaseReplies(r)) {
 			replies = append(replies, reply{event: e})
 		}
@@ -328,6 +330,13 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		return err
 	}
 	now := s.clock.Now().UTC()
+	var edits int64
+	if statusChanged && g.Status != groups.StatusFiring {
+		edits, err = captureDirectEdits(ctx, q, s.orgID, g, now)
+		if err != nil {
+			return err
+		}
+	}
 	// The Route's Storm comes before every delivery the rendering locks (worker.go): the creation joins or starts it,
 	// any other rendering takes the active one FOR SHARE, and so does the creation of an Alert Group that Maintenance
 	// windows keep back, which counts toward no Storm and is in no Storm summary (joinStorm, C-34.FR-12).
@@ -440,7 +449,7 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		return err
 	}
 	if len(dests) == 0 {
-		return s.wake(ctx, q, left > 0 || queued)
+		return s.wake(ctx, q, left > 0 || queued || edits != 0)
 	}
 	joined := r.Joined()
 	window := time.Duration(route.ThreadBatchingWindowSeconds) * time.Second

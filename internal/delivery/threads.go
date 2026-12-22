@@ -6,6 +6,7 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -53,23 +54,243 @@ func (s *Service) ReminderReached(ctx context.Context, db groups.DBTX, groupID, 
 // of its delivery, so that the replies of one delivery go one after another, each prepared once the one before it
 // recorded its outcome and its `thread_ref` (Round).
 func (w *Worker) claimReplies(until time.Time) claimFunc {
+	return w.claimReplyBatch(until, nil)
+}
+
+// Take one turn at a time on each Connection with a direct edit due.
+// Claim other Connections before waiting for any of these lines to clear.
+// Each fresh comparison uses the same time and count bounds.
+type editVisit struct {
+	flight  *flight
+	hidden  editStops
+	left    int64
+	pending []int64
+	trimmed bool
+}
+
+// An edit behind a send still precedes later replies and configuration
+// edits on this Connection. Keep its due time for the worker's next wake.
+type editStops struct {
+	connections []int64
+	through     []time.Time
+}
+
+func (v *editVisit) again(ctx context.Context, full bool) bool {
+	if len(v.pending) == 0 {
+		return full
+	}
+	v.pending = v.flight.busyLines(ctx, v.pending, !full && !v.trimmed)
+	v.trimmed = false
+	return ctx.Err() == nil
+}
+
+func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
-		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(),
-			func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
-				return w.Store.queries(tx).ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{OrgID: org,
-					Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: dueBy(p.Due, until), Now: p.Now,
-					SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit})
-			})
+		var owners map[attemptKey]string
+		var inFlight int
+		var hidden editStops
+		var pending []int64
+		if visit != nil {
+			// Each live pass compares the free lines afresh. Leave busy
+			// ones out of both claims so they cannot fill the batch again.
+			if until.IsZero() {
+				visit.left = -1
+				visit.pending = visit.flight.busyLines(ctx, visit.pending, false)
+			}
+			if w.DirectPages != nil {
+				owners, inFlight = visit.flight.directOwners()
+			}
+			conns = append(conns, visit.pending...)
+		}
+		var trimmed bool
+		var edits []dbgen.LockDueDirectEditsRow
+		live := visit != nil && until.IsZero()
+		owner := w.Lease.Owner + "/" + rand.Text()
+		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
+			q := w.Store.queries(tx)
+			due := dueBy(p.Due, until)
+			var stopAt []time.Time
+			var stopConnections []int64
+			busy := map[int64]bool{}
+			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
+				limit := int64(p.Limit)
+				if until.IsZero() {
+					// One head per Connection. Each earlier attempt can
+					// exclude at most one, and only this goroutine starts calls.
+					limit += int64(inFlight)
+				} else if visit != nil && visit.left > 0 {
+					limit = min(limit, visit.left)
+				}
+				var err error
+				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: due, Now: p.Now,
+					SkipConnections: conns, Lim: limit, Live: live})
+				if err != nil {
+					return nil, err
+				}
+				eligible := edits[:0]
+				for _, edit := range edits {
+					// Every head precedes later replies, even one skipped
+					// under a lock. In the live pass an earlier reply on
+					// any busy line must also leave the batch to free lines.
+					stopConnections = append(stopConnections, edit.ConnectionID)
+					stopAt = append(stopAt, edit.DueAt)
+					if (until.IsZero() || !edit.Hidden) && gateOf(ctx).busy(edit.ConnectionID) {
+						busy[edit.ConnectionID] = true
+					}
+					if edit.Deferred {
+						pending = append(pending, edit.ConnectionID)
+						continue
+					}
+					if !edit.Hidden {
+						eligible = append(eligible, edit)
+						continue
+					}
+					// A due Page can hide an edit without holding a lease.
+					// Wait only for a live lease owned by this round.
+					hidden.connections = append(hidden.connections, edit.ConnectionID)
+					hidden.through = append(hidden.through, edit.DueAt)
+					key := attemptKey{id: edit.ConnectionID, group: edit.UserID}
+					if edit.Blocker == "" {
+						// A Page is due and has no lease. Leave its token
+						// free even if a reply predates this edit.
+						conns = append(conns, edit.ConnectionID)
+					} else if owners[key] == edit.Blocker {
+						hookOf(ctx)(roundWaits, edit.ID)
+						pending = append(pending, edit.ConnectionID)
+						busy[edit.ConnectionID] = true
+					}
+				}
+				edits = eligible
+				// The live pass has only one batch. Remove busy lines
+				// before SQL compares the remaining heads with replies.
+				// The bounded visit instead repeats a trimmed claim.
+				free := edits[:0]
+				for _, edit := range edits {
+					if until.IsZero() {
+						// Remember every live head before either batch limit.
+						// Even a reply on a different Connection can take
+						// its place, leaving the edit ahead of configuration.
+						if !slices.Contains(pending, edit.ConnectionID) {
+							pending = append(pending, edit.ConnectionID)
+						}
+						if busy[edit.ConnectionID] {
+							continue
+						}
+					}
+					if len(free) == int(p.Limit) {
+						continue
+					}
+					free = append(free, edit)
+				}
+				edits = free
+			}
+			for id := range busy {
+				conns = append(conns, id)
+			}
+			claim := dbgen.ClaimDueRepliesParams{
+				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
+				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit,
+				StopConnections: stopConnections, StopAt: stopAt,
+			}
+			var replies []dbgen.ClaimDueRepliesRow
+			for {
+				claim.EditTimes = claim.EditTimes[:0]
+				for _, edit := range edits {
+					claim.EditTimes = append(claim.EditTimes, edit.DueAt)
+				}
+				part, err := q.ClaimDueReplies(ctx, claim)
+				if err != nil {
+					return nil, err
+				}
+				replies = append(replies, part...)
+				// Replies win ties. If one of them took the turn, compare
+				// the edit again once the answer has been recorded.
+				limit, chosen := int64(claim.Lim), int64(len(part))
+				for _, r := range part {
+					claim.Lim-- // only leased replies take places in the batch
+					chosen = max(chosen, r.ChosenCount)
+					if slices.Contains(stopConnections, r.ConnectionID) {
+						busy[r.ConnectionID] = true
+						claim.SkipConnections = append(claim.SkipConnections, r.ConnectionID)
+						if !slices.Contains(pending, r.ConnectionID) {
+							pending = append(pending, r.ConnectionID)
+						}
+					}
+				}
+				n := min(int64(len(edits)), limit-chosen)
+				visible := edits[:0]
+				for _, edit := range edits[:n] {
+					if busy[edit.ConnectionID] {
+						if !slices.Contains(pending, edit.ConnectionID) {
+							pending = append(pending, edit.ConnectionID)
+						}
+						continue
+					}
+					visible = append(visible, edit)
+				}
+				trimmed = chosen+n == limit && len(visible) < int(claim.Lim)
+				if !live || !trimmed || len(part) == 0 {
+					edits = visible
+					break
+				}
+				// Several replies or a reply and an edit on the same line
+				// can take just one turn. Fill the live batch in this
+				// transaction, excluding those lines. Each comparison
+				// reserves at least one more place for a leased reply.
+				for _, edit := range edits[n:] {
+					if !busy[edit.ConnectionID] {
+						visible = append(visible, edit)
+					}
+				}
+				edits = visible
+			}
+			if len(edits) > 0 {
+				ids := make([]int64, len(edits))
+				for i, edit := range edits {
+					ids[i] = edit.ID
+				}
+				if _, err := q.LeaseDirectEdits(ctx, dbgen.LeaseDirectEditsParams{OrgID: org, Owner: owner, LeaseUntil: p.LeaseUntil, Ids: ids}); err != nil {
+					return nil, err
+				}
+			}
+			return replies, nil
+		})
 		if err != nil {
-			return nil, fmt.Errorf("claim the due thread replies: %w", err)
+			if directConflict(err) {
+				return nil, nil
+			}
+			return nil, fmt.Errorf("claim the due thread replies and direct message edits: %w", err)
+		}
+		if visit != nil {
+			visit.hidden = hidden
+			visit.trimmed = trimmed
+			visit.pending = append(visit.pending, pending...)
 		}
 		slices.SortFunc(rows, func(a, b dbgen.ClaimDueRepliesRow) int {
 			return cmp.Or(a.NextAttemptAt.Compare(b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
 		})
-		out := make([]claimedRow, len(rows))
-		for i, r := range rows {
-			out[i] = claimedRow{id: r.ID, key: attemptKey{id: r.DeliveryID}}
+		out := make([]claimedRow, 0, len(rows)+len(edits))
+		for len(rows) > 0 || len(edits) > 0 {
+			if len(edits) > 0 && (len(rows) == 0 || edits[0].DueAt.Before(rows[0].NextAttemptAt)) {
+				e := edits[0]
+				row := directClaimed(dbgen.ClaimDueDirectMessagesRow{ID: e.ID, ConnectionID: e.ConnectionID, UserID: e.UserID, AlertGroupID: e.AlertGroupID}, owner, true)
+				// The bounded visit compares the next head after this turn.
+				// The live pass already remembered the Connection above.
+				if visit != nil && !until.IsZero() {
+					visit.pending = append(visit.pending, e.ConnectionID)
+					if visit.left < 0 {
+						visit.left = e.DueCount
+					}
+					visit.left--
+				}
+				out = append(out, row)
+				edits = edits[1:]
+			} else {
+				r := rows[0]
+				out = append(out, claimedRow{id: r.ID, key: attemptKey{id: r.DeliveryID}})
+				rows = rows[1:]
+			}
 		}
 		return out, nil
 	}

@@ -32,6 +32,12 @@ type DirectPageSettler interface {
 }
 
 type directQueries interface {
+	LockDueDirectEdits(context.Context, dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error)
+	LeaseDirectEdits(context.Context, dbgen.LeaseDirectEditsParams) (int64, error)
+	CaptureDirectEdits(context.Context, dbgen.CaptureDirectEditsParams) (int64, error)
+	RenewDirectEdit(context.Context, dbgen.RenewDirectEditParams) (int64, error)
+	RecordDirectEdit(context.Context, dbgen.RecordDirectEditParams) (int64, error)
+	GetDirectBinding(context.Context, dbgen.GetDirectBindingParams) (dbgen.GetDirectBindingRow, error)
 	CountDueDirectMessages(context.Context, dbgen.CountDueDirectMessagesParams) (int64, error)
 	ClaimDueDirectMessages(context.Context, dbgen.ClaimDueDirectMessagesParams) ([]dbgen.ClaimDueDirectMessagesRow, error)
 	GetDirectAttempt(context.Context, dbgen.GetDirectAttemptParams) (dbgen.GetDirectAttemptRow, error)
@@ -110,6 +116,16 @@ func (s *Service) logDirect(ctx context.Context, event logging.Event, group, con
 type directClaim struct {
 	dbgen.ClaimDueDirectMessagesRow
 	owner string
+	edit  bool
+}
+
+func directConflict(err error) bool {
+	var conflict *pgconn.PgError
+	return errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "direct_messages_lease_key"
+}
+
+func directClaimed(r dbgen.ClaimDueDirectMessagesRow, owner string, edit bool) claimedRow {
+	return claimedRow{id: r.ID, key: attemptKey{id: r.ConnectionID, group: r.UserID}, direct: &directClaim{r, owner, edit}}
 }
 
 func (w *Worker) claimDirect(until, at time.Time, left int64) claimFunc {
@@ -122,21 +138,23 @@ func (w *Worker) claimDirect(until, at time.Time, left int64) claimFunc {
 		})
 		if err != nil {
 			// A higher-ranked head inserted between two snapshots can race a claim of the older head.
-			var conflict *pgconn.PgError
-			if errors.As(err, &conflict) && conflict.Code == "23505" && conflict.ConstraintName == "direct_messages_lease_key" {
+			if directConflict(err) {
 				return nil, nil
 			}
 			return nil, fmt.Errorf("claim direct messages: %w", err)
 		}
 		claimed := make([]claimedRow, len(rows))
 		for i, r := range rows {
-			claimed[i] = claimedRow{id: r.ID, key: attemptKey{id: r.ConnectionID, group: r.UserID}, direct: &directClaim{r, owner}}
+			claimed[i] = directClaimed(r, owner, false)
 		}
 		return claimed, nil
 	}
 }
 
-func sendDirect(ctx context.Context, sender DirectMessenger, content DirectContent) DirectOutcome {
+func sendDirect(ctx context.Context, sender DirectMessenger, content DirectContent, edit bool) DirectOutcome {
+	if edit {
+		return sender.EditDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Quiet}, content)
+	}
 	return sender.SendDirect(ctx, Call{Class: outbound.ClassDelivery, Loudness: groups.Loud}, content)
 }
 
@@ -167,7 +185,7 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 		content.CheckTelegram = func(ctx context.Context) *DirectOutcome {
 			return w.recheckTelegram(ctx, org, c, account)
 		}
-		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: account}
+		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content, c.edit), account: account}
 		if answer.abandoned {
 			return
 		}
@@ -248,7 +266,11 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 			return errDirectExpired
 		}
 		// Renew before the final read so a change during the write is visible.
-		until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner)
+		if c.edit {
+			until, err = w.renewDirectEdit(ctx, q, org, c.ID, c.owner)
+		} else {
+			until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner, nil)
+		}
 		if err != nil {
 			return err
 		}
@@ -256,15 +278,8 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 		if err != nil {
 			return err
 		}
-		reason := directRefusal(row)
-		switch {
-		case directStopped(g, row):
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}}
-		case reason != "":
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: reason}
-		case row.Account != account:
-			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: groups.PageAccountLinkDeleted}
-		default:
+		stopped = checkDirectCall(g, row, account, c.edit)
+		if stopped == nil {
 			if hold := telegramWait(holds, w.Lease.Clocks.Business.Now(), Outcome{}); hold.NotSent {
 				stopped = &DirectOutcome{Outcome: hold}
 			}
@@ -280,7 +295,38 @@ func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, 
 	return stopped
 }
 
-// directAttempt prepares or settles the Page. A stop during an unsuccessful call prevents a retry.
+// An edit belongs to an already delivered Page. The change that stopped
+// the run is precisely what made the edit due.
+func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, account string, edit bool) *DirectOutcome {
+	stop := &DirectOutcome{Outcome: Outcome{NotSent: true}}
+	if edit {
+		switch {
+		case row.Unlinked:
+			return stop
+		case !directChatMatches(row) || row.Account != account:
+			stop.Reason = groups.PageNoAccountLink
+		case row.Deleted:
+			stop.Reason = groups.PageConnectionDeleted
+		default:
+			return nil
+		}
+		return stop
+	}
+	reason := directRefusal(row)
+	switch {
+	case directStopped(g, row):
+		return stop
+	case reason != "":
+		stop.Reason = reason
+	case row.Account != account:
+		stop.Reason = groups.PageAccountLinkDeleted
+	default:
+		return nil
+	}
+	return stop
+}
+
+// directAttempt prepares or settles a Page or its edit.
 func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, answer *directAnswer) (*DirectContent, error) {
 	var content *DirectContent
 	var after func(context.Context)
@@ -290,9 +336,27 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 		if err != nil {
 			return err
 		}
+		if answer != nil && answer.NotSent {
+			// The row waits for the later deadline. Only the Connection's
+			// own hold applies to other chats. There is no new receipt.
+			wideUntil = answer.connectionUntil
+		} else if answer != nil && answer.Kind == OutcomeRetryAfter {
+			deadlines, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
+			if err != nil {
+				return err
+			}
+			wideUntil = deadlines.ConnectionUntil
+			answer.heldUntil = deadlines.ChatUntil
+		}
+		// A 429 can wait on the Connection bucket. Read the Account link
+		// after that wait, even though the hold belongs to the original chat.
 		row, now, err := w.readDirect(ctx, q, org, g, c, answer == nil)
 		if err != nil {
 			return fmt.Errorf("read the direct message: %w", err)
+		}
+		if c.edit {
+			content, after, err = w.directEdit(ctx, q, org, c, g, row, now, answer)
+			return err
 		}
 		record := dbgen.RecordDirectAttemptParams{OrgID: org, ID: c.ID, Owner: c.owner, At: now, Due: now}
 		if answer == nil {
@@ -308,19 +372,6 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 				}
 			}
 		} else {
-			switch {
-			case answer.NotSent:
-				// The Page waits for the later deadline. Only the Connection's
-				// own hold applies to other chats. There is no new receipt.
-				wideUntil = answer.connectionUntil
-			case answer.Kind == OutcomeRetryAfter:
-				deadlines, err := holdTelegram(ctx, q, org, c.ConnectionID, answer.account, answer.limitedAt, answer.heldUntil)
-				if err != nil {
-					return err
-				}
-				wideUntil = deadlines.ConnectionUntil
-				answer.heldUntil = deadlines.ChatUntil
-			}
 			w.directResult(g, row, answer.DirectOutcome, &record)
 		}
 		record.RealNow = w.Lease.Clocks.Real.Now().UTC()
@@ -332,6 +383,13 @@ func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, an
 			return errDirectExpired
 		}
 		if record.State == "sent" {
+			// The dispatcher woke replicas while this send was still in
+			// flight. Only this commit makes its provisional edit claimable.
+			if row.EditStatus.Valid && !row.Unlinked {
+				if err := q.NotifyDelivery(ctx, Channel); err != nil {
+					return fmt.Errorf("wake delivery for the direct message edit: %w", err)
+				}
+			}
 			if err := q.SpaceDirectMessages(ctx, dbgen.SpaceDirectMessagesParams{OrgID: org, ConnectionID: row.ConnectionID, UserID: row.UserID, Until: now.Add(personSpacing)}); err != nil {
 				return fmt.Errorf("space the next direct messages: %w", err)
 			}
@@ -396,7 +454,7 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 		// On first use, avoid creating a limiter for an already refused Page.
 		// A concurrent insert may make EnsureBuckets wait, so read again below.
 		row, now, readErr := read()
-		if readErr != nil || directStopped(g, row) || directRefusal(row) != "" {
+		if readErr != nil || (!c.edit && (directStopped(g, row) || directRefusal(row) != "")) || (c.edit && (!directChatMatches(row) || row.Deleted)) {
 			return row, now, readErr
 		}
 		if err := ensureBuckets(ctx, q, org, subject{connection: &c.ConnectionID}, now); err != nil {
@@ -454,24 +512,25 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		}
 		return nil, nil
 	}
-	m, err := messages.DirectMessage(messages.DirectInput{
-		PublicID: row.PublicID, Language: row.Language, Severity: string(g.Severity), Title: g.Title, Number: g.Number, Link: w.link(g.PublicID),
-		Chain: row.ChainName, Step: int(row.StepNumber), Schedule: row.Schedule, OnCallTeam: row.OnCallTeam,
-		Importance: row.Importance, Again: row.Again, Route: row.Route, Team: row.Teams, SnoozeDurations: row.SnoozeDurationsSeconds,
-	}, w.DirectKeys)
+	input := w.directInput(g, row)
+	m, err := messages.DirectMessage(input, w.DirectKeys)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
+	// Record only the durations actually offered. An empty array also
+	// freezes a keyboard with no Snooze buttons across a retry.
+	durations := make([]int64, max(0, len(m.Buttons)-1))
+	copy(durations, input.SnoozeDurations)
+	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner, durations); err != nil {
 		return nil, err
 	}
 	return &DirectContent{ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
 }
 
-func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
+func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string, durations []int64) (time.Time, error) {
 	now := w.Lease.Clocks.Real.Now().UTC()
 	until := now.Add(w.Lease.Duration)
-	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until})
+	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until, ButtonSeconds: durations})
 	if err != nil {
 		return time.Time{}, fmt.Errorf("start the direct message: %w", err)
 	}
@@ -540,4 +599,177 @@ func (w *Worker) endDirect(ctx context.Context, tx dbgen.DBTX, g *groups.Group, 
 		}
 		w.Log.Log(ctx, event, fields...)
 	}, nil
+}
+
+// captureDirectEdits runs under the Alert Group lock. A follower has Muster as
+// the actor of its transition, so take the people from the resulting status.
+func captureDirectEdits(ctx context.Context, q queries, org int64, g *groups.Group, due time.Time) (int64, error) {
+	// The dispatcher recorded the change before rendering could wait for
+	// locks. The worker is due now, but the status line uses that earlier time.
+	p := dbgen.CaptureDirectEditsParams{OrgID: org, AlertGroupID: g.ID, Status: string(g.Status), At: g.LastChangedAt, Due: due}
+	switch g.Status {
+	case groups.StatusAcknowledged:
+		if g.AcknowledgedAt != nil {
+			p.At = *g.AcknowledgedAt
+		}
+		p.ActorUserID = nullInt(g.OwnerUserID)
+	case groups.StatusSnoozed:
+		p.ActorUserID, p.ActorServiceAccountID = nullInt(g.SnoozedByUserID), nullInt(g.SnoozedByServiceAccount)
+		if g.SnoozeUntil != nil {
+			p.Until = pgtype.Timestamptz{Time: g.SnoozeUntil.UTC(), Valid: true}
+		}
+	case groups.StatusResolved:
+		if g.ResolvedAt != nil {
+			p.At = *g.ResolvedAt
+		}
+		p.ActorUserID, p.ActorServiceAccountID = nullInt(g.ResolvedByUserID), nullInt(g.ResolvedByServiceAccount)
+	default:
+		return 0, nil
+	}
+	n, err := q.CaptureDirectEdits(ctx, p)
+	if err != nil {
+		return 0, fmt.Errorf("capture the first change for direct messages: %w", err)
+	}
+	return n, nil
+}
+
+func (w *Worker) directInput(g *groups.Group, row dbgen.GetDirectAttemptRow) messages.DirectInput {
+	return messages.DirectInput{
+		PublicID: row.PublicID, Language: row.Language, Severity: string(g.Severity), Title: g.Title, Number: g.Number, Link: w.link(g.PublicID),
+		Chain: row.ChainName, Step: int(row.StepNumber), Schedule: row.Schedule, OnCallTeam: row.OnCallTeam,
+		Importance: row.Importance, Again: row.Again, Route: row.Route, Team: row.Teams, SnoozeDurations: row.SnoozeDurationsSeconds,
+	}
+}
+
+// directEdit runs under the same locks and per-person lease as a send. An
+// edit never settles the Page again or moves the person's spacing deadline.
+func (w *Worker) directEdit(ctx context.Context, q queries, org int64, c directClaim, g *groups.Group, row dbgen.GetDirectAttemptRow, now time.Time, answer *directAnswer) (*DirectContent, func(context.Context), error) {
+	p := dbgen.RecordDirectEditParams{OrgID: org, ID: c.ID, Owner: c.owner, State: "due", Due: now}
+	if answer == nil {
+		content, err := w.prepareDirectEdit(ctx, q, g, row, &p)
+		if err != nil || content != nil {
+			return content, nil, err
+		}
+	} else {
+		w.editResult(row, answer.DirectOutcome, now, &p)
+	}
+	p.RealNow = w.Lease.Clocks.Real.Now().UTC()
+	n, err := q.RecordDirectEdit(ctx, p)
+	if err != nil {
+		return nil, nil, fmt.Errorf("record the direct message edit: %w", err)
+	}
+	if n == 0 {
+		return nil, nil, errDirectExpired
+	}
+	if p.State != "edited" && p.State != "failed" {
+		return nil, nil, nil
+	}
+	return nil, func(ctx context.Context) {
+		event := logging.DirectMessageEdited
+		fields := []logging.Field{logging.F("public_id", row.PublicID), logging.F("connection", row.ConnectionPublicID), logging.F("group", g.PublicID)}
+		if p.State == "failed" {
+			event = logging.DirectMessageEditFailed
+			fields = append(fields, logging.F("error_class", p.Error.String))
+		}
+		w.Log.Log(ctx, event, fields...)
+	}, nil
+}
+
+func directChatMatches(row dbgen.GetDirectAttemptRow) bool {
+	return row.Account != "" && row.ChatID.String == row.Account
+}
+
+// Only unlinking clears the first change. A link moved to another bot
+// still has its id and could move back before the next change.
+func stopDirectEdit(row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams) bool {
+	switch {
+	case row.Unlinked:
+		p.State = "none"
+	case !directChatMatches(row):
+		p.State, p.Error = "failed", nonEmpty(groups.PageNoAccountLink)
+	default:
+		return false
+	}
+	return true
+}
+
+func (w *Worker) prepareDirectEdit(ctx context.Context, q queries, g *groups.Group, row dbgen.GetDirectAttemptRow, p *dbgen.RecordDirectEditParams) (*DirectContent, error) {
+	if stopDirectEdit(row, p) {
+		return nil, nil
+	}
+	if row.Deleted {
+		p.State, p.Error = "failed", nonEmpty(groups.PageConnectionDeleted)
+		return nil, nil
+	}
+	if busy, err := telegramPressPending(ctx, q, row.ConnectionID); err != nil || busy {
+		p.Due = p.Due.Add(TelegramPressEditDelay)
+		return nil, err
+	}
+	until, err := q.TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{OrgID: p.OrgID, ConnectionID: row.ConnectionID, ChatID: row.ChatID.String})
+	if err != nil {
+		return nil, fmt.Errorf("read the Telegram hold: %w", err)
+	}
+	if until.After(p.Due) {
+		p.Due = until
+		return nil, nil
+	}
+	token, err := takeExistingTokens(ctx, q, p.OrgID, subject{connection: &row.ConnectionID}, p.Due)
+	if err != nil {
+		return nil, err
+	}
+	if !token.ok {
+		if memo, ok := ctx.Value(refusedKey{}).(*refused); ok {
+			memo.note(limiterKey{connection: true, id: row.ConnectionID}, token.due, otherWork)
+		}
+		p.Due = token.due.Add(TokenMargin)
+		return nil, nil
+	}
+	msg := messages.EditedDirectMessage(w.directInput(g, row), messages.DirectEdit{Status: row.EditStatus.String, Actor: row.EditActor, TimeZone: row.TimeZone, At: row.EditAt.Time, Until: timeOf(row.EditUntil)})
+	if _, err := w.renewDirectEdit(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
+		return nil, err
+	}
+	return &DirectContent{ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, ChatID: row.ChatID.String, MessageID: row.MessageID.String, Message: msg}, nil
+}
+
+func (w *Worker) renewDirectEdit(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
+	now := w.Lease.Clocks.Real.Now().UTC()
+	until := now.Add(w.Lease.Duration)
+	n, err := q.RenewDirectEdit(ctx, dbgen.RenewDirectEditParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("renew the direct message edit: %w", err)
+	}
+	if n == 0 {
+		return time.Time{}, errDirectExpired
+	}
+	return until, nil
+}
+
+func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out DirectOutcome, now time.Time, p *dbgen.RecordDirectEditParams) {
+	p.Counted = !out.NotSent && out.Kind != OutcomeRetryAfter
+	if out.Kind == OutcomeOK {
+		p.State = "edited"
+		return
+	}
+	if stopDirectEdit(row, p) {
+		return
+	}
+	// A link can move back between the last check and settlement.
+	if out.NotSent && out.Reason != "" {
+		p.State, p.Error = "failed", nonEmpty(out.Reason)
+		return
+	}
+	switch out.Kind {
+	case OutcomeRetryAfter:
+		p.Due = out.heldUntil
+	case OutcomeTransient:
+		p.FailedAt = pgtype.Timestamptz{Time: now, Valid: true}
+		n := int64(row.EditAttempts) + 1
+		if exhausted(n, row.EditFirstFailedAt, now) {
+			p.State, p.Error = "failed", nonEmpty(groups.PageDirectBudgetUsed)
+		} else {
+			p.Due = now.Add(w.backoff(n))
+		}
+	default:
+		p.State, p.Error = "failed", nonEmpty(cmp.Or(errorClass(out.Kind), string(OutcomeUnknown)))
+	}
 }

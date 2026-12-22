@@ -223,6 +223,7 @@ export * from './escalationRun';
 export * from './escalationRunAlertGroup';
 export * from './escalationRunList';
 export * from './escalationRunPage';
+export * from './escalationRunPageDirectEdit';
 export * from './escalationRunPageKind';
 export * from './escalationRunPageOutcome';
 export * from './escalationRunPagePerson';

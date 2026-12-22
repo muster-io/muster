@@ -886,8 +886,8 @@ func TestTelegramPresses(t *testing.T) {
 	}
 	eventually(t, "the resolution", func() bool { return e.alertGroup(g)["status"] == "resolved" })
 	waitLog(t, r, "the refused answer", regexp.MustCompile(`"event":"telegram_press","connection":"`+e.conn+
-		`","group":"`+g+`","command":"resolve","outcome":"done","error":"the press was not answered: Telegram `+
-		`answered 400: Bad Request: query is too old`))
+		`","group":"`+g+`","command":"resolve","outcome":"done","direct_message":"",`+
+		`"error":"the press was not answered: Telegram answered 400: Bad Request: query is too old`))
 
 	// C-14.AC-11: in the webhook mode a press without the secret token header is refused, and the same press posted
 	// by Telegram with it is processed like a polled one.

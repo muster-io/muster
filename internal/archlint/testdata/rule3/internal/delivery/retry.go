@@ -11,3 +11,7 @@ func (w *Worker) Retry(ctx context.Context, msg Message) error {
 func retryDirect(ctx context.Context, d DirectMessenger, msg Message) error {
 	return d.SendDirect(ctx, msg) // want: 3
 }
+
+func retryEdit(ctx context.Context, d DirectMessenger, msg Message) error {
+	return d.EditDirect(ctx, msg) // want: 3
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/leader"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // PressMaxAge is telegram.press_max_age (C-14.FR-4): a press whose update arrives after the Connection received no
@@ -63,6 +64,7 @@ func (o Outage) quietSince(start time.Time) (time.Time, bool) {
 
 // Bindings are delivery's read of what a press is bound to; *delivery.Service implements it.
 type Bindings interface {
+	DirectBinding(ctx context.Context, connectionID int64, publicID, chatID, messageID string) (delivery.Binding, error)
 	TelegramPressBinding(ctx context.Context, connectionID int64, groupPublicID string, chatID, messageID int64) (
 		delivery.Binding, error)
 	TelegramReplyBinding(ctx context.Context, connectionID int64, groupPublicID string, chatID, messageID int64) (
@@ -116,6 +118,7 @@ const (
 	outcomeForbidden   = "forbidden"
 	outcomeNotLinked   = "not_linked"
 	outcomeDisabled    = "disabled"
+	outcomeOtherUser   = "other_user"
 	outcomeNotVerified = "not_verified"
 	outcomeExpired     = "expired"
 	outcomeFailed      = "failed"
@@ -135,8 +138,9 @@ var snoozePresets = map[int]groups.SnoozePreset{
 
 // pressed is what a press led to, as telegram_press logs it.
 type pressed struct {
-	group, command, outcome string
-	err                     error
+	group, command, outcome, direct string
+	err                             error
+	private                         bool
 }
 
 // Handle handles one callback_query of the Connection c (C-14.FR-4, FR-5). A press whose update arrived after the
@@ -144,7 +148,7 @@ type pressed struct {
 // Otherwise the button data — at most 64 bytes: the compact action id, the key id and the signature — is verified
 // with any key of the Keyring and must name the Alert Group whose Root message is the channel post pressed, in the
 // channel of a Telegram Destination of the Connection, or whose Reminder is the message pressed in its discussion
-// group; anything else is answered "This button could not be verified; nothing was changed." A press on a Reminder
+// group, or a direct message delivered by the same Connection in the same private chat. Any other press is answered "This button could not be verified; nothing was changed." A press on a Reminder
 // whose key left the Keyring is answered "This button has expired; use the buttons on the Alert Group's message"
 // (C-17.FR-6). The Telegram account from.id is mapped to its User through its Account link in the one
 // identity space of Telegram; the Command runs as that User through the dispatcher with the Transport telegram, and
@@ -161,7 +165,7 @@ func (p *Presses) Handle(ctx context.Context, c Conn, u Update) error {
 	q := u.CallbackQuery
 	if q == nil || q.ID == "" {
 		p.Log.Log(ctx, logging.TelegramPress, logging.F("connection", c.PublicID), logging.F("group", ""),
-			logging.F("command", ""), logging.F("outcome", outcomeNotVerified))
+			logging.F("command", ""), logging.F("outcome", outcomeNotVerified), logging.F("direct_message", ""))
 		return nil
 	}
 	if u.Gap > PressMaxAge {
@@ -169,38 +173,61 @@ func (p *Presses) Handle(ctx context.Context, c Conn, u Update) error {
 			logging.F("gap_seconds", int64(u.Gap/time.Second)))
 		return nil
 	}
-	r := p.handle(ctx, c, q)
+	r := p.handle(ctx, c, u)
 	fields := []logging.Field{logging.F("connection", c.PublicID), logging.F("group", r.group),
-		logging.F("command", r.command), logging.F("outcome", r.outcome)}
+		logging.F("command", r.command), logging.F("outcome", r.outcome), logging.F("direct_message", r.direct)}
 	if r.err != nil {
-		fields = append(fields, logging.F("error", r.err.Error()))
+		detail := "could not handle a direct message press"
+		if !r.private {
+			detail = r.err.Error()
+		}
+		fields = append(fields, logging.F("error", detail))
 	}
 	p.Log.Log(ctx, logging.TelegramPress, fields...)
 	return ctx.Err()
 }
 
 // handle verifies, binds and runs one press and answers it.
-func (p *Presses) handle(ctx context.Context, c Conn, q *CallbackQuery) pressed {
+func (p *Presses) handle(ctx context.Context, c Conn, u Update) pressed {
+	q := u.CallbackQuery
+	// A repeated field can remove the message or change its chat type.
+	// Classify the press for logging independently of its verification.
+	r := pressed{private: buttons.LooksDirect(q.Data) || q.Message != nil && q.Message.Chat.Type == "private" ||
+		requestlog.PrivateTelegramPress(u.Raw)}
 	a, err := buttons.Verify(p.Keys, q.Data, "")
 	if len(q.Data) <= buttons.MaxLen && err == nil && a.Subject == buttons.SubjectTest {
-		r := pressed{command: a.Command, outcome: outcomeTest, err: p.recordTest(ctx, c, q, a)}
+		r.command, r.outcome, r.err = a.Command, outcomeTest, p.recordTest(ctx, c, q, a)
 		p.answer(ctx, c, q, &r, messages.T(messages.LanguageEnglish, "press.test", nil))
 		return r
 	}
 	if len(q.Data) <= buttons.MaxLen && errors.Is(err, buttons.ErrExpired) && a.Subject == buttons.SubjectReply &&
 		q.Message != nil {
-		return p.expired(ctx, c, q, a)
+		return p.expired(ctx, c, q, a, r)
 	}
 	if len(q.Data) > buttons.MaxLen || err != nil || q.Message == nil ||
-		(a.Subject != buttons.SubjectRoot && a.Subject != buttons.SubjectReply) {
-		return p.notVerified(ctx, c, q, pressed{})
+		(a.Subject != buttons.SubjectRoot && a.Subject != buttons.SubjectReply && a.Subject != buttons.SubjectDirect) {
+		return p.notVerified(ctx, c, q, r)
 	}
-	r := pressed{group: a.PublicID, command: a.Command}
-	bind := p.Bindings.TelegramPressBinding
-	if a.Subject == buttons.SubjectReply {
-		bind = p.Bindings.TelegramReplyBinding
+	r.group, r.command = a.PublicID, a.Command
+	var b delivery.Binding
+	switch a.Subject {
+	case buttons.SubjectDirect:
+		r.group, r.direct = "", a.PublicID
+		if q.Message.Chat.Type != "private" || q.Message.Chat.ID <= 0 || q.Message.MessageID <= 0 || q.From.ID <= 0 || q.From.IsBot || !onSubject(a) {
+			return p.notVerified(ctx, c, q, r)
+		}
+		b, err = p.Bindings.DirectBinding(ctx, c.ID, a.PublicID, strconv.FormatInt(q.Message.Chat.ID, 10), strconv.FormatInt(q.Message.MessageID, 10))
+		if err == nil {
+			if b.Direct == nil {
+				return p.notVerified(ctx, c, q, r)
+			}
+			a.PublicID, r.group = b.Direct.GroupPublicID, b.Direct.GroupPublicID
+		}
+	case buttons.SubjectReply:
+		b, err = p.Bindings.TelegramReplyBinding(ctx, c.ID, a.PublicID, q.Message.Chat.ID, q.Message.MessageID)
+	default:
+		b, err = p.Bindings.TelegramPressBinding(ctx, c.ID, a.PublicID, q.Message.Chat.ID, q.Message.MessageID)
 	}
-	b, err := bind(ctx, c.ID, a.PublicID, q.Message.Chat.ID, q.Message.MessageID)
 	if errors.Is(err, delivery.ErrNotBound) {
 		return p.notVerified(ctx, c, q, r)
 	}
@@ -239,12 +266,23 @@ func (p *Presses) run(ctx context.Context, q *CallbackQuery, a buttons.Action, b
 	case err != nil:
 		r.outcome, r.err = outcomeFailed, err
 		return messages.T(b.Language, "press.failed", nil)
+	case b.Direct != nil && u.ID != b.Direct.UserID:
+		r.outcome = outcomeOtherUser
+		return messages.T(b.Language, "press.otherUser", nil)
 	case u.Status == accountlinks.StatusDisabled:
 		r.outcome = outcomeDisabled
 		return messages.T(b.Language, "press.disabled", nil)
 	}
 	caller := groups.Caller{Actor: audit.User(u.ID, u.PublicID), Transport: audit.TransportTelegram,
 		Permissions: p.Roles.Permissions(u.Role)}
+	if b.Direct != nil {
+		if b.Direct.LinkID == 0 || q.From.ID != q.Message.Chat.ID {
+			r.outcome = outcomeNotVerified
+			return messages.T(b.Language, "press.notVerified", nil)
+		}
+		caller.NoTakeover = true
+		caller.CheckPress = b.CheckDirect(accountlinks.SpaceTelegram, strconv.FormatInt(q.From.ID, 10), u.ID, p.Roles, a.Argument)
+	}
 	res, err := p.dispatch(ctx, caller, a, b)
 	var forbidden *groups.ForbiddenError
 	var refused *groups.RefusedError
@@ -252,7 +290,10 @@ func (p *Presses) run(ctx context.Context, q *CallbackQuery, a buttons.Action, b
 	case err == nil:
 		r.outcome = string(res.Outcome)
 		return delivery.DoneText(b.Language, a.Command, res)
-	case errors.Is(err, errUnverifiable):
+	case errors.Is(err, delivery.ErrDirectDisabled):
+		r.outcome = outcomeDisabled
+		return messages.T(b.Language, "press.disabled", nil)
+	case errors.Is(err, errUnverifiable), errors.Is(err, delivery.ErrNotBound):
 		r.outcome = outcomeNotVerified
 		return messages.T(b.Language, "press.notVerified", nil)
 	case errors.As(err, &forbidden):
@@ -302,6 +343,9 @@ func (p *Presses) dispatch(ctx context.Context, c groups.Caller, a buttons.Actio
 // onSubject is whether the Command of a is one its subject carries: "Still on it" and Unacknowledge on a Reminder,
 // any other on a Root message.
 func onSubject(a buttons.Action) bool {
+	if a.Subject == buttons.SubjectDirect {
+		return a.Command == buttons.CommandAcknowledge && a.Argument == 0 || a.Command == buttons.CommandSnooze && a.Argument >= 0 && a.Argument < buttons.MaxSnoozeDurations
+	}
 	if a.Subject == buttons.SubjectReply {
 		return a.Command == buttons.CommandStillOnIt || a.Command == buttons.CommandUnacknowledge
 	}
@@ -312,17 +356,17 @@ func onSubject(a buttons.Action) bool {
 // nothing and, when the message pressed is a sent Reminder of the Alert Group the data name in the discussion group of
 // a Telegram Destination of the Connection, is answered that the button has expired; otherwise it is not verified. The
 // data are not verified, so neither their Alert Group nor their Command is logged.
-func (p *Presses) expired(ctx context.Context, c Conn, q *CallbackQuery, a buttons.Action) pressed {
+func (p *Presses) expired(ctx context.Context, c Conn, q *CallbackQuery, a buttons.Action, r pressed) pressed {
 	b, err := p.Bindings.TelegramReplyBinding(ctx, c.ID, a.PublicID, q.Message.Chat.ID, q.Message.MessageID)
 	if errors.Is(err, delivery.ErrNotBound) {
-		return p.notVerified(ctx, c, q, pressed{})
+		return p.notVerified(ctx, c, q, r)
 	}
 	if err != nil {
-		r := pressed{outcome: outcomeFailed, err: err}
+		r.outcome, r.err = outcomeFailed, err
 		p.answer(ctx, c, q, &r, messages.T(messages.LanguageEnglish, "press.failed", nil))
 		return r
 	}
-	r := pressed{outcome: outcomeExpired}
+	r.outcome = outcomeExpired
 	p.answer(ctx, c, q, &r, messages.T(b.Language, "press.expired", nil))
 	return r
 }
@@ -343,7 +387,10 @@ func (p *Presses) answer(ctx context.Context, c Conn, q *CallbackQuery, r *press
 	id := c.ID
 	out, err := p.Path.Do(ctx, delivery.Subject{Connection: &id}, delivery.AnswerOp(
 		func(ctx context.Context, call delivery.Call) delivery.Outcome {
-			o := c.Client.answerCallbackQuery(ctx, call.Class, q.ID, text).Outcome
+			o := c.Client.answerCallbackQuery(ctx, call.Class, q.ID, text, r.private).Outcome
+			if r.private && o.Error != "" {
+				o.Error = "could not answer a direct message press"
+			}
 			if o.Kind == delivery.OutcomeRetryAfter {
 				o.Scope = delivery.ScopeConnection
 			}

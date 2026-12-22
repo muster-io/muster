@@ -1409,3 +1409,87 @@ func TestCommandRunsAgainAfterADeadlock(t *testing.T) {
 		t.Errorf("unacknowledge counted %d failures after exhausting retries", failed.Get()-failedBefore)
 	}
 }
+
+func TestDirectPressNoTakeover(t *testing.T) {
+	t.Run("attached after delivery", func(t *testing.T) {
+		h := newHarness(t)
+		h.people()
+		p := h.pair(t)
+		h.ok(t)(h.svc.Acknowledge(t.Context(), alice, p.m.PublicID))
+		caller := bob
+		caller.Transport, caller.NoTakeover = audit.TransportTelegram, true
+		before, child, main := len(h.db.audit), len(h.entriesOf(p.g)), len(h.entriesOf(p.m))
+		denied := errors.New("Account link removed")
+		for _, cmd := range []Command{CommandAcknowledge, CommandSnooze} {
+			for _, authorized := range []bool{false, true} {
+				checked := false
+				caller.CheckPress = func(_ context.Context, _ DBTX, g *Group, permission auth.Permission) error {
+					if checked || g.ID != p.g.ID || g.AttachedToID == nil || *g.AttachedToID != p.m.ID || permission != cmd.Permission() {
+						t.Fatalf("wrong authorization for %s", cmd)
+					}
+					checked = true
+					if !authorized {
+						return denied
+					}
+					return nil
+				}
+				_, err := h.do(caller, cmd, p.g)
+				if authorized {
+					r, ok := errors.AsType[*RefusedError](err)
+					if !ok || r.Code != CodeAlertGroupAttached || r.Related == nil || r.Related.Number != p.m.Number || r.Related.PublicID != p.m.PublicID ||
+						r.Detail() != "#2 follows #1; act on #1, or detach it first." {
+						t.Fatalf("%s: expected the refusal naming the main alert group, got %v", cmd, err)
+					}
+				} else if !errors.Is(err, denied) {
+					t.Fatalf("%s skipped authorization: %v", cmd, err)
+				}
+				if !checked || p.g.AttachedToID != i8(p.m.ID) || p.g.OwnerUserID != i8(owner) || p.m.OwnerUserID != i8(owner) ||
+					p.g.Status != "acknowledged" || p.m.Status != "acknowledged" || len(h.db.audit) != before ||
+					len(h.entriesOf(p.g)) != child || len(h.entriesOf(p.m)) != main {
+					t.Fatalf("%s changed an Alert Group or skipped the live check", cmd)
+				}
+			}
+		}
+	})
+	h := newHarness(t)
+	h.people()
+	g := h.firing(t, "direct")
+	h.acknowledge(g)
+	before, entries := len(h.db.audit), len(h.entriesOf(g))
+	caller := bob
+	caller.Transport, caller.NoTakeover = audit.TransportTelegram, true
+	checked := []auth.Permission{}
+	var refused error
+	caller.CheckPress = func(_ context.Context, _ DBTX, locked *Group, p auth.Permission) error {
+		if locked.ID != g.ID || locked.OwnerUserID == nil || *locked.OwnerUserID != owner {
+			t.Fatal("press did not see the current Owner")
+		}
+		checked = append(checked, p)
+		return refused
+	}
+	for _, cmd := range []Command{CommandAcknowledge, CommandSnooze} {
+		var err error
+		if cmd == CommandAcknowledge {
+			_, err = h.svc.Acknowledge(t.Context(), caller, g.PublicID)
+		} else {
+			_, err = h.svc.Snooze(t.Context(), caller, g.PublicID, SnoozeEnd{NoEnd: true})
+		}
+		if r, ok := errors.AsType[*RefusedError](err); !ok || r.Code != CodeOwnedByOther || r.OwnerName != "Alice" {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+	}
+	refused = errors.New("Account link removed")
+	if _, err := h.svc.Acknowledge(t.Context(), caller, g.PublicID); !errors.Is(err, refused) {
+		t.Fatalf("missing live authorization: %v", err)
+	}
+	if !slices.Equal(checked, []auth.Permission{PermissionAcknowledge, PermissionSnooze, PermissionAcknowledge}) || g.OwnerUserID != i8(owner) || len(h.db.audit) != before || len(h.entriesOf(g)) != entries {
+		t.Fatalf("press changed the Alert Group or skipped checks: %v", checked)
+	}
+	caller.NoTakeover, caller.CheckPress = false, nil
+	if _, err := h.svc.Acknowledge(t.Context(), caller, g.PublicID); err != nil || g.OwnerUserID != i8(bobID) {
+		t.Fatalf("ordinary Takeover: %v", err)
+	}
+	if _, err := h.svc.Snooze(t.Context(), alice, g.PublicID, SnoozeEnd{NoEnd: true}); err != nil || !g.SnoozeNoEnd {
+		t.Fatalf("ordinary Snooze: %v", err)
+	}
+}

@@ -24,9 +24,11 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/config"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
 	keyringdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 )
@@ -2766,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (84)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (85)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":84`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":85`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":84`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":85`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2793,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (84)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (85)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":84`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":85`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7672,6 +7674,23 @@ func TestIntegrationDirectMessagePages(t *testing.T) {
 		if e.count(t, `SELECT count(*) FROM direct_messages WHERE edit_state = 'due' AND edit_until IS NULL`) != 1 {
 			t.Fatal("lost the indefinite Snooze captured during the send")
 		}
+		// Advance the populated schema to 0085. An older replica may finish
+		// a retry after the first sender prepared a keyboard and lost its lease.
+		e.step(t, 2)
+		e.earlierDirectSender(t)
+		e.exec(t, `UPDATE direct_messages SET snooze_button_seconds = '{3600,14400}' WHERE state = 'waiting'`)
+		e.exec(t, `UPDATE direct_messages SET state = 'sent', sent_at = created_at, ended_at = created_at,
+            chat_id = 'chat', message_id = 'other' WHERE state = 'waiting'`)
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent' AND NOT snooze_buttons_confirmed`) != 2 {
+			t.Fatal("an earlier send confirmed a keyboard")
+		}
+		e.step(t, -2)
+		if e.count(t, `SELECT count(*) FROM direct_messages WHERE state = 'sent'`) != 2 {
+			t.Fatal("rollback lost delivered messages")
+		}
+		if e.count(t, `SELECT count(*) FROM pg_proc WHERE proname='settle_earlier_direct_send'`) != 0 {
+			t.Fatal("rollback left the compatibility function")
+		}
 		e.step(t, -1)
 		if got := e.constraints(t, []string{"pages", "page_users"}, ""); got != before ||
 			e.count(t, `SELECT count(*) FROM pages WHERE kind = 'mention'`) != 2 {
@@ -7702,4 +7721,81 @@ func TestIntegrationTelegramChatHolds(t *testing.T) {
 			t.Fatal("hold survived a rollback and upgrade")
 		}
 	})
+}
+
+// The earlier replica uses the SQL of schema 84. Between its two statements
+// the upgraded dispatcher captures an indefinite Snooze, then a Resolve.
+func (e *migrationEnv) earlierDirectSender(t *testing.T) {
+	const start = `UPDATE direct_messages SET state = 'sending', lease_until = $1::timestamptz
+WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text AND lease_until > $5::timestamptz`
+	const record = `UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_until = NULL,
+    ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
+    next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
+    sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
+    attempts = attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
+    last_error_class = $8::text,
+    first_failed_at = CASE WHEN $8::text = 'transient'
+                           THEN coalesce(first_failed_at, $3::timestamptz) ELSE first_failed_at END
+WHERE org_id = $9 AND id = $10 AND lease_owner = $11::text AND lease_until > $12::timestamptz`
+	ctx := t.Context()
+	e.exec(t, `INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, created_at)
+        SELECT c.org_id, 'AK0000000000PA', u.id, 'bridge', c.id, 'petr', u.created_at
+        FROM users u JOIN connections c ON c.org_id = u.org_id`)
+	for _, name := range []string{"sent", "not_delivered", "waiting", "dropped", "unlink"} {
+		t.Run("earlier sender "+name, func(t *testing.T) {
+			tx, err := e.d.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+			var org, id, group, user int64
+			if err = tx.QueryRow(ctx, `UPDATE direct_messages SET account_link_id=(SELECT id FROM account_links),
+                lease_owner='earlier',lease_until=$1 WHERE state='waiting'
+                RETURNING org_id,id,alert_group_id,user_id`, now.Add(time.Minute)).Scan(&org, &id, &group, &user); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := tx.Exec(ctx, start, now.Add(time.Minute), org, id, "earlier", now); err != nil || n.RowsAffected() != 1 {
+				t.Fatalf("earlier start %v: %v", n, err)
+			}
+			q := deliverydb.New(tx)
+			capture := deliverydb.CaptureDirectEditsParams{OrgID: org, AlertGroupID: group, Status: "snoozed", ActorUserID: pgtype.Int8{Int64: user, Valid: true}, At: now, Due: now}
+			if n, err := q.CaptureDirectEdits(ctx, capture); err != nil || n != 1 {
+				t.Fatalf("capture %d: %v", n, err)
+			}
+			capture.Status = "resolved"
+			if n, err := q.CaptureDirectEdits(ctx, capture); err != nil || n != 0 {
+				t.Fatalf("changed first status %d: %v", n, err)
+			}
+			state := name
+			var reason, chat, message, class any
+			switch name {
+			case "sent", "unlink":
+				state, chat, message = "sent", "chat", "second"
+				if name == "unlink" {
+					if _, err := tx.Exec(ctx, `DELETE FROM account_links`); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "not_delivered":
+				reason, class = "direct_refused", "fatal"
+			case "waiting":
+				class = "transient"
+			}
+			at := now.Add(5 * time.Second)
+			if n, err := tx.Exec(ctx, record, state, reason, at, at.Add(time.Minute), chat, message, true, class, org, id, "earlier", at); err != nil || n.RowsAffected() != 1 {
+				t.Fatalf("earlier settlement %v: %v", n, err)
+			}
+			var correct bool
+			if err := tx.QueryRow(ctx, `SELECT state=$2 AND lease_owner IS NULL AND lease_until IS NULL
+                AND NOT snooze_buttons_confirmed AND edit_until IS NULL AND edit_actor_service_account_id IS NULL
+                AND CASE WHEN $3::boolean THEN edit_state='due' AND edit_status='snoozed' AND edit_at=$4
+                    AND edit_actor_user_id=user_id AND edit_next_attempt_at=sent_at AND sent_at=$5
+                ELSE edit_state='none' AND edit_status IS NULL AND edit_at IS NULL AND edit_actor_user_id IS NULL
+                    AND edit_next_attempt_at IS NULL END
+                FROM direct_messages WHERE id=$1`, id, state, name == "sent", now, at).Scan(&correct); err != nil || !correct {
+				t.Fatalf("provisional edit after %s: %v", name, err)
+			}
+		})
+	}
 }

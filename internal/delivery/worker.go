@@ -244,7 +244,7 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // Batch at a time, in the ranks below. Between ranks 1 and 2 it drains direct message sends due at the start
 // of each Page drain, critical first. After each nonempty batch it checks rank 1 again.
 // 1, the Urgent deliveries that are not configuration only; 2, the Urgent configuration
-// edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies; 5, the
+// edits (ClaimDueDeliveries); 3, the other deliveries that are not configuration only; 4, the Thread replies and direct message edits in due order; 5, the
 // head events of outgoing webhooks; 6, last, the other configuration edits. Then it drops the Page replies of the
 // Broken Destinations and settles their Pages (dropBrokenPages), and settles the Pages whose replies all ended
 // (settlePages). It returns how long until the next one can be claimed, at most MaxWait, or at most MinWait when it
@@ -286,7 +286,10 @@ func waitReal(ctx context.Context, d time.Duration, wake <-chan struct{}) {
 // checks Pages again. Each drain of rank 1 or Pages claims only rows due when it starts, and rank 2 only those
 // due when the visit started, the round's start for the first. A batch due now never repeats while full.
 // Ranks 3, 4 and 5 then go in this order, each claimed one batch at a time until a claim comes back short,
-// and only the rows due when the round started. After every batch of ranks 3 to 6 that claimed a row,
+// and only the rows due when the round started. A short batch at rank 4 can hide more edits of the same
+// private chats. When a line clears, resume the last bounded Page drain before comparing replies and edits
+// again, up to the number of edits due at the first such claim.
+// After every batch of ranks 3 to 6 that claimed a row,
 // a short one included, the round visits the Urgent ranks again, due by then.
 // So Urgent work that comes due during the round goes within one claimed batch, behind the rows of its rank due before
 // it: in the next batch of rank 1 due now of a visit, or in the next visit after a batch of a later rank, and behind a
@@ -400,13 +403,14 @@ func (w *Worker) Round(ctx context.Context) (time.Duration, error) {
 	next := w.maxWait()
 	var errs []error
 	for _, org := range orgs {
-		errs = append(errs, w.probe(ctx, org), w.reconcile(ctx, org), w.dropBrokenPages(ctx, org))
+		edits := editVisit{left: -1}
+		errs = append(errs, w.probe(ctx, org), w.reconcile(ctx, org, &edits), w.dropBrokenPages(ctx, org))
 		more, err := w.settlePages(ctx, org)
 		errs = append(errs, err)
 		if more {
 			next = min(next, MinWait)
 		}
-		n, err := w.next(ctx, org, next)
+		n, err := w.next(ctx, org, next, edits.hidden)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -418,7 +422,7 @@ func (w *Worker) Round(ctx context.Context) (time.Duration, error) {
 
 // reconcile works the due deliveries, Thread replies and webhook events of the Organization in the order of Round, up
 // to Concurrency attempts at once; it returns once every attempt it started ended.
-func (w *Worker) reconcile(ctx context.Context, org int64) error {
+func (w *Worker) reconcile(ctx context.Context, org int64, edits *editVisit) error {
 	start := w.Lease.Clocks.Business.Now()
 	memo, memoErr := w.memoOf(ctx, org, start)
 	defer w.keepMemo(org, memo)
@@ -436,12 +440,13 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 		work  workFunc
 	}
 	// Ranks 3 to 6, due by the start.
+	edits.flight = f
 	passes := []pass{{w.claimDeliveries(false, false, start, start), w.startDelivery},
-		{w.claimReplies(start), w.startReply}, {w.claimEvents(start), w.startEvent},
-		{w.claimDeliveries(false, true, start, start), w.startDelivery}}
+		{w.claimReplyBatch(start, edits), w.startReply}, {w.claimEvents(start), w.startEvent},
+		{nil, w.startDelivery}}
 	// Ranks 3, 4 and 5 again, due now: one batch of each between two batches of rank 6.
 	live := []pass{{w.claimDeliveries(false, false, time.Time{}, time.Time{}), w.startDelivery},
-		{w.claimReplies(time.Time{}), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
+		{w.claimReplyBatch(time.Time{}, edits), w.startReply}, {w.claimEvents(time.Time{}), w.startEvent}}
 	// The first error of each rank, rank 1's at 0, the memo's and the Broken fronts': the loops may claim a rank many
 	// times.
 	errs := make([]error, 2+len(passes), 4+len(passes))
@@ -460,23 +465,30 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	}
 	// Check Pages after rank 1 even on an empty first visit and once more after
 	// the last short batch of rank 2. Each drain fixes its cutoff and amount of
-	// work. A short claim can expose another Page after a terminal refusal.
-	now1AndPages := func(at time.Time) int {
+	// work. A local send can leave another Page waiting for its lease
+	// through rank 4. Resume with the same cutoff and remaining count
+	// so new arrivals cannot keep the round comparing the same heads.
+	var pageCutoff time.Time
+	var pagesLeft int64
+	now1AndPages := func(at time.Time, resume bool) int {
 		recent := now1()
 		if w.DirectPages == nil {
 			return recent
 		}
-		by := w.Lease.Clocks.Business.Now().UTC()
-		left, err := w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: by})
-		keep(len(errs)-1, err)
-		for left > 0 && err == nil {
+		var err error
+		if !resume {
+			pageCutoff = w.Lease.Clocks.Business.Now().UTC()
+			pagesLeft, err = w.Store.q().CountDueDirectMessages(ctx, dbgen.CountDueDirectMessagesParams{OrgID: org, Due: pageCutoff})
+			keep(len(errs)-1, err)
+		}
+		for pagesLeft > 0 && err == nil {
 			var n int
-			n, err = w.batchOnce(ctx, f, org, w.claimDirect(by, at, left), nil)
+			n, err = w.batchOnce(ctx, f, org, w.claimDirect(pageCutoff, at, pagesLeft), nil)
 			keep(len(errs)-1, err)
 			if n == 0 {
 				break
 			}
-			left -= int64(n)
+			pagesLeft -= int64(n)
 			recent = now1()
 		}
 		return recent
@@ -495,12 +507,12 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 			at := w.Lease.Clocks.Business.Now()
 			err := w.drain(ctx, f, org, w.claimDeliveries(true, false, at, at), w.startDelivery)
 			keep(0, err)
-			recent := now1AndPages(at)
+			recent := now1AndPages(at, false)
 			n, err := w.batchOnce(ctx, f, org, w.claimDeliveries(true, true, until, at), w.startDelivery)
 			keep(1, err)
 			if n < int(w.batch()) {
 				if n > 0 || recent == int(w.batch()) {
-					now1AndPages(w.Lease.Clocks.Business.Now())
+					now1AndPages(w.Lease.Clocks.Business.Now(), false)
 				}
 				return
 			}
@@ -520,6 +532,15 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 	untilShort := func(i int) {
 		for full := true; full; {
 			full = once(i, passes[i-2])
+			if i == 3 {
+				pending := len(edits.pending)
+				full = edits.again(ctx, full)
+				// Even an empty reply batch can have waited for a send
+				// that exposed the next Page on the same Connection.
+				if full && len(edits.pending) < pending && pagesLeft > 0 {
+					now1AndPages(w.Lease.Clocks.Business.Now(), true)
+				}
+			}
 		}
 	}
 	urgent(start)
@@ -532,6 +553,11 @@ func (w *Worker) reconcile(ctx context.Context, org int64) error {
 				once(2+i, p)
 			}
 		}
+		// A send can hide an edit on another replica. A local call can
+		// also keep a newly due edit waiting during the live reply pass.
+		// Leave the next token on each such Connection for that edit.
+		blocked := slices.Concat(edits.hidden.connections, edits.pending)
+		passes[3].claim = w.claimDeliveries(false, true, start, start, blocked...)
 		if !once(5, passes[3]) {
 			return errors.Join(errs...)
 		}
@@ -794,7 +820,7 @@ func (w *Worker) brokenFronts(ctx context.Context, org int64, due time.Time) (ma
 // start of the round (brokenFronts) is claimed with ClaimDueDeliveriesPastBroken, which takes the same rows past the
 // due work of Broken Destinations at the front of the range, the others with ClaimDueDeliveries, which costs less to
 // plan. A delivery's attempt is keyed by its Root message.
-func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.Time) claimFunc {
+func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.Time, blocked ...int64) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
 		if urgent {
@@ -804,6 +830,7 @@ func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.
 			}
 			dests, conns = refusedUrgent(ctx, cmp.Or(at, w.Lease.Clocks.Business.Now()), !until.IsZero(), priority)
 		}
+		conns = append(conns, blocked...)
 		broken, _ := ctx.Value(frontsKey{}).(map[rank]bool)
 		past := broken[rank{urgent: urgent, configurationOnly: configurationOnly}]
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(),
@@ -857,12 +884,12 @@ func dueBy(due, until time.Time) time.Time {
 // Organization can be claimed, at most limit (NextDeliveryWork): the work of the limiters the memo still waits for
 // counts only from their token's time plus TokenMargin. The work behind a leased first row of its queue is read
 // (NextLeasedWork) only when no free work is due now: free work due now makes the wait end at once anyway.
-func (w *Worker) next(ctx context.Context, org int64, limit time.Duration) (time.Duration, error) {
+func (w *Worker) next(ctx context.Context, org int64, limit time.Duration, blocked editStops) (time.Duration, error) {
 	realNow := w.Lease.Clocks.Real.Now().UTC()
 	now := w.Lease.Clocks.Business.Now()
 	dests, conns, wake := w.waiting(org, now)
 	q := w.Store.q()
-	r, err := q.NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow,
+	r, err := q.NextDeliveryWork(ctx, dbgen.NextDeliveryWorkParams{OrgID: org, Now: realNow, StopConnections: blocked.connections, StopAt: blocked.through,
 		SkipDestinations: dests, SkipConnections: conns})
 	if err != nil {
 		return 0, fmt.Errorf("read when the next delivery is due: %w", err)
@@ -870,7 +897,7 @@ func (w *Worker) next(ctx context.Context, org int64, limit time.Duration) (time
 	free, leaseEnd := r.FreeAt, r.LeaseEnd
 	leased := len(r.LeasedDestinations) > 0 || r.ReplyLeased || r.EventLeased
 	if leased && (free.Year() <= 1 || free.After(now)) {
-		b, err := q.NextLeasedWork(ctx, dbgen.NextLeasedWorkParams{OrgID: org, Now: realNow,
+		b, err := q.NextLeasedWork(ctx, dbgen.NextLeasedWorkParams{OrgID: org, Now: realNow, StopConnections: blocked.connections, StopAt: blocked.through,
 			SkipDestinations: dests, SkipConnections: conns, Destinations: r.LeasedDestinations,
 			Replies: r.ReplyLeased, Events: r.EventLeased})
 		if err != nil {
@@ -1240,8 +1267,13 @@ func pressPending(ctx context.Context, q queries, row dbgen.GetLeasedDeliveryRow
 	if !row.MessageID.Valid || row.DestinationType != TypeTelegram || !row.ConnectionID.Valid {
 		return false, nil
 	}
+	return telegramPressPending(ctx, q, row.ConnectionID.Int64)
+}
+
+// Hold a direct message edit behind the private answer just like a Root message edit.
+func telegramPressPending(ctx context.Context, q queries, connectionID int64) (bool, error) {
 	free, err := q.TryShareUpdateLock(ctx, dbgen.TryShareUpdateLockParams{LockClass: db.TelegramUpdateLockClass,
-		ConnectionID: row.ConnectionID.Int64})
+		ConnectionID: connectionID})
 	if err != nil {
 		return false, fmt.Errorf("try the update lock of the connection: %w", err)
 	}

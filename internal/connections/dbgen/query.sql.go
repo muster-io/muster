@@ -1491,13 +1491,16 @@ func (q *Queries) LockUpdates(ctx context.Context, arg LockUpdatesParams) error 
 }
 
 const markConnectionDeleted = `-- name: MarkConnectionDeleted :exec
-UPDATE connections
+WITH deleting AS MATERIALIZED (
+    SELECT c.id FROM connections c WHERE c.org_id = $2 AND c.id = $3 FOR UPDATE
+)
+UPDATE connections d
 SET deleted_at = $1::timestamptz, updated_at = $1::timestamptz, version = version + 1,
     bot_token_ciphertext = NULL, bot_token_key_id = NULL, proxy_password_ciphertext = NULL,
     proxy_password_key_id = NULL, telegram_webhook_secret_ciphertext = NULL, telegram_webhook_secret_key_id = NULL,
     bridge_push_secret_ciphertext = NULL, bridge_push_secret_key_id = NULL, slack_app_token_ciphertext = NULL,
     slack_app_token_key_id = NULL, slack_signing_secret_ciphertext = NULL, slack_signing_secret_key_id = NULL
-WHERE org_id = $2 AND id = $3
+WHERE d.org_id = $2 AND d.id IN (SELECT x.id FROM deleting x)
 `
 
 type MarkConnectionDeletedParams struct {
@@ -1507,7 +1510,9 @@ type MarkConnectionDeletedParams struct {
 }
 
 // MarkConnectionDeleted soft-deletes a Connection and wipes its secrets: it leaves every list and reads as missing,
-// the row stays for the history of its Destinations.
+// the row stays for the history of its Destinations. Upgrade LockConnection's
+// lock only here. A direct press can run through an ordinary save, including
+// setWebhook, but its FOR KEY SHARE must serialize with the deletion.
 func (q *Queries) MarkConnectionDeleted(ctx context.Context, arg MarkConnectionDeletedParams) error {
 	_, err := q.db.Exec(ctx, markConnectionDeleted, arg.Now, arg.OrgID, arg.ID)
 	return err

@@ -230,15 +230,20 @@ FROM destinations
 WHERE org_id = @org_id AND connection_id = @connection_id AND deleted_at IS NULL;
 
 -- MarkConnectionDeleted soft-deletes a Connection and wipes its secrets: it leaves every list and reads as missing,
--- the row stays for the history of its Destinations.
+-- the row stays for the history of its Destinations. Upgrade LockConnection's
+-- lock only here. A direct press can run through an ordinary save, including
+-- setWebhook, but its FOR KEY SHARE must serialize with the deletion.
 -- name: MarkConnectionDeleted :exec
-UPDATE connections
+WITH deleting AS MATERIALIZED (
+    SELECT c.id FROM connections c WHERE c.org_id = @org_id AND c.id = @id FOR UPDATE
+)
+UPDATE connections d
 SET deleted_at = @now::timestamptz, updated_at = @now::timestamptz, version = version + 1,
     bot_token_ciphertext = NULL, bot_token_key_id = NULL, proxy_password_ciphertext = NULL,
     proxy_password_key_id = NULL, telegram_webhook_secret_ciphertext = NULL, telegram_webhook_secret_key_id = NULL,
     bridge_push_secret_ciphertext = NULL, bridge_push_secret_key_id = NULL, slack_app_token_ciphertext = NULL,
     slack_app_token_key_id = NULL, slack_signing_secret_ciphertext = NULL, slack_signing_secret_key_id = NULL
-WHERE org_id = @org_id AND id = @id;
+WHERE d.org_id = @org_id AND d.id IN (SELECT x.id FROM deleting x);
 
 -- LockConnectionTeams locks, FOR NO KEY UPDATE and in id order, the Teams that are not deleted and have a Team mention
 -- for the Connection that is not deleted with the public_id, as the first step of its deletion, before the Connection's

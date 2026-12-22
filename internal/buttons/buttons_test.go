@@ -215,6 +215,9 @@ func TestLooksSigned(t *testing.T) {
 			if !buttons.LooksSigned(signed) {
 				t.Errorf("%s %s: %q does not look signed", s, c, signed)
 			}
+			if buttons.LooksDirect(signed) != (s == buttons.SubjectDirect) {
+				t.Errorf("wrong privacy for %s %s", s, c)
+			}
 			id = signed
 		}
 	}
@@ -223,6 +226,16 @@ func TestLooksSigned(t *testing.T) {
 		out := bytes.Clone(raw)
 		copy(out[i:], b)
 		return base64.RawURLEncoding.EncodeToString(out)
+	}
+	for _, cut := range []string{id[:3], id[:50] + "!", id + "A", " " + id[:1] + "\r\n" + id[1:]} {
+		if !buttons.LooksDirect(cut) {
+			t.Error("lost privacy of a damaged direct action")
+		}
+	}
+	for _, other := range []string{"", id[:2], "!!!", edit(0, 2), edit(1, 'x')} {
+		if buttons.LooksDirect(other) {
+			t.Error("mistook another prefix for a direct action")
+		}
 	}
 	if !buttons.LooksSigned(edit(len(raw)-1, raw[len(raw)-1]^0x01)) {
 		t.Error("an action id with a wrong MAC does not look signed")
