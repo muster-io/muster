@@ -928,10 +928,14 @@ type DirectMessenger interface {
 type DirectContent struct {
 	ConnectionPublicID, Account string
 	Message                     messages.Message
+	// CheckTelegram runs after the bot lookup, immediately before sendMessage.
+	// A non-nil result prevents HTTP and goes back to the worker unchanged.
+	CheckTelegram func(context.Context) *DirectOutcome
 }
 
 // DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.
 type DirectOutcome struct {
 	Outcome
 	ChatID, Reason string
+	abandoned      bool // The final lease check failed. Leave the row to its current or next owner.
 }

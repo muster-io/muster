@@ -1896,6 +1896,8 @@ type directQueue struct {
 	onSend               func()
 	hasBucket            func() bool
 	onLock               func()
+	onHoldRead           func()
+	onStart              func()
 	fail                 string
 }
 
@@ -1959,6 +1961,10 @@ func (q *directQueue) StartDirectSend(_ context.Context, p dbgen.StartDirectSend
 	if q.fail == "expired" || p.Owner != q.claimed.Owner {
 		return 0, nil
 	}
+	if q.onStart != nil {
+		q.onStart()
+	}
+	q.claimed.Until = p.Until
 	return 1, q.failure("start")
 }
 
@@ -2019,6 +2025,9 @@ func (q *directQueue) TelegramChatHold(context.Context, dbgen.TelegramChatHoldPa
 }
 
 func (q *directQueue) TelegramSendHold(context.Context, dbgen.TelegramSendHoldParams) (dbgen.TelegramSendHoldRow, error) {
+	if q.onHoldRead != nil {
+		q.onHoldRead()
+	}
 	return dbgen.TelegramSendHoldRow{ChatUntil: q.holdUntil, ConnectionUntil: q.connectionUntil}, q.failure("held")
 }
 

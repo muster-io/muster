@@ -163,8 +163,14 @@ func (w *Worker) startDirect(ctx context.Context, org int64, c directClaim) func
 	return func(ctx context.Context) {
 		defer leave()
 		ctx = outbound.WithLinks(ctx, outbound.Links{AlertGroup: c.AlertGroupID})
-
-		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: content.Account}
+		account := content.Account
+		content.CheckTelegram = func(ctx context.Context) *DirectOutcome {
+			return w.recheckTelegram(ctx, org, c, account)
+		}
+		answer := directAnswer{DirectOutcome: sendDirect(ctx, sender, *content), account: account}
+		if answer.abandoned {
+			return
+		}
 		if ctx.Err() != nil && answer.Kind == OutcomeTransient && answer.Status == 0 {
 			// The worker interrupted the request without a response. Leave it
 			// to lease recovery without spending the Page's retry budget.
@@ -196,27 +202,93 @@ type directAnswer struct {
 
 const personSpacing = time.Second // direct_message.person_spacing
 
-// directAttempt runs in two short transactions, one on each side of the call.
-// Both lock the Alert Group before the message. Only the current owner can send or
-// settle, and a stop during an unsuccessful call prevents a retry.
+// Every phase locks the Alert Group before the message. Check the lease
+// after the lock wait, even when this replica still owns the row.
+func (w *Worker) lockDirect(ctx context.Context, tx dbgen.DBTX, q queries, org int64, c directClaim) (*groups.Group, time.Time, error) {
+	g, err := w.DirectPages.LockDirectGroup(ctx, tx, c.AlertGroupID)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if g == nil {
+		return nil, time.Time{}, errDirectExpired
+	}
+	lease, err := q.LockDirectMessage(ctx, dbgen.LockDirectMessageParams{OrgID: org, ID: c.ID, Owner: c.owner})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, errDirectExpired
+	}
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("lock the direct message: %w", err)
+	}
+	if !db.Held(lease.Time, w.Lease.Clocks.Real.Now()) {
+		return nil, time.Time{}, errDirectExpired
+	}
+	return g, lease.Time, nil
+}
+
+// The bot lookup can outlive the lease or the permission to Page. Serialize
+// with hold writers first. The last read then sees changes committed during
+// any lock wait, with the group, message and both holds stable. Renew only
+// the original owner's live lease and release every lock before HTTP.
+func (w *Worker) recheckTelegram(ctx context.Context, org int64, c directClaim, account string) *DirectOutcome {
+	var stopped *DirectOutcome
+	var until time.Time
+	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, q queries) error {
+		g, lease, err := w.lockDirect(ctx, tx, q, org, c)
+		if err != nil {
+			return err
+		}
+		if _, err := q.LockTelegramBucket(ctx, dbgen.LockTelegramBucketParams{OrgID: org, ConnectionID: c.ConnectionID}); err != nil {
+			return err
+		}
+		holds, err := q.TelegramSendHold(ctx, dbgen.TelegramSendHoldParams{OrgID: org, ConnectionID: c.ConnectionID, ChatID: account})
+		if err != nil {
+			return err
+		}
+		if !db.Held(lease, w.Lease.Clocks.Real.Now()) {
+			return errDirectExpired
+		}
+		// Renew before the final read so a change during the write is visible.
+		until, err = w.startDirectSend(ctx, q, org, c.ID, c.owner)
+		if err != nil {
+			return err
+		}
+		row, _, err := w.readDirect(ctx, q, org, g, c, false)
+		if err != nil {
+			return err
+		}
+		reason := directRefusal(row)
+		switch {
+		case directStopped(g, row):
+			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}}
+		case reason != "":
+			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: reason}
+		case row.Account != account:
+			stopped = &DirectOutcome{Outcome: Outcome{NotSent: true}, Reason: groups.PageAccountLinkDeleted}
+		default:
+			if hold := telegramWait(holds, w.Lease.Clocks.Business.Now(), Outcome{}); hold.NotSent {
+				stopped = &DirectOutcome{Outcome: hold}
+			}
+		}
+		return nil
+	})
+	if err != nil || ctx.Err() != nil || !db.Held(until, w.Lease.Clocks.Real.Now()) {
+		if !errors.Is(err, errDirectExpired) {
+			w.directFailed(ctx, err)
+		}
+		return &DirectOutcome{Outcome: Outcome{NotSent: true}, abandoned: true}
+	}
+	return stopped
+}
+
+// directAttempt prepares or settles the Page. A stop during an unsuccessful call prevents a retry.
 func (w *Worker) directAttempt(ctx context.Context, org int64, c directClaim, answer *directAnswer) (*DirectContent, error) {
 	var content *DirectContent
 	var after func(context.Context)
 	var wideUntil time.Time
 	err := w.Store.inTxWith(ctx, func(tx dbgen.DBTX, q queries) error {
-		g, err := w.DirectPages.LockDirectGroup(ctx, tx, c.AlertGroupID)
-		if err != nil || g == nil {
-			return err
-		}
-		lease, err := q.LockDirectMessage(ctx, dbgen.LockDirectMessageParams{OrgID: org, ID: c.ID, Owner: c.owner})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+		g, _, err := w.lockDirect(ctx, tx, q, org, c)
 		if err != nil {
-			return fmt.Errorf("lock the direct message: %w", err)
-		}
-		if !db.Held(lease.Time, w.Lease.Clocks.Real.Now()) {
-			return nil
+			return err
 		}
 		row, now, err := w.readDirect(ctx, q, org, g, c, answer == nil)
 		if err != nil {
@@ -390,15 +462,23 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 	if err != nil {
 		return nil, err
 	}
-	now := w.Lease.Clocks.Real.Now().UTC()
-	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: p.OrgID, ID: p.ID, Owner: p.Owner, RealNow: now, Until: now.Add(w.Lease.Duration)})
-	if err != nil {
-		return nil, fmt.Errorf("start the direct message: %w", err)
-	}
-	if n == 0 {
-		return nil, errDirectExpired
+	if _, err := w.startDirectSend(ctx, q, p.OrgID, p.ID, p.Owner); err != nil {
+		return nil, err
 	}
 	return &DirectContent{ConnectionPublicID: row.ConnectionPublicID, Account: row.Account, Message: m}, nil
+}
+
+func (w *Worker) startDirectSend(ctx context.Context, q queries, org, id int64, owner string) (time.Time, error) {
+	now := w.Lease.Clocks.Real.Now().UTC()
+	until := now.Add(w.Lease.Duration)
+	n, err := q.StartDirectSend(ctx, dbgen.StartDirectSendParams{OrgID: org, ID: id, Owner: owner, RealNow: now, Until: until})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("start the direct message: %w", err)
+	}
+	if n == 0 {
+		return time.Time{}, errDirectExpired
+	}
+	return until, nil
 }
 
 func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, out DirectOutcome, p *dbgen.RecordDirectAttemptParams) {
@@ -412,6 +492,8 @@ func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, ou
 		p.State, p.ChatID, p.MessageID = "sent", nonEmpty(out.ChatID), nonEmpty(out.MessageID)
 	case directStopped(g, row):
 		p.State = "dropped"
+	case out.NotSent && out.Reason != "":
+		p.Reason = nonEmpty(out.Reason)
 	case out.Kind == OutcomeRetryAfter:
 		p.State, p.Due = "waiting", out.heldUntil
 	case out.Kind == OutcomeTransient:

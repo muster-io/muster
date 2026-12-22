@@ -671,6 +671,108 @@ func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
 	})
 }
 
+// Pause A after taking the token. B resolves the same bot independently.
+func (l *directLive) pauseTelegramPage(t *testing.T, a *telegram.Adapter) func() error {
+	t.Helper()
+	l.a.Adapters[delivery.TypeTelegram] = a
+	l.b.Adapters[delivery.TypeTelegram] = &telegram.Adapter{Conns: a.Conns, Holds: a.Holds}
+	ready, resume := make(chan struct{}), make(chan struct{})
+	a.Conns = duringTelegramLookup{a.Conns, sync.OnceFunc(func() {
+		close(ready)
+		<-resume
+	})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.a.Round(t.Context())
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("Page did not look up the bot: %v", err)
+	}
+	finish := sync.OnceValue(func() error {
+		close(resume)
+		return <-done
+	})
+	t.Cleanup(func() { _ = finish() })
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+		AND subject_id=$1 AND tokens=14`, l.tg) != 1 {
+		t.Fatal("Page had not taken a token")
+	}
+	return finish
+}
+
+func TestIntegrationTelegramPageBeforeSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ change, reason string }{
+			{"reclaimed", ""}, {"expired at bucket", ""}, {"acknowledged", ""},
+			{"unlinked", groups.PageAccountLinkDeleted}, {"disabled", groups.PageDirectMessagesDisabled},
+			{"viewer", groups.PageNoAccountLink}, {"disabled User", groups.PageNoAccountLink},
+			{"deleted Connection", groups.PageConnectionDeleted},
+		} {
+			t.Run(tc.change, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				a, f := telegram429Recorded(t, l.tg, l.svc, l.a.Lease.Clocks, nil, 7)
+				f.ResetFaults()
+				if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				m := l.queue(t, "BeforeSend", true)
+				finish := l.pauseTelegramPage(t, a)
+				state, person := "not_delivered", "not_delivered"
+				var attempts int64
+				switch tc.change {
+				case "reclaimed", "expired at bucket":
+					if tc.change == "reclaimed" {
+						l.real.Advance(delivery.Lease)
+					} else {
+						var err error
+						l.withBucketLocked(t, func() { err = finish() }, func(groups.DBTX) error {
+							l.real.Advance(delivery.Lease)
+							return nil
+						})
+						if err != nil || len(f.Requests()) != 0 || l.count(t, `SELECT count(*) FROM direct_messages
+							WHERE page_id=$1 AND state='sending' AND lease_until=$2 AND attempts=0`, m.Page, l.real.Now()) != 1 {
+							t.Fatalf("expired worker sent after the lock wait: %v", err)
+						}
+					}
+					l.round(t, l.b)
+					l.want(t, m.Page, "sent", "")
+					state, person, attempts = "sent", "delivered", 1
+				case "acknowledged":
+					l.ack(t, m.GroupPublicID)
+					state, person = "dropped", "pending"
+				case "unlinked":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+				case "disabled":
+					l.exec(t, `UPDATE organizations SET direct_messages=false WHERE id=$1`, l.orgID)
+				case "viewer":
+					l.exec(t, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+				case "disabled User":
+					l.exec(t, `UPDATE users SET status='disabled' WHERE id=$1`, l.user)
+				case "deleted Connection":
+					l.exec(t, `UPDATE connections SET deleted_at=created_at WHERE id=$1`, l.tg)
+				}
+				if err := finish(); err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, m.Page, state, tc.reason)
+				if int64(len(f.Requests())) != attempts ||
+					l.count(t, `SELECT count(*) FROM direct_messages d JOIN page_users u ON u.page_id=d.page_id
+						WHERE d.page_id=$1 AND d.attempts=$2 AND d.last_error_class IS NULL
+						AND u.outcome=$3 AND u.reason IS NOT DISTINCT FROM d.reason`, m.Page, attempts, person) != 1 ||
+					l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+						AND subject_id=$1 AND tokens=$2`, l.tg, float64(14-attempts)) != 1 ||
+					strings.Contains(l.log.String(), "direct_message_attempt_failed") {
+					t.Fatalf("unexpected Page accounting after %s, %d requests", tc.change, len(f.Requests()))
+				}
+			})
+		}
+	})
+}
+
 func TestIntegrationTelegramPreparedPage(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		for _, tc := range []struct {
@@ -687,29 +789,8 @@ func TestIntegrationTelegramPreparedPage(t *testing.T) {
 					From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
 					t.Fatal(err)
 				}
-				l.a.Adapters[delivery.TypeTelegram] = a
 				page := l.queue(t, "PreparedPage", true)
-				ready, resume := make(chan struct{}), make(chan struct{})
-				a.Conns = duringTelegramLookup{a.Conns, sync.OnceFunc(func() {
-					close(ready)
-					<-resume
-				})}
-				done := make(chan error, 1)
-				go func() {
-					_, err := l.a.Round(ctx)
-					done <- err
-				}()
-				select {
-				case <-ready:
-				case err := <-done:
-					t.Fatalf("Page did not look up the bot: %v", err)
-				}
-				release := sync.OnceFunc(func() { close(resume) })
-				defer release()
-				if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
-					AND subject_id=$1 AND tokens=14`, l.tg) != 1 {
-					t.Fatal("Page had not taken a token")
-				}
+				finish := l.pauseTelegramPage(t, a)
 				for _, chat := range tc.chats {
 					reply(chat)
 				}
@@ -717,8 +798,7 @@ func TestIntegrationTelegramPreparedPage(t *testing.T) {
 				until := l.business.Now().Add(7 * time.Second)
 				l.real.Advance(2 * time.Second)
 				l.business.Advance(2 * time.Second)
-				release()
-				if err := <-done; err != nil {
+				if err := finish(); err != nil {
 					t.Fatal(err)
 				}
 				l.want(t, page.Page, "waiting", "")

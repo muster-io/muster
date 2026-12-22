@@ -23,9 +23,6 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageAccountUnavailable}
 	}
 	conn, err := a.Conns.TelegramConn(ctx, m.ConnectionPublicID)
-	if err != nil {
-		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
-	}
 	// The Route with all Teams is the last field, after the heading and
 	// the Alert Group link. Clip its tail as plain text on a UTF-16 boundary.
 	text := cutEnd(strings.Join(m.Message.Lines, "\n"), LengthLimit, true)
@@ -33,11 +30,19 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 	if len(m.Message.Buttons) > 0 {
 		out.ReplyMarkup = keyboard(m.Message.Buttons)
 	}
-	// Another replica can hold this chat or the Connection while the
-	// worker looks up the bot, after the Page already took its token.
-	if held := heldChat(ctx, a.Holds, conn.ID, m.Account); held != nil {
-		held.Error = ""
-		return delivery.DirectOutcome{Outcome: *held}
+	// Even a failed lookup can be the result of a deleted Connection.
+	if m.CheckTelegram != nil {
+		if stop := m.CheckTelegram(ctx); stop != nil {
+			return *stop
+		}
+	} else if err == nil {
+		if held := heldChat(ctx, a.Holds, conn.ID, m.Account); held != nil {
+			held.Error = ""
+			return delivery.DirectOutcome{Outcome: *held}
+		}
+	}
+	if err != nil {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
 	}
 	sent, result := conn.Client.sendMessage(ctx, c.Class, out)
 	if !result.OK() {

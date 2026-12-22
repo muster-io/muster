@@ -74,9 +74,19 @@ func TestSendDirect(t *testing.T) {
 	if o := send(); o.Kind != delivery.OutcomeUnknown {
 		t.Fatal("accepted a different chat")
 	}
+	e.adapter.Holds = &chatHolds{wait: time.Minute}
+	if o := send(); !o.NotSent || o.Kind != delivery.OutcomeRetryAfter || o.Error != "" {
+		t.Fatal("ignored the chat hold without a worker check")
+	}
 	e.adapter.Conns = conns{err: errors.New(person)}
 	if o := send(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
 		t.Fatal("unsafe lookup failure")
+	}
+	m.CheckTelegram = func(context.Context) *delivery.DirectOutcome {
+		return &delivery.DirectOutcome{Outcome: delivery.Outcome{NotSent: true}, Reason: groups.PageConnectionDeleted}
+	}
+	if o := send(); !o.NotSent || o.Reason != groups.PageConnectionDeleted || o.Error != "" {
+		t.Fatal("a failed lookup masked a deleted Connection")
 	}
 	m.Account = "-1"
 	if o := send(); o.Reason != groups.PageAccountUnavailable {

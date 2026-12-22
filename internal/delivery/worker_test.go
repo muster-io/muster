@@ -2379,13 +2379,23 @@ func (t fakeTx) end() {
 	}
 }
 
-func (t fakeTx) Commit(context.Context) error   { t.end(); return nil }
+func (t fakeTx) Commit(context.Context) error {
+	t.end()
+	if t.b != nil && t.b.onCommit != nil {
+		after := t.b.onCommit
+		t.b.onCommit = nil
+		after()
+	}
+	return nil
+}
+
 func (t fakeTx) Rollback(context.Context) error { t.end(); return nil }
 
 // fakeBeginner begins fake transactions; open is how many have not ended.
 type fakeBeginner struct {
-	err  error
-	open int
+	err      error
+	open     int
+	onCommit func()
 }
 
 func (b *fakeBeginner) Begin(context.Context) (pgx.Tx, error) {
@@ -4060,6 +4070,115 @@ func (d duringTelegramLookup) TelegramConn(ctx context.Context, id string) (tele
 	return d.ConnLookup.TelegramConn(ctx, id)
 }
 
+func TestTelegramPageBeforeSend(t *testing.T) {
+	for _, tc := range []struct{ change, state, reason string }{
+		{"new owner", "", ""},
+		{"expired behind bucket", "", ""},
+		{"expired during renewal", "", ""},
+		{"cancelled", "", ""},
+		{"hold read failed", "", ""},
+		{"renewal failed", "", ""},
+		{"link replaced", "not_delivered", groups.PageAccountLinkDeleted},
+		{"link removed", "not_delivered", groups.PageAccountLinkDeleted},
+		{"setting disabled", "not_delivered", groups.PageDirectMessagesDisabled},
+		{"disabled during renewal", "not_delivered", groups.PageDirectMessagesDisabled},
+		{"user demoted", "not_delivered", groups.PageNoAccountLink},
+		{"Connection deleted", "not_delivered", groups.PageConnectionDeleted},
+		{"run stopped", "dropped", ""},
+		{"chains restarted", "dropped", ""},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.ConnectionID = connID
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a, f := telegram429(t, connID, e.svc)
+			expire := func() { e.real.Advance(e.w.Lease.Duration) }
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				switch tc.change {
+				case "new owner":
+					q.claimed.Owner = "another"
+				case "expired behind bucket":
+					q.onLock = expire
+				case "expired during renewal":
+					q.onStart = func() { e.begin.onCommit = expire }
+				case "cancelled":
+					q.onHoldRead = cancel
+				case "hold read failed":
+					q.fail = "held"
+				case "renewal failed":
+					q.fail = "start"
+				case "link replaced":
+					q.row.Account = "85296375"
+				case "link removed":
+					q.row.Account = ""
+				case "setting disabled":
+					q.row.Enabled = false
+				case "disabled during renewal":
+					q.onStart = func() { q.row.Enabled = false }
+				case "user demoted":
+					q.onHoldRead = func() { q.row.Eligible = false }
+				case "Connection deleted":
+					q.row.Deleted = true
+				case "run stopped":
+					q.row.Stopped = true
+				case "chains restarted":
+					q.row.Generation++
+				}
+				if tc.state != "" {
+					// A stop or refusal wins over a concurrent hold.
+					q.holdUntil = e.business.Now().Add(time.Minute)
+				}
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if e.db.calls["TakeTokens"] != 1 || len(f.Requests()) != 0 || !q.limitedAt.IsZero() || strings.Contains(e.log.String(), "direct_message_attempt_failed") {
+				t.Fatal("sent a request or recorded a Telegram answer")
+			}
+			if tc.state == "" {
+				if len(q.recorded) != 0 || len(q.ended) != 0 {
+					t.Fatalf("settled after losing permission to proceed: %+v", q.recorded)
+				}
+				return
+			}
+			if len(q.recorded) != 1 || len(q.ended) != 1 || q.ended[0].Delivered || q.ended[0].Reason != tc.reason ||
+				q.recorded[0].State != tc.state || q.recorded[0].Counted || q.recorded[0].ErrorClass.Valid {
+				t.Fatalf("prepared Page: records %+v, outcomes %+v", q.recorded, q.ended)
+			}
+		})
+	}
+}
+
+// The lookup nearly uses up the original lease. A stop while Telegram
+// acknowledges the request must leave this one accepted Page delivered.
+func TestTelegramPageSendLease(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectQueue(e, 1)
+	q.row.ConnectionID = connID
+	a, f := telegram429Recorded(t, connID, e.svc, e.w.Lease.Clocks, delayedRecord(func() {
+		if e.begin.open != 0 {
+			t.Error("a transaction crossed the HTTP request")
+		}
+		e.real.Advance(2 * time.Second)
+		q.row.Stopped = true
+	}), 7)
+	f.ResetFaults()
+	if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+		From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Conns = duringTelegramLookup{a.Conns, func() { e.real.Advance(e.w.Lease.Duration - time.Second) }}
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.round(t)
+	if !q.row.Stopped || len(f.Requests()) != 1 || e.db.calls["TakeTokens"] != 1 || len(q.recorded) != 1 ||
+		q.recorded[0].State != "sent" || !q.recorded[0].Counted || len(q.ended) != 1 || !q.ended[0].Delivered {
+		t.Fatalf("accepted Page lost after a slow lookup: %+v", q.recorded)
+	}
+}
+
 func TestTelegramPreparedPage(t *testing.T) {
 	for _, tc := range []struct{ chat, connection int }{{7, 0}, {0, 7}, {9, 7}, {7, 9}} {
 		t.Run(fmt.Sprintf("chat %d Connection %d", tc.chat, tc.connection), func(t *testing.T) {
@@ -4069,13 +4188,16 @@ func TestTelegramPreparedPage(t *testing.T) {
 			now := e.business.Now()
 			chat := now.Add(time.Duration(tc.chat) * time.Second)
 			connection := now.Add(time.Duration(tc.connection) * time.Second)
-			a, f := telegram429(t, connID, delayedTelegramHold{e.svc, func() { e.business.Advance(2 * time.Second) }})
+			a, f := telegram429(t, connID, e.svc)
+			q.onHoldRead = func() {
+				e.begin.onCommit = func() { e.business.Advance(2 * time.Second) }
+			}
 			a.Conns = duringTelegramLookup{a.Conns, func() {
 				q.holdUntil, q.connectionUntil = chat, connection
 			}}
 			e.w.Adapters[delivery.TypeTelegram] = a
 			e.round(t)
-			if len(f.Requests()) != 0 || len(q.recorded) != 1 || len(q.ended) != 0 ||
+			if !e.business.Now().Equal(now.Add(2*time.Second)) || len(f.Requests()) != 0 || len(q.recorded) != 1 || len(q.ended) != 0 ||
 				!q.limitedAt.IsZero() || !q.holdUntil.Equal(chat) || strings.Contains(e.log.String(), "direct_message_attempt_failed") {
 				t.Fatalf("prepared Page: %d requests, receipt %v, records %+v", len(f.Requests()), q.limitedAt, q.recorded)
 			}
@@ -4090,7 +4212,7 @@ func TestTelegramPreparedPage(t *testing.T) {
 			}
 			// Return the same Page to the queue at its recorded deadline.
 			q.next, q.remaining, q.due = 0, 1, q.recorded[0].Due
-			a.Holds = e.svc
+			q.onHoldRead = nil
 			e.business.Set(due)
 			e.round(t)
 			if len(f.Requests()) != 1 || len(q.recorded) != 2 || !q.recorded[1].Counted ||
