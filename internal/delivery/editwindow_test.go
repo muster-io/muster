@@ -484,6 +484,43 @@ func TestBridgeDetachReply(t *testing.T) {
 	}
 }
 
+// The bridge accepts the Attach edit just before its window closes.
+// Detach restores the recorded status and hash before the worker records
+// the edit. Neither reply can trust that old state while the lease is held.
+func TestBridgeDetachDuringAttachEdit(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	other := &delivery.Worker{Store: e.store, Lease: e.w.Lease, Organizations: e.w.Organizations,
+		Adapters: e.w.Adapters, Log: e.w.Log, Renderer: e.w.Renderer, Concurrency: 1}
+	other.Lease.Owner = "r2"
+	e.business.Advance(539 * time.Second)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	edit := deliverytest.OK()
+	edit.Then = func() {
+		e.business.Advance(time.Second)
+		e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+		for range 2 {
+			if wait, err := other.Round(t.Context()); err != nil || wait <= 0 {
+				t.Errorf("during the edit: wait %v, error %v", wait, err)
+			}
+		}
+	}
+	e.rec.Script(deliverytest.MethodUpdate, edit)
+	e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+	e.w.PrepareCall(t, orgID, false)()
+	if r := e.replies(); len(r) != 0 {
+		t.Fatalf("%d replies under %s before the edit was recorded", len(r), r[0].Root.MessageID)
+	}
+	e.round(t)
+	e.round(t)
+	e.round(t)
+	if r := e.replies(); len(r) != 3 || r[0].Root.MessageID != "m1" || !strings.Contains(textOf(r[0]), "no longer updated") ||
+		r[1].Root.MessageID != "m2" || textOf(r[1]) != "#7 attached" ||
+		r[2].Root.MessageID != "m2" || textOf(r[2]) != "#7 detached" {
+		t.Errorf("replies %+v", r)
+	}
+}
+
 // A configuration edit after Detach keeps the same Root message even past
 // the edit window. Its non-Urgent change must yield to the reply (C-11.FR-3).
 func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {

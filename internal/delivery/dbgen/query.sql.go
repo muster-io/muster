@@ -848,6 +848,7 @@ WITH replies AS MATERIALIZED (
       AND (x.lease_until IS NULL OR x.lease_until <= $6::timestamptz) AND d.published_at IS NOT NULL
       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached')
                THEN d.republication_started_at IS NULL
+                    AND (d.lease_until IS NULL OR d.configuration_only)
                     AND (d.desired_retire OR d.actual_hash = d.desired_hash
                          OR (d.actual_status = d.desired_payload->>'colour'
                              AND NOT (d.desired_payload @> '{"attached":true}')))
@@ -947,8 +948,10 @@ type ClaimDueRepliesRow struct {
 // back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
 // A Bridge Attach or Detach can replace an already published Root message (C-37.FR-10, C-22.FR-9).
 // Wait across replicas and retries while a replacement is possible (prepare, shownStatus and ruleOf).
-// A started republication takes precedence. With no start, a final edit, a matching hash or a known
-// unchanged status cannot replace the Root message. A line has no known status. Keep this check in
+// A started republication always wins. A leased lifecycle edit can already have changed the message
+// although the recorded hash and status still match a later change (Attach followed by Detach).
+// Otherwise a final edit, matching hash or known unchanged status cannot replace the Root message.
+// A line has no known status. Keep this check in
 // NextDeliveryWork, both paths of NextLeasedWork and RenewHeldReplyLease too.
 // A direct message edit and a Thread reply compete on due time in the same
 // batch. Lock up to a batch of each, then lease only the first @lim of both.
@@ -6215,6 +6218,7 @@ WITH due AS (
      WHERE y.org_id = $2 AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
        AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
                 THEN d.republication_started_at IS NULL
+                     AND (d.lease_until IS NULL OR d.configuration_only)
                      AND (d.desired_retire OR d.actual_hash = d.desired_hash
                           OR (d.actual_status = d.desired_payload->>'colour'
                               AND NOT (d.desired_payload @> '{"attached":true}')))
@@ -6347,6 +6351,7 @@ WITH RECURSIVE reply_first AS (
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND p.event IN ('attached', 'detached')
                THEN d.republication_started_at IS NULL
+                    AND (d.lease_until IS NULL OR d.configuration_only)
                     AND (d.desired_retire OR d.actual_hash = d.desired_hash
                          OR (d.actual_status = d.desired_payload->>'colour'
                              AND NOT (d.desired_payload @> '{"attached":true}')))
@@ -6398,6 +6403,7 @@ WITH RECURSIVE reply_first AS (
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND u.event IN ('attached', 'detached')
                THEN d.republication_started_at IS NULL
+                    AND (d.lease_until IS NULL OR d.configuration_only)
                     AND (d.desired_retire OR d.actual_hash = d.desired_hash
                          OR (d.actual_status = d.desired_payload->>'colour'
                              AND NOT (d.desired_payload @> '{"attached":true}')))
@@ -6491,6 +6497,7 @@ WITH RECURSIVE reply_first AS (
                     AND y.lease_until > $7::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
                     AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
                              THEN d.republication_started_at IS NULL
+                                  AND (d.lease_until IS NULL OR d.configuration_only)
                                   AND (d.desired_retire OR d.actual_hash = d.desired_hash
                                        OR (d.actual_status = d.desired_payload->>'colour'
                                            AND NOT (d.desired_payload @> '{"attached":true}')))
@@ -8038,6 +8045,7 @@ WITH target AS MATERIALIZED (
         SELECT 1 FROM deliveries d
         WHERE d.org_id = $2 AND d.id = $3 AND d.message_id = $1::text
           AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
+               AND (d.lease_until IS NULL OR d.configuration_only)
                AND (d.desired_retire OR d.actual_hash = d.desired_hash
                     OR (d.actual_status = d.desired_payload->>'colour'
                         AND NOT (d.desired_payload @> '{"attached":true}')))))

@@ -523,6 +523,16 @@ func TestIntegrationBridgeReplyWake(t *testing.T) {
 		if wait, err := l.a.Round(t.Context()); err != nil || wait != 2*time.Second {
 			t.Errorf("waiting for edit: wait %v, error %v", wait, err)
 		}
+		// An outstanding lifecycle edit can change the status the Root message shows.
+		l.exec(t, `UPDATE deliveries SET lease_owner = 'r2', lease_until = $2 WHERE id = $1`, replacing,
+			n.realNow.Add(40*time.Second))
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 20*time.Second {
+			t.Errorf("outstanding lifecycle edit: wait %v, error %v", wait, err)
+		}
+		l.exec(t, `UPDATE deliveries SET configuration_only = true WHERE id = $1`, replacing)
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 2*time.Second {
+			t.Errorf("outstanding configuration edit: wait %v, error %v", wait, err)
+		}
 	})
 }
 
