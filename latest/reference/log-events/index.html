@@ -3470,6 +3470,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct_message_edit_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_edit_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct_message_edited" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_edited</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#direct_message_not_delivered" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5378,6 +5400,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#direct_message_edit_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_edit_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#direct_message_edited" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>direct_message_edited</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#direct_message_not_delivered" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6761,6 +6805,12 @@ the event.</p>
 <h3 id="direct_message_dropped"><code>direct_message_dropped</code><a class="headerlink" href="#direct_message_dropped" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>public_id</code>, <code>connection</code>, <code>group</code> · C-43</p>
 <p>The rule or chain stopped before the Page's direct message was sent.</p>
+<h3 id="direct_message_edit_failed"><code>direct_message_edit_failed</code><a class="headerlink" href="#direct_message_edit_failed" title="Permanent link">&para;</a></h3>
+<p>WARN · fields: <code>public_id</code>, <code>connection</code>, <code>group</code>, <code>error_class</code> · C-43</p>
+<p>The edit of a direct message failed. The Page stays delivered.</p>
+<h3 id="direct_message_edited"><code>direct_message_edited</code><a class="headerlink" href="#direct_message_edited" title="Permanent link">&para;</a></h3>
+<p>INFO · fields: <code>public_id</code>, <code>connection</code>, <code>group</code> · C-43</p>
+<p>The messenger accepted the single edit of a Page by direct message.</p>
 <h3 id="direct_message_not_delivered"><code>direct_message_not_delivered</code><a class="headerlink" href="#direct_message_not_delivered" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>public_id</code>, <code>connection</code>, <code>group</code>, <code>reason</code> · C-43</p>
 <p>A Page by direct message ended Not delivered with its reason.</p>
@@ -7056,8 +7106,8 @@ the event.</p>
 <p>WARN · fields: <code>connection</code>, <code>error</code> · C-14</p>
 <p>A long poll of a Telegram Connection failed after the retries of the background client class, or an update it brought could not be handed to the router: connection is the public_id of the Connection, error what failed, with the bot token and the path prefix of the base URL masked. The poller backs off and polls again from the stored offset.</p>
 <h3 id="telegram_press"><code>telegram_press</code><a class="headerlink" href="#telegram_press" title="Permanent link">&para;</a></h3>
-<p>INFO · fields: <code>connection</code>, <code>group</code>, <code>command</code>, <code>outcome</code>, <code>error</code> · C-14</p>
-<p>A callback_query of a Telegram Connection — a button press — was handled and answered with answerCallbackQuery before the Root message was edited: connection is the public_id of the Connection; group the public_id of the Alert Group and command the Command, once the button data is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; failed when a read or the Command failed. error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or Telegram refusing an answer that came too late — masked of the bot token. The update is confirmed whatever the outcome, so that a press never runs twice.</p>
+<p>INFO · fields: <code>connection</code>, <code>group</code>, <code>command</code>, <code>outcome</code>, <code>direct_message</code>, <code>error</code> · C-14</p>
+<p>A callback_query of a Telegram Connection — a button press — was handled and answered with answerCallbackQuery before the Root message was edited: connection is the public_id of the Connection; group the public_id of the Alert Group and command the Command, once the button data is verified; outcome done or unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing; direct_message is the public_id of a private Page message, empty otherwise. other_user means another User pressed it. expired for a press on a Reminder whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; test for a press of a test message, answered that nothing changed; failed when a read or the Command failed. error, when present, says why the press failed or why its answer was not made — no limiter token within the interactive budget, or Telegram refusing an answer that came too late — masked of the bot token. The update is confirmed whatever the outcome, so that a press never runs twice.</p>
 <h3 id="telegram_press_dropped"><code>telegram_press_dropped</code><a class="headerlink" href="#telegram_press_dropped" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>connection</code>, <code>gap_seconds</code> · C-14</p>
 <p>A button press of a Telegram Connection arrived after the Connection had received no updates for longer than telegram.press_max_age — no successful long poll, or Muster not running — and was dropped without an answer: Telegram kept it during the gap, and acting on it now could undo what people did since. connection is the public_id of the Connection, gap_seconds the gap before the update that carried the press. Nothing changed; the person can press again.</p>

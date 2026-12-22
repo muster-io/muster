@@ -16672,6 +16672,7 @@ components:
       - everyone
       - gateway
       - direct_connection
+      - direct_edit
       - destination_types
       - outcome
       - reason
@@ -16688,6 +16689,16 @@ components:
           - mention
           - call
           - direct_message
+        direct_edit:
+          type:
+          - string
+          - 'null'
+          description: The outcome of the single edit of a delivered direct message (C-43.FR-8). Null until
+            the edit ends or when no edit applies. A failed edit leaves the Page delivered.
+          enum:
+          - edited
+          - failed
+          - null
         direct_connection:
           description: The Connection of a direct message, deleted ones included. Null for every other kind.
           oneOf:
