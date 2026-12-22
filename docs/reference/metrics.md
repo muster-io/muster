@@ -430,7 +430,7 @@ counter · labels: `table` · C-02 · exported by every replica
 
 Short-lived rows that could no longer be used and that the Leader deleted, by table.
 
-- `table`: `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `telegram_post_copies`, `account_link_requests`, `gateway_contact_codes`, `bridge_events_seen` — the short-lived table the rows were deleted from
+- `table`: `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `telegram_post_copies`, `telegram_chat_holds`, `account_link_requests`, `gateway_contact_codes`, `bridge_events_seen` — the short-lived table the rows were deleted from
 
 ### `muster_storm_active`
 
