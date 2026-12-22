@@ -3638,7 +3638,7 @@ chart rejects a value it does not know. Environment variables that have no value
 lock, so that the pods of a rollout do not migrate at once. The pods run as a non-root user with a read-only root file
 system. The readiness probe checks only the database, and a startup probe gives a slow start up to five minutes.</p>
 <h2 id="additional-volumes">Additional volumes<a class="headerlink" href="#additional-volumes" title="Permanent link">&para;</a></h2>
-<p>Use <code>extraVolumes</code> to add volumes to the Pod and <code>extraVolumesMounts</code> to mount them in both the <code>migrate</code> init
+<p>Use <code>extraVolumes</code> to add volumes to the Pod and <code>extraVolumeMounts</code> to mount them in both the <code>migrate</code> init
 container and the <code>muster</code> server. Both lists default to <code>[]</code>. Use Kubernetes <code>volumes</code> and <code>volumeMounts</code> entries
 as written. The chart does not evaluate templates in these lists.</p>
 <p>For example, to make the CA certificate from an existing <code>postgres-ca</code> ConfigMap available to both containers,
@@ -3648,11 +3648,14 @@ Configure the database client to use the file separately.</p>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
 <span class="w">    </span><span class="nt">configMap</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
-<span class="nt">extraVolumesMounts</span><span class="p">:</span>
+<span class="nt">extraVolumeMounts</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">postgres-ca</span>
 <span class="w">    </span><span class="nt">mountPath</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/muster/postgres-ca</span>
 <span class="w">    </span><span class="nt">readOnly</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 </code></pre></div>
+<p>The spelling <code>extraVolumesMounts</code> from chart 0.2.4 is deprecated. Existing values files still work.
+To switch, rename the key to <code>extraVolumeMounts</code> and keep the same entries. If you use <code>helm upgrade --reuse-values</code>,
+also set <code>extraVolumesMounts: []</code> to clear the old list. The chart rejects two nonempty lists.</p>
 <p>The chart keeps its <code>secrets</code> volume at <code>/etc/muster/secrets</code>. When the database password comes from a separate
 Secret, it also mounts <code>database</code> at <code>/etc/muster/database</code>. Each volume needs a unique name and each mount needs
 a unique path. The same volume can be mounted at several paths.</p>

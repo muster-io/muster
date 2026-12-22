@@ -3397,6 +3397,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#extravolumemounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumeMounts</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#extravolumesmounts" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -5356,6 +5367,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#extravolumemounts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>extraVolumeMounts</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#extravolumesmounts" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6981,9 +7003,12 @@
 <h3 id="extravolumes"><code>extraVolumes</code><a class="headerlink" href="#extravolumes" title="Permanent link">&para;</a></h3>
 <p>array · default: <code>[]</code></p>
 <p>Additional Pod volumes in Kubernetes volume format. The chart appends them to its Secret volumes.</p>
-<h3 id="extravolumesmounts"><code>extraVolumesMounts</code><a class="headerlink" href="#extravolumesmounts" title="Permanent link">&para;</a></h3>
+<h3 id="extravolumemounts"><code>extraVolumeMounts</code><a class="headerlink" href="#extravolumemounts" title="Permanent link">&para;</a></h3>
 <p>array · default: <code>[]</code></p>
 <p>Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.</p>
+<h3 id="extravolumesmounts"><code>extraVolumesMounts</code><a class="headerlink" href="#extravolumesmounts" title="Permanent link">&para;</a></h3>
+<p>array · default: <code>[]</code></p>
+<p>Deprecated alias for extraVolumeMounts from chart 0.2.4. Only one of the two lists may be nonempty.</p>
 <h3 id="resources"><code>resources</code><a class="headerlink" href="#resources" title="Permanent link">&para;</a></h3>
 <p>object · default: <code>{}</code></p>
 <p>The resource requests and limits of the Muster containers.</p>
