@@ -1347,12 +1347,25 @@ func (f *fakeDB) ClaimDueReplies(_ context.Context, arg dbgen.ClaimDueRepliesPar
 	if err := f.call("ClaimDueReplies"); err != nil {
 		return nil, err
 	}
+	stopAt := make(map[int64]time.Time)
+	for i, id := range arg.StopConnections {
+		stopAt[id] = earliestTime(stopAt[id], arg.StopAt[i])
+	}
+	connection := func(r *fakeReply) int64 {
+		if id := f.dests[r.dest].connection; id != nil {
+			return *id
+		}
+		return 0
+	}
 	var due []*fakeReply
 	for _, r := range f.replies {
 		d := f.delivery(r.delivery)
 		if (r.state != "collecting" && r.state != "pending") || r.next.After(arg.Due) ||
 			(r.owner != "" && r.until.After(arg.Now)) || d.publishedAt == nil || !f.healthy(r.dest) ||
 			f.skipped(r.dest, arg.SkipDestinations, arg.SkipConnections) {
+			continue
+		}
+		if stop, ok := stopAt[connection(r)]; ok && r.next.After(stop) {
 			continue
 		}
 		if slices.ContainsFunc(f.replies, func(p *fakeReply) bool {
@@ -1363,13 +1376,31 @@ func (f *fakeDB) ClaimDueReplies(_ context.Context, arg dbgen.ClaimDueRepliesPar
 		due = append(due, r)
 	}
 	slices.SortFunc(due, func(a, b *fakeReply) int { return cmp.Or(a.next.Compare(b.next), cmp.Compare(a.id, b.id)) })
+	// The SQL limits the combined due order before keeping one reply
+	// per Connection with an edit. A reply wins a tie with an edit.
+	edits := slices.Clone(arg.EditTimes)
+	slices.SortFunc(edits, time.Time.Compare)
 	var out []dbgen.ClaimDueRepliesRow
+	seen := make(map[int64]bool)
+	earlier, chosen := 0, 0
 	for _, r := range due {
-		if len(out) == int(arg.Lim) {
+		for earlier < len(edits) && edits[earlier].Before(r.next) {
+			earlier++
+		}
+		if earlier+chosen >= int(arg.Lim) {
 			break
 		}
+		chosen++
+		id := connection(r)
+		if _, limited := stopAt[id]; limited && seen[id] {
+			continue
+		}
+		seen[id] = true
 		r.owner, r.until, r.state = arg.Owner, arg.LeaseUntil, "pending"
-		out = append(out, dbgen.ClaimDueRepliesRow{ID: r.id, NextAttemptAt: r.next, DeliveryID: r.delivery})
+		out = append(out, dbgen.ClaimDueRepliesRow{ID: r.id, NextAttemptAt: r.next, DeliveryID: r.delivery, ConnectionID: id})
+	}
+	for i := range out {
+		out[i].ChosenCount = int64(chosen)
 	}
 	// The order of RETURNING is not guaranteed; the worker sorts.
 	slices.Reverse(out)

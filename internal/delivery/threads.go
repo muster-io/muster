@@ -88,6 +88,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
 		var owners map[attemptKey]string
+		var inFlight int
 		var hidden editStops
 		var pending []int64
 		if visit != nil {
@@ -98,7 +99,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				visit.pending = visit.flight.busyLines(ctx, visit.pending, false)
 			}
 			if w.DirectPages != nil {
-				owners = visit.flight.directOwners()
+				owners, inFlight = visit.flight.directOwners()
 			}
 			conns = append(conns, visit.pending...)
 		}
@@ -113,7 +114,11 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			busy := map[int64]bool{}
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
 				limit := int64(p.Limit)
-				if visit != nil && visit.left > 0 {
+				if until.IsZero() {
+					// One head per Connection. Each earlier attempt can
+					// exclude at most one, and only this goroutine starts calls.
+					limit += int64(inFlight)
+				} else if visit != nil && visit.left > 0 {
 					limit = min(limit, visit.left)
 				}
 				var err error
@@ -140,21 +145,29 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				edits = eligible
 				stopConnections = append(stopConnections, hidden.connections...)
 				stopAt = append(stopAt, hidden.through...)
+				// The live pass has only one batch. Remove busy lines
+				// before SQL compares the remaining heads with replies.
+				// The bounded visit instead repeats a trimmed claim.
+				free := edits[:0]
 				for _, edit := range edits {
-					// Keep the place of a busy edit in the due order.
-					// Relinquish it only after comparing the whole batch.
+					if gateOf(ctx).busy(edit.ConnectionID) {
+						busy[edit.ConnectionID] = true
+					}
+					if until.IsZero() && busy[edit.ConnectionID] {
+						if !slices.Contains(pending, edit.ConnectionID) {
+							pending = append(pending, edit.ConnectionID)
+						}
+						continue
+					}
+					if len(free) == int(p.Limit) {
+						continue
+					}
+					free = append(free, edit)
 					times = append(times, edit.DueAt)
 					stopConnections = append(stopConnections, edit.ConnectionID)
 					stopAt = append(stopAt, edit.DueAt)
-					if gateOf(ctx).busy(edit.ConnectionID) {
-						busy[edit.ConnectionID] = true
-						// An earlier reply can fill the live batch, leaving
-						// this waiting edit outside the cut below.
-						if until.IsZero() {
-							pending = append(pending, edit.ConnectionID)
-						}
-					}
 				}
+				edits = free
 			}
 			for id := range busy {
 				conns = append(conns, id)

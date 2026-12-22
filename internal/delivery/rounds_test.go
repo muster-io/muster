@@ -1885,6 +1885,7 @@ type directQueue struct {
 	editDue              bool
 	editCount            int64
 	editBlocker          func() string
+	otherHeads           []dbgen.LockDueDirectEditsRow
 	edits                int
 	edited               []dbgen.RecordDirectEditParams
 	due                  time.Time
@@ -2597,14 +2598,36 @@ func (q *directQueue) EditDirect(ctx context.Context, c delivery.Call, m deliver
 }
 
 func (q *directQueue) LockDueDirectEdits(_ context.Context, p dbgen.LockDueDirectEditsParams) ([]dbgen.LockDueDirectEditsRow, error) {
-	if !q.editDue || p.OrgID != orgID || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
+	if p.OrgID != orgID {
 		return nil, nil
+	}
+	// Each other head is on a different Connection and earlier than
+	// the edit this queue can settle. Hidden edits take no batch slot.
+	var rows []dbgen.LockDueDirectEditsRow
+	var locked int64
+	for _, head := range q.otherHeads {
+		if head.DueAt.After(p.Due) || slices.Contains(p.SkipConnections, head.ConnectionID) {
+			continue
+		}
+		if head.Blocker == "" {
+			if locked >= p.Lim {
+				continue
+			}
+			locked++
+		}
+		rows = append(rows, head)
+	}
+	if !q.editDue || q.due.After(p.Due) || slices.Contains(p.SkipConnections, q.row.ConnectionID) {
+		return rows, nil
 	}
 	row := dbgen.LockDueDirectEditsRow{ID: 11, UserID: 11, AlertGroupID: 11, ConnectionID: q.row.ConnectionID, DueAt: q.due, DueCount: q.editCount}
 	if q.editBlocker != nil {
 		row.Blocker = q.editBlocker()
 	}
-	return []dbgen.LockDueDirectEditsRow{row}, nil
+	if locked >= p.Lim && row.Blocker == "" {
+		return rows, nil
+	}
+	return append(rows, row), nil
 }
 
 func (q *directQueue) LeaseDirectEdits(_ context.Context, p dbgen.LeaseDirectEditsParams) (int64, error) {
@@ -2904,6 +2927,103 @@ func TestDirectMessageEditBetweenConfigurationBatches(t *testing.T) {
 			t.Fatal("the deferred configuration edit did not get the next token")
 		}
 	})
+}
+
+// Busy direct message edits must leave room in the live batch for a
+// free Connection. Its last tokens go to replies or an earlier eligible
+// edit, even with configuration edits competing on every Connection.
+func TestLiveReplyBatchPastBusyEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		batch     int32
+		busy      int
+		editAfter time.Duration
+	}{
+		{"one busy", 1, 1, 0}, {"two busy", 1, 2, 0}, {"two replies", 2, 2, 0},
+		{"eligible edit first", 1, 2, time.Second}, {"reply wins tie", 1, 1, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := roundEnv(t, tc.batch)
+				// One Destination per busy Connection and one more
+				// with an edit hidden by another replica's send.
+				var heads []dbgen.LockDueDirectEditsRow
+				var configs []*groups.Group
+				now := e.business.Now()
+				for i := range tc.busy + 1 {
+					id, route := int64(14+i), int64(4+i)
+					dest := *e.db.dests[destOther]
+					dest.id, dest.publicID, dest.connection = id, fmt.Sprintf("DS%012d", id), &id
+					e.db.dests[id] = &dest
+					e.db.routes[route], e.db.routeDests[route] = e.db.routes[routeOther], []int64{id}
+					g := groupOn(e.env, route, 50+i, "initial")
+					e.enqueue(t, g, groups.System, created())
+					configs = append(configs, g)
+					heads = append(heads, dbgen.LockDueDirectEditsRow{ID: id, ConnectionID: id, UserID: id, DueAt: now})
+				}
+				heads[tc.busy].Blocker = "other replica"
+				free := groupOn(e.env, routeOther, 1, "initial")
+				e.enqueue(t, free, groups.System, created())
+				configs = append(configs, free)
+				var threads []*groups.Group
+				for i := range int(tc.batch) {
+					g := groupOn(e.env, routeOther, 10+i, "reply")
+					e.enqueue(t, g, groups.System, created())
+					threads = append(threads, g)
+				}
+				e.round(t)
+				for _, g := range threads {
+					e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+				}
+				for _, r := range e.repliesTo(destOther) {
+					r.next = now.Add(2 * time.Second)
+				}
+				e.round(t)
+				e.rec.Reset()
+				for _, g := range configs {
+					g.Title = "configuration"
+					if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				e.w.Concurrency = tc.busy + 1
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				e.db.connLimits[connOther] = [2]int64{int64(tc.batch), 1}
+				q := addDirectEdit(e)
+				q.editDue, q.row.ConnectionID, q.due = false, connOther, now.Add(tc.editAfter)
+				started, release := make(chan struct{}), make(chan struct{})
+				for range tc.busy {
+					answer := deliverytest.OK()
+					answer.Then = func() { started <- struct{}{}; <-release }
+					e.rec.Script(deliverytest.MethodUpdate, answer)
+				}
+				last := e.db.deliveries[tc.busy-1].id
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					if event == delivery.RoundPrepared && id == last {
+						for range tc.busy {
+							<-started
+						}
+						q.otherHeads, q.editDue = heads, tc.editAfter > 0
+						e.business.Advance(2 * time.Second)
+					}
+				})
+				var err error
+				go func() { _, err = e.w.Round(ctx) }()
+				synctest.Wait()
+				replies := e.rec.Count(deliverytest.MethodReply)
+				close(release)
+				synctest.Wait()
+				wantReplies, wantEdits := int(tc.batch), 0
+				if tc.editAfter == time.Second {
+					wantReplies, wantEdits = 0, 1
+				}
+				if err != nil || replies != wantReplies || q.edits != wantEdits || e.rec.Count(deliverytest.MethodUpdate) != tc.busy {
+					t.Fatalf("while busy: replies %d/%d, direct edits %d/%d, configuration calls %d/%d, err %v",
+						replies, wantReplies, q.edits, wantEdits, e.rec.Count(deliverytest.MethodUpdate), tc.busy, err)
+				}
+			})
+		})
+	}
 }
 
 // Each completion exposes another head while the clock stays still.

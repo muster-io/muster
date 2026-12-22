@@ -33,10 +33,11 @@ type activeAttempt struct {
 	directOwner string
 }
 
-// directOwners snapshots only this round's active leases before a claim.
+// directOwners snapshots this round's active direct message leases and
+// counts all attempts that might still occupy a Connection during a claim.
 // A send can settle after the claim's snapshot and before it returns.
 // Waiting by person alone could mistake a foreign lease for the local one.
-func (f *flight) directOwners() map[attemptKey]string {
+func (f *flight) directOwners() (map[attemptKey]string, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var owners map[attemptKey]string
@@ -48,7 +49,7 @@ func (f *flight) directOwners() map[attemptKey]string {
 			owners[key] = a.directOwner
 		}
 	}
-	return owners
+	return owners, len(f.running)
 }
 
 // attemptKey is what an attempt keeps in order: a Root message (id, its delivery), whose own attempts and those of its
