@@ -1090,8 +1090,10 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- Destination outside the lists with no due reply still lets the claim read past the skipped ones. Each reply comes
 -- back with its delivery, whose attempt in flight the worker waits for before it prepares the reply (Round).
 -- A Bridge Attach or Detach can replace an already published Root message (C-37.FR-10, C-22.FR-9).
--- Wait for that delivery across replicas, including between retries. Its old published_at stays set
--- until the replacement is recorded. NextDeliveryWork and NextLeasedWork skip the same replies.
+-- Wait across replicas and retries while a replacement is possible (prepare, shownStatus and ruleOf).
+-- A started republication takes precedence. With no start, a final edit, a matching hash or a known
+-- unchanged status cannot replace the Root message. A line has no known status. Keep this check in
+-- NextDeliveryWork, both paths of NextLeasedWork and RenewHeldReplyLease too.
 -- A direct message edit and a Thread reply compete on due time in the same
 -- batch. Lock up to a batch of each, then lease only the first @lim of both.
 -- name: ClaimDueReplies :many
@@ -1102,7 +1104,12 @@ WITH replies AS MATERIALIZED (
     JOIN destinations ds ON ds.org_id = x.org_id AND ds.id = x.destination_id
     WHERE x.org_id = @org_id AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= @due::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= @now::timestamptz) AND d.published_at IS NOT NULL
-      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached'))
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached')
+               THEN d.republication_started_at IS NULL
+                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                         OR (d.actual_status = d.desired_payload->>'colour'
+                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               ELSE true END
       AND ds.health = 'healthy'
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                ELSE x.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
@@ -1273,18 +1280,30 @@ UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
 
--- RenewHeldReplyLease checks and renews a prepared Thread reply's lease on every turn. Attach or a Maintenance
--- window can drop a reply and end its lease even when it had plenty of time left.
--- For a Bridge Attach or Detach, another change may have replaced the prepared Root message in the meantime.
--- name: RenewHeldReplyLease :execrows
-UPDATE thread_replies r
-SET lease_until = @lease_until::timestamptz
-WHERE r.org_id = @org_id AND r.id = @id AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz
-  AND (sqlc.narg('bridge_root')::text IS NULL OR EXISTS (
-      SELECT 1 FROM deliveries d
-      WHERE d.org_id = r.org_id AND d.id = r.delivery_id AND d.state <> 'pending'
-        AND d.message_id = sqlc.narg('bridge_root')::text
-  ));
+-- RenewHeldReplyLease counts a lease renewed at the turn of a prepared Thread reply.
+-- Release a live lease if a Bridge Attach or Detach needs a fresh preparation (ClaimDueReplies):
+-- the Root message changed or can be replaced. Keep its original due time and leave dropped,
+-- expired and reassigned replies alone.
+-- name: RenewHeldReplyLease :one
+WITH target AS MATERIALIZED (
+    SELECT sqlc.narg('bridge_root')::text IS NULL OR EXISTS (
+        SELECT 1 FROM deliveries d
+        WHERE d.org_id = @org_id AND d.id = @delivery_id AND d.message_id = sqlc.narg('bridge_root')::text
+          AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
+               AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                    OR (d.actual_status = d.desired_payload->>'colour'
+                        AND NOT (d.desired_payload @> '{"attached":true}')))))
+    ) AS ready
+), renewed AS (
+    UPDATE thread_replies r
+    SET lease_owner = CASE WHEN t.ready THEN r.lease_owner END,
+        lease_until = CASE WHEN t.ready THEN @lease_until::timestamptz END
+    FROM target t
+    WHERE r.org_id = @org_id AND r.id = @id AND r.delivery_id = @delivery_id
+      AND r.lease_owner = @owner::text AND r.lease_until > @now::timestamptz
+    RETURNING r.lease_owner
+)
+SELECT count(lease_owner) FROM renewed;
 
 -- DropLeasedReply drops a Thread reply this replica leased and will not send: its Alert Group was attached meanwhile
 -- (C-37.FR-7, FR-10).
@@ -1474,7 +1493,12 @@ WITH due AS (
      JOIN deliveries d ON d.org_id = y.org_id AND d.id = y.delivery_id
      JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
      WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND d.published_at IS NOT NULL
-       AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached'))
+       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
+                THEN d.republication_started_at IS NULL
+                     AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                          OR (d.actual_status = d.desired_payload->>'colour'
+                              AND NOT (d.desired_payload @> '{"attached":true}')))
+                ELSE true END
        AND ds.health = 'healthy'
        AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE y.next_attempt_at <= coalesce((@stop_at::timestamptz[])[array_position(
@@ -1553,7 +1577,12 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = p.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = p.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
-      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND p.event IN ('attached', 'detached'))
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND p.event IN ('attached', 'detached')
+               THEN d.republication_started_at IS NULL
+                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                         OR (d.actual_status = d.desired_payload->>'colour'
+                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               ELSE true END
       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE p.at <= coalesce((@stop_at::timestamptz[])[array_position(
                   sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
@@ -1599,7 +1628,12 @@ WITH RECURSIVE reply_first AS (
     JOIN deliveries d ON d.org_id = @org_id AND d.id = u.delivery_id
     JOIN destinations ds ON ds.org_id = @org_id AND ds.id = u.destination_id
     WHERE d.published_at IS NOT NULL AND ds.health = 'healthy'
-      AND NOT (ds.type = 'bridge' AND d.state = 'pending' AND u.event IN ('attached', 'detached'))
+      AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND u.event IN ('attached', 'detached')
+               THEN d.republication_started_at IS NULL
+                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                         OR (d.actual_status = d.desired_payload->>'colour'
+                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               ELSE true END
       AND CASE WHEN sqlc.narg('stop_connections')::bigint[] IS NULL THEN true
               ELSE u.at <= coalesce((@stop_at::timestamptz[])[array_position(
                   sqlc.narg('stop_connections')::bigint[], ds.connection_id)], 'infinity'::timestamptz) END
@@ -1687,6 +1721,12 @@ WITH RECURSIVE reply_first AS (
                   JOIN destinations ds ON ds.org_id = y.org_id AND ds.id = y.destination_id
                   WHERE y.org_id = @org_id AND y.state IN ('collecting', 'pending') AND y.next_attempt_at < f.at
                     AND y.lease_until > @now::timestamptz AND d.published_at IS NOT NULL AND ds.health = 'healthy'
+                    AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND y.event IN ('attached', 'detached')
+                             THEN d.republication_started_at IS NULL
+                                  AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                                       OR (d.actual_status = d.desired_payload->>'colour'
+                                           AND NOT (d.desired_payload @> '{"attached":true}')))
+                             ELSE true END
                     AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
                              ELSE y.destination_id <> ALL (sqlc.narg('skip_destinations')::bigint[]) END
                     AND (ds.connection_id IS NULL

@@ -513,20 +513,15 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 			// subsequent Detach leaves the Alert Group free again but the lease gone (C-37.FR-7).
 			now := w.Lease.Clocks.Real.Now().UTC()
 			n, err := w.Store.q().RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: a.row.ID,
-				Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration), BridgeRoot: bridgeRoot})
+				DeliveryID: a.row.DeliveryID, Owner: w.Lease.Owner, Now: now, LeaseUntil: now.Add(w.Lease.Duration),
+				BridgeRoot: bridgeRoot})
 			if err != nil {
 				leave()
 				return false, fmt.Errorf("renew the lease of the thread reply at its turn: %w", err)
 			}
 			if n == 0 {
 				leave()
-				// A Bridge Root message can change again between claim and turn. Release a reply
-				// we still own so the next preparation picks up the new message id and thread_ref.
-				if bridgeRoot.Valid {
-					err = w.Store.q().RescheduleReply(ctx, dbgen.RescheduleReplyParams{OrgID: org, ID: a.row.ID,
-						Owner: w.Lease.Owner, At: w.Lease.Clocks.Business.Now().UTC()})
-				}
-				return false, errors.Join(err, w.recordRefusals(ctx, org, a, rejected, lost))
+				return false, w.recordRefusals(ctx, org, a, rejected, lost)
 			}
 			out, err = w.nativeHold(ctx, w.Store.q(), org, a.destination)
 			if err != nil {

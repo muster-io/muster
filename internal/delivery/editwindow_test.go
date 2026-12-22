@@ -484,6 +484,49 @@ func TestBridgeDetachReply(t *testing.T) {
 	}
 }
 
+// A configuration edit after Detach keeps the same Root message even past
+// the edit window. Its non-Urgent change must yield to the reply (C-11.FR-3).
+func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
+	e, d, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.round(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "a"), true, false, false, attachEvent(3, groups.EventDetached))
+	e.w.PrepareCall(t, orgID, false)()
+	e.rec.Reset()
+	e.enqueue(t, e.group(groups.StatusFiring, "changed"), groups.System)
+	if !d.configOnly {
+		t.Fatal("expected a configuration edit")
+	}
+	e.round(t)
+	if calls := e.rec.Calls(); callMethods(calls) != "reply,update" || calls[0].Root.MessageID != "m1" ||
+		textOf(calls[0]) != "#7 detached" {
+		t.Errorf("calls %s", callMethods(calls))
+	}
+}
+
+// A stale worker leaves an expired lease and the original due time alone.
+func TestBridgeAttachReplyExpired(t *testing.T) {
+	e, _, _ := publishedWindowed(t)
+	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+		attachEvent(2, groups.EventAttached))
+	e.w.PrepareCall(t, orgID, false)()
+	finish := e.w.PrepareCall(t, orgID, true)
+	r := e.db.replies[0]
+	owner, until, due := r.owner, r.until, r.next
+	e.business.Advance(2 * delivery.Lease)
+	e.real.Advance(2 * delivery.Lease)
+	finish()
+	if len(e.replies()) != 0 || r.owner != owner || !r.until.Equal(until) || !r.next.Equal(due) {
+		t.Fatalf("after expiry: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+	}
+	e.w.Lease.Owner = "r2"
+	e.round(t)
+	if replies := e.replies(); len(replies) != 1 || replies[0].Root.MessageID != "m1" || r.state != "sent" {
+		t.Errorf("after reclaim: %d replies, state %s", len(replies), r.state)
+	}
+}
+
 // If the bridge never accepts a replacement, the original Thread remains current.
 func TestBridgeAttachReplyAfterNotDelivered(t *testing.T) {
 	e, d, _ := publishedWindowed(t)
@@ -524,6 +567,9 @@ func TestBridgeAttachReplyOvertaken(t *testing.T) {
 		attachEvent(3, groups.EventStatusFollowed))
 	e.round(t)
 	finish()
+	if r := e.db.replies[0]; r.owner != "" || !r.until.IsZero() || !r.next.Equal(business0) {
+		t.Fatalf("stale preparation: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+	}
 	e.round(t)
 	if r := e.replies(); len(r) != 2 || r[0].Root.MessageID != "m1" || r[1].Root.MessageID != "m2" ||
 		r[1].Root.ThreadAnchorID != "t-2" || textOf(r[1]) != "#7 attached" {

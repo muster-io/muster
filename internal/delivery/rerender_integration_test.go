@@ -500,6 +500,32 @@ func TestIntegrationBridgeDetachReply(t *testing.T) {
 	})
 }
 
+// A leased reply waiting for a replacement must not wake the worker ahead
+// of another delivery's leased reply, even with a free reply due behind it.
+func TestIntegrationBridgeReplyWake(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		n := newNextFixture(t, l)
+		_, dest := l.bridgeDestination(t)
+		first := n.delivery(t, dest, 0, noLease, "delivered")
+		replacing := n.delivery(t, dest, 30*time.Second, noLease)
+		free := n.delivery(t, dest, 0, noLease, "delivered")
+		n.reply(t, first, -time.Second, "pending", heldFor(20*time.Second))
+		n.reply(t, replacing, 0, "pending", heldFor(2*time.Second))
+		n.reply(t, free, 25*time.Second, "pending", noLease)
+		l.exec(t, `UPDATE thread_replies SET event = 'detached' WHERE delivery_id = $1`, replacing)
+		l.exec(t, `UPDATE deliveries SET desired_payload = '{"colour":"firing"}' WHERE id = $1`, replacing)
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 20*time.Second {
+			t.Fatalf("waiting for replacement: wait %v, error %v", wait, err)
+		}
+		// A pending edit of the same status leaves the Thread usable.
+		l.exec(t, `UPDATE deliveries SET actual_status = 'firing' WHERE id = $1`, replacing)
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 2*time.Second {
+			t.Errorf("waiting for edit: wait %v, error %v", wait, err)
+		}
+	})
+}
+
 // messageOf is the message id of the Root message of the Alert Group publicID in the first Destination.
 func (l *live) messageOf(t *testing.T, publicID string) string {
 	t.Helper()
