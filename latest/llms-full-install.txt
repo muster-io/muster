@@ -239,7 +239,7 @@ system. The readiness probe checks only the database, and a startup probe gives 
 
 ## Additional volumes
 
-Use `extraVolumes` to add volumes to the Pod and `extraVolumesMounts` to mount them in both the `migrate` init
+Use `extraVolumes` to add volumes to the Pod and `extraVolumeMounts` to mount them in both the `migrate` init
 container and the `muster` server. Both lists default to `[]`. Use Kubernetes `volumes` and `volumeMounts` entries
 as written. The chart does not evaluate templates in these lists.
 
@@ -252,11 +252,15 @@ extraVolumes:
   - name: postgres-ca
     configMap:
       name: postgres-ca
-extraVolumesMounts:
+extraVolumeMounts:
   - name: postgres-ca
     mountPath: /etc/muster/postgres-ca
     readOnly: true
 ```
+
+The spelling `extraVolumesMounts` from chart 0.2.4 is deprecated. Existing values files still work.
+To switch, rename the key to `extraVolumeMounts` and keep the same entries. If you use `helm upgrade --reuse-values`,
+also set `extraVolumesMounts: []` to clear the old list. The chart rejects two nonempty lists.
 
 The chart keeps its `secrets` volume at `/etc/muster/secrets`. When the database password comes from a separate
 Secret, it also mounts `database` at `/etc/muster/database`. Each volume needs a unique name and each mount needs

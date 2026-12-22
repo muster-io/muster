@@ -1854,11 +1854,17 @@ array · default: `[]`
 
 Additional Pod volumes in Kubernetes volume format. The chart appends them to its Secret volumes.
 
-### `extraVolumesMounts`
+### `extraVolumeMounts`
 
 array · default: `[]`
 
 Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.
+
+### `extraVolumesMounts`
+
+array · default: `[]`
+
+Deprecated alias for extraVolumeMounts from chart 0.2.4. Only one of the two lists may be nonempty.
 
 ### `resources`
 
