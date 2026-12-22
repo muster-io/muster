@@ -6,13 +6,32 @@
 package delivery_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/muster-io/muster/internal/accountlinks"
+	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
+	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/metrics"
+	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/telegram"
 )
 
 // Two identical actions at the same instant. Only the first has a lease when the Alert Group stops escalating.
@@ -130,4 +149,1429 @@ func TestIntegrationDirectMessageStop(t *testing.T) {
 			t.Fatal("deleting the Alert Group should remove its direct messages")
 		}
 	})
+}
+
+type directRecorder struct {
+	*deliverytest.Recorder
+	send func(delivery.DirectContent) delivery.DirectOutcome
+}
+
+func (r directRecorder) SendDirect(_ context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	if c.Class != outbound.ClassDelivery || c.Loudness != groups.Loud || len(m.Message.Buttons) == 0 || m.ConnectionPublicID != "CN0000000000TG" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return r.send(m)
+}
+
+type directLive struct {
+	*live
+	tg, user, link int64
+	sender         directRecorder
+}
+
+func newDirectLive(t *testing.T, s dbtest.Server) *directLive {
+	t.Helper()
+	l := &directLive{live: setupLive(t, s)}
+	l.attach(t)
+	l.tg = l.count(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,telegram_update_mode,
+ bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+ VALUES ($1,'CN0000000000TG','telegram','pager','http://tg','long_polling','\x01','k1',$2,15,1,$2,$2) RETURNING id`, l.orgID, t0)
+	l.user = l.count(t, `SELECT id FROM users WHERE login='alice'`)
+	l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+ VALUES ($1,'AKAAAAAAAAAAA1',$2,'telegram',$3,'85296374',$4) RETURNING id`, l.orgID, l.user, l.tg, t0)
+	l.sender = directRecorder{Recorder: l.rec, send: acceptedDirect}
+	for _, w := range []*delivery.Worker{l.a, l.b} {
+		w.DirectKeys, w.DirectPages = l.keys, l.groups
+		w.MaxWait = time.Hour
+		w.Adapters[delivery.TypeTelegram] = &l.sender
+	}
+	return l
+}
+
+func acceptedDirect(m delivery.DirectContent) delivery.DirectOutcome {
+	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "81"}, ChatID: m.Account}
+}
+
+func (l *directLive) queue(t *testing.T, name string, critical bool) delivery.DirectMessage {
+	t.Helper()
+	l.fire(t, name, name)
+	m := delivery.DirectMessage{GroupPublicID: l.group(t, name), User: l.user, Connection: l.tg, Link: l.link, Critical: critical}
+	m.Group = l.count(t, `UPDATE alert_groups SET chain_generation=1 WHERE public_id=$1 RETURNING id`, m.GroupPublicID)
+	m.Run = l.count(t, `INSERT INTO escalation_runs (org_id,public_id,alert_group_id,chain_name,sources,steps,state,generation,started_at,ended_at)
+ VALUES ($1,$2,$3,'payments','[{"kind":"route"}]','[]','ran_out',1,$4,$4) RETURNING id`, l.orgID, fmt.Sprintf("ER%012d", m.Group), m.Group, t0)
+	m.RuleRun = l.count(t, `INSERT INTO notification_rule_runs (org_id,alert_group_id,escalation_run_id,step_number,user_id,importance,actions,state,started_at,ended_at)
+ VALUES ($1,$2,$3,1,$4,'important','[]','done',$5,$5) RETURNING id`, l.orgID, m.Group, m.Run, l.user, t0)
+	if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+		if err := tx.QueryRow(t.Context(), `INSERT INTO pages (org_id,alert_group_id,escalation_run_id,notification_rule_run_id,
+ step_number,kind,direct_connection_id,state,importance,created_at)
+ VALUES ($1,$2,$3,$4,1,'direct_message',$5,'pending','important',$6) RETURNING id`, l.orgID, m.Group, m.Run, m.RuleRun, l.tg, t0).Scan(&m.Page); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `INSERT INTO page_users (org_id,page_id,user_id,outcome) VALUES ($1,$2,$3,'pending')`, l.orgID, m.Page, l.user); err != nil {
+			return err
+		}
+		_, err := l.svc.QueueDirect(t.Context(), tx, m)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func (l *directLive) want(t *testing.T, page int64, state, reason string) {
+	t.Helper()
+	if l.count(t, `SELECT count(*) FROM direct_messages d JOIN pages p ON p.id=d.page_id
+ WHERE d.page_id=$1 AND d.state=$2 AND coalesce(d.reason,'')=$3 AND d.lease_owner IS NULL AND p.reason IS NOT DISTINCT FROM d.reason
+ AND p.state=CASE d.state WHEN 'sent' THEN 'delivered' WHEN 'waiting' THEN 'pending' ELSE 'not_delivered' END`, page, state, reason) != 1 {
+		var got string
+		if err := l.d.Pool.QueryRow(t.Context(), `SELECT state||'/'||coalesce(reason,'') FROM direct_messages WHERE page_id=$1`, page).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("Page %d = %s, want %s/%s", page, got, state, reason)
+	}
+}
+
+func TestIntegrationDirectSpacing(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		var pages []delivery.DirectMessage
+		for i := range 10 {
+			pages = append(pages, l.queue(t, fmt.Sprintf("Burst%d", i), i%2 == 1))
+		}
+		var mu sync.Mutex
+		var got []string
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, m.Message.Lines[2])
+			return acceptedDirect(m)
+		}
+		// At the next token an independent replica has no refusal memo. The
+		// critical head and all its warnings must still be waiting together.
+		l.emptyLimiter(t)
+		l.round(t, l.a)
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		if len(got) != 0 || l.count(t, `SELECT count(*) FROM direct_messages WHERE state='waiting'
+			AND next_attempt_at=$1 AND attempts=0`, l.business.Now().Add(delivery.TokenMargin)) != 10 {
+			t.Fatalf("overtook the critical head before the margin: %v", got)
+		}
+		l.business.Advance(delivery.TokenMargin)
+		for i, j := range []int{1, 3, 5, 7, 9, 0, 2, 4, 6, 8} {
+			l.both(t)
+			if len(got) != i+1 || got[i] != fmt.Sprintf("Burst%d", j) {
+				t.Fatalf("at second %d: %v", i, got)
+			}
+			l.want(t, pages[j].Page, "sent", "")
+			if i < 9 {
+				// Even when the next tick comes before a second round, every Page
+				// shares the deadline, so a warning cannot overtake a critical Page.
+				if n := l.count(t, `SELECT count(*) FROM direct_messages WHERE state='waiting'
+					AND next_attempt_at=$1 AND attempts=0`, l.business.Now().Add(time.Second)); n != int64(9-i) {
+					t.Fatalf("%d waiting at the spacing deadline after send %d", n, i+1)
+				}
+				d, err := l.b.Round(t.Context())
+				if err != nil || d != time.Second {
+					t.Fatalf("wake after %v: %v", d, err)
+				}
+				l.business.Advance(time.Second)
+			}
+		}
+		if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='destination'`); n != 0 {
+			t.Fatal("used a Destination bucket")
+		}
+		if n := l.count(t, `SELECT count(*) FROM direct_messages WHERE attempts=1 AND chat_id='85296374' AND message_id='81'`); n != 10 {
+			t.Fatalf("only %d sent once", n)
+		}
+		if strings.Contains(l.log.String(), "85296374") {
+			t.Fatal("logged the account")
+		}
+	})
+}
+
+func (l *directLive) emptyLimiter(t *testing.T) {
+	t.Helper()
+	l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+	l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
+		VALUES ('connection',$1,$2,0,$3)`, l.tg, l.orgID, l.business.Now())
+}
+
+// This warning missed the bulk update. Only the critical Page's outstanding
+// limiter wait protects its token on the other replica.
+func TestIntegrationDirectTokenMargin(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.emptyLimiter(t)
+		critical := l.queue(t, "Critical", true)
+		l.round(t, l.a)
+		l.business.Advance(time.Second + delivery.TokenMargin/2)
+		warning := l.queue(t, "Warning", false)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "waiting", "")
+		l.want(t, critical.Page, "waiting", "")
+		if l.count(t, `SELECT count(*) FROM direct_messages WHERE next_attempt_at=$1 AND attempts=0`,
+			l.business.Now().Add(delivery.TokenMargin/2)) != 2 {
+			t.Fatal("warning did not observe the critical Page's deadline")
+		}
+		l.business.Advance(delivery.TokenMargin / 2)
+		l.both(t)
+		l.want(t, critical.Page, "sent", "")
+		l.want(t, warning.Page, "waiting", "")
+		l.business.Advance(time.Second)
+		l.both(t)
+		l.want(t, warning.Page, "sent", "")
+	})
+}
+
+func (l *directLive) criticalBackoff(t *testing.T) (delivery.DirectMessage, time.Time) {
+	t.Helper()
+	critical := l.queue(t, "Critical", true)
+	l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	}
+	l.round(t, l.a)
+	l.want(t, critical.Page, "waiting", "")
+	var retry time.Time
+	if err := l.d.Pool.QueryRow(t.Context(), `SELECT next_attempt_at FROM direct_messages WHERE page_id=$1`,
+		critical.Page).Scan(&retry); err != nil {
+		t.Fatal(err)
+	}
+	l.sender.send = acceptedDirect
+	return critical, retry
+}
+
+func TestIntegrationDirectCriticalBackoff(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		critical, retry := l.criticalBackoff(t)
+		// Even just before the critical retry, the warning may use a token.
+		l.business.Set(retry.Add(-delivery.TokenMargin / 2))
+		warning := l.queue(t, "Warning", false)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "sent", "")
+		l.want(t, critical.Page, "waiting", "")
+	})
+}
+
+// The worker that sees a new warning has no memory of the limiter's refusal
+// on the first replica. Honor the deadline that actually controls the retry.
+func TestIntegrationDirectExtendedBackoff(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, wait := range []string{"token", "spacing", "longer backoff"} {
+			t.Run(wait, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+				start := l.business.Now()
+				critical, retry := l.criticalBackoff(t)
+				warnAt := retry.Add(-200 * time.Millisecond)
+				until := warnAt.Add(time.Second)
+				switch wait {
+				case "token":
+					l.business.Set(retry.Add(-300 * time.Millisecond))
+					if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, l.business.Now()); err != nil || !ok {
+						t.Fatalf("another caller took a token: %t, %v", ok, err)
+					}
+					until = l.business.Now().Add(time.Second + delivery.TokenMargin)
+				case "longer backoff":
+					warnAt, until = start.Add(100*time.Millisecond), retry
+				}
+				l.business.Set(warnAt)
+				first := l.queue(t, "FirstWarning", false)
+				l.round(t, l.a)
+				if wait == "spacing" {
+					l.want(t, first.Page, "sent", "")
+				} else {
+					l.want(t, first.Page, "waiting", "")
+				}
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='waiting'
+					AND next_attempt_at=$2 AND attempts=1 AND first_failed_at=$3
+					AND (last_error_class IS NOT DISTINCT FROM 'transient')=$4`,
+					critical.Page, until, start, wait == "longer backoff") != 1 {
+					t.Error("wrong retry deadline, class or Transient budget")
+				}
+				if wait == "longer backoff" {
+					l.business.Set(start.Add(time.Second + delivery.TokenMargin))
+					l.round(t, l.b)
+					l.want(t, first.Page, "sent", "")
+					l.want(t, critical.Page, "waiting", "")
+					return
+				}
+				l.business.Set(until.Add(-delivery.TokenMargin / 2))
+				next := l.queue(t, "FreshWarning", false)
+				l.round(t, l.b)
+				l.want(t, next.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+					next.Page, until) != 1 {
+					t.Fatal("fresh warning missed the shared deadline")
+				}
+				l.business.Set(until)
+				l.both(t)
+				l.want(t, critical.Page, "sent", "")
+				l.want(t, next.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND attempts=2 AND first_failed_at=$2`,
+					critical.Page, start) != 1 {
+					t.Fatal("shared waiting changed the Transient budget")
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectAttempt(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ name, sql, state, reason string }{
+			{"disabled", "UPDATE organizations SET direct_messages=false", "not_delivered", groups.PageDirectMessagesDisabled},
+			{"viewer", "UPDATE users SET role='viewer' WHERE login='alice'", "not_delivered", groups.PageNoAccountLink},
+			{"unlinked", "DELETE FROM account_links", "not_delivered", groups.PageAccountLinkDeleted},
+			{"connection", "UPDATE connections SET deleted_at=created_at WHERE type='telegram'", "not_delivered", groups.PageConnectionDeleted},
+			{"next generation", "UPDATE alert_groups SET chain_generation=2", "dropped", ""},
+			{"stopped", "UPDATE notification_rule_runs SET state='stopped'", "dropped", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Before", false)
+				l.exec(t, tc.sql)
+				if tc.name == "unlinked" {
+					l.exec(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+ VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296374',$4)`, l.orgID, l.user, l.tg, t0)
+				}
+				l.round(t, l.a)
+				l.want(t, m.Page, tc.state, tc.reason)
+				if l.count(t, `SELECT count(*) FROM rate_limit_buckets`) != 0 {
+					t.Fatal("took a token")
+				}
+				if tc.name == "disabled" {
+					l.exec(t, "UPDATE organizations SET direct_messages=true")
+					l.wantNext(t)
+				}
+			})
+		}
+	})
+}
+
+func (l *directLive) wantNext(t *testing.T) {
+	t.Helper()
+	next := l.queue(t, "Next", false)
+	l.round(t, l.b)
+	l.want(t, next.Page, "sent", "")
+}
+
+// Shutdown can start after Telegram has accepted a Page but before the
+// worker receives its message id. The next replica must never send it again.
+func TestIntegrationDirectShutdown(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Shutdown", false)
+		const chain = "EC0000000000TG"
+		id := l.count(t, `INSERT INTO escalation_chains (org_id,public_id,name,created_at,updated_at)
+			VALUES ($1,$2,'payments',$3,$3) RETURNING id`, l.orgID, chain, t0)
+		l.exec(t, `UPDATE escalation_runs SET chain_id=$1 WHERE id=$2`, id, m.Run)
+		delivered := metrics.Pages.With(chain, groups.PageKindDirectMessage, groups.PageDelivered)
+		before := delivered.Get()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var calls atomic.Int32
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			calls.Add(1)
+			cancel()
+			return acceptedDirect(m)
+		}
+		if _, err := l.a.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		l.want(t, m.Page, "sent", "")
+		l.real.Advance(delivery.Lease + time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+		if calls.Load() != 1 || delivered.Get()-before != 1 || l.count(t, `SELECT count(*) FROM direct_messages d
+			JOIN page_users u ON u.page_id=d.page_id AND u.user_id=d.user_id WHERE d.page_id=$1 AND u.outcome='delivered'
+			AND d.attempts=1 AND d.message_id='81' AND d.chat_id='85296374' AND d.sent_at IS NOT NULL`, m.Page) != 1 {
+			t.Fatalf("after shutdown: %d sends, %d delivered Pages", calls.Load(), delivered.Get()-before)
+		}
+	})
+}
+
+func TestIntegrationDirectLateAnswer(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Late", false)
+		var calls atomic.Int32
+		started, release := make(chan struct{}), make(chan struct{})
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-release
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageBotBlocked}
+			}
+			return acceptedDirect(m)
+		}
+		done := make(chan error, 1)
+		go func() { _, err := l.a.Round(t.Context()); done <- err }()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("send never started: %v", err)
+		}
+		l.round(t, l.b)
+		if calls.Load() != 1 {
+			t.Error("attempted during another lease")
+		}
+		l.real.Advance(delivery.Lease)
+		l.b.Lease.Owner = l.a.Lease.Owner
+		l.round(t, l.b)
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM timeline_entries WHERE event='page_not_delivered'`) != 0 {
+			t.Fatal("late attempt changed the result")
+		}
+		l.want(t, m.Page, "sent", "")
+	})
+}
+
+func TestIntegrationDirectHolds(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "First", false)
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 5 * time.Second}}
+		}
+		l.round(t, l.a)
+		l.want(t, m.Page, "waiting", "")
+		if l.count(t, `SELECT attempts FROM direct_messages`) != 0 {
+			t.Fatal("RetryAfter counted")
+		}
+		l.ack(t, m.GroupPublicID)
+		l.sender.send = acceptedDirect
+		next := l.queue(t, "Second", true)
+		l.round(t, l.b)
+		l.want(t, next.Page, "waiting", "")
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+		if d, err := svc.TelegramHold(t.Context(), l.tg, "85296374"); d.RetryAfter != 5*time.Second || err != nil {
+			t.Fatalf("chat hold %v, %v", d, err)
+		}
+		first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(t.Context(), l.tg, "85296374", first); out.Scope != delivery.ScopeDestination || err != nil {
+			t.Fatalf("one chat: %v, %v", out, err)
+		}
+		second := deliverytest.RetryAfter(9*time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(t.Context(), l.tg, "-10099", second); out.Scope != delivery.ScopeConnection || err != nil {
+			t.Fatalf("two chats: %v, %v", out, err)
+		}
+		l.business.Advance(5 * time.Second)
+		l.round(t, l.b)
+		l.want(t, next.Page, "waiting", "")
+		l.business.Advance(5 * time.Second)
+		l.round(t, l.a)
+		l.want(t, next.Page, "sent", "")
+		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 0 {
+			t.Fatalf("premature prune %d: %v", n, err)
+		}
+		l.real.Advance(time.Minute + time.Second)
+		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 0 {
+			t.Fatalf("pruned while a response could be waiting: %d, %v", n, err)
+		}
+		l.real.Advance(delivery.Lease)
+		if n, err := svc.PruneTelegramHolds(t.Context(), l.orgID, l.business.Now(), 10); err != nil || n != 2 {
+			t.Fatalf("prune %d: %v", n, err)
+		}
+	})
+}
+
+// A rejected token makes the bot reply without replacing a Page's link.
+func (l *directLive) accountLinkReply(t *testing.T, a *telegram.Adapter) func(int64) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := a.Conns.TelegramConn(ctx, "CN0000000000TG")
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := accountlinks.New(accountlinks.Config{OrgID: l.orgID, Store: accountlinks.NewStore(l.d.Pool),
+		Audit: audit.NewWriter(l.logger, l.business), Business: l.business, Log: l.logger})
+	start := telegram.Start{Links: links, Path: l.interactive(), Holds: a.Holds}
+	return func(chat int64) {
+		t.Helper()
+		if err := start.Handle(ctx, conn, telegram.Update{Message: &telegram.Message{
+			Chat: telegram.Chat{ID: chat, Type: "private"}, From: &telegram.User{ID: chat}, Text: "/start invalid",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A one-second hold on the reply has expired by the time a Page gets a
+// seven-second hold. Only two different chats should also stop a third.
+func TestIntegrationTelegramAccountLinkHolds(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		const alice, bob = 85296374, 85296375
+		for _, tc := range []struct {
+			name  string
+			reply int64
+		}{{"same chat", alice}, {"different chats", 85296376}} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				other := &directLive{live: l.live, tg: l.tg}
+				other.user = l.count(t, `INSERT INTO users (org_id,public_id,login,name,role,source,status,created_at,updated_at)
+					VALUES ($1,'SRAAAAAAAAAAA2','bob','bob','responder','local','active',$2,$2) RETURNING id`, l.orgID, t0)
+				other.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+					VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,$4,$5) RETURNING id`, l.orgID, other.user, l.tg, fmt.Sprint(bob), t0)
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, nil, 1)
+				l.a.Adapters[delivery.TypeTelegram], l.b.Adapters[delivery.TypeTelegram] = a, a
+				reply := l.accountLinkReply(t, a)
+				reply(tc.reply)
+				f.ResetFaults()
+				if out, err := holds.TelegramHold(ctx, l.tg, fmt.Sprint(tc.reply)); err != nil ||
+					out.RetryAfter != time.Second || out.Scope == delivery.ScopeConnection || len(f.Requests()) != 1 {
+					t.Fatalf("reply hold: %s, %v, %v", out.Scope, out.RetryAfter, err)
+				}
+				if _, _, err := f.SendPrivate(ctx, faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: bob}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				first := other.queue(t, "Unrelated", true)
+				l.round(t, l.b)
+				l.want(t, first.Page, "sent", "")
+				l.real.Advance(2 * time.Second)
+				l.business.Advance(2 * time.Second)
+				if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, Times: 1,
+					RetryAfterSeconds: 7, BodyContains: fmt.Sprintf(`"chat_id":%d`, alice)}); err != nil {
+					t.Fatal(err)
+				}
+				page := l.queue(t, "Limited", true)
+				l.round(t, l.b)
+				l.want(t, page.Page, "waiting", "")
+				if len(f.Requests()) != 3 {
+					t.Fatal("expected a reply and two Page requests")
+				}
+				l.ack(t, page.GroupPublicID)
+				next := other.queue(t, "Third", true)
+				l.round(t, l.a)
+				if tc.reply == alice {
+					l.want(t, next.Page, "sent", "")
+					reply(alice)
+					if len(f.Requests()) != 4 || l.count(t, `SELECT count(*) FROM audit_log WHERE action=$1`, accountlinks.ActionLinkRejected) != 2 {
+						t.Fatal("a held Account link reply reached Telegram or skipped the link decision")
+					}
+					return
+				}
+				l.want(t, next.Page, "waiting", "")
+				if len(f.Requests()) != 3 || l.count(t, `SELECT count(*) FROM direct_messages
+					WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`, next.Page,
+					l.business.Now().Add(7*time.Second+delivery.TokenMargin)) != 1 {
+					t.Fatal("the third chat did not wait for the Connection")
+				}
+				l.business.Advance(7*time.Second + delivery.TokenMargin)
+				l.round(t, l.b)
+				l.want(t, next.Page, "sent", "")
+			})
+		}
+	})
+}
+
+// Pause A after taking the token. B resolves the same bot independently.
+func (l *directLive) pauseTelegramPage(t *testing.T, a *telegram.Adapter) func() error {
+	t.Helper()
+	l.a.Adapters[delivery.TypeTelegram] = a
+	l.b.Adapters[delivery.TypeTelegram] = &telegram.Adapter{Conns: a.Conns, Holds: a.Holds}
+	ready, resume := make(chan struct{}), make(chan struct{})
+	a.Conns = duringTelegramLookup{a.Conns, sync.OnceFunc(func() {
+		close(ready)
+		<-resume
+	})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.a.Round(t.Context())
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("Page did not look up the bot: %v", err)
+	}
+	finish := sync.OnceValue(func() error {
+		close(resume)
+		return <-done
+	})
+	t.Cleanup(func() { _ = finish() })
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+		AND subject_id=$1 AND tokens=14`, l.tg) != 1 {
+		t.Fatal("Page had not taken a token")
+	}
+	return finish
+}
+
+func TestIntegrationTelegramPageBeforeSend(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ change, reason string }{
+			{"reclaimed", ""}, {"expired at bucket", ""}, {"acknowledged", ""},
+			{"unlinked", groups.PageAccountLinkDeleted}, {"disabled", groups.PageDirectMessagesDisabled},
+			{"viewer", groups.PageNoAccountLink}, {"disabled User", groups.PageNoAccountLink},
+			{"deleted Connection", groups.PageConnectionDeleted},
+		} {
+			t.Run(tc.change, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				a, f := telegram429Recorded(t, l.tg, l.svc, l.a.Lease.Clocks, nil, 7)
+				f.ResetFaults()
+				if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				m := l.queue(t, "BeforeSend", true)
+				finish := l.pauseTelegramPage(t, a)
+				state, person := "not_delivered", "not_delivered"
+				var attempts int64
+				switch tc.change {
+				case "reclaimed", "expired at bucket":
+					if tc.change == "reclaimed" {
+						l.real.Advance(delivery.Lease)
+					} else {
+						var err error
+						l.withBucketLocked(t, func() { err = finish() }, func(groups.DBTX) error {
+							l.real.Advance(delivery.Lease)
+							return nil
+						})
+						if err != nil || len(f.Requests()) != 0 || l.count(t, `SELECT count(*) FROM direct_messages
+							WHERE page_id=$1 AND state='sending' AND lease_until=$2 AND attempts=0`, m.Page, l.real.Now()) != 1 {
+							t.Fatalf("expired worker sent after the lock wait: %v", err)
+						}
+					}
+					l.round(t, l.b)
+					l.want(t, m.Page, "sent", "")
+					state, person, attempts = "sent", "delivered", 1
+				case "acknowledged":
+					l.ack(t, m.GroupPublicID)
+					state, person = "dropped", "pending"
+				case "unlinked":
+					l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+				case "disabled":
+					l.exec(t, `UPDATE organizations SET direct_messages=false WHERE id=$1`, l.orgID)
+				case "viewer":
+					l.exec(t, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+				case "disabled User":
+					l.exec(t, `UPDATE users SET status='disabled' WHERE id=$1`, l.user)
+				case "deleted Connection":
+					l.exec(t, `UPDATE connections SET deleted_at=created_at WHERE id=$1`, l.tg)
+				}
+				if err := finish(); err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, m.Page, state, tc.reason)
+				if int64(len(f.Requests())) != attempts ||
+					l.count(t, `SELECT count(*) FROM direct_messages d JOIN page_users u ON u.page_id=d.page_id
+						WHERE d.page_id=$1 AND d.attempts=$2 AND d.last_error_class IS NULL
+						AND u.outcome=$3 AND u.reason IS NOT DISTINCT FROM d.reason`, m.Page, attempts, person) != 1 ||
+					l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection'
+						AND subject_id=$1 AND tokens=$2`, l.tg, float64(14-attempts)) != 1 ||
+					strings.Contains(l.log.String(), "direct_message_attempt_failed") {
+					t.Fatalf("unexpected Page accounting after %s, %d requests", tc.change, len(f.Requests()))
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationTelegramPreparedPage(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			name  string
+			chats []int64
+		}{{"private chat", []int64{85296374}}, {"Connection", []int64{85296375, 85296376}}} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				ctx := t.Context()
+				holds := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+				a, f := telegram429Recorded(t, l.tg, holds, l.a.Lease.Clocks, nil, 7)
+				reply := l.accountLinkReply(t, a)
+				if _, _, err := f.SendPrivate(ctx, faketelegram.Private{Token: faketelegram.SecondBotToken,
+					From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+					t.Fatal(err)
+				}
+				page := l.queue(t, "PreparedPage", true)
+				finish := l.pauseTelegramPage(t, a)
+				for _, chat := range tc.chats {
+					reply(chat)
+				}
+				f.ResetFaults()
+				until := l.business.Now().Add(7 * time.Second)
+				l.real.Advance(2 * time.Second)
+				l.business.Advance(2 * time.Second)
+				if err := finish(); err != nil {
+					t.Fatal(err)
+				}
+				l.want(t, page.Page, "waiting", "")
+				if len(f.Requests()) != len(tc.chats) || strings.Contains(l.log.String(), "direct_message_attempt_failed") ||
+					l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != int64(len(tc.chats)) ||
+					l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2
+						AND attempts=0 AND last_error_class IS NULL`, page.Page, until) != 1 {
+					t.Fatal("a prepared Page sent, recorded another receipt or lost the original deadline")
+				}
+				l.business.Set(until)
+				l.round(t, l.a)
+				l.want(t, page.Page, "sent", "")
+				if len(f.Requests()) != len(tc.chats)+1 {
+					t.Fatal("expected one Page after expiry")
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationDirectBudget(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Retry", true)
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+		}
+		for i := range delivery.TransientBudgetAttempts {
+			d, err := l.a.Round(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i < delivery.TransientBudgetAttempts-1 {
+				l.want(t, m.Page, "waiting", "")
+				l.business.Advance(d)
+			}
+		}
+		l.want(t, m.Page, "not_delivered", groups.PageDirectBudgetUsed)
+		if n := l.count(t, `SELECT count(*) FROM timeline_entries WHERE event='page_not_delivered'`); n != 1 {
+			t.Fatalf("failures recorded %d times", n)
+		}
+		if l.count(t, `SELECT count(*) FROM destinations WHERE health='broken'`) != 0 {
+			t.Fatal("made a Destination Broken")
+		}
+	})
+}
+
+// advanceAtLock advances only the business clock once the warning has a lease,
+// before the worker reads the Page. No scheduler timing is involved.
+type advanceAtLock struct {
+	delivery.DirectPageSettler
+	advance func()
+}
+
+func (s advanceAtLock) LockDirectGroup(ctx context.Context, tx groups.DBTX, id int64) (*groups.Group, error) {
+	s.advance()
+	return s.DirectPageSettler.LockDirectGroup(ctx, tx, id)
+}
+
+func TestIntegrationDirectCriticalDueAtPreparation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		warning := l.queue(t, "Warning", false)
+		critical := l.queue(t, "Critical", true)
+		l.exec(t, `UPDATE direct_messages SET next_attempt_at=$1 WHERE page_id=$2`, l.business.Now().Add(time.Second), critical.Page)
+		l.a.DirectPages = advanceAtLock{l.groups, sync.OnceFunc(func() { l.business.Advance(time.Second) })}
+		l.round(t, l.a)
+		l.round(t, l.b)
+		l.want(t, critical.Page, "sent", "")
+		l.want(t, warning.Page, "waiting", "")
+		if n := l.count(t, `SELECT attempts FROM direct_messages WHERE page_id=$1`, warning.Page); n != 0 {
+			t.Fatal("a warning overtook the critical Page")
+		}
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		l.want(t, warning.Page, "sent", "")
+	})
+}
+
+func TestIntegrationDirectLongSnoozeList(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		first := l.queue(t, "First", true)
+		next := l.queue(t, "Next", true)
+		l.exec(t, `UPDATE routes SET snooze_durations_seconds=ARRAY(SELECT i*60 FROM generate_series(1,257) i)
+			WHERE org_id=$1`, l.orgID)
+		l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+			if len(m.Message.Buttons) != buttons.MaxSnoozeDurations+1 {
+				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+			}
+			return acceptedDirect(m)
+		}
+		l.round(t, l.a)
+		l.want(t, first.Page, "sent", "")
+		l.want(t, next.Page, "waiting", "")
+		l.business.Advance(time.Second)
+		l.round(t, l.b)
+		l.want(t, next.Page, "sent", "")
+	})
+}
+
+// A Destination test can exhaust its budget after Telegram's response but before
+// the adapter can lock the Connection bucket to persist the shared hold.
+func TestIntegrationTelegramLimitedCancellation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		l.seedBucket(t)
+		a, f := telegram429(t, l.tg, svc)
+		// The interactive path grants the initial tokens. The adapter shares the real database bucket.
+		path := deliverytest.Unlimited(l.orgID, l.a.Lease.Clocks)
+		sub := delivery.Subject{Destination: &delivery.Destination{ID: 1, Type: delivery.TypeTelegram, Connection: &l.tg}}
+		msg := delivery.Message{Lines: []string{"Page test"}}
+		for i, step := range []struct {
+			op    delivery.Op
+			chat  int64
+			scope delivery.Scope
+		}{
+			{delivery.PublishOp(a, msg), faketelegram.ChannelID, delivery.ScopeDestination},
+			{delivery.ReplyOp(a, delivery.Root{}, msg), faketelegram.GroupID, delivery.ScopeConnection},
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			until := l.business.Now().Add(7 * time.Second)
+			var out delivery.Outcome
+			var callErr error
+			l.withBucketLocked(t, func() { out, callErr = path.Do(ctx, sub, step.op) }, func(groups.DBTX) error {
+				l.business.Advance(5 * time.Second)
+				cancel()
+				return nil
+			})
+			cancel()
+			if callErr != nil || out.Kind != delivery.OutcomeRetryAfter || out.Status != 429 || out.Scope != step.scope ||
+				len(f.Requests()) != i+1 {
+				t.Fatalf("response %d: %s, %d, %s: %v", i, out.Kind, out.Status, out.Scope, callErr)
+			}
+			if d, err := svc.TelegramHold(t.Context(), l.tg, fmt.Sprint(step.chat)); err != nil || d.RetryAfter != 2*time.Second {
+				t.Fatalf("shared hold after cancellation: %v, %v", d, err)
+			}
+			if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection'
+				AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, until); n != int64(i) {
+				t.Fatalf("after %d chats: %d held Connection buckets", i+1, n)
+			}
+		}
+	})
+}
+
+func (l *directLive) seedBucket(t *testing.T) {
+	t.Helper()
+	l.exec(t, `INSERT INTO rate_limit_buckets (subject_kind,subject_id,org_id,tokens,refilled_at)
+		VALUES ('connection',$1,$2,15,$3)`, l.tg, l.orgID, l.business.Now())
+}
+
+// withBucketLocked applies change after the worker is blocked on the Connection
+// bucket. The commit makes the change visible to the worker's next statement.
+func (l *directLive) withBucketLocked(t *testing.T, work func(), change func(groups.DBTX) error) {
+	t.Helper()
+	done := make(chan struct{})
+	err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+		var pid int32
+		if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid() FROM rate_limit_buckets
+			WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 FOR UPDATE`, l.orgID, l.tg).Scan(&pid); err != nil {
+			return err
+		}
+		go func() {
+			defer close(done)
+			work()
+		}()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the worker did not wait for the Connection bucket")
+		}
+		return change(tx)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-done
+}
+
+func TestIntegrationDirectBlockedBucket(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ name, reason string }{
+			{"disabled", groups.PageDirectMessagesDisabled}, {"viewer", groups.PageNoAccountLink}, {"held", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.seedBucket(t)
+				m := l.queue(t, "Waiting", false)
+				var calls atomic.Int32
+				l.sender.send = func(m delivery.DirectContent) delivery.DirectOutcome {
+					calls.Add(1)
+					return acceptedDirect(m)
+				}
+				ctx := t.Context()
+				until := l.business.Now().Add(7 * time.Second)
+				var roundErr error
+				l.withBucketLocked(t, func() { _, roundErr = l.a.Round(ctx) }, func(tx groups.DBTX) error {
+					var err error
+					switch tc.name {
+					case "disabled":
+						_, err = tx.Exec(ctx, `UPDATE organizations SET direct_messages=false WHERE id=$1`, l.orgID)
+					case "viewer":
+						_, err = tx.Exec(ctx, `UPDATE users SET role='viewer' WHERE org_id=$1 AND id=$2`, l.orgID, l.user)
+					case "held":
+						_, err = tx.Exec(ctx, `INSERT INTO telegram_chat_holds (org_id,connection_id,chat_id,held_until,limited_at)
+							VALUES ($1,$2,'85296374',$3,$4)`, l.orgID, l.tg, until, l.real.Now())
+					}
+					return err
+				})
+				if roundErr != nil || calls.Load() != 0 || l.count(t, `SELECT count(*) FROM rate_limit_buckets
+					WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=15`, l.orgID, l.tg) != 1 {
+					t.Fatalf("a refused Page spent a token or made %d calls: %v", calls.Load(), roundErr)
+				}
+				if tc.reason != "" {
+					l.want(t, m.Page, "not_delivered", tc.reason)
+					return
+				}
+				l.want(t, m.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`, m.Page, until) != 1 {
+					t.Fatal("the Page missed the shared chat deadline")
+				}
+			})
+		}
+	})
+}
+
+// The second chat is limited 59 real seconds after the first. A five-second
+// lock wait puts settlement outside the window but must not move either clock
+// reading of the 429 or extend its seven-second hold.
+func TestIntegrationDirectDelayed429(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.seedBucket(t)
+		m := l.queue(t, "LateHold", true)
+		ctx := t.Context()
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+		if out, err := svc.TelegramLimited(ctx, l.tg, "12345678", first); err != nil || out.Scope != delivery.ScopeDestination {
+			t.Fatalf("first chat: %v, %v", out, err)
+		}
+		l.real.Advance(59 * time.Second)
+		at, until := l.real.Now(), l.business.Now().Add(7*time.Second)
+		l.delayDirect429(t, m, 7*time.Second, func() error {
+			l.business.Advance(5 * time.Second)
+			l.real.Advance(5 * time.Second)
+			n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now(), 10)
+			if n != 0 {
+				t.Errorf("pruned %d receipts before delayed settlement", n)
+			}
+			return err
+		})
+		l.want(t, m.Page, "waiting", "")
+		if d, err := svc.TelegramHold(ctx, l.tg, "85296374"); err != nil || d.RetryAfter != 2*time.Second {
+			t.Fatalf("remaining private hold %v: %v", d.RetryAfter, err)
+		}
+		if n := l.count(t, `SELECT count(*) FROM telegram_chat_holds h
+			JOIN rate_limit_buckets b ON b.org_id=h.org_id AND b.subject_id=h.connection_id AND b.subject_kind='connection'
+			JOIN direct_messages m ON m.org_id=h.org_id AND m.connection_id=h.connection_id
+			WHERE h.org_id=$1 AND h.chat_id='85296374' AND m.page_id=$2 AND h.limited_at=$3
+			  AND b.refilled_at=$4 AND h.held_until=$4 AND m.next_attempt_at=$4 AND m.attempts=0`, l.orgID, m.Page, at, until); n != 1 {
+			t.Fatal("the private chat, Connection or retry did not use the receipt time")
+		}
+		l.sender.send = acceptedDirect
+		l.business.Advance(2 * time.Second)
+		l.round(t, l.b)
+		l.want(t, m.Page, "sent", "")
+	})
+}
+
+// A later answer can commit while an earlier one is waiting on the bucket.
+// Two receipts over a minute apart must not widen the hold in either order.
+func TestIntegrationTelegramHoldWindow(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.seedBucket(t)
+		ctx := t.Context()
+		svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+		var out delivery.Outcome
+		var callErr error
+		l.withBucketLocked(t, func() {
+			out, callErr = svc.TelegramLimited(ctx, l.tg, "12345678", deliverytest.RetryAfter(7*time.Second, delivery.ScopeDestination).Outcome)
+		}, func(tx groups.DBTX) error {
+			l.real.Advance(61 * time.Second)
+			_, err := tx.Exec(ctx, `INSERT INTO telegram_chat_holds (org_id,connection_id,chat_id,held_until,limited_at)
+				VALUES ($1,$2,'85296374',$3,$4)`, l.orgID, l.tg, l.business.Now().Add(7*time.Second), l.real.Now())
+			return err
+		})
+		if callErr != nil || out.Scope != delivery.ScopeDestination || l.count(t, `SELECT count(*) FROM rate_limit_buckets
+			WHERE org_id=$1 AND subject_kind='connection' AND subject_id=$2 AND tokens=15`, l.orgID, l.tg) != 1 {
+			t.Fatalf("first chat settled last: %v, %v", out.Scope, callErr)
+		}
+	})
+}
+
+func (l *directLive) destination(t *testing.T) int64 {
+	t.Helper()
+	return l.count(t, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+			telegram_channel_id, telegram_channel_chat_id, telegram_discussion_chat_id, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at) VALUES ($1, 'DSAAAAAAAAAAT1', 'telegram', 'alerts', $2,
+			'@muster_alerts', $3, $4, '{}', 1000, 1, 'healthy', $5, $5) RETURNING id`,
+		l.orgID, l.tg, faketelegram.ChannelID, faketelegram.GroupID, t0)
+}
+
+// A pending edit owns the delivery before taking the Connection token. A refusal
+// of a Page of the same Alert Group re-renders that delivery under the group lock.
+func TestIntegrationDirectRefusalLockOrder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		dest := l.destination(t)
+		l.attach(t, dest)
+		m := l.queue(t, "Refused", false)
+		l.exec(t, `UPDATE direct_messages SET next_attempt_at=$1 WHERE page_id=$2`, l.business.Now().Add(time.Minute), m.Page)
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.fire(t, "Refused", "Refused", "Refused/b")
+		l.business.Advance(time.Minute)
+		id := l.count(t, `UPDATE deliveries SET lease_owner='editor', lease_until=$1
+			WHERE alert_group_id=$2 AND destination_id=$3 AND published_at IS NOT NULL AND state='pending' RETURNING id`,
+			l.real.Now().Add(delivery.Lease), m.Group, dest)
+		l.exec(t, `UPDATE users SET role='viewer' WHERE id=$1`, l.user)
+
+		tx, err := l.d.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		q := dbgen.New(tx)
+		var pid int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.GetLeasedDelivery(ctx, dbgen.GetLeasedDeliveryParams{OrgID: l.orgID, ID: id,
+			Owner: "editor", Now: l.real.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		var roundErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, roundErr = l.b.Round(ctx)
+		}()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the refusal did not wait for the pending edit")
+		}
+		// Fail immediately on inversion instead of waiting for deadlock detection.
+		var bucket int64
+		err = tx.QueryRow(ctx, `SELECT subject_id FROM rate_limit_buckets WHERE org_id=$1
+			AND subject_kind='connection' AND subject_id=$2 FOR UPDATE NOWAIT`, l.orgID, l.tg).Scan(&bucket)
+		if err == nil {
+			var take dbgen.TakeTokensRow
+			take, err = q.TakeTokens(ctx, dbgen.TakeTokensParams{OrgID: l.orgID, Now: l.business.Now(),
+				ConnectionID: pgtype.Int8{Int64: l.tg, Valid: true}, DestinationID: pgtype.Int8{Int64: dest, Valid: true}})
+			if err == nil && !take.Taken {
+				t.Error("the edit was denied a token")
+			}
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		} else {
+			_ = tx.Rollback(ctx)
+		}
+		<-done
+		if err != nil || roundErr != nil {
+			t.Fatalf("edit: %v, worker: %v", err, roundErr)
+		}
+		l.noDeadlock(t)
+		l.want(t, m.Page, "not_delivered", groups.PageNoAccountLink)
+	})
+}
+
+// A 429 after the run stopped still holds the chat. Dropping the Page records
+// no Timeline entry, so the dispatcher never re-renders while holding the bucket.
+func TestIntegrationDirectStopped429(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		m := l.queue(t, "Stopped", false)
+		var renders atomic.Int32
+		l.groups.SetRerender(func(context.Context, groups.DBTX, groups.Rendering) error {
+			renders.Add(1)
+			return nil
+		})
+		l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+			if _, err := l.d.Pool.Exec(t.Context(), `UPDATE notification_rule_runs SET state='stopped' WHERE id=$1`, m.RuleRun); err != nil {
+				t.Error(err)
+			}
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: 7 * time.Second}}
+		}
+		l.round(t, l.a)
+		l.want(t, m.Page, "dropped", "")
+		if renders.Load() != 0 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1`, l.tg) != 1 {
+			t.Fatal("a stopped Page re-rendered or lost the hold")
+		}
+	})
+}
+
+// Each replica's manual clocks below stand at receipt. The order of calls to
+// TelegramLimited is the commit order, independent of the two receipt times.
+func TestIntegrationTelegramReceipts(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		ctx := t.Context()
+		type receipt struct {
+			chat      string
+			at, delay int
+		}
+		for _, tc := range []struct {
+			name             string
+			answers          []receipt
+			a, b, connection int
+		}{
+			{"later longer", []receipt{{"a", 0, 1}, {"b", 1, 30}}, 1, 31, 31},
+			{"later longer commits first", []receipt{{"b", 1, 30}, {"a", 0, 1}}, 1, 31, 31},
+			{"later shorter", []receipt{{"a", 0, 30}, {"b", 1, 1}}, 30, 2, 2},
+			{"later shorter commits first", []receipt{{"b", 1, 1}, {"a", 0, 30}}, 30, 2, 2},
+			{"equal", []receipt{{"a", 0, 1}, {"b", 0, 30}}, 1, 30, 30},
+			{"equal reversed", []receipt{{"b", 0, 30}, {"a", 0, 1}}, 1, 30, 30},
+			{"overlap", []receipt{{"a", 0, 30}, {"a", 2, 1}, {"b", 1, 5}}, 30, 6, 6},
+			{"overlap reversed", []receipt{{"a", 2, 1}, {"b", 1, 5}, {"a", 0, 30}}, 30, 6, 6},
+			{"one chat", []receipt{{"a", 0, 30}, {"a", 1, 1}, {"a", 1, 3}}, 30, 0, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l.exec(t, `DELETE FROM telegram_chat_holds WHERE connection_id=$1`, l.tg)
+				l.exec(t, `DELETE FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1`, l.tg)
+				l.seedBucket(t)
+				for _, r := range tc.answers {
+					offset := time.Duration(r.at) * time.Second
+					svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store,
+						Business: clock.NewManual(l.business.Now().Add(offset)), Real: clock.NewManual(l.real.Now().Add(offset))})
+					out, err := svc.TelegramLimited(ctx, l.tg, r.chat, deliverytest.RetryAfter(time.Duration(r.delay)*time.Second, delivery.ScopeDestination).Outcome)
+					if err != nil || tc.connection == 0 && out.Scope != delivery.ScopeDestination {
+						t.Fatalf("receipt %v: %v, %v", r, out.Scope, err)
+					}
+				}
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				for chat, wait := range map[string]int{"a": tc.a, "b": tc.b} {
+					until, err := dbgen.New(l.d.Pool).TelegramChatHold(ctx, dbgen.TelegramChatHoldParams{
+						OrgID: l.orgID, ConnectionID: l.tg, ChatID: chat,
+					})
+					remaining := max(until.Sub(l.business.Now()), 0)
+					if err != nil || remaining != time.Duration(wait)*time.Second {
+						t.Fatalf("chat %s: %s, want %ds: %v", chat, remaining, wait, err)
+					}
+					got, err := svc.TelegramHold(ctx, l.tg, chat)
+					effective := max(wait, tc.connection)
+					if err != nil || got.NotSent != (effective != 0) || got.RetryAfter != time.Duration(effective)*time.Second {
+						t.Fatalf("before HTTP in %s: %s, want %ds: %v", chat, got.RetryAfter, effective, err)
+					}
+				}
+				l.checkThirdChat(t, tc.connection)
+				if tc.connection == 0 {
+					// The held row of the longer answer survives cleanup of the shorter one.
+					l.real.Advance(delivery.TelegramWindow + delivery.Lease + 2*time.Second)
+					n, err := svc.PruneTelegramHolds(ctx, l.orgID, l.business.Now().Add(5*time.Second), 1)
+					if err != nil || n != 1 || l.count(t, `SELECT count(*) FROM telegram_chat_holds WHERE connection_id=$1 AND held_until=$2`,
+						l.tg, l.business.Now().Add(30*time.Second)) != 1 {
+						t.Fatalf("pruned overlapping receipts: %d, %v", n, err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func (l *directLive) checkThirdChat(t *testing.T, seconds int) {
+	t.Helper()
+	until := l.business.Now().Add(time.Duration(seconds) * time.Second)
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_kind='connection'
+		AND subject_id=$2 AND refilled_at=$3`, l.orgID, l.tg, until) != 1 {
+		t.Fatalf("expected Connection deadline %s", until)
+	}
+	if seconds > 0 {
+		ok, due, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, until.Add(-time.Second))
+		if err != nil || ok || !due.Equal(until) {
+			t.Fatalf("third chat before expiry: taken %t, due %v, %v", ok, due, err)
+		}
+	}
+	if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, until); err != nil || !ok {
+		t.Fatalf("third chat at expiry: taken %t, %v", ok, err)
+	}
+}
+
+// delayDirect429 holds the Alert Group until the worker has the reply, then
+// lets another sender settle before releasing the worker.
+func (l *directLive) delayDirect429(t *testing.T, m delivery.DirectMessage, delay time.Duration, blocked func() error) {
+	t.Helper()
+	ctx := t.Context()
+	start, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	l.sender.send = func(delivery.DirectContent) delivery.DirectOutcome {
+		close(start)
+		<-release
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: delay}}
+	}
+	var roundErr error
+	go func() {
+		defer close(done)
+		_, roundErr = l.a.Round(ctx)
+	}()
+	select {
+	case <-start:
+	case <-done:
+		t.Fatalf("no direct send: %v", roundErr)
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+		var pid int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM alert_groups
+				WHERE org_id=$1 AND id=$2 FOR NO KEY UPDATE`, l.orgID, m.Group).Scan(&pid); err != nil {
+			return err
+		}
+		unblock()
+		if !l.blockedOrDone(t, done, pid) {
+			t.Error("the response did not wait for the Alert Group")
+		}
+		return blocked()
+	})
+	unblock()
+	<-done
+	if err != nil || roundErr != nil {
+		t.Fatalf("locking and settling the Page: %v, %v", err, roundErr)
+	}
+}
+
+func TestIntegrationDirectReverseSettlement(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct{ first, second int }{{1, 30}, {30, 1}} {
+			t.Run(fmt.Sprintf("%ds then %ds", tc.first, tc.second), func(t *testing.T) {
+				l := newDirectLive(t, s)
+				m := l.queue(t, "Reverse", true)
+				ctx := t.Context()
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				start := l.business.Now()
+				first := time.Duration(tc.first) * time.Second
+				second := time.Duration(tc.second) * time.Second
+				l.delayDirect429(t, m, first, func() error {
+					l.business.Advance(time.Second)
+					l.real.Advance(time.Second)
+					out, err := svc.TelegramLimited(ctx, l.tg, "12345678", deliverytest.RetryAfter(second, delivery.ScopeDestination).Outcome)
+					if err != nil {
+						return fmt.Errorf("record the other chat: %w", err)
+					}
+					if out.Scope != delivery.ScopeDestination {
+						return fmt.Errorf("other chat held %s", out.Scope)
+					}
+					l.business.Advance(2 * time.Second)
+					l.real.Advance(2 * time.Second)
+					return nil
+				})
+				l.want(t, m.Page, "waiting", "")
+				if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+					m.Page, start.Add(first)) != 1 {
+					t.Fatal("the first chat lost its own retry deadline")
+				}
+				until := start.Add(time.Second + second)
+				ok, due, err := delivery.ConnectionToken(ctx, l.d.Pool, l.orgID, l.tg, l.business.Now())
+				if err != nil || ok != (tc.second == 1) || !ok && !due.Equal(until) {
+					t.Fatalf("third chat at 3s: taken %t, due %v, want deadline %v, %v", ok, due, until, err)
+				}
+			})
+		}
+	})
+}
+
+// A second chat is rate limited at +59s. By the time recording returns the
+// window has closed and even a short RetryAfter has expired.
+func TestIntegrationTelegramRecorder(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			kind  string
+			delay int
+		}{{"Page", 1}, {"Root", 7}} {
+			t.Run(tc.kind, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.seedBucket(t)
+				ctx := t.Context()
+				svc := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+				first := deliverytest.RetryAfter(time.Second, delivery.ScopeDestination).Outcome
+				if out, err := svc.TelegramLimited(ctx, l.tg, "12345678", first); err != nil || out.Scope != delivery.ScopeDestination {
+					t.Fatalf("first chat: %v, %v", out, err)
+				}
+				l.real.Advance(59 * time.Second)
+				l.business.Advance(59 * time.Second)
+				at, until := l.real.Now(), l.business.Now().Add(time.Duration(tc.delay)*time.Second)
+				records := 0
+				a, f := telegram429Recorded(t, l.tg, svc, l.a.Lease.Clocks, delayedRecord(func() {
+					l.real.Advance(2 * time.Second)
+					l.business.Advance(2 * time.Second)
+					records++
+				}), tc.delay)
+				if tc.kind == "Page" {
+					m := l.queue(t, "Logged", true)
+					l.a.Adapters[delivery.TypeTelegram] = a
+					l.round(t, l.a)
+					l.want(t, m.Page, "waiting", "")
+					if l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND next_attempt_at=$2 AND attempts=0`,
+						m.Page, until) != 1 {
+						t.Fatal("expired retry restarted")
+					}
+				} else {
+					path := deliverytest.Unlimited(l.orgID, l.a.Lease.Clocks)
+					sub := delivery.Subject{Destination: &delivery.Destination{ID: 1, Type: delivery.TypeTelegram, Connection: &l.tg}}
+					out, err := path.Do(ctx, sub, delivery.PublishOp(a, delivery.Message{Lines: []string{"test"}}))
+					if err != nil || out.Kind != delivery.OutcomeRetryAfter || out.Scope != delivery.ScopeConnection {
+						t.Fatalf("ordinary chat: %s, %s, %v", out.Kind, out.Scope, err)
+					}
+				}
+				if records != 1 || len(f.Requests()) != 1 {
+					t.Fatalf("%d records, %d requests", records, len(f.Requests()))
+				}
+				if n := l.count(t, `SELECT count(*) FROM telegram_chat_holds h
+					JOIN rate_limit_buckets b ON b.org_id=h.org_id AND b.subject_id=h.connection_id AND b.subject_kind='connection'
+					WHERE h.org_id=$1 AND h.connection_id=$2 AND h.limited_at=$3 AND h.held_until=$4 AND b.refilled_at=$4`,
+					l.orgID, l.tg, at, until); n != 1 {
+					t.Fatal("chat or Connection deadline changed during recording")
+				}
+			})
+		}
+	})
+}
+
+// One head does not mean one due Page. A deleted link is a terminal refusal
+// without a token, leaving it for the same person's next Page before rank 2.
+func TestIntegrationDirectReplacementLink(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newDirectLive(t, s)
+		l.a.Batch = 2
+		dest := l.destination(t)
+		l.attach(t, dest)
+		l.fire(t, "Edit", "Edit")
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+		l.round(t, l.a)
+		l.fire(t, "Edit", "Edit", "Edit/b")
+		l.business.Advance(time.Minute)
+		edit := l.count(t, `UPDATE deliveries SET urgent=true, configuration_only=true, next_attempt_at=$1
+			WHERE destination_id=$2 AND published_at IS NOT NULL AND state='pending' RETURNING id`, l.business.Now(), dest)
+		l.attach(t)
+		first := l.queue(t, "Before", true)
+		l.exec(t, `DELETE FROM account_links WHERE id=$1`, l.link)
+		l.link = l.count(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,created_at)
+			VALUES ($1,'AKAAAAAAAAAAA2',$2,'telegram',$3,'85296375',$4) RETURNING id`, l.orgID, l.user, l.tg, l.business.Now())
+		next := l.queue(t, "After", false)
+		l.attach(t, dest)
+		l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=1, refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`,
+			l.business.Now(), l.tg)
+		l.round(t, l.a)
+		l.want(t, first.Page, "not_delivered", groups.PageAccountLinkDeleted)
+		l.want(t, next.Page, "sent", "")
+		if n := l.count(t, `SELECT count(*) FROM deliveries WHERE id=$1 AND state='pending' AND next_attempt_at=$2`,
+			edit, l.business.Now().Add(time.Second+delivery.TokenMargin)); n != 1 || l.rec.Count(deliverytest.MethodUpdate) != 0 {
+			t.Fatal("configuration edit did not wait for the next token")
+		}
+		l.business.Advance(time.Second + delivery.TokenMargin)
+		l.round(t, l.a)
+		if l.rec.Count(deliverytest.MethodUpdate) != 1 {
+			t.Fatal("configuration edit did not get the next token")
+		}
+	})
+}
+
+// Pause A after it took its tokens. Two 429s on B hold the Connection.
+// The first prepared call discovers the hold in the adapter. A second one
+// reaches the local gate with the Connection held, possibly for less time
+// than its own channel. Neither may spend another token until both expire.
+func TestIntegrationTelegramPreparedHold(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, tc := range []struct {
+			name             string
+			chat, connection int
+		}{
+			{"two private chats", 0, 7},
+			{"longer channel hold", 30, 7},
+			{"longer Connection hold", 7, 30},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := newDirectLive(t, s)
+				l.preparedHold(t, tc.chat, tc.connection)
+			})
+		}
+	})
+}
+
+func (l *directLive) preparedHold(t *testing.T, chat, connection int) {
+	t.Helper()
+	dest := l.destination(t)
+	l.attach(t, dest)
+	l.fire(t, "Prepared", "Prepared")
+	want := int64(1)
+	if chat > 0 {
+		l.fire(t, "Another", "Another")
+		want = 2
+	}
+	l.a.Concurrency = 2
+	channel := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.a.Store, Business: l.business, Real: l.real})
+	private := delivery.New(delivery.Config{OrgID: l.orgID, Store: l.b.Store, Business: l.business, Real: l.real})
+	a, f := telegram429(t, l.tg, channel)
+	f.ResetFaults()
+	l.a.Adapters[delivery.TypeTelegram] = a
+	attempts := metrics.DeliveryAttempts.With("DSAAAAAAAAAAT1", "publication", "retry_after")
+	before := attempts.Get()
+	ready, resume := make(chan struct{}), make(chan struct{})
+	var prepared atomic.Int64
+	ctx := delivery.WithRoundHook(t.Context(), func(event string, _ int64) {
+		switch event {
+		case delivery.RoundPrepared:
+			if prepared.Add(1) == want {
+				close(ready)
+			}
+		case delivery.RoundRuns:
+			<-resume
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := l.a.Round(ctx)
+		done <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("no prepared delivery: %v", err)
+	}
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	if n := l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE org_id=$1 AND subject_id=$2
+			AND subject_kind='connection' AND tokens=$3`, l.orgID, l.tg, float64(15-want)); n != 1 {
+		t.Fatal("the first replica did not take a token")
+	}
+	for i, scope := range []delivery.Scope{delivery.ScopeDestination, delivery.ScopeConnection} {
+		target, delay := fmt.Sprint(85296374+i), connection
+		if i == 0 && chat > 0 {
+			target, delay = fmt.Sprint(faketelegram.ChannelID), chat
+		}
+		out, err := private.TelegramLimited(t.Context(), l.tg, target,
+			deliverytest.RetryAfter(time.Duration(delay)*time.Second, delivery.ScopeDestination).Outcome)
+		if err != nil || out.Scope != scope {
+			t.Fatalf("private hold %d: %s, %v", i, out.Scope, err)
+		}
+		l.real.Advance(time.Second)
+	}
+	wide := l.business.Now().Add(time.Duration(connection) * time.Second)
+	until := l.business.Now().Add(time.Duration(max(chat, connection)) * time.Second)
+	l.business.Advance(2 * time.Second)
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND state='pending'
+			AND lease_owner IS NULL AND attempts=0 AND next_attempt_at=$2`, dest, until.Add(delivery.TokenMargin)); n != want {
+		t.Fatalf("%d of %d prepared deliveries waited for both holds", n, want)
+	}
+	if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1
+			AND refilled_at=$2`, l.tg, wide) != 1 || l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 2 {
+		t.Fatal("the prepared delivery changed a hold")
+	}
+	if wide.Before(until) {
+		l.business.Set(wide.Add(delivery.TokenMargin))
+		l.round(t, l.a)
+		if l.count(t, `SELECT count(*) FROM rate_limit_buckets WHERE subject_kind='connection' AND subject_id=$1
+				AND refilled_at=$2 AND tokens=1`, l.tg, wide) != 1 {
+			t.Fatal("a held row spent the next Connection token")
+		}
+		if ok, _, err := delivery.ConnectionToken(t.Context(), l.d.Pool, l.orgID, l.tg, l.business.Now()); err != nil || !ok {
+			t.Fatalf("another chat cannot use the Connection: %v", err)
+		}
+	}
+	l.business.Set(until.Add(-time.Millisecond))
+	l.round(t, l.a)
+	if len(f.Requests()) != 0 || len(attemptLines(t, l.log.String())) != 0 || attempts.Get() != before {
+		t.Fatal("a prepared delivery made or counted a call during a shared Connection hold")
+	}
+	l.business.Set(until.Add(delivery.TokenMargin))
+	l.round(t, l.a)
+	if int64(len(f.Requests())) != want || l.count(t, `SELECT count(*) FROM deliveries WHERE destination_id=$1 AND published_at IS NOT NULL`, dest) != want {
+		t.Fatal("the prepared delivery did not publish once after expiry")
+	}
 }

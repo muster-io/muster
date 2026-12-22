@@ -389,3 +389,115 @@ func TestTelegramStepFailures(t *testing.T) {
 		t.Error("length limit")
 	}
 }
+
+// A second Destination of a held chat sees RetryAfter without calling Telegram.
+// A previously made API request still counts when a later request is held.
+func TestTelegramStepSharedHold(t *testing.T) {
+	e := newStepEnv(t)
+	e.targets.byID[4] = e.targets.byID[1]
+	e.adapter.Holds = &chatHolds{}
+	fault(t, e.fake, "sendMessage", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":40}}`, 1)
+	if first := e.step(t, messages.StepCreated, ""); !first.Sent || classesOf(first) != "message:retry_after" || first.Requests[0].ResponseStatus != 429 {
+		t.Fatalf("actual 429: %+v", first)
+	}
+	e.dest.ID = 4
+	if held := e.step(t, messages.StepCreated, ""); held.Sent || classesOf(held) != "message:retry_after" || held.Requests[0].ResponseStatus != 0 || len(e.fake.Requests()) != 1 {
+		t.Fatalf("held request: %+v", held)
+	}
+	e.adapter.Holds = nil
+	e.step(t, messages.StepCreated, "")
+	e.adapter.Holds = &groupHold{}
+	if out := e.step(t, messages.StepNewAlert, ""); !out.Sent || classesOf(out) != "update:none,reply_in_thread:retry_after" || out.Requests[1].ResponseStatus != 0 {
+		t.Fatalf("sent edit with a held reply: %+v", out)
+	}
+	if out := e.step(t, messages.StepReminder, ""); out.Sent || classesOf(out) != "reply_in_thread:retry_after" {
+		t.Fatalf("held reply only: %+v", out)
+	}
+	e.adapter.Holds = &chatHolds{wait: time.Minute}
+	if out := e.step(t, messages.StepSnooze, ""); out.Sent || classesOf(out) != "update:retry_after" {
+		t.Fatalf("held edit: %+v", out)
+	}
+}
+
+type groupHold struct{ chatHolds }
+
+func (*groupHold) TelegramHold(_ context.Context, _ int64, chat string) (delivery.Outcome, error) {
+	if chat == strconv.FormatInt(faketelegram.GroupID, 10) {
+		return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Minute, Scope: delivery.ScopeDestination, NotSent: true}, nil
+	}
+	return delivery.Outcome{}, nil
+}
+
+type cancelOnLimit struct {
+	chatHolds
+	cancel  context.CancelFunc
+	bounded bool
+}
+
+func (h *cancelOnLimit) TelegramLimited(ctx context.Context, id int64, chat string, out delivery.Outcome) (delivery.Outcome, error) {
+	h.cancel() // The test budget ends after receipt of the answer.
+	_, h.bounded = ctx.Deadline()
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	return h.chatHolds.TelegramLimited(ctx, id, chat, out)
+}
+
+func TestTelegramStepCancelledAfter429(t *testing.T) {
+	e := newStepEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := &cancelOnLimit{cancel: cancel}
+	e.adapter.Holds = h
+	fault(t, e.fake, "sendMessage", 429, `{"ok":false,"error_code":429,"parameters":{"retry_after":7}}`, 1)
+	src, err := messages.TestStepSource(e.src, messages.StepCreated, e.people, "warning", e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := e.tester.Step(ctx, delivery.StepInput{Destination: e.dest, Step: messages.StepCreated, Source: src, People: e.people})
+	if err != nil || !out.Sent || classesOf(out) != "message:retry_after" || out.Requests[0].ResponseStatus != 429 ||
+		ctx.Err() == nil || !h.bounded || h.wait != 7*time.Second || h.seen != strconv.FormatInt(faketelegram.ChannelID, 10) {
+		t.Fatalf("step %s, shared chat hold %s for %v: %v", classesOf(out), h.seen, h.wait, err)
+	}
+}
+
+func TestTelegramStepHeldPlainRetry(t *testing.T) {
+	for _, step := range []string{messages.StepCreated, messages.StepSnooze, messages.StepReminder} {
+		t.Run(step, func(t *testing.T) {
+			e := newStepEnv(t)
+			if step != messages.StepCreated {
+				e.step(t, messages.StepCreated, "")
+			}
+			method := "sendMessage"
+			if step == messages.StepSnooze {
+				method = "editMessageText"
+			}
+			e.adapter.Holds = &holdPlainRetry{}
+			fault(t, e.fake, method, 400, rejectedHTML, 1)
+			before := len(e.fake.Requests())
+			out := e.step(t, step, "")
+			if !out.Sent {
+				t.Fatal("the HTML request left Muster")
+			}
+			e.checkRejectedHTML(t, before, out.Requests)
+		})
+	}
+}
+
+type heldConnection struct{ chatHolds }
+
+func (*heldConnection) TelegramHold(context.Context, int64, string) (delivery.Outcome, error) {
+	return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeConnection,
+		RetryAfter: time.Minute, NotSent: true}, nil
+}
+
+func TestTelegramTestsHeldConnection(t *testing.T) {
+	e := newStepEnv(t)
+	e.adapter.Holds = &heldConnection{}
+	if steps := e.run(t); len(steps) != 1 || steps[0].ErrorClass != "retry_after" || steps[0].ResponseStatus != 0 {
+		t.Fatal("a held Destination test must have no HTTP response")
+	}
+	if out := e.step(t, messages.StepCreated, ""); out.Sent || classesOf(out) != "message:retry_after" || len(e.fake.Requests()) != 0 {
+		t.Fatal("a held test step sent a request or marked it as sent")
+	}
+}

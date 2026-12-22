@@ -240,6 +240,17 @@ func TestRunErrors(t *testing.T) {
 			},
 			want: "rule 3: internal/delivery.Gateway has no method Notify",
 		},
+		{
+			name: "direct message method renamed",
+			files: map[string]string{
+				"go.mod": goMod,
+				"internal/delivery/adapter.go": "package delivery\n\ntype Adapter interface {\n" +
+					"\tPublish(text string) error\n\tUpdate(id, text string) error\n" +
+					"\tReply(id, text string) error\n}\n\ntype Gateway interface{ Notify(text string) error }\n" +
+					"type DirectMessenger interface{ Send(text string) error }\n",
+			},
+			want: "rule 3: internal/delivery.DirectMessenger has no method SendDirect",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

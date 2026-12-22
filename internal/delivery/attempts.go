@@ -29,6 +29,7 @@ type flight struct {
 // attemptKey is what an attempt keeps in order: a Root message (id, its delivery), whose own attempts and those of its
 // Thread replies go one at a time, so that a reply sends the `thread_ref` the reply before it stored; or the events of
 // an Alert Group (group) in an outgoing webhook (id, the Destination), whose claim takes the head event only. It also
+// keeps Pages of one person (group) through a Connection (id) in order, and
 // keeps a row whose lease ran out during a slow call from being attempted twice at once by one replica.
 type attemptKey struct {
 	event bool
@@ -38,8 +39,9 @@ type attemptKey struct {
 
 // claimedRow is a row that a claim leased, with the key of its attempt.
 type claimedRow struct {
-	id  int64
-	key attemptKey
+	direct *directClaim
+	id     int64
+	key    attemptKey
 }
 
 // claimFunc claims one batch of an Organization's due rows of one rank, in the order they are attempted.
@@ -167,7 +169,12 @@ func (w *Worker) batchOnce(ctx context.Context, f *flight, org int64, claim clai
 		if !f.await(ctx, r.key, func() { hook(roundWaits, r.id) }) || !f.take(ctx) {
 			return len(rows), fmt.Errorf("wait to prepare a claimed row: %w", ctx.Err())
 		}
-		finish := work(ctx, org, r.id)
+		var finish func(context.Context)
+		if r.direct != nil {
+			finish = w.startDirect(ctx, org, *r.direct)
+		} else {
+			finish = work(ctx, org, r.id)
+		}
 		if finish == nil {
 			f.free()
 			continue
@@ -206,7 +213,7 @@ func hookOf(ctx context.Context) func(event string, id int64) {
 	return func(string, int64) {}
 }
 
-// drain claims Batch rows at a time with claim and works each with work until a claim comes back short.
+// drain works Batch rows at a time until a claim comes back short.
 func (w *Worker) drain(ctx context.Context, f *flight, org int64, claim claimFunc, work workFunc) error {
 	for {
 		n, err := w.batchOnce(ctx, f, org, claim, work)
@@ -263,12 +270,16 @@ func (g *gate) reserve(d Destination) ticket {
 	if g == nil {
 		return ticket{}
 	}
+	return g.reserveLine(lineOf(d))
+}
+
+func (g *gate) reserveLine(key limiterKey) ticket {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	l := g.lines[lineOf(d)]
+	l := g.lines[key]
 	if l == nil {
 		l = &line{next: 1, gone: map[uint64]bool{}, moved: make(chan struct{})}
-		g.lines[lineOf(d)] = l
+		g.lines[key] = l
 	}
 	l.issued++
 	return ticket{line: l, n: l.issued}
@@ -323,6 +334,15 @@ func (g *gate) enter(ctx context.Context, t ticket, d Destination, now func() ti
 	if t.line == nil {
 		t = g.reserve(d)
 	}
+	leave, err := g.waitTurn(ctx, t)
+	if err != nil {
+		return nil, nil, err
+	}
+	return g.held(d, now()), leave, nil
+}
+
+// waitTurn includes direct messages on the Connection line without creating a Destination.
+func (g *gate) waitTurn(ctx context.Context, t ticket) (func(), error) {
 	for {
 		g.mu.Lock()
 		turn, moved := t.line.next == t.n, t.line.moved
@@ -334,10 +354,10 @@ func (g *gate) enter(ctx context.Context, t ticket, d Destination, now func() ti
 		case <-moved:
 		case <-ctx.Done():
 			g.pass(t)
-			return nil, nil, fmt.Errorf("wait for the turn of the call: %w", ctx.Err())
+			return nil, fmt.Errorf("wait for the turn of the call: %w", ctx.Err())
 		}
 	}
-	return g.held(d, now()), sync.OnceFunc(func() { g.pass(t) }), nil
+	return sync.OnceFunc(func() { g.pass(t) }), nil
 }
 
 // held is the outcome that stands for a call to d at now while its limiter or its Connection's is held: the RetryAfter
@@ -377,13 +397,20 @@ func (g *gate) held(d Destination, now time.Time) *Outcome {
 // got the answer and the rows the gate holds become due together; the zero time when it holds nothing.
 func (g *gate) answered(d Destination, out Outcome, now time.Time) time.Time {
 	if g == nil || out.Kind != OutcomeRetryAfter {
-		return time.Time{}
+		return out.heldUntil
 	}
 	k := limiterKey{id: d.ID}
 	if out.Scope == ScopeConnection && d.Connection != nil {
 		k = limiterKey{connection: true, id: *d.Connection}
+		if !out.connectionUntil.IsZero() {
+			g.hold(k, out, out.connectionUntil)
+			return out.heldUntil // the row itself waits for its chat
+		}
 	}
-	until := now.Add(out.RetryAfter)
+	return g.hold(k, out, retryAfterEnd(out, now))
+}
+
+func (g *gate) hold(k limiterKey, out Outcome, until time.Time) time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if h, ok := g.holds[k]; !ok || until.After(h.until) {

@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package telegram
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/groups"
+)
+
+var _ delivery.DirectMessenger = (*Adapter)(nil)
+
+// SendDirect sends a Page in the private chat the person opened when linking
+// their account. The worker records RetryAfter under the lease of this attempt.
+func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.DirectContent) delivery.DirectOutcome {
+	id, err := strconv.ParseInt(m.Account, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != m.Account {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeFatal}, Reason: groups.PageAccountUnavailable}
+	}
+	conn, err := a.Conns.TelegramConn(ctx, m.ConnectionPublicID)
+	// The Route with all Teams is the last field, after the heading and
+	// the Alert Group link. Clip its tail as plain text on a UTF-16 boundary.
+	text := cutEnd(strings.Join(m.Message.Lines, "\n"), LengthLimit, true)
+	out := outgoing{ChatID: id, Text: text, LinkPreview: linkPreview{IsDisabled: true}}
+	if len(m.Message.Buttons) > 0 {
+		out.ReplyMarkup = keyboard(m.Message.Buttons)
+	}
+	// Even a failed lookup can be the result of a deleted Connection.
+	if m.CheckTelegram != nil {
+		if stop := m.CheckTelegram(ctx); stop != nil {
+			return *stop
+		}
+	} else if err == nil {
+		if held := heldChat(ctx, a.Holds, conn.ID, m.Account); held != nil {
+			held.Error = ""
+			return delivery.DirectOutcome{Outcome: *held}
+		}
+	}
+	if err != nil {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient}}
+	}
+	sent, result := conn.Client.sendMessage(ctx, c.Class, out)
+	if !result.OK() {
+		return directFailure(result)
+	}
+	if sent.MessageID <= 0 || sent.Chat.ID != id || sent.Chat.Type != "private" {
+		return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeUnknown}}
+	}
+	return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: strconv.FormatInt(sent.MessageID, 10)}, ChatID: m.Account}
+}
+
+// Only the closed reason and error class leave the adapter. A provider description
+// can repeat the person's id, the text or the bot token.
+func directFailure(r Result) delivery.DirectOutcome {
+	if r.Outcome.Kind == delivery.OutcomeRetryAfter {
+		// Preserve the receipt clocks. Delivery determines the scope under the lease.
+		r.Outcome.Error, r.Outcome.Scope = "", ""
+		return delivery.DirectOutcome{Outcome: r.Outcome}
+	}
+	o := delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: r.Outcome.Kind, Status: r.Outcome.Status}}
+	if o.Kind == delivery.OutcomeTransient {
+		return o
+	}
+	code := r.Code
+	if code == 0 {
+		code = r.Status
+	}
+	d := strings.ToLower(r.Description)
+	switch {
+	case code == http.StatusForbidden && strings.Contains(d, "bot was blocked by the user"):
+		o.Reason = groups.PageBotBlocked
+	case code == http.StatusForbidden && strings.Contains(d, "user is deactivated"),
+		code == http.StatusBadRequest && strings.Contains(d, "chat not found"):
+		o.Reason = groups.PageAccountUnavailable
+	case code == http.StatusForbidden && strings.Contains(d, "bot can't initiate conversation"):
+		o.Reason = groups.PageDirectMessagesNotAccepted
+	case o.Kind == delivery.OutcomeFatal || says(d, fatalRefusals):
+		o.Reason = groups.PageDirectRefused
+	default:
+		o.Kind = delivery.OutcomeUnknown
+		return o
+	}
+	o.Kind = delivery.OutcomeFatal
+	return o
+}

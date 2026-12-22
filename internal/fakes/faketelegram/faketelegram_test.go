@@ -1568,3 +1568,29 @@ func TestPressGoesToTheBotOfTheMessage(t *testing.T) {
 		t.Errorf("the press names message %d, want %d", q.Message.MessageID, pb)
 	}
 }
+
+func TestPersonAndRetryAfter(t *testing.T) {
+	_, base := start(t)
+	const body = `{"chat_id":789,"text":"Page"}`
+	for _, tc := range []struct {
+		state       string
+		want        int
+		description string
+	}{
+		{`{"started":false}`, 403, "can't initiate"}, {`{"blocked":true}`, 403, "blocked by the user"}, {`{"blocked":false}`, 200, ""},
+	} {
+		if code, _, _ := call(t, http.MethodPut, base+"/_fake/people/789", tc.state); code != 204 {
+			t.Fatalf("configure person: %d", code)
+		}
+		if status, a := bot(t, base, "sendMessage", body); status != tc.want || !strings.Contains(a.Description, tc.description) {
+			t.Fatalf("state %s: %d %+v", tc.state, status, a)
+		}
+	}
+	if status, _, _ := call(t, http.MethodPost, base+"/bot"+faketelegram.SecondBotToken+"/sendMessage", body); status != 400 {
+		t.Fatalf("state carried to second bot: %d", status)
+	}
+	call(t, http.MethodPost, base+"/_fake/faults", `{"path":"/bot*/sendMessage","body_contains":"789","status":429,"retry_after_seconds":9}`)
+	if status, v, _ := call(t, http.MethodPost, base+"/bot"+token+"/sendMessage", body); status != 429 || !strings.Contains(v, `"retry_after":9`) {
+		t.Fatalf("429 = %d %q", status, v)
+	}
+}

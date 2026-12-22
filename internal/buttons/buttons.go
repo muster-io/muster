@@ -66,13 +66,14 @@ type Subject string
 // The subjects of action ids. A call's public_id stands for every Alert Group the call is about, so that its action
 // data stays within MaxLen however many there are.
 const (
-	SubjectRoot  Subject = "root"
-	SubjectReply Subject = "reply"
-	SubjectTest  Subject = "test"
-	SubjectCall  Subject = "call"
+	SubjectRoot   Subject = "root"
+	SubjectReply  Subject = "reply"
+	SubjectTest   Subject = "test"
+	SubjectCall   Subject = "call"
+	SubjectDirect Subject = "direct_message"
 )
 
-var subjectCodes = map[Subject]byte{SubjectRoot: 'r', SubjectReply: 'p', SubjectTest: 't', SubjectCall: 'c'}
+var subjectCodes = map[Subject]byte{SubjectRoot: 'r', SubjectReply: 'p', SubjectTest: 't', SubjectCall: 'c', SubjectDirect: 'd'}
 
 // Button is a button before it is signed: its Command and the argument of a Snooze button, the index of a Snooze
 // duration or the argument of a Snooze preset.

@@ -140,7 +140,7 @@ type Work struct {
 	PruneUsers []PruneTable
 	// PruneOIDC are the short-lived tables of internal/oidc: the OIDC redirects in flight.
 	PruneOIDC []PruneTable
-	// PruneDelivery are the short-lived tables of internal/delivery: the copy buffer of Telegram comment Threads.
+	// PruneDelivery covers the copy buffer of Telegram comment Threads and Telegram chat holds.
 	PruneDelivery []PruneTable
 	// PruneAccountLinks are the short-lived tables of internal/accountlinks: the Account link requests.
 	PruneAccountLinks []PruneTable

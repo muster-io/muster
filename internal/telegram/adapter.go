@@ -6,6 +6,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -48,12 +49,20 @@ type Targets interface {
 	TelegramTarget(ctx context.Context, destinationID int64) (Target, error)
 }
 
+// ChatHolds keeps Telegram's RetryAfter across all replicas and all chats of a Connection.
+type ChatHolds interface {
+	TelegramHold(context.Context, int64, string) (delivery.Outcome, error)
+	TelegramLimited(context.Context, int64, string, delivery.Outcome) (delivery.Outcome, error)
+}
+
 // Adapter is the delivery adapter of Telegram Destinations (C-11.FR-7, C-14): Publish and Update of Root messages as
 // channel posts, Reply into the comment Thread in the discussion group, called by the delivery worker and the
 // interactive path only, in the client class of their Call; and Check, the Destination check of C-14.FR-14 for the
 // Broken probe. Clock is the real clock of the window in which two 429s of a Connection hold all of it; nil is the
 // system's.
 type Adapter struct {
+	Conns   ConnLookup
+	Holds   ChatHolds
 	Targets Targets
 	Clock   clock.Clock
 
@@ -89,8 +98,12 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 	if len(out.ReplyMarkup.InlineKeyboard) == 0 {
 		out.ReplyMarkup = nil
 	}
+	chat := fmt.Sprint(out.ChatID)
+	if held := a.held(ctx, t, chat); held != nil {
+		return *held
+	}
 	sent, r := t.Client.sendMessage(ctx, c.Class, out)
-	return a.sent(t, c, r, sent)
+	return a.sent(ctx, t, chat, r, sent)
 }
 
 // Update edits the Root message messageID to m, always with the whole keyboard of its new state (C-14.FR-15, F-011),
@@ -109,8 +122,11 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 	}
 	out := a.message(c, writer{plain: c.Plain}, m, "")
 	out.ChatID, out.MessageID = chatRef(t.channel()), id
+	if held := a.held(ctx, t, t.channel()); held != nil {
+		return *held
+	}
 	_, r := t.Client.editMessageText(ctx, c.Class, out)
-	o := a.outcome(t, c, r)
+	o := a.outcome(ctx, t, t.channel(), r)
 	if o.Kind == delivery.OutcomeOK {
 		o.MessageID = messageID
 	}
@@ -155,8 +171,12 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 	if len(out.ReplyMarkup.InlineKeyboard) == 0 {
 		out.ReplyMarkup = nil
 	}
+	chat := fmt.Sprint(out.ChatID)
+	if held := a.held(ctx, t, chat); held != nil {
+		return *held
+	}
 	sent, r := t.Client.sendMessage(ctx, c.Class, out)
-	return a.sent(t, c, r, sent)
+	return a.sent(ctx, t, chat, r, sent)
 }
 
 // Check runs the Destination check of C-14.FR-14 at once, in the client class of c: the Broken probe calls it in the
@@ -187,8 +207,8 @@ func (a *Adapter) message(c delivery.Call, w writer, m delivery.Message, mention
 
 // sent is the outcome of a new message: an ok one names the message and its link; a success without a message id is
 // unknown.
-func (a *Adapter) sent(t Target, c delivery.Call, r Result, m sentMessage) delivery.Outcome {
-	o := a.outcome(t, c, r)
+func (a *Adapter) sent(ctx context.Context, t Target, chat string, r Result, m sentMessage) delivery.Outcome {
+	o := a.outcome(ctx, t, chat, r)
 	switch {
 	case o.Kind != delivery.OutcomeOK:
 		return o
@@ -199,12 +219,49 @@ func (a *Adapter) sent(t Target, c delivery.Call, r Result, m sentMessage) deliv
 	return o
 }
 
-// outcome classifies the answer of a send or an edit; a 429 holds the whole Connection when another of its
-// Destinations got one within ConnectionWindow.
-func (a *Adapter) outcome(t Target, c delivery.Call, r Result) delivery.Outcome {
+func (a *Adapter) held(ctx context.Context, t Target, chat string) *delivery.Outcome {
+	return heldChat(ctx, a.Holds, t.ConnectionID, chat)
+}
+
+// heldChat checks the chat and Connection just before HTTP, including for
+// Account link replies. A hold on another replica is a wait, never a new 429.
+func heldChat(ctx context.Context, holds ChatHolds, connection int64, chat string) *delivery.Outcome {
+	if holds == nil {
+		return nil
+	}
+	held, err := holds.TelegramHold(ctx, connection, chat)
+	if err != nil {
+		return &delivery.Outcome{Kind: delivery.OutcomeTransient, Error: "could not read the Telegram chat hold"}
+	}
+	if held.Kind == delivery.OutcomeRetryAfter {
+		held.Error = "Telegram chat is rate limited"
+		return &held
+	}
+	return nil
+}
+
+// outcome classifies a send or edit. Every replica counts distinct chats, including
+// the private ones that delivery records during settlement under their leases.
+func (a *Adapter) outcome(ctx context.Context, t Target, chat string, r Result) delivery.Outcome {
 	o := classify(r)
-	if o.Kind == delivery.OutcomeRetryAfter {
-		o.Scope = a.limits.scope(a.Clock, t.ConnectionID, c.Destination.ID)
+	if o.Kind != delivery.OutcomeRetryAfter {
+		return o
+	}
+	if a.Holds == nil {
+		o.Scope = a.limits.scope(a.Clock, t.ConnectionID, chat)
+		return o
+	}
+	return recordChatHold(ctx, a.Holds, t.ConnectionID, chat, o)
+}
+
+func recordChatHold(ctx context.Context, holds ChatHolds, connection int64, chat string, o delivery.Outcome) delivery.Outcome {
+	// Telegram already answered. As in Interactive.Do, preserve the hold even if
+	// the caller's budget ends while the Connection bucket is locked.
+	hold, cancel := context.WithTimeout(context.WithoutCancel(ctx), CallTimeout)
+	defer cancel()
+	o, err := holds.TelegramLimited(hold, connection, chat, o)
+	if err != nil {
+		o.Error = "could not record the Telegram chat hold"
 	}
 	return o
 }

@@ -519,7 +519,7 @@ Unacknowledge and Reopen do not observe it again, and an Alert Group closed with
 | `muster_gateway_call_delay_seconds` | histogram | `connection` — once per call, at its first attempt; a call without any attempt is not observed | C-30 |
 | `muster_notification_gateway_broken` | gauge (Leader) | `connection` — 1 while the Notification gateway is Broken, 0 for every other Notification gateway | C-30 |
 | `muster_escalation_chain_info` | gauge | `chain`, `name` | C-32 |
-| `muster_pages_total` | counter | `chain`, `kind` (`mention`, `call`), `outcome` (`delivered`, `not_delivered`) — one per Page once it ended; a Page by Mention is delivered once a delivered Thread reply mentioned one of its people or, for a Team or everyone in the chat, once one of its replies was delivered; a Page whose chain was deleted while it ran is not counted | C-32 |
+| `muster_pages_total` | counter | `chain`, `kind` (`mention`, `call`, `direct_message`), `outcome` (`delivered`, `not_delivered`) — one per Page once it ended; a Page by Mention is delivered once a delivered Thread reply mentioned one of its people or, for a Team or everyone in the chat, once one of its replies was delivered; a Page whose chain was deleted while it ran is not counted | C-32 |
 | `muster_maintenance_kept_back_total` | counter | `route` — Alert Groups that a Maintenance window started to keep back, at their creation, a move to another Route or the start of a window that covers them | C-34 |
 | `muster_maintenance_released_total` | counter | `route`, `outcome` (`published` — first published when no longer kept back; `updated` — published before the window; `resolved` — resolved while kept back) | C-34 |
 

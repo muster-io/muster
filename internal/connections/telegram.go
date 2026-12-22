@@ -59,7 +59,7 @@ func (s *Service) telegramSettings(id string, conn int64, base string, token, pa
 	if err != nil {
 		return telegram.Settings{}, err
 	}
-	return telegram.Settings{BaseURL: base, Token: t, Proxy: p.Outbound(pw),
+	return telegram.Settings{BaseURL: base, Token: t, Proxy: p.Outbound(pw), Business: s.cfg.Clocks.Business,
 		Owner: outbound.Owner{Connection: conn, PublicID: id}, Route: s.cfg.TelegramRoute}, nil
 }
 

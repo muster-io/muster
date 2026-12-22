@@ -109,7 +109,7 @@ func TestActionIDs(t *testing.T) {
 	if _, err := buttons.Verify(active(t, 'b', 'a'), id, ""); err != nil {
 		t.Errorf("an older key of the Keyring: %v", err)
 	}
-	for _, s := range []buttons.Subject{buttons.SubjectReply, buttons.SubjectTest, buttons.SubjectCall} {
+	for _, s := range []buttons.Subject{buttons.SubjectReply, buttons.SubjectTest, buttons.SubjectCall, buttons.SubjectDirect} {
 		for _, c := range []string{buttons.CommandAcknowledge, buttons.CommandUnacknowledge, buttons.CommandResolve,
 			buttons.CommandUnsnooze, buttons.CommandStillOnIt} {
 			b := buttons.Action{Subject: s, PublicID: "DS4M1T6RW9KXPA", Command: c}
@@ -204,7 +204,7 @@ func TestLooksSigned(t *testing.T) {
 	k := active(t, 'a')
 	var id string
 	for _, s := range []buttons.Subject{buttons.SubjectRoot, buttons.SubjectReply, buttons.SubjectTest,
-		buttons.SubjectCall} {
+		buttons.SubjectCall, buttons.SubjectDirect} {
 		for _, c := range []string{buttons.CommandAcknowledge, buttons.CommandUnacknowledge, buttons.CommandResolve,
 			buttons.CommandSnooze, buttons.CommandUnsnooze, buttons.CommandStillOnIt} {
 			signed, _, err := buttons.Sign(k, buttons.Action{Subject: s, PublicID: "AGK7M3QX9P2RTA", Command: c,

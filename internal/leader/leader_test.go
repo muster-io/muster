@@ -1234,6 +1234,32 @@ func TestShortLivedPruningOfCopies(t *testing.T) {
 	}
 }
 
+func TestShortLivedPruningOfTelegramChatHolds(t *testing.T) {
+	const table = "telegram_chat_holds"
+	var log bytes.Buffer
+	var calls []pruneCall
+	backlog := map[int64]int64{1: 2}
+	w := Work{
+		Organizations: func(context.Context) ([]int64, error) { return []int64{1}, nil },
+		Business:      clock.NewManual(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)),
+		Log:           logging.New(&log, logging.LevelInfo),
+		PruneDelivery: []PruneTable{fakeTable(table, backlog, &calls, 0)},
+	}
+	counter := metrics.ShortLivedRowsPruned.With(table)
+	before := counter.Get()
+	for run := range 2 {
+		if err := w.pruneShortLived(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := counter.Get() - before; got != 2 {
+			t.Errorf("after run %d counted %d pruned Telegram chat holds, want 2", run+1, got)
+		}
+	}
+	if len(calls) != 2 || backlog[1] != 0 {
+		t.Errorf("calls %v, backlog %v", calls, backlog)
+	}
+}
+
 // TestShortLivedPruningOfBridgeEvents covers C-22.FR-11 and bridge.event_dedup_window: the ids of Bridge events seen
 // are a short-lived table of internal/connections, pruned and counted under bridge_events_seen after the tables of the
 // other domains, at the business time of the run; running it twice deletes nothing more.

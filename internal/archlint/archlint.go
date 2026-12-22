@@ -51,12 +51,14 @@ type Config struct {
 	// Gateway is the second interface of rule 3: the Notification gateway, whose sends are checked like the messenger
 	// adapter's (ADR-0016 as amended for L2).
 	Gateway MessengerConfig
+	// DirectMessenger sends private Pages from the delivery worker alone.
+	DirectMessenger MessengerConfig
 
 	// HTTPExempt lists the directories where rule 4 allows HTTP clients and transports and WebSocket dials.
 	HTTPExempt []string
 }
 
-// MessengerConfig describes one interface of rule 3: the messenger adapter interface or the Notification gateway, its
+// MessengerConfig describes one interface of rule 3: the messenger adapter, DirectMessenger or the Notification gateway, its
 // send and edit methods, the only files that may call them, and what a finding says the call does and where it
 // belongs.
 type MessengerConfig struct {
@@ -96,6 +98,11 @@ func DefaultConfig() Config {
 			AllowedFiles: []string{"internal/delivery/interactive.go", "internal/gateways/sender.go"},
 			Does:         "sends a notification through a Notification gateway",
 			Belongs:      "the interactive path and the gateway sender",
+		},
+		DirectMessenger: MessengerConfig{
+			Package: "internal/delivery", Interface: "DirectMessenger", Methods: []string{"SendDirect"},
+			AllowedFiles: []string{"internal/delivery/directmessages.go"},
+			Does:         "sends a Page by direct message", Belongs: "the delivery worker",
 		},
 		HTTPExempt: []string{"internal/outbound", "internal/fakes", "internal/devmode", "test/load", "pkg/apiclient"},
 	}

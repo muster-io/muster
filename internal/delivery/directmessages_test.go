@@ -24,12 +24,17 @@ import (
 type directTx struct {
 	groups.DBTX
 	insert, drop []any
+	wake         []any
 	ids          []string
 	err          error
 }
 
 func (tx *directTx) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
-	tx.insert = args
+	if len(args) == 1 {
+		tx.wake = args
+	} else {
+		tx.insert = args
+	}
 	return pgconn.CommandTag{}, tx.err
 }
 
@@ -68,7 +73,7 @@ func TestQueueDirectAndDrop(t *testing.T) {
 		m.Page = page
 		log.Reset()
 		after, err := s.QueueDirect(ctx, tx, m)
-		if err != nil || after == nil || log.Len() != 0 || len(tx.insert) != 11 {
+		if err != nil || after == nil || log.Len() != 0 || len(tx.insert) != 11 || !slices.Equal(tx.wake, []any{Channel}) {
 			t.Fatalf("queue: %v, %v, %s", tx.insert, err, log.String())
 		}
 		id, err := publicid.Parse(publicid.DirectMessage, tx.insert[1].(string))

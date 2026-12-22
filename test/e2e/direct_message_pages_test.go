@@ -17,13 +17,23 @@ import (
 	"github.com/muster-io/muster/pkg/apiclient"
 )
 
-// TestDirectMessagePages uses real Account links and Alertmanager Snapshots. The single-step chain
-// runs out immediately, so every delayed action also checks that exhaustion is not a stop.
-func TestDirectMessagePages(t *testing.T) {
+// directFixture runs the same On-call and Notification rule through the queue and the sender tests.
+type directFixture struct {
+	*linksEnv
+	client         *apiclient.ClientWithResponses
+	ivan           linker
+	team, page, id string
+	telegram       apiclient.NotificationRuleAction
+	routes         *removal
+	chain          func(string, string) string
+	save           func(string, ...apiclient.NotificationRuleAction)
+}
+
+func newDirectFixture(t *testing.T) *directFixture {
+	t.Helper()
 	h := Start(t, DevProcess)
 	r := h.Replicas[0]
 	e := &linksEnv{timersEnv: &timersEnv{tgd: newTGD(t, h, r)}}
-	e.mmConn = e.connection(200)
 	api := e.api
 	ctx := t.Context()
 	client, err := apiclient.NewClientWithResponses(r.App+"/api/v1",
@@ -39,23 +49,18 @@ func TestDirectMessagePages(t *testing.T) {
 	if got := e.private(devmode.TelegramConnectionBotToken, 7001, "ivan_t", "/start "+token); got != "Linked to Muster user Ivan (ivan)" {
 		t.Fatalf("link Telegram: %q", got)
 	}
-	e.linkMattermost(ivan.session, e.mmConn, "alice", "u-alice")
 	links := ivan.session.json(http.MethodGet, "/api/v1/me/account-links", "", http.StatusOK)
 	tg := linkOf(t, links, "telegram")["id"].(string)
-	mmID := linkOf(t, links, "mattermost")["id"].(string)
-	type action = apiclient.NotificationRuleAction
-	telegram := action{Kind: "direct_message", AccountLinkId: &tg}
-	mattermost := action{Kind: "direct_message", AccountLinkId: &mmID}
-	wait := action{Kind: "wait", WaitSeconds: new(180)}
-	save := func(actions ...action) {
+	telegram := apiclient.NotificationRuleAction{Kind: "direct_message", AccountLinkId: &tg}
+	save := func(user string, actions ...apiclient.NotificationRuleAction) {
 		t.Helper()
-		get, err := client.GetUserNotificationRulesWithResponse(ctx, ivan.id)
+		get, err := client.GetUserNotificationRulesWithResponse(ctx, user)
 		if err != nil || get.JSON200 == nil || get.JSON200.Etag == nil {
 			t.Fatalf("read rules: %v, %v", get, err)
 		}
-		update, err := client.UpdateUserNotificationRulesWithResponse(ctx, ivan.id,
+		update, err := client.UpdateUserNotificationRulesWithResponse(ctx, user,
 			&apiclient.UpdateUserNotificationRulesParams{IfMatch: *get.JSON200.Etag},
-			apiclient.NotificationRulesUpdate{State: "custom", Normal: &[]action{{Kind: "mention"}}, Important: &actions})
+			apiclient.NotificationRulesUpdate{State: "custom", Normal: &[]apiclient.NotificationRuleAction{{Kind: "mention"}}, Important: &actions})
 		if err != nil || update.JSON200 == nil {
 			t.Fatalf("save rules: %v, %v", update, err)
 		}
@@ -80,14 +85,50 @@ func TestDirectMessagePages(t *testing.T) {
 			routes.paging = p["policy"].(map[string]any)
 		}
 	}
-	dest := e.destination("direct", e.mmConn, "ch-infra-critical", nil, 100)
 	routes.route("direct", nil, []string{id}, nil)
+	return &directFixture{linksEnv: e, client: client, ivan: ivan, team: team, page: page, id: id, telegram: telegram, routes: routes, chain: chain, save: save}
+}
+
+// TestDirectMessagePages uses real Account links and Alertmanager Snapshots. The single-step chain
+// runs out immediately, so every delayed action also checks that exhaustion is not a stop.
+func TestDirectMessagePages(t *testing.T) {
+	x := newDirectFixture(t)
+	e, client, ivan := x.linksEnv, x.client, x.ivan
+	h, r, api, ctx := e.h, e.r, e.api, t.Context()
+	team, page, id, routes, chain := x.team, x.page, x.id, x.routes, x.chain
+	e.mmConn = e.connection(200)
+	e.linkMattermost(ivan.session, e.mmConn, "alice", "u-alice")
+	links := ivan.session.json(http.MethodGet, "/api/v1/me/account-links", "", http.StatusOK)
+	mmID := linkOf(t, links, "mattermost")["id"].(string)
+	type action = apiclient.NotificationRuleAction
+	telegram := x.telegram
+	save := func(actions ...action) { t.Helper(); x.save(ivan.id, actions...) }
+	mattermost := action{Kind: "direct_message", AccountLinkId: &mmID}
+	wait := action{Kind: "wait", WaitSeconds: new(180)}
+	// Keep the queue pending through the clock advances, including the changes of Role.
+	// Check that each Page has actually reached this durable hold before changing eligibility.
+	e.fake(http.MethodPost, e.ftg+"/faults", `{"path":"/bot*/sendMessage","status":429,"times":1,"retry_after_seconds":7200,"body_contains":"\"chat_id\":7001,"}`)
+	dest := e.destination("direct", e.mmConn, "ch-infra-critical", nil, 100)
 	routes.route("published", []string{dest}, []string{id}, nil)
 	fire := func(cluster string) string { return e.fire(cluster, "APIDown", "direct", false) }
 
 	// Check the exact Page reference and both public reads, also for repeated actions at one instant.
 	check := func(g, state string, messengers ...string) {
 		t.Helper()
+		var count int64
+		for _, m := range messengers {
+			if m == "telegram" {
+				count++
+			}
+		}
+		if state == "pending" && count > 0 {
+			eventually(t, "all private Pages waiting through the Telegram hold", func() bool {
+				return h.count(t, `SELECT count(*) FROM direct_messages d
+					JOIN alert_groups g ON g.id=d.alert_group_id
+					JOIN telegram_chat_holds h ON h.connection_id=d.connection_id AND h.chat_id='7001'
+					WHERE g.public_id='`+g+`' AND d.state='waiting' AND d.lease_until IS NULL AND d.next_attempt_at=h.held_until`) == count
+			})
+		}
 		res, err := client.GetAlertGroupTimelineWithResponse(ctx, g, &apiclient.GetAlertGroupTimelineParams{
 			Kind: &[]apiclient.TimelineKind{"escalation"}, Order: new(apiclient.GetAlertGroupTimelineParamsOrder("asc"))})
 		if err != nil || res.JSON200 == nil {

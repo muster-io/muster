@@ -276,7 +276,11 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 	var out Outcome
 	var rejected, lost *Outcome
 	if held != nil {
-		out = *held
+		out, err = w.heldCall(ctx, org, a.destination, true, *held)
+		if err != nil {
+			leave()
+			return false, err
+		}
 	} else {
 	send:
 		for {

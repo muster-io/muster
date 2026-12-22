@@ -87,6 +87,8 @@ type Settings struct {
 	Proxy   *outbound.Proxy
 	Owner   outbound.Owner
 	Route   Route
+	// Business dates chat holds alongside Network.Real on a running installation.
+	Business clock.Clock
 }
 
 // Client calls the Bot API of one Connection, in the interactive and the delivery client classes, and in the
@@ -383,6 +385,21 @@ type sentMessage struct {
 
 // sendMessage sends m. Only the adapter calls it, from the delivery worker and the interactive path (lint 3).
 func (c *Client) sendMessage(ctx context.Context, class outbound.Class, m outgoing) (sentMessage, Result) {
+	if id, ok := m.ChatID.(int64); ok && id > 0 {
+		// A person's Telegram id is the private chat address. Mask it in the
+		// entire outbound record, including echoes in an error or response header.
+		secrets := []logging.Secret{logging.Secret(strconv.FormatInt(id, 10))}
+		// A short numeric id can occur inside a signed action. Redact complete
+		// signatures before replacing the id so it cannot obscure their shape.
+		if m.ReplyMarkup != nil {
+			for _, row := range m.ReplyMarkup.InlineKeyboard {
+				for _, button := range row {
+					secrets = append(secrets, logging.Secret(button.CallbackData))
+				}
+			}
+		}
+		ctx = outbound.WithSecrets(ctx, secrets...)
+	}
 	var out sentMessage
 	return out, c.call(ctx, clientKey{class: class}, http.MethodPost, "sendMessage", m, &out)
 }
@@ -452,10 +469,20 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 	if method == "getUpdates" {
 		skip = noUpdates
 	}
+	var received, business time.Time
+	var onRetryAfter func(time.Time)
+	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText") {
+		onRetryAfter = func(at time.Time) {
+			received, business = at, c.settings.Business.Now()
+		}
+	}
 	res, err := oc.Do(ctx, outbound.Request{Method: httpMethod, URL: "/bot" + string(c.settings.Token) + "/" + method,
 		Header: header, Body: data, Mapping: mapping, ClassifyBody: classifyBody, Operation: method,
-		SkipRecord: skip})
+		SkipRecord: skip, OnRetryAfter: onRetryAfter})
 	r := resultOf(res, err)
+	if !received.IsZero() && r.Outcome.Kind == delivery.OutcomeRetryAfter {
+		r.Outcome.DateRetryAfter(received, business)
+	}
 	r.Body = res.Body
 	if !r.OK() || out == nil {
 		return r

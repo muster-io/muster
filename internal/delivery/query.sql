@@ -1289,6 +1289,18 @@ RETURNING id;
 -- that holds thousands of Alert Groups for hours adds no read to a call; NOT held_by_maintenance decides.
 -- name: NextDeliveryWork :one
 WITH due AS (
+    -- A free message behind a lease of the same person must not make another replica spin.
+    SELECT 'direct' AS kind, m.next_attempt_at AS at, m.lease_until, NULL::bigint AS destination_id
+    FROM direct_messages m
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+      AND (m.lease_until IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM direct_messages busy
+          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL))
+    UNION ALL
     SELECT 'delivery' AS kind, f.at, f.lease_until, ds.id AS destination_id
     FROM destinations ds
     CROSS JOIN LATERAL (SELECT y.next_attempt_at AS at, y.lease_until
@@ -3327,3 +3339,191 @@ UPDATE direct_messages d SET state = 'dropped', ended_at = @at::timestamptz
 FROM waiting w, connections c
 WHERE d.org_id = @org_id AND d.id = w.id AND c.org_id = @org_id AND c.id = d.connection_id
 RETURNING d.page_id, d.public_id, c.public_id AS connection_public_id;
+
+-- Bound a visit even when a new Page is queued at the very same instant.
+-- A short claim of heads can still expose other due Pages for the same people.
+-- name: CountDueDirectMessages :one
+SELECT count(*) FROM direct_messages m
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+  AND m.next_attempt_at <= @due::timestamptz;
+
+-- Pick a single head before skipping locks so another replica never takes a second
+-- row of a person. The partial unique index covers concurrent inserts and future edits.
+-- name: ClaimDueDirectMessages :many
+WITH heads AS MATERIALIZED (
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    FROM direct_messages m
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
+      AND m.next_attempt_at <= @due::timestamptz
+      AND (sqlc.narg('skip_connections')::bigint[] IS NULL
+           OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
+      AND (m.lease_until <= @real_now::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
+          SELECT 1 FROM direct_messages busy
+          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+    ORDER BY m.connection_id, m.user_id, m.critical DESC, m.next_attempt_at, m.id
+), due AS MATERIALIZED (
+    SELECT d.id FROM direct_messages d
+    JOIN heads h ON h.id = d.id
+    WHERE d.org_id = @org_id AND d.state IN ('waiting', 'sending')
+      AND d.next_attempt_at <= @due::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= @real_now)
+    ORDER BY d.critical DESC, d.next_attempt_at, d.id
+    LIMIT @batch_size::bigint
+    FOR NO KEY UPDATE OF d SKIP LOCKED
+), claimed AS (
+    UPDATE direct_messages x
+    SET lease_owner = @owner::text, lease_until = @until::timestamptz
+    FROM due
+    WHERE x.org_id = @org_id AND x.id = due.id
+    RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
+)
+SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical DESC, next_attempt_at, id;
+
+-- Lock only after the dispatcher locked the Alert Group. Check expiry after acquiring the lock.
+-- name: LockDirectMessage :one
+SELECT lease_until FROM direct_messages
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND state IN ('waiting', 'sending')
+FOR NO KEY UPDATE;
+
+-- Read afresh after the locks. A completed chain or rule still Pages, a stopped one does not.
+-- name: GetDirectAttempt :one
+SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
+       c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
+       (c.deleted_at IS NOT NULL)::boolean AS deleted, o.direct_messages AS enabled,
+       coalesce(a.external_id, '')::text AS account, coalesce(u.language, 'en')::text AS language,
+       (u.status = 'active' AND u.role IN ('admin', 'responder'))::boolean AS eligible,
+       r.chain_name, r.generation, (r.state = 'stopped' OR n.state = 'stopped')::boolean AS stopped,
+       p.step_number, p.again, coalesce(p.importance, n.importance)::text AS importance,
+       coalesce(s.name, '')::text AS schedule, coalesce(st.name, '')::text AS on_call_team,
+       rt.name AS route, rt.snooze_durations_seconds,
+       coalesce((SELECT string_agg(t.name, ', ' ORDER BY gt.joined_at, gt.team_id)
+                 FROM alert_group_teams gt JOIN teams t ON t.org_id = gt.org_id AND t.id = gt.team_id
+                 WHERE gt.org_id = m.org_id AND gt.alert_group_id = m.alert_group_id), '')::text AS teams,
+       -- Before a warning takes a token, honor a critical Page already due and
+       -- the same account's shared wait, including the margin after a refusal.
+       -- A provider error has its own retry deadline, checked only once due.
+       coalesce((SELECT min(earlier.next_attempt_at) FROM direct_messages earlier
+                 WHERE NOT m.critical AND earlier.org_id = m.org_id AND earlier.connection_id = m.connection_id
+                   AND earlier.user_id = m.user_id AND earlier.critical AND earlier.state = 'waiting'
+                   AND (earlier.next_attempt_at <= @due::timestamptz OR
+                        (earlier.created_at <= @due::timestamptz AND earlier.last_error_class IS NULL
+                         AND earlier.account_link_id = m.account_link_id))),
+                '0001-01-01 00:00:00+00')::timestamptz AS critical_at,
+       coalesce((SELECT max(prev.sent_at) FROM direct_messages prev
+                 WHERE prev.org_id = m.org_id AND prev.connection_id = m.connection_id AND prev.user_id = m.user_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS last_sent_at
+FROM direct_messages m
+JOIN organizations o ON o.id = m.org_id
+JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id
+JOIN pages p ON p.org_id = m.org_id AND p.id = m.page_id
+JOIN escalation_runs r ON r.org_id = m.org_id AND r.id = m.escalation_run_id
+JOIN notification_rule_runs n ON n.org_id = m.org_id AND n.id = m.notification_rule_run_id
+JOIN routes rt ON rt.org_id = m.org_id AND rt.id = @route_id
+LEFT JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id
+    AND a.user_id = m.user_id AND a.connection_id = m.connection_id
+LEFT JOIN schedules s ON s.org_id = p.org_id AND s.id = p.schedule_id
+LEFT JOIN teams st ON st.org_id = s.org_id AND st.id = s.team_id
+WHERE m.org_id = @org_id AND m.id = @id;
+
+-- name: StartDirectSend :execrows
+UPDATE direct_messages SET state = 'sending', lease_until = @until::timestamptz
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
+
+-- A refusal by the limiter or a 429 does not spend a retry.
+-- name: RecordDirectAttempt :execrows
+UPDATE direct_messages SET state = @state, reason = sqlc.narg('reason'), lease_owner = NULL, lease_until = NULL,
+    ended_at = CASE WHEN @state = 'waiting' THEN NULL ELSE @at::timestamptz END,
+    next_attempt_at = @due::timestamptz, chat_id = sqlc.narg('chat_id'), message_id = sqlc.narg('message_id'),
+    sent_at = CASE WHEN @state = 'sent' THEN @at::timestamptz END,
+    attempts = attempts + CASE WHEN @counted::boolean THEN 1 ELSE 0 END,
+    last_error_class = sqlc.narg('error_class')::text,
+    first_failed_at = CASE WHEN sqlc.narg('error_class')::text = 'transient'
+                           THEN coalesce(first_failed_at, @at::timestamptz) ELSE first_failed_at END
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @real_now::timestamptz;
+
+-- Move the waiting set to the shared spacing or token deadline together. Otherwise a clock
+-- advance between two separate deferrals can let a warning pass a critical Page.
+-- Leave a row being stopped by another transaction to that transaction. A row queued
+-- concurrently sees the same shared wait in GetDirectAttempt. When it extends
+-- a provider retry, clear the class as on an individual limiter refusal.
+-- A longer retry, the attempt count and first failure time stay untouched.
+-- name: SpaceDirectMessages :exec
+UPDATE direct_messages m SET next_attempt_at = @until::timestamptz, last_error_class = NULL
+WHERE m.org_id = @org_id AND m.id IN (
+    SELECT d.id FROM direct_messages d
+    WHERE d.org_id = @org_id AND d.connection_id = @connection_id AND d.user_id = @user_id
+      AND d.state = 'waiting' AND d.lease_until IS NULL AND d.next_attempt_at < @until
+    FOR NO KEY UPDATE SKIP LOCKED
+);
+
+-- name: TelegramChatHold :one
+SELECT coalesce(max(held_until), '0001-01-01 00:00:00+00')::timestamptz AS held_until
+FROM telegram_chat_holds
+WHERE org_id = @org_id AND connection_id = @connection_id AND chat_id = @chat_id;
+
+-- A prepared post, edit or reply can wait for its turn after taking a token.
+-- Read the latest chat hold and the Connection bucket in a single snapshot
+-- before HTTP. A future refill with one token is the hold set by HoldBucket.
+-- The adapter supplies the chat. When the local gate prevents calling it,
+-- use the channel or discussion group of the Destination on this Connection.
+-- name: TelegramSendHold :one
+SELECT coalesce((SELECT max(h.held_until) FROM telegram_chat_holds h
+                 WHERE h.org_id = @org_id AND h.connection_id = @connection_id
+                   AND h.chat_id = CASE WHEN @destination_id::bigint = 0 THEN @chat_id::text ELSE (
+                       SELECT CASE WHEN @discussion::boolean THEN d.telegram_discussion_chat_id::text
+                                   ELSE coalesce(d.telegram_channel_chat_id::text, d.telegram_channel_id) END
+                       FROM destinations d
+                       WHERE d.org_id = @org_id AND d.id = @destination_id AND d.connection_id = @connection_id
+                   ) END),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce((SELECT b.refilled_at FROM rate_limit_buckets b
+                 WHERE b.org_id = @org_id AND b.subject_kind = 'connection'
+                   AND b.subject_id = @connection_id AND b.tokens = 1),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until;
+
+-- Keep the Alert Group and direct message locks if a refusal must re-render
+-- the delivery. Root edits take the delivery before the Connection bucket.
+-- name: SavepointDirectBucket :exec
+SAVEPOINT direct_bucket;
+
+-- name: RollbackDirectBucket :exec
+ROLLBACK TO SAVEPOINT direct_bucket;
+
+-- All replicas take the Connection bucket first, then see the previous writer's chat in a new statement.
+-- name: LockTelegramBucket :one
+SELECT refilled_at FROM rate_limit_buckets
+WHERE org_id = @org_id AND subject_kind = 'connection' AND subject_id = @connection_id
+FOR UPDATE;
+
+-- name: HoldTelegramChat :one
+INSERT INTO telegram_chat_holds (org_id, connection_id, chat_id, held_until, limited_at)
+VALUES (@org_id, @connection_id, @chat_id, @until, @at)
+ON CONFLICT (org_id, connection_id, chat_id, limited_at) DO UPDATE
+    SET held_until = greatest(telegram_chat_holds.held_until, excluded.held_until)
+WHERE telegram_chat_holds.org_id = @org_id
+RETURNING held_until;
+
+-- The chat keeps the longest of its own delays. The Connection takes the deadline
+-- of the later answer of each pair, including when an earlier answer commits last.
+-- name: TelegramDeadlines :one
+SELECT coalesce(max(held_until) FILTER (WHERE chat_id = @chat_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS chat_until,
+       coalesce(max(CASE WHEN limited_at > @at::timestamptz THEN held_until
+                         WHEN limited_at < @at::timestamptz THEN @until::timestamptz
+                         ELSE greatest(held_until, @until::timestamptz) END)
+                FILTER (WHERE chat_id <> @chat_id),
+                '0001-01-01 00:00:00+00')::timestamptz AS connection_until
+FROM telegram_chat_holds
+WHERE org_id = @org_id AND connection_id = @connection_id
+  AND (chat_id = @chat_id OR limited_at BETWEEN @since::timestamptz AND @through::timestamptz);
+
+-- name: PruneTelegramChatHolds :execrows
+DELETE FROM telegram_chat_holds h
+WHERE h.org_id = @org_id AND (h.connection_id, h.chat_id, h.limited_at) IN (
+    SELECT v.connection_id, v.chat_id, v.limited_at FROM telegram_chat_holds v
+    WHERE v.org_id = @org_id AND v.limited_at < @before::timestamptz AND v.held_until <= @due::timestamptz
+    ORDER BY v.limited_at, v.connection_id, v.chat_id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
+);

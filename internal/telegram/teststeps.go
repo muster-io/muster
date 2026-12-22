@@ -6,6 +6,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -59,9 +60,12 @@ type stepSender struct {
 	out     outgoing
 	plain   outgoing
 	asPlain bool
-	sent    outgoing
-	answer  sentMessage
-	result  Result
+	// left remembers any request that left Muster, including a rejected
+	// markup request before a plain retry was held by another Destination.
+	left   bool
+	sent   outgoing
+	answer sentMessage
+	result Result
 }
 
 var _ delivery.Adapter = (*stepSender)(nil)
@@ -77,14 +81,28 @@ func (s *stepSender) pick() outgoing {
 
 // Publish sends the prepared channel post in the client class of c.
 func (s *stepSender) Publish(ctx context.Context, c delivery.Call, _ delivery.Message) delivery.Outcome {
+	return s.sendMessage(ctx, c)
+}
+
+func (s *stepSender) sendMessage(ctx context.Context, c delivery.Call) delivery.Outcome {
+	chat := fmt.Sprint(s.out.ChatID)
+	if held := s.adapter.held(ctx, s.target, chat); held != nil {
+		return *held
+	}
 	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, s.pick())
-	return s.adapter.sent(s.target, c, s.result, s.answer)
+	s.left = s.left || !s.result.Blocked
+	return s.adapter.sent(ctx, s.target, chat, s.result, s.answer)
 }
 
 // Update edits the post messageID to the prepared message in the client class of c.
 func (s *stepSender) Update(ctx context.Context, c delivery.Call, messageID string, _ delivery.Message) delivery.Outcome {
+	chat := s.target.channel()
+	if held := s.adapter.held(ctx, s.target, chat); held != nil {
+		return *held
+	}
 	s.answer, s.result = s.target.Client.editMessageText(ctx, c.Class, s.pick())
-	o := s.adapter.outcome(s.target, c, s.result)
+	s.left = s.left || !s.result.Blocked
+	o := s.adapter.outcome(ctx, s.target, chat, s.result)
 	if o.Kind == delivery.OutcomeOK {
 		o.MessageID = messageID
 	}
@@ -93,8 +111,7 @@ func (s *stepSender) Update(ctx context.Context, c delivery.Call, messageID stri
 
 // Reply sends the prepared comment in the client class of c.
 func (s *stepSender) Reply(ctx context.Context, c delivery.Call, _ delivery.Root, _ delivery.Message) delivery.Outcome {
-	s.answer, s.result = s.target.Client.sendMessage(ctx, c.Class, s.pick())
-	return s.adapter.sent(s.target, c, s.result, s.answer)
+	return s.sendMessage(ctx, c)
 }
 
 // LengthLimit is the longest message.
@@ -132,7 +149,7 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 		if err != nil {
 			return delivery.StepOutcome{}, err
 		}
-		out.Requests, out.Sent = append(out.Requests, st), delivery.Left(st)
+		out.Requests, out.Sent = append(out.Requests, st), s.left
 		if !st.OK() {
 			return out, nil
 		}
@@ -149,7 +166,7 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 		if err != nil {
 			return delivery.StepOutcome{}, err
 		}
-		out.Requests, out.Sent = append(out.Requests, st), delivery.Left(st)
+		out.Requests, out.Sent = append(out.Requests, st), s.left
 		if !st.OK() {
 			return out, nil
 		}
@@ -167,12 +184,10 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 	if err != nil {
 		return delivery.StepOutcome{}, err
 	}
-	st, reply, err := t.reply(ctx, d, tg, *m.Reply, would, post)
+	st, reply, left, err := t.reply(ctx, d, tg, *m.Reply, would, post)
 	if err != nil {
 		return delivery.StepOutcome{}, err
 	}
-	// A reply that waited for the copy in vain has no request: it sent nothing.
-	left := st.Request != nil && delivery.Left(st)
 	out.Requests, out.Sent = append(out.Requests, st), out.Sent || left
 	if st.OK() && reply != 0 {
 		out.ReplyRef = strconv.FormatInt(reply, 10)
@@ -183,19 +198,20 @@ func (t *Tester) Step(ctx context.Context, in delivery.StepInput) (delivery.Step
 // reply sends the Thread reply m of a step with the line would under the copy of the channel post, within one budget
 // that the wait for the copy shares: a copy that does not appear in it fails the reply as Transient with nothing sent,
 // and a reply limited after it waited for the copy says that the wait took part of the budget. It returns the id of
-// the reply in the discussion group, 0 for none, by which a press on its buttons finds the run (C-42.FR-5).
+// the reply in the discussion group, 0 for none, by which a press on its buttons finds the run (C-42.FR-5),
+// and whether a request left Muster.
 func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m messages.Message, would string,
-	post int64) (delivery.TestStep, int64, error) {
+	post int64) (delivery.TestStep, int64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
 	copyID, found, waited, err := t.waitCopy(ctx, tg, post)
 	switch {
 	case err != nil:
-		return delivery.TestStep{}, 0, err
+		return delivery.TestStep{}, 0, false, err
 	case !found:
 		return delivery.TestStep{Name: delivery.RequestReply, ErrorClass: string(delivery.OutcomeTransient),
-			Error: errorNoCopy, Duration: t.real().Now().Sub(start)}, 0, nil
+			Error: errorNoCopy, Duration: t.real().Now().Sub(start)}, 0, false, nil
 	}
 	s := &stepSender{adapter: t.Adapter, target: tg, out: replyMessage(tg, m, writer{}, mentioned(would, writer{}),
 		copyID), plain: replyMessage(tg, m, writer{plain: true}, mentioned(would, writer{plain: true}), copyID)}
@@ -205,7 +221,7 @@ func (t *Tester) reply(ctx context.Context, d delivery.Destination, tg Target, m
 	if err == nil && waited && st.ErrorClass == delivery.ClassLimited {
 		st.Error = errorLateCopy
 	}
-	return st, s.answer.MessageID, err
+	return st, s.answer.MessageID, s.left, err
 }
 
 // request makes op of s on the interactive path within the budget, as send does.

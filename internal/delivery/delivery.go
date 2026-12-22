@@ -31,6 +31,7 @@ import (
 	"github.com/muster-io/muster/internal/internalalerts"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
@@ -170,8 +171,9 @@ const (
 // everyone that line left out, by their names, a template's tokens included (LeftOutMentions), and of the people it
 // named by the plain name for want of a marker, which mentions nobody (Plain, C-22.FR-16). A notification of a
 // Notification gateway that Muster refused without reaching the gateway — its Connection is gone, or its info no
-// longer declares the role gateway — is NotSent (C-30.FR-8); one that the outbound policy blocks reached the policy and
-// is not.
+// longer declares the role gateway — is NotSent (C-30.FR-8). An adapter that observes a shared Telegram chat hold
+// before HTTP also sets NotSent on its RetryAfter, so the worker reschedules the row without counting a new call.
+// A call blocked by the outbound policy reached the policy and is counted.
 type Outcome struct {
 	Kind            OutcomeKind
 	MessageID       string
@@ -192,10 +194,15 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
-	// heldUntil is set in a round on a RetryAfter — an answer, or the outcome that stands for a call the round's gate
-	// held (gate): the end of the hold the gate keeps, on the business clock, which its record takes as is instead of
-	// measuring the delay again, so that every row of one hold becomes due at the same time.
+	// limitedAt is the real-clock receipt time for a Telegram chat's 429.
+	limitedAt time.Time
+	// heldUntil is the business deadline of a RetryAfter, captured at receipt before a shared
+	// Telegram hold can wait on a lock, or when a round's gate first sees another adapter's answer.
+	// The gate, record and interactive path all take this deadline as is.
 	heldUntil time.Time
+	// A Telegram chat and the whole Connection can have different deadlines
+	// when the 429s that triggered the wider hold settled out of order.
+	connectionUntil time.Time
 }
 
 // Call is one adapter call: its client class (ADR-0015) — delivery for the worker, interactive for the interactive
@@ -490,6 +497,7 @@ type queries interface {
 	slackPressQueries
 	reachQueries
 	pageQueries
+	directQueries
 	maintenanceQueries
 	RecordThreadOpened(ctx context.Context, arg dbgen.RecordThreadOpenedParams) error
 	SetDestinationTemplateError(ctx context.Context, arg dbgen.SetDestinationTemplateErrorParams) (
@@ -908,4 +916,26 @@ func nonEmpty(s string) pgtype.Text {
 		return pgtype.Text{}
 	}
 	return pgtype.Text{String: s, Valid: true}
+}
+
+// DirectMessenger sends a Page in a person's chat without a Destination. A messenger
+// adapter implements it only once it supports Pages by direct message.
+type DirectMessenger interface {
+	SendDirect(context.Context, Call, DirectContent) DirectOutcome
+}
+
+// DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
+type DirectContent struct {
+	ConnectionPublicID, Account string
+	Message                     messages.Message
+	// CheckTelegram runs after the bot lookup, immediately before sendMessage.
+	// A non-nil result prevents HTTP and goes back to the worker unchanged.
+	CheckTelegram func(context.Context) *DirectOutcome
+}
+
+// DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.
+type DirectOutcome struct {
+	Outcome
+	ChatID, Reason string
+	abandoned      bool // The final lease check failed. Leave the row to its current or next owner.
 }

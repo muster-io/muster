@@ -250,3 +250,55 @@ func TestDestinationTestRunsTelegram(t *testing.T) {
 	}
 	t.Logf("without Billing: %s", strings.SplitN(sentText(t, ru.Steps[0].Requests[0]), "\n", 2)[0])
 }
+
+// Two Destinations of one chat have their own limiters. Only the first test
+// reaches Telegram. A second test observes the shared chat hold before HTTP
+// and must leave no destination.tested entry (C-42.FR-10).
+func TestDestinationTestRunsTelegramSharedHold(t *testing.T) {
+	h := Start(t, DevProcess)
+	e := newTGD(t, h, h.Replicas[0])
+	create := func(name string) string {
+		t.Helper()
+		var created struct {
+			Destination struct {
+				ID string `json:"id"`
+			} `json:"destination"`
+		}
+		a := e.create(name, "@muster_alerts", 100)
+		if a.status != http.StatusCreated {
+			t.Fatalf("create %s: HTTP %d", name, a.status)
+		}
+		decode(t, a, &created)
+		return created.Destination.ID
+	}
+	first, second := create("first"), create("second")
+	run := func(dest string, expected int64) {
+		t.Helper()
+		var r testRun
+		a := e.api.do(http.MethodPost, "/api/v1/destinations/"+dest+"/test-runs", `{"source":{"kind":"example"}}`)
+		decode(t, a, &r)
+		if a.status != http.StatusCreated || len(r.Steps) != 1 || len(r.Steps[0].Requests) != 1 {
+			t.Fatalf("create test run: HTTP %d, %d steps", a.status, len(r.Steps))
+		}
+		req := r.Steps[0].Requests[0]
+		if req.ErrorClass != "retry_after" || expected == 1 && (req.ResponseStatus == nil || *req.ResponseStatus != 429) ||
+			expected == 0 && req.ResponseStatus != nil {
+			t.Fatalf("unexpected status of the test request for %s: %s", dest, req.ErrorClass)
+		}
+		if n := h.count(t, `SELECT count(*) FROM audit_log WHERE action='destination.tested' AND details ->> 'run'='`+r.ID+`'`); n != expected {
+			t.Fatalf("%d destination.tested entries, want %d", n, expected)
+		}
+	}
+	e.fake(http.MethodPost, e.ftg+"/faults", `{"path":"/bot*/sendMessage","status":429,"times":1,"retry_after_seconds":60}`)
+	run(first, 1)
+	run(second, 0)
+	var sends int
+	for _, r := range e.requests() {
+		if strings.HasSuffix(r.Path, "/sendMessage") {
+			sends++
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("two tests sent %d requests to the held chat", sends)
+	}
+}

@@ -66,9 +66,11 @@ type Request struct {
 //
 // Path is an exact path or a path.Match pattern, in which `*` matches any run of characters within one segment (`?`
 // and `[...]` work as there too). An
+// optional BodyContains must also occur in the recorded request body. An
 // exact path wins over patterns, and among patterns the one added first wins. Times is how many requests the fault
 // hits before it is removed; 0 is every request until the faults are reset.
 type Fault struct {
+	BodyContains      string `json:"body_contains,omitempty"`
 	Path              string `json:"path"`
 	Status            int    `json:"status"`
 	RetryAfterSeconds int    `json:"retry_after_seconds"`
@@ -125,9 +127,11 @@ type fault struct {
 
 // Server wraps a fake's own handler with recording, faults and the control endpoints.
 type Server struct {
-	name    string
-	handler http.Handler
-	control *http.ServeMux
+	// RetryAfter writes a fake-specific 429 body for a scripted delay without an explicit answer.
+	RetryAfter func(http.ResponseWriter, time.Duration)
+	name       string
+	handler    http.Handler
+	control    *http.ServeMux
 
 	mu sync.Mutex
 	// requests are pointers, so that the status of an answer can be filled in after the request was recorded; a request
@@ -290,7 +294,7 @@ func (s *Server) ResetRequests() {
 	s.requests, s.first = nil, 0
 }
 
-// SetFault adds a fault, replacing an earlier one for the same path in its place.
+// SetFault adds a fault, replacing an earlier one for the same path and body condition in its place.
 func (s *Server) SetFault(f Fault) error {
 	if err := f.Validate(); err != nil {
 		return err
@@ -299,7 +303,7 @@ func (s *Server) SetFault(f Fault) error {
 	defer s.mu.Unlock()
 	nf := &fault{Fault: f, left: f.Times}
 	for i, old := range s.faults {
-		if old.Path == f.Path {
+		if old.Path == f.Path && old.BodyContains == f.BodyContains {
 			s.faults[i] = nf
 			return nil
 		}
@@ -315,12 +319,12 @@ func (s *Server) ResetFaults() {
 }
 
 // takeFault returns the fault for the request path p and counts the hit, removing the fault after its last one.
-func (s *Server) takeFault(p string) (Fault, bool) {
+func (s *Server) takeFault(p, body string) (Fault, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.faults, func(f *fault) bool { return f.Path == p })
+	i := slices.IndexFunc(s.faults, func(f *fault) bool { return f.Path == p && strings.Contains(body, f.BodyContains) })
 	if i < 0 {
-		i = slices.IndexFunc(s.faults, func(f *fault) bool { return f.matches(p) })
+		i = slices.IndexFunc(s.faults, func(f *fault) bool { return f.matches(p) && strings.Contains(body, f.BodyContains) })
 	}
 	if i < 0 {
 		return Fault{}, false
@@ -347,7 +351,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req := s.record(r)
 	sw := &statusWriter{ResponseWriter: w}
 	// A handler that aborts with a panic skips this, and its request keeps the status 0.
-	if s.serve(sw, r) {
+	if s.serve(sw, r, req.Body) {
 		s.mu.Lock()
 		req.Status = sw.answered()
 		s.mu.Unlock()
@@ -355,8 +359,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serve answers r and reports whether an answer was written.
-func (s *Server) serve(w http.ResponseWriter, r *http.Request) bool {
-	f, faulted := s.takeFault(r.URL.Path)
+func (s *Server) serve(w http.ResponseWriter, r *http.Request, body string) bool {
+	f, faulted := s.takeFault(r.URL.Path, body)
 	if !faulted {
 		s.handler.ServeHTTP(w, r)
 		return true
@@ -366,7 +370,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) bool {
 		if !wait(r.Context(), delay) {
 			return false
 		}
-		writeFault(w, f)
+		if s.RetryAfter != nil && f.Status == http.StatusTooManyRequests && f.RetryAfterSeconds > 0 && f.Body == "" {
+			w.Header().Set("Retry-After", strconv.Itoa(f.RetryAfterSeconds))
+			s.RetryAfter(w, time.Duration(f.RetryAfterSeconds)*time.Second)
+		} else {
+			writeFault(w, f)
+		}
 		return true
 	}
 	held := &heldAnswer{header: http.Header{}}

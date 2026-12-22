@@ -28,6 +28,8 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
+	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/groups"
 	idb "github.com/muster-io/muster/internal/internalalerts/dbgen"
 	"github.com/muster-io/muster/internal/logging"
@@ -35,6 +37,7 @@ import (
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/telegram"
 )
 
 const orgID = 1
@@ -202,6 +205,7 @@ type (
 // fakeDB is the database of the package in memory, with the semantics of its queries: due on the business clock,
 // leased on the real clock, the token buckets of the limiters and the head-of-line order of Thread replies.
 type fakeDB struct {
+	*directQueue
 	mu sync.Mutex
 	// orgButtons is the Organization's button set as organizations.buttons stores it, nil for every button.
 	orgButtons []byte
@@ -2375,13 +2379,23 @@ func (t fakeTx) end() {
 	}
 }
 
-func (t fakeTx) Commit(context.Context) error   { t.end(); return nil }
+func (t fakeTx) Commit(context.Context) error {
+	t.end()
+	if t.b != nil && t.b.onCommit != nil {
+		after := t.b.onCommit
+		t.b.onCommit = nil
+		after()
+	}
+	return nil
+}
+
 func (t fakeTx) Rollback(context.Context) error { t.end(); return nil }
 
 // fakeBeginner begins fake transactions; open is how many have not ended.
 type fakeBeginner struct {
-	err  error
-	open int
+	err      error
+	open     int
+	onCommit func()
 }
 
 func (b *fakeBeginner) Begin(context.Context) (pgx.Tx, error) {
@@ -3867,5 +3881,422 @@ func TestWorkerHoldReadsKeptBackAgain(t *testing.T) {
 	if keepErr != nil || len(e.rec.Calls()) != 0 || !d.heldMaintenance || d.owner != "" || !d.next.Equal(infinity) ||
 		d.publishedAt != nil {
 		t.Errorf("a held delivery read with a stale Alert Group: %v, calls %+v, delivery %+v", keepErr, e.rec.Calls(), d)
+	}
+}
+
+// sharedTarget is one channel and its discussion group behind two Destinations.
+type sharedTarget struct{ telegram.Target }
+
+func (s sharedTarget) TelegramTarget(context.Context, int64) (telegram.Target, error) {
+	return s.Target, nil
+}
+
+func (s sharedTarget) TelegramConn(_ context.Context, id string) (telegram.Conn, error) {
+	return telegram.Conn{ID: s.ConnectionID, PublicID: id, Client: s.Client}, nil
+}
+
+func telegram429(t *testing.T, connection int64, holds telegram.ChatHolds) (*telegram.Adapter, *faketelegram.Fake) {
+	t.Helper()
+	return telegram429Recorded(t, connection, holds, clock.Clocks{Real: clock.Real{}}, nil, 7)
+}
+
+type delayedRecord func()
+
+func (f delayedRecord) Record(context.Context, outbound.Record) { f() }
+
+func telegram429Recorded(t *testing.T, connection int64, holds telegram.ChatHolds,
+	clocks clock.Clocks, record outbound.Recorder, delay int) (*telegram.Adapter, *faketelegram.Fake) {
+	t.Helper()
+	f := faketelegram.New()
+	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close(t.Context()) })
+	if err := f.SetFault(fakeserver.Fault{Path: "/bot*/sendMessage", Status: 429, RetryAfterSeconds: delay}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := telegram.NewClient(telegram.Network{Policy: outbound.StaticPolicy(p), Log: logging.New(&bytes.Buffer{}, logging.LevelInfo),
+		Real: clocks.Real, Recorder: record}, telegram.Settings{BaseURL: f.URL(), Token: faketelegram.SecondBotToken,
+		Business: clocks.Business, Owner: outbound.Owner{Connection: connection}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := sharedTarget{telegram.Target{
+		Client: c, ConnectionID: connection, ChannelID: faketelegram.ChannelID, GroupID: faketelegram.GroupID}}
+	return &telegram.Adapter{Holds: holds, Targets: target, Conns: target}, f
+}
+
+func TestTelegramSharedHoldAttempts(t *testing.T) {
+	for _, kind := range []string{"publication", "update", "thread_reply"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newEnv(t)
+			e.db.directQueue = &directQueue{}
+			d1, d2 := e.db.dests[destMM], e.db.dests[destWH]
+			d1.typ, d2.typ, d2.connection = delivery.TypeTelegram, delivery.TypeTelegram, d1.connection
+			e.db.routeDests[routeID] = []int64{d1.id, d2.id}
+			e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			if kind != "publication" {
+				e.w.Adapters[delivery.TypeTelegram] = e.rec
+				e.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""), publishedAs("42", ""))
+				e.round(t)
+				e.business.Advance(time.Minute)
+				e.log.Reset()
+			}
+			a, f := telegram429(t, connID, e.svc)
+			e.w.Adapters[delivery.TypeTelegram] = a
+			switch kind {
+			case "update":
+				if err := f.SetFault(fakeserver.Fault{Path: "/bot*/editMessageText", Status: 429, RetryAfterSeconds: 7}); err != nil {
+					t.Fatal(err)
+				}
+				e.enqueue(t, e.group(groups.StatusFiring, "b"), groups.System, annotatedEvent())
+			case "thread_reply":
+				e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, alertsAdded(2, groups.StatusFiring, "fp2"))
+			}
+			count := func() uint64 {
+				return metrics.DeliveryAttempts.With(d1.publicID, kind, "retry_after").Get() +
+					metrics.DeliveryAttempts.With(d2.publicID, kind, "retry_after").Get()
+			}
+			before := count()
+			e.round(t)
+			lines := attemptLines(t, e.log.String())
+			if n := count() - before; n != 1 || len(f.Requests()) != 1 || len(lines) != 1 || lines[0].Kind != kind ||
+				lines[0].Code != 429 || lines[0].Outcome != "retry_after" {
+				t.Fatalf("%d HTTP requests, %d attempts counted, lines %+v", len(f.Requests()), n, lines)
+			}
+			due := e.business.Now().Add(7*time.Second + delivery.TokenMargin)
+			pending := 0
+			for _, d := range e.db.deliveries {
+				if kind != "thread_reply" && d.state == "pending" && d.owner == "" && d.attempts == 0 && d.next.Equal(due) {
+					pending++
+				}
+			}
+			for _, r := range e.db.replies {
+				if kind == "thread_reply" && r.state == "pending" && r.owner == "" && r.attempts == 0 && r.next.Equal(due) {
+					pending++
+				}
+			}
+			if pending != 2 {
+				t.Fatalf("%d of 2 Destinations waiting for the hold", pending)
+			}
+		})
+	}
+}
+
+func TestHeldPointerAndFallback(t *testing.T) {
+	held := deliverytest.RetryAfter(7*time.Second, delivery.ScopeDestination)
+	held.Outcome.NotSent = true
+	t.Run("pointer after a republication", func(t *testing.T) {
+		e, d, _ := publishedWindowed(t)
+		e.log.Reset()
+		e.business.Advance(11 * time.Minute)
+		e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+		e.rec.Script(deliverytest.MethodReply, held)
+		e.acknowledged(t, 2)
+		e.round(t)
+		if lines := attemptLines(t, e.log.String()); d.state != "delivered" || len(lines) != 1 || lines[0].Kind != "publication" ||
+			lines[0].Outcome != "delivered" || e.rec.Count(deliverytest.MethodReply) != 1 {
+			t.Fatalf("held pointer: %+v", lines)
+		}
+	})
+	t.Run("plain text after rejected markup", func(t *testing.T) {
+		e, d := pending(t)
+		e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeMarkupRejected, "markup"), held)
+		e.round(t)
+		if lines := attemptLines(t, e.log.String()); d.state != "pending" || len(lines) != 1 || lines[0].Outcome != "markup_rejected" ||
+			e.rec.Count(deliverytest.MethodPublish) != 2 || !d.next.Equal(business0.Add(7*time.Second+delivery.TokenMargin)) {
+			t.Fatalf("held plaintext fallback: %+v", lines)
+		}
+	})
+}
+
+func TestTelegramDeadlineAfterWait(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		for _, delay := range []time.Duration{5 * time.Second, 9 * time.Second} {
+			t.Run(fmt.Sprintf("interactive %v lock %s", interactive, delay), func(t *testing.T) {
+				e := newEnv(t)
+				e.db.directQueue = &directQueue{onLock: func() { e.business.Advance(delay) }}
+				e.db.dests[destMM].typ = delivery.TypeTelegram
+				a, f := telegram429(t, connID, e.svc)
+				until := e.business.Now().Add(7 * time.Second)
+				if interactive {
+					path := &delivery.Interactive{OrgID: orgID, Store: e.store, Clocks: e.w.Lease.Clocks}
+					d := delivery.Destination{ID: destMM, Type: delivery.TypeTelegram, Connection: e.db.dests[destMM].connection}
+					out, err := path.Do(t.Context(), delivery.Subject{Destination: &d}, delivery.PublishOp(a, delivery.Message{Lines: []string{"test"}}))
+					if err != nil || out.Status != 429 {
+						t.Fatalf("interactive: %d, %v", out.Status, err)
+					}
+				} else {
+					e.w.Adapters[delivery.TypeTelegram] = a
+					e.enqueue(t, e.group(groups.StatusFiring, "test"), groups.System, created())
+					e.round(t)
+					if got := e.only(t).next; !got.Equal(until.Add(delivery.TokenMargin)) {
+						t.Errorf("retry %s, want %s plus the token margin", got, until)
+					}
+				}
+				b := e.db.buckets[bucketKey{"destination", destMM}]
+				if len(f.Requests()) != 1 || !e.db.holdUntil.Equal(until) || b == nil || !b.refilled.Equal(until) {
+					t.Fatalf("lock %s, bucket %+v, shared deadline %s, want %s", delay, b, e.db.holdUntil, until)
+				}
+			})
+		}
+	}
+}
+
+// Return an already observed hold to the worker after part of it has elapsed.
+type delayedTelegramHold struct {
+	*delivery.Service
+	advance func()
+}
+
+func (h delayedTelegramHold) TelegramHold(ctx context.Context, id int64, chat string) (delivery.Outcome, error) {
+	out, err := h.Service.TelegramHold(ctx, id, chat)
+	h.advance()
+	return out, err
+}
+
+// Pause between the Page taking its token and the bot becoming available.
+type duringTelegramLookup struct {
+	telegram.ConnLookup
+	pause func()
+}
+
+func (d duringTelegramLookup) TelegramConn(ctx context.Context, id string) (telegram.Conn, error) {
+	d.pause()
+	return d.ConnLookup.TelegramConn(ctx, id)
+}
+
+func TestTelegramPageBeforeSend(t *testing.T) {
+	for _, tc := range []struct{ change, state, reason string }{
+		{"new owner", "", ""},
+		{"expired behind bucket", "", ""},
+		{"expired during renewal", "", ""},
+		{"cancelled", "", ""},
+		{"hold read failed", "", ""},
+		{"renewal failed", "", ""},
+		{"link replaced", "not_delivered", groups.PageAccountLinkDeleted},
+		{"link removed", "not_delivered", groups.PageAccountLinkDeleted},
+		{"setting disabled", "not_delivered", groups.PageDirectMessagesDisabled},
+		{"disabled during renewal", "not_delivered", groups.PageDirectMessagesDisabled},
+		{"user demoted", "not_delivered", groups.PageNoAccountLink},
+		{"Connection deleted", "not_delivered", groups.PageConnectionDeleted},
+		{"run stopped", "dropped", ""},
+		{"chains restarted", "dropped", ""},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.ConnectionID = connID
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a, f := telegram429(t, connID, e.svc)
+			expire := func() { e.real.Advance(e.w.Lease.Duration) }
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				switch tc.change {
+				case "new owner":
+					q.claimed.Owner = "another"
+				case "expired behind bucket":
+					q.onLock = expire
+				case "expired during renewal":
+					q.onStart = func() { e.begin.onCommit = expire }
+				case "cancelled":
+					q.onHoldRead = cancel
+				case "hold read failed":
+					q.fail = "held"
+				case "renewal failed":
+					q.fail = "start"
+				case "link replaced":
+					q.row.Account = "85296375"
+				case "link removed":
+					q.row.Account = ""
+				case "setting disabled":
+					q.row.Enabled = false
+				case "disabled during renewal":
+					q.onStart = func() { q.row.Enabled = false }
+				case "user demoted":
+					q.onHoldRead = func() { q.row.Eligible = false }
+				case "Connection deleted":
+					q.row.Deleted = true
+				case "run stopped":
+					q.row.Stopped = true
+				case "chains restarted":
+					q.row.Generation++
+				}
+				if tc.state != "" {
+					// A stop or refusal wins over a concurrent hold.
+					q.holdUntil = e.business.Now().Add(time.Minute)
+				}
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			if _, err := e.w.Round(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if e.db.calls["TakeTokens"] != 1 || len(f.Requests()) != 0 || !q.limitedAt.IsZero() || strings.Contains(e.log.String(), "direct_message_attempt_failed") {
+				t.Fatal("sent a request or recorded a Telegram answer")
+			}
+			if tc.state == "" {
+				if len(q.recorded) != 0 || len(q.ended) != 0 {
+					t.Fatalf("settled after losing permission to proceed: %+v", q.recorded)
+				}
+				return
+			}
+			if len(q.recorded) != 1 || len(q.ended) != 1 || q.ended[0].Delivered || q.ended[0].Reason != tc.reason ||
+				q.recorded[0].State != tc.state || q.recorded[0].Counted || q.recorded[0].ErrorClass.Valid {
+				t.Fatalf("prepared Page: records %+v, outcomes %+v", q.recorded, q.ended)
+			}
+		})
+	}
+}
+
+// The lookup nearly uses up the original lease. A stop while Telegram
+// acknowledges the request must leave this one accepted Page delivered.
+func TestTelegramPageSendLease(t *testing.T) {
+	e := roundEnv(t, 0)
+	q := addDirectQueue(e, 1)
+	q.row.ConnectionID = connID
+	a, f := telegram429Recorded(t, connID, e.svc, e.w.Lease.Clocks, delayedRecord(func() {
+		if e.begin.open != 0 {
+			t.Error("a transaction crossed the HTTP request")
+		}
+		e.real.Advance(2 * time.Second)
+		q.row.Stopped = true
+	}), 7)
+	f.ResetFaults()
+	if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+		From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+		t.Fatal(err)
+	}
+	a.Conns = duringTelegramLookup{a.Conns, func() { e.real.Advance(e.w.Lease.Duration - time.Second) }}
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.round(t)
+	if !q.row.Stopped || len(f.Requests()) != 1 || e.db.calls["TakeTokens"] != 1 || len(q.recorded) != 1 ||
+		q.recorded[0].State != "sent" || !q.recorded[0].Counted || len(q.ended) != 1 || !q.ended[0].Delivered {
+		t.Fatalf("accepted Page lost after a slow lookup: %+v", q.recorded)
+	}
+}
+
+func TestTelegramPreparedPage(t *testing.T) {
+	for _, tc := range []struct{ chat, connection int }{{7, 0}, {0, 7}, {9, 7}, {7, 9}} {
+		t.Run(fmt.Sprintf("chat %d Connection %d", tc.chat, tc.connection), func(t *testing.T) {
+			e := roundEnv(t, 0)
+			q := addDirectQueue(e, 1)
+			q.row.ConnectionID = connID
+			now := e.business.Now()
+			chat := now.Add(time.Duration(tc.chat) * time.Second)
+			connection := now.Add(time.Duration(tc.connection) * time.Second)
+			a, f := telegram429(t, connID, e.svc)
+			q.onHoldRead = func() {
+				e.begin.onCommit = func() { e.business.Advance(2 * time.Second) }
+			}
+			a.Conns = duringTelegramLookup{a.Conns, func() {
+				q.holdUntil, q.connectionUntil = chat, connection
+			}}
+			e.w.Adapters[delivery.TypeTelegram] = a
+			e.round(t)
+			if !e.business.Now().Equal(now.Add(2*time.Second)) || len(f.Requests()) != 0 || len(q.recorded) != 1 || len(q.ended) != 0 ||
+				!q.limitedAt.IsZero() || !q.holdUntil.Equal(chat) || strings.Contains(e.log.String(), "direct_message_attempt_failed") {
+				t.Fatalf("prepared Page: %d requests, receipt %v, records %+v", len(f.Requests()), q.limitedAt, q.recorded)
+			}
+			due := now.Add(time.Duration(max(tc.chat, tc.connection)) * time.Second)
+			if r := q.recorded[0]; r.State != "waiting" || !r.Due.Equal(due) || r.Counted || r.ErrorClass.Valid {
+				t.Fatalf("Page should wait until %v without an attempt: %+v", due, r)
+			}
+			f.ResetFaults()
+			if _, _, err := f.SendPrivate(t.Context(), faketelegram.Private{Token: faketelegram.SecondBotToken,
+				From: faketelegram.Sender{ID: 85296374}, Text: "/start"}); err != nil {
+				t.Fatal(err)
+			}
+			// Return the same Page to the queue at its recorded deadline.
+			q.next, q.remaining, q.due = 0, 1, q.recorded[0].Due
+			q.onHoldRead = nil
+			e.business.Set(due)
+			e.round(t)
+			if len(f.Requests()) != 1 || len(q.recorded) != 2 || !q.recorded[1].Counted ||
+				len(q.ended) != 1 || !q.ended[0].Delivered {
+				t.Fatal("expected one delivered Page at expiry")
+			}
+		})
+	}
+}
+
+func TestTelegramSharedDeadlineAfterRead(t *testing.T) {
+	e := newEnv(t)
+	until := e.business.Now().Add(7 * time.Second)
+	e.db.directQueue = &directQueue{holdUntil: until}
+	e.db.dests[destMM].typ = delivery.TypeTelegram
+	a, f := telegram429(t, connID, delayedTelegramHold{e.svc, func() { e.business.Advance(5 * time.Second) }})
+	e.w.Adapters[delivery.TypeTelegram] = a
+	e.enqueue(t, e.group(groups.StatusFiring, "held"), groups.System, created())
+	e.round(t)
+	b := e.db.buckets[bucketKey{"destination", destMM}]
+	if len(f.Requests()) != 0 || b == nil || !b.refilled.Equal(until) ||
+		!e.only(t).next.Equal(until.Add(delivery.TokenMargin)) || len(attemptLines(t, e.log.String())) != 0 {
+		t.Fatalf("shared hold changed in the worker: %+v, bucket %+v", e.only(t), b)
+	}
+}
+
+// A Connection hold observed after preparation can overlap the target chat's
+// own wait. Neither deadline should be copied into the other limiter.
+func TestTelegramPreparedHold(t *testing.T) {
+	for _, tc := range []struct {
+		kind             string
+		chat, connection int
+	}{
+		{"publication", 0, 7},
+		{"update", 3, 7},
+		{"thread_reply", 9, 7},
+		{"publication", 7, -1},
+	} {
+		t.Run(fmt.Sprintf("%s chat %d Connection %d", tc.kind, tc.chat, tc.connection), func(t *testing.T) {
+			e := newEnv(t)
+			q := &directQueue{}
+			e.db.directQueue = q
+			d := e.db.dests[destMM]
+			d.typ = delivery.TypeTelegram
+			e.enqueue(t, e.group(groups.StatusFiring, "first"), groups.System, created())
+			if tc.kind != "publication" {
+				e.w.Adapters[delivery.TypeTelegram] = e.rec
+				e.rec.Script(deliverytest.MethodPublish, publishedAs("41", ""))
+				e.round(t)
+				e.business.Advance(time.Minute)
+				e.log.Reset()
+			}
+			switch tc.kind {
+			case "update":
+				e.enqueue(t, e.group(groups.StatusFiring, "changed"), groups.System, annotatedEvent())
+			case "thread_reply":
+				e.enqueue(t, e.group(groups.StatusFiring, "first"), groups.System, alertsAdded(2, groups.StatusFiring, "fp2"))
+			}
+			at := e.business.Now()
+			q.holdUntil = at.Add(time.Duration(tc.chat) * time.Second)
+			q.connectionUntil = at.Add(time.Duration(tc.connection) * time.Second)
+			a, f := telegram429(t, connID, e.svc)
+			e.w.Adapters[delivery.TypeTelegram] = a
+			counter := metrics.DeliveryAttempts.With(d.publicID, tc.kind, "retry_after")
+			before := counter.Get()
+			e.round(t)
+			if len(f.Requests()) != 0 || counter.Get() != before || len(attemptLines(t, e.log.String())) != 0 {
+				t.Fatal("made or counted a request during a shared hold")
+			}
+			due := at.Add(time.Duration(max(tc.chat, tc.connection))*time.Second + delivery.TokenMargin)
+			if tc.kind == "thread_reply" {
+				if rows := e.db.replies; len(rows) != 1 || rows[0].state != "pending" || rows[0].attempts != 0 || !rows[0].next.Equal(due) {
+					t.Fatalf("expected one reply due at %v", due)
+				}
+			} else if row := e.only(t); row.state != "pending" || row.attempts != 0 || !row.next.Equal(due) {
+				t.Fatalf("delivery due at %v, want %v", row.next, due)
+			}
+			if b := e.db.buckets[bucketKey{"connection", connID}]; b == nil || !b.refilled.Equal(at.Add(time.Duration(max(tc.connection, 0))*time.Second)) {
+				t.Fatalf("the chat changed the Connection deadline: %+v", b)
+			}
+			e.business.Set(due)
+			if hold, err := e.svc.TelegramHold(t.Context(), connID, "ignored"); err != nil || hold.NotSent || hold.Kind != "" {
+				t.Fatalf("expired hold: %+v, %v", hold, err)
+			}
+		})
 	}
 }

@@ -812,6 +812,7 @@ func (t chainSteps) direct(ctx context.Context, q Queries, g *Group, p StepPage,
 	page := &Page{ID: id, Users: users, DirectConnection: &conn, Importance: p.Importance}
 	if p.Direct.Queue == nil {
 		page.Reason = PageNoAccountLink
+		*t.ended = append(*t.ended, pageEnd{chain: p.ChainPublicID, kind: PageKindDirectMessage, outcome: PageNotDelivered})
 		c.add(entry{Event: EventPageNotDelivered, Reason: page.Reason, Chain: &p.ChainEntry, Page: page})
 		return nil
 	}
@@ -835,4 +836,85 @@ func EndDroppedDirectPages(ctx context.Context, tx DBTX, orgID, groupID int64, i
 		return fmt.Errorf("ended %d of %d dropped direct message Pages", n, len(ids))
 	}
 	return nil
+}
+
+// LockDirectGroup locks the Alert Group before its direct message. As in SettlePage,
+// take the shared lock before a possible change of Assignees.
+func (s *Service) LockDirectGroup(ctx context.Context, tx DBTX, id int64) (*Group, error) {
+	q := s.queries(tx)
+	if err := q.ShareTeamEvaluation(ctx, dbgen.ShareTeamEvaluationParams{LockClass: db.TeamEvaluationLockClass, OrgID: s.orgID}); err != nil {
+		return nil, fmt.Errorf("wait for open alert group updates before a direct message: %w", err)
+	}
+	locked, err := lock(ctx, q, s.orgID, []int64{id})
+	return locked[id], err
+}
+
+// DirectOutcome ends a single Page in the transaction of its direct message.
+// Without delivery or a reason, the Page was dropped before it reached the person.
+type DirectOutcome struct {
+	Page, User int64
+	Connection PageConnection
+	Delivered  bool
+	Reason     string
+}
+
+type directSettled struct {
+	DirectOutcome
+	orgID int64
+	now   time.Time
+	ended *[]pageEnd
+}
+
+func (directSettled) precondition(*Group) error { return nil }
+
+func (t directSettled) apply(ctx context.Context, q Queries, g *Group, c *change) error {
+	p, err := q.LockPage(ctx, dbgen.LockPageParams{OrgID: t.orgID, ID: t.Page, AlertGroupID: g.ID})
+	if err != nil {
+		return fmt.Errorf("lock the Page of a direct message: %w", err)
+	}
+	if p.Kind != PageKindDirectMessage || p.State != PagePending {
+		return nil
+	}
+	end := dbgen.EndPageParams{OrgID: t.orgID, ID: p.ID, State: PageNotDelivered, Now: t.now, Reason: nonEmpty(t.Reason)}
+	switch {
+	case t.Delivered:
+		reached, err := q.ReachPageUsers(ctx, dbgen.ReachPageUsersParams{OrgID: t.orgID, PageID: p.ID, UserIds: []int64{t.User}})
+		if err != nil {
+			return fmt.Errorf("record whom the direct message reached: %w", err)
+		}
+		if err := reachAssignees(ctx, q, t.orgID, g, p, reached, t.now, c); err != nil {
+			return err
+		}
+		end.State = PageDelivered
+	case t.Reason != "":
+		missed, err := q.MissCallPageUsers(ctx, dbgen.MissCallPageUsersParams{OrgID: t.orgID, PageID: p.ID, Reason: end.Reason})
+		if err != nil {
+			return fmt.Errorf("record whom the direct message missed: %w", err)
+		}
+		users, err := pagedUsers(ctx, q, t.orgID, missed)
+		if err != nil {
+			return err
+		}
+		chain := ChainEntry{Run: p.EscalationRunID.Int64, Chain: p.ChainID.Int64, ChainPublicID: p.ChainPublicID, ChainName: p.ChainName, Step: int(p.StepNumber)}
+		c.add(entry{Event: EventPageNotDelivered, Reason: t.Reason, Chain: &chain, Page: &Page{ID: p.ID, Users: users, Importance: p.Importance, Reason: t.Reason, DirectConnection: &t.Connection}})
+	}
+	if err := q.EndPage(ctx, end); err != nil {
+		return fmt.Errorf("end the direct message Page: %w", err)
+	}
+	if t.Delivered || t.Reason != "" {
+		*t.ended = append(*t.ended, pageEnd{chain: p.ChainPublicID, kind: PageKindDirectMessage, outcome: end.State})
+	}
+	return nil
+}
+
+// SettleDirectMessage runs the system transition for g locked by LockDirectGroup in tx.
+// The caller must verify the lease in that transaction and run the result only after commit.
+func (s *Service) SettleDirectMessage(ctx context.Context, tx DBTX, g *Group, o DirectOutcome) (func(context.Context), error) {
+	var after committed
+	var ended []pageEnd
+	if err := s.d.dispatch(ctx, s.queries(tx), g, System, directSettled{DirectOutcome: o, orgID: s.orgID, now: s.clock.Now().UTC(), ended: &ended}, &after); err != nil {
+		return nil, err
+	}
+	countPages(&after, ended)
+	return after.run, nil
 }
