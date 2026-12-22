@@ -1351,7 +1351,7 @@ func (d *fakeDelivery) bridgeRootReady() bool {
 	if d.state != "pending" {
 		return true
 	}
-	if d.restarted != nil || d.owner != "" && !d.configOnly {
+	if d.restarted != nil || d.owner != "" {
 		return false
 	}
 	if d.desiredRetire || d.actualHash != nil && bytes.Equal(d.actualHash, d.hash) {

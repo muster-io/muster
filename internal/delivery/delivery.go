@@ -207,6 +207,9 @@ type Outcome struct {
 	// A failed worker check before HTTP cannot be recorded as a failure
 	// of the messenger. A Publication may already have a start to cancel.
 	holdErr error
+	// A Bridge reply lost its lease or its Root message while waiting for info.
+	// The adapter made no request to the Thread and there is no outcome to record.
+	staleReply bool
 }
 
 // Call is one adapter call: its client class (ADR-0015) — delivery for the worker, interactive for the interactive

@@ -530,8 +530,12 @@ func TestIntegrationBridgeReplyWake(t *testing.T) {
 			t.Errorf("outstanding lifecycle edit: wait %v, error %v", wait, err)
 		}
 		l.exec(t, `UPDATE deliveries SET configuration_only = true WHERE id = $1`, replacing)
-		if wait, err := l.a.Round(t.Context()); err != nil || wait != 2*time.Second {
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 20*time.Second {
 			t.Errorf("outstanding configuration edit: wait %v, error %v", wait, err)
+		}
+		l.exec(t, `UPDATE deliveries SET lease_owner = NULL, lease_until = NULL WHERE id = $1`, replacing)
+		if wait, err := l.a.Round(t.Context()); err != nil || wait != 2*time.Second {
+			t.Errorf("queued configuration edit: wait %v, error %v", wait, err)
 		}
 	})
 }
