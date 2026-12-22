@@ -165,6 +165,19 @@ issue: 933
   boundaries of edits hidden by sends. Check a free Connection with one token and a Thread reply
   competing with a configuration edit. Model the SQL ordering and batch limit in the fake
   `ClaimDueReplies` in `worker_test.go`. Cover an earlier eligible direct message edit and ties.
+  A claimed edit can hide the next edit on that Connection. Keep the Connection out of the
+  next non-urgent configuration claim until the worker can compare the next head. In
+  `rounds_test.go`, make two edits for one person due during a batch of two configuration edits
+  on another Connection. The first two tokens go to those edits, even if the second needs an
+  immediate new round. Keep each live pass to one batch.
+  A Page due for the same person on the same Connection takes precedence over an expired edit
+  lease (C-43.FR-9). In `query.sql`, reclaim only the expired edit lease with the selected Page,
+  in the same bounded claim. Keep critical Pages first, skip locked rows and respect live leases
+  across replicas. A competing edit claim must yield to the due Page. Keep the edit due and
+  preserve its first change. In `TestIntegrationDirectEditLease` in
+  `directmessages_integration_test.go`, give the second replica one token after spacing and
+  expiry. The critical Page goes first. The old owner's late answer changes neither the edit
+  nor the holds. The edit can use the next token after refill.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
