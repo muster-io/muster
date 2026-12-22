@@ -154,6 +154,11 @@ issue: 933
   Compare the next due item on that Connection again as the line clears. Check two people with one
   or several edits, an earlier Thread reply or send, and independent work behind full and short
   batches. Keep the serial worker and a Connection alone making progress.
+  Between batches of configuration edits of non-urgent Alert Groups, carry the Connections
+  with a waiting direct message edit from the live Thread reply pass into the next configuration
+  claim. Recheck the order as each Connection becomes free and keep other Connections eligible.
+  In `rounds_test.go`, use one row per batch, two workers and two tokens. Make a direct message
+  edit due while the first configuration edit is in flight and verify it gets the second token.
   The end clears the lease. The edit's name and times are rendered at the edit from the actor's ids.
 - **Lint 3** (`internal/archlint/archlint.go`, a fixture in `testdata/rule3/`): `EditDirect` is added to the
   `DirectMessenger` configuration of S-247 with the method itself — the lint fails on a configured method the
@@ -222,6 +227,12 @@ issue: 933
   duration at the signed index on both the sent keyboard and the current Route. Without a confirmed
   snapshot, refuse only Snooze. Keep the signed format and the behaviour of Root messages. Document
   the rolling upgrade and recovery from a dirty version 85 in the installation guide.
+  Document the limit of migration 0085 in `docs/install/versions.md`. It cannot detect a bot
+  replacement on the same Connection. Do not add the Direct message action on intermediate
+  builds. Wait for the complete C-43 release and for every replica to run a build supporting
+  schema 87 or later, with the database upgraded. S-253 adds the bot revision check in migration
+  0087. Earlier messages have no recorded bot revision even after that upgrade. Do not replace
+  the bot on a Connection with such messages.
 - **Commands** (`internal/groups/commands.go`): `Caller` gains `NoTakeover`, which a press on a direct message sets:
   Acknowledge and Snooze both refuse an Alert Group another User owns with `owned_by_other` and the Owner
   (C-43.FR-15). The dispatcher checks this on the locked Alert Group, rechecking the live User and Permissions,
