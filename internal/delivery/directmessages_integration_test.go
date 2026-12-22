@@ -1970,48 +1970,97 @@ func TestIntegrationDirectEditRelink(t *testing.T) {
 
 func TestIntegrationDirectEditLease(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		l := newDirectLive(t, s)
-		m := l.queue(t, "Lease", false)
-		l.round(t, l.a)
-		l.ack(t, m.GroupPublicID)
-		started, release := make(chan struct{}), make(chan struct{})
-		var calls atomic.Int32
-		l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
-			if calls.Add(1) == 1 {
-				close(started)
-				<-release
-				return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Hour}}
+		t.Run("late answer after recovery", func(t *testing.T) { checkDirectEditLease(t, s, false) })
+		t.Run("one token at expiry", func(t *testing.T) { checkDirectEditLease(t, s, true) })
+	})
+}
+
+func checkDirectEditLease(t *testing.T, s dbtest.Server, oneToken bool) {
+	t.Helper()
+	l := newDirectLive(t, s)
+	m := l.queue(t, "Lease", false)
+	l.round(t, l.a)
+	l.ack(t, m.GroupPublicID)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	l.sender.edit = func(m delivery.DirectContent) delivery.DirectOutcome {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+			return delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeRetryAfter, RetryAfter: time.Hour}}
+		}
+		return acceptedDirect(m)
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	done := make(chan error, 1)
+	go func() { _, err := l.a.Round(t.Context()); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("edit never started: %v", err)
+	}
+	l.business.Advance(2 * time.Second)
+	next := l.queue(t, "New", true)
+	ctx := t.Context()
+	wait, err := l.b.Round(ctx)
+	l.want(t, next.Page, "waiting", "")
+	if err != nil || wait <= 0 || wait > delivery.Lease || calls.Load() != 1 {
+		t.Fatalf("shared lease lost or replica would spin: wait %s, calls %d, err %v", wait, calls.Load(), err)
+	}
+	l.real.Advance(delivery.Lease)
+	now := l.business.Now()
+	if oneToken {
+		l.exec(t, `UPDATE connections SET limiter_limit=1, limiter_per_seconds=1 WHERE id=$1`, l.tg)
+		l.exec(t, `UPDATE rate_limit_buckets SET tokens=1, refilled_at=$1 WHERE subject_kind='connection' AND subject_id=$2`, now, l.tg)
+		// Another replica at the edit rank must leave the expired lease to
+		// the Page. A lock held by a late settlement must skip both rows.
+		q := dbgen.New(l.d.Pool)
+		edits, err := q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: l.orgID, Due: now, Now: l.real.Now(), Lim: 1})
+		if err != nil || len(edits) != 0 {
+			t.Fatalf("edit overtook the Page at expiry: %v, %v", edits, err)
+		}
+		if err := pgxTx(t, l.live, func(tx groups.DBTX) error {
+			if _, err := tx.Exec(ctx, `SELECT id FROM direct_messages WHERE page_id=$1 FOR NO KEY UPDATE`, m.Page); err != nil {
+				return err
 			}
-			return acceptedDirect(m)
-		}
-		unblock := sync.OnceFunc(func() { close(release) })
-		defer unblock()
-		done := make(chan error, 1)
-		go func() { _, err := l.a.Round(t.Context()); done <- err }()
-		select {
-		case <-started:
-		case err := <-done:
-			t.Fatalf("edit never started: %v", err)
-		}
-		l.business.Advance(2 * time.Second)
-		next := l.queue(t, "New", true)
-		l.round(t, l.b)
-		l.want(t, next.Page, "waiting", "")
-		if calls.Load() != 1 {
-			t.Fatal("shared lease lost")
-		}
-		l.real.Advance(delivery.Lease)
-		l.round(t, l.b)
-		l.round(t, l.b)
-		l.want(t, next.Page, "sent", "")
-		unblock()
-		if err := <-done; err != nil {
+			pages, err := q.ClaimDueDirectMessages(ctx, dbgen.ClaimDueDirectMessagesParams{
+				OrgID: l.orgID, Due: now, RealNow: l.real.Now(), BatchSize: 1, Owner: "other", Until: l.real.Now().Add(delivery.Lease),
+			})
+			if len(pages) != 0 {
+				return errors.New("claimed a Page while its expired edit lease was locked")
+			}
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, m.Page) != 1 || l.count(t, "SELECT count(*) FROM telegram_chat_holds") != 0 {
-			t.Fatal("stale settlement changed the edit or chat hold")
+	}
+	l.round(t, l.b)
+	l.want(t, next.Page, "sent", "")
+	checkDue := func() {
+		t.Helper()
+		if calls.Load() != 1 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND state='sent'
+			AND edit_state='due' AND edit_attempts=0 AND edit_status='acknowledged' AND edit_next_attempt_at=$2
+			AND lease_owner IS NULL AND lease_until IS NULL`, m.Page, now.Add(time.Second+delivery.TokenMargin)) != 1 ||
+			l.count(t, `SELECT count(*) FROM telegram_chat_holds`) != 0 {
+			t.Fatal("the Page must take the only token and leave the original edit due")
 		}
-	})
+	}
+	if oneToken {
+		checkDue()
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if oneToken {
+		checkDue()
+		l.business.Advance(time.Second + delivery.TokenMargin)
+		l.round(t, l.b)
+	}
+	if calls.Load() != 2 || l.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1 AND edit_state='edited' AND edit_attempts=1`, m.Page) != 1 || l.count(t, "SELECT count(*) FROM telegram_chat_holds") != 0 {
+		t.Fatal("stale settlement changed the edit or chat hold")
+	}
 }
 
 func (l *directLive) binding(t *testing.T, page int64) delivery.Binding {

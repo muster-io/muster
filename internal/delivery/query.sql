@@ -1177,6 +1177,12 @@ WITH hidden AS MATERIALIZED (
           SELECT 1 FROM direct_messages busy
           WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
             AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+      -- Another replica can be at the edit rank when the lease expires.
+      -- Leave the shared lease for the higher-ranked Page.
+      AND NOT EXISTS (SELECT 1 FROM direct_messages page
+                      WHERE page.org_id = m.org_id AND page.connection_id = m.connection_id
+                        AND page.user_id = m.user_id AND page.state IN ('waiting', 'sending')
+                        AND page.next_attempt_at <= @due)
       AND NOT EXISTS (SELECT 1 FROM hidden h
                       WHERE h.connection_id = m.connection_id AND h.due_at < m.edit_next_attempt_at)
     ORDER BY m.connection_id, m.edit_next_attempt_at, m.id
@@ -3455,34 +3461,43 @@ WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
   AND m.next_attempt_at <= @due::timestamptz;
 
 -- Pick a single head before skipping locks so another replica never takes a second
--- row of a person. The partial unique index covers concurrent inserts and future edits.
+-- row of a person. A Page can take over an expired edit lease. Lock the two
+-- rows together, then release the edit before inserting the Page's unique
+-- lease. An expired send still has to recover its own attempt first.
 -- name: ClaimDueDirectMessages :many
 WITH heads AS MATERIALIZED (
-    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id
+    SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
     JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
+         AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = @org_id AND m.state IN ('waiting', 'sending')
       AND m.next_attempt_at <= @due::timestamptz
       AND (sqlc.narg('skip_connections')::bigint[] IS NULL
            OR m.connection_id <> ALL (sqlc.narg('skip_connections')::bigint[]))
-      AND (m.lease_until <= @real_now::timestamptz OR (m.lease_until IS NULL AND NOT EXISTS (
-          SELECT 1 FROM direct_messages busy
-          WHERE busy.org_id = m.org_id AND busy.connection_id = m.connection_id
-            AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL)))
+      AND (m.lease_until IS NULL OR m.lease_until <= @real_now::timestamptz)
+      AND (busy.id IS NULL OR (busy.edit_state = 'due' AND busy.lease_until <= @real_now))
     ORDER BY m.connection_id, m.user_id, m.critical DESC, m.next_attempt_at, m.id
 ), due AS MATERIALIZED (
-    SELECT d.id FROM direct_messages d
+    SELECT d.id, h.edit_id FROM direct_messages d
     JOIN heads h ON h.id = d.id
+    JOIN direct_messages holder ON holder.org_id = d.org_id AND holder.id = coalesce(h.edit_id, d.id)
     WHERE d.org_id = @org_id AND d.state IN ('waiting', 'sending')
       AND d.next_attempt_at <= @due::timestamptz AND (d.lease_until IS NULL OR d.lease_until <= @real_now)
+      AND (h.edit_id IS NULL OR (holder.edit_state = 'due' AND holder.lease_until <= @real_now))
     ORDER BY d.critical DESC, d.next_attempt_at, d.id
     LIMIT @batch_size::bigint
-    FOR NO KEY UPDATE OF d SKIP LOCKED
+    FOR NO KEY UPDATE OF d, holder SKIP LOCKED
+), released AS (
+    UPDATE direct_messages e SET lease_owner = NULL, lease_until = NULL
+    FROM due
+    WHERE e.org_id = @org_id AND e.id = due.edit_id AND e.edit_state = 'due' AND e.lease_until <= @real_now
+    RETURNING e.id
 ), claimed AS (
     UPDATE direct_messages x
     SET lease_owner = @owner::text, lease_until = @until::timestamptz
-    FROM due
-    WHERE x.org_id = @org_id AND x.id = due.id
+    FROM due LEFT JOIN released ON released.id = due.edit_id
+    WHERE x.org_id = @org_id AND x.id = due.id AND (due.edit_id IS NULL OR released.id IS NOT NULL)
     RETURNING x.id, x.connection_id, x.alert_group_id, x.user_id, x.critical, x.next_attempt_at
 )
 SELECT id, connection_id, alert_group_id, user_id FROM claimed ORDER BY critical DESC, next_attempt_at, id;
