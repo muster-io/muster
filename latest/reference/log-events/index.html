@@ -3019,6 +3019,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#account_link_unreachable" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>account_link_unreachable</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#active_key_not_held" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -4949,6 +4960,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#account_link_unreachable" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>account_link_unreachable</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#active_key_not_held" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6682,6 +6704,9 @@ the event.</p>
 <h3 id="account_link_unlinked"><code>account_link_unlinked</code><a class="headerlink" href="#account_link_unlinked" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>messenger</code>, <code>connection</code>, <code>user</code>, <code>reason</code> · C-18</p>
 <p>An Account link was removed and recorded as account_link.unlink: messenger is telegram, mattermost, bridge or slack, connection the public_id of the Connection it was made through, user the public_id of its User, reason removed when the User or an Admin unlinked it, replaced when a new link of the User in the same identity space took its place, or user_deleted when its User was deleted.</p>
+<h3 id="account_link_unreachable"><code>account_link_unreachable</code><a class="headerlink" href="#account_link_unreachable" title="Permanent link">&para;</a></h3>
+<p>WARN · fields: <code>messenger</code>, <code>connection</code>, <code>reason</code> · C-43</p>
+<p>A Page marked an Account link unreachable by direct message. Muster still tries the next Page.</p>
 <h3 id="active_key_not_held"><code>active_key_not_held</code><a class="headerlink" href="#active_key_not_held" title="Permanent link">&para;</a></h3>
 <p>ERROR · fields: <code>active_key_id</code>, <code>key_ids</code>, <code>error</code> · C-02</p>
 <p>The active master key is not in this replica's MUSTER_SECRET_KEYS, which happens when a key was activated while this replica's record had expired. The replica stops; add the key to its environment.</p>

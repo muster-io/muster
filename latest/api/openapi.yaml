@@ -3934,7 +3934,8 @@ paths:
         to it (C-27.FR-7), and by a warning `unreachable` for each segment of the period with a person, for each
         Destination of the Schedule''s Team, and each Destination of a Route or a Team that names an Escalation chain
         with a `page_on_call` step on the Schedule, that a Mention of the person cannot reach, each once, with the
-        reason (C-27.FR-8, C-32.FR-8). The
+        reason (C-27.FR-8, C-32.FR-8). Each segment also warns once per unreachable Account link in the
+        On-call''s effective Notification rules, even without a Destination (C-43.FR-19). The
         period is from `from` to `to`, by default the business clock''s now and
         `schedule.gap_view` after it; `from` and `to` are at most 10 years from now, else `422` `out_of_range` at
         `/query/from` or `/query/to`, and `to` must be after `from` and at most the length of `ical.window` after it,
@@ -5038,7 +5039,8 @@ paths:
         no item; a person with a first acknowledgement and no Page is not an item either, as they are in
         `getAlertGroupActorStatistics`. Deleted Users are not items. The Pages are kept with the summary rows of their
         Alert Groups (`retention.alert_group_summaries`), so the period reaches as far back as the other statistics. The
-        items are complete, not paginated: by `paged_count` plus `calls_count`, most first, then by name regardless of
+        counts omit Pages dropped before delivery (Not delivered without a reason). Items are complete, not paginated:
+        by the sum of `paged_count`, `calls_count` and `direct_messages_count`, most first, then by name regardless of
         case, then by `public_id`.'
       x-permission: alert-groups:read
       x-listener: app
@@ -12840,6 +12842,9 @@ components:
           $ref: '#/components/schemas/Messenger'
         connection:
           $ref: '#/components/schemas/ConnectionRef'
+        direct_messages:
+          description: Always present on reads. An unreachable link still runs. Ignored on writes.
+          $ref: '#/components/schemas/AccountLinkDirectMessages'
     NotificationRuleUnavailableReason:
       type: string
       description: '`gateway_deleted`: the gateway of the call was deleted or is no Notification gateway any more;
@@ -14992,13 +14997,18 @@ components:
       description: '`disabled`, `viewer` and `not_in_team` name a person whose Shifts or Override are skipped; `gap` is
         a gap of the period, with its `start` and `end` and no person; `unreachable` is a segment of the period, with its
         `start` and `end`, in which its person is On-call and a Mention of them cannot reach the `destination`, with
-        the `messenger` and the `reason` (C-27.FR-8).'
+        the `messenger` and the `reason` (C-27.FR-8). A `direct_unreachable` segment names the On-call, the
+        messenger of their unreachable Account link and the `direct_reason` (C-43.FR-19).'
       enum:
       - disabled
       - viewer
       - not_in_team
       - gap
       - unreachable
+      - direct_unreachable
+    DirectUnreachableReason:
+      type: string
+      enum: [bot_blocked, account_unavailable, direct_messages_not_accepted]
     ScheduleWarning:
       type: object
       required:
@@ -15011,6 +15021,7 @@ components:
       - destination
       - messenger
       - reason
+      - direct_reason
       properties:
         kind:
           $ref: '#/components/schemas/ScheduleWarningKind'
@@ -15020,24 +15031,24 @@ components:
           - $ref: '#/components/schemas/UserRef'
           - type: 'null'
         rotation_layer:
-          description: The Rotation layer of the Shifts that are skipped, or for `unreachable` the one whose Shift makes
+          description: The Rotation layer of the Shifts that are skipped, or for either reach warning the one whose Shift makes
             the person On-call in the segment; null otherwise.
           oneOf:
           - $ref: '#/components/schemas/EntityRef'
           - type: 'null'
         override_id:
           $ref: '#/components/schemas/NullablePublicId'
-          description: The Override that is skipped, or for `unreachable` the one that makes the person On-call in the
+          description: The Override that is skipped, or for either reach warning the one that makes the person On-call in the
             segment; null otherwise.
         start:
-          description: The start of the gap, or of the segment of `unreachable`, cut to the period; null for another
+          description: The start of the gap or of either reach warning's segment, cut to the period; null for another
             kind.
           type:
           - string
           - 'null'
           format: date-time
         end:
-          description: The end of the gap, or of the segment of `unreachable`, cut to the period; null for another kind.
+          description: The end of the gap or of either reach warning's segment, cut to the period; null for another kind.
           type:
           - string
           - 'null'
@@ -15049,8 +15060,8 @@ components:
           - $ref: '#/components/schemas/DestinationRef'
           - type: 'null'
         messenger:
-          description: The messenger of `destination` — the type of its Connection, or `webhook` for an outgoing
-            webhook; null for another kind.
+          description: The messenger of the Account link for `direct_unreachable`, the type of the Destination for
+            `unreachable`, otherwise null.
           oneOf:
           - $ref: '#/components/schemas/DestinationType'
           - type: 'null'
@@ -15059,6 +15070,15 @@ components:
           oneOf:
           - $ref: '#/components/schemas/ReachReason'
           - type: 'null'
+        direct_reason:
+          description: Why a direct message could not reach the On-call, null for another kind.
+          oneOf:
+          - $ref: '#/components/schemas/DirectUnreachableReason'
+          - type: 'null'
+        direct_message_reaches:
+          type: boolean
+          description: Set for every `unreachable` warning. True if direct messages are enabled and either effective
+            rule names a qualifying Account link with no unreachable mark.
         gateway_reaches:
           type: boolean
           description: Set on every `unreachable` warning, true when the person has a confirmed contact at a
@@ -15094,6 +15114,10 @@ components:
           description: The messenger of the Destination — the type of its Connection, or `webhook`.
         reason:
           $ref: '#/components/schemas/ReachReason'
+        direct_message_reaches:
+          type: boolean
+          description: Always set. True if direct messages are enabled and either effective rule of the On-call
+            names a qualifying Account link with no unreachable mark.
         gateway_reaches:
           type: boolean
           description: True when the current On-call has a confirmed contact at a Notification gateway, so that a call
@@ -17224,6 +17248,7 @@ components:
       - user
       - paged_count
       - calls_count
+      - direct_messages_count
       - outside_working_hours_count
       - not_reached_count
       - acknowledged_first_count
@@ -17238,14 +17263,17 @@ components:
           type: integer
           description: The Pages by a call through a Notification gateway that named the User, one per Page however many
             Alert Groups its call combined (C-30.FR-4).
+        direct_messages_count:
+          type: integer
+          description: The Pages by direct message that named the User.
         outside_working_hours_count:
           type: integer
-          description: The Pages of both kinds made outside the Working hours of their chain's owning Team, else the
+          description: The Pages of every kind made outside the Working hours of their chain's owning Team, else the
             Organization's, as recorded on each Page when it was made, so that a later change of the Working hours
             changes no count; a Page without the record, made before `outside_working_hours_since`, counts as inside.
         not_reached_count:
           type: integer
-          description: The Pages of both kinds that ended without reaching the User (C-32.FR-10).
+          description: The Pages of every kind that ended without reaching the User (C-32.FR-10).
         acknowledged_first_count:
           type: integer
           description: The Alert Groups of the selection whose first acknowledgement the User made (C-09.FR-27), as
@@ -22096,6 +22124,7 @@ components:
       - action
       - gateway
       - messenger
+      - direct_unreachable_reason
       - reason
       - count
       properties:
@@ -22153,6 +22182,11 @@ components:
           - type: 'null'
         reason:
           $ref: '#/components/schemas/ChainPlayReason'
+        direct_unreachable_reason:
+          description: The refusal recorded on the Account link of a direct message the play would send, otherwise null.
+          oneOf:
+          - $ref: '#/components/schemas/DirectUnreachableReason'
+          - type: 'null'
         count:
           type:
           - integer
@@ -22751,7 +22785,7 @@ components:
       - slack
     AccountLinkDirectMessagesReason:
       type: string
-      enum: [bridge_no_direct_messages, connection_deleted, direct_messages_disabled]
+      enum: [bridge_no_direct_messages, connection_deleted, direct_messages_disabled, bot_blocked, account_unavailable, direct_messages_not_accepted]
     AccountLinkDirectMessages:
       type: object
       description: Whether a direct message can Page the User through this Account link.
@@ -22762,7 +22796,8 @@ components:
           enum: [available, unsupported, unreachable]
         reason:
           description: Null when available. For unsupported, the Organization disabled direct messages, the
-            Connection was deleted, or the Bridge does not support Pages by direct message.
+            Connection was deleted, or the Bridge does not support Pages by direct message. For unreachable,
+            the reason the messenger could not deliver a Page. Muster still tries the next direct message.
           oneOf:
           - $ref: '#/components/schemas/AccountLinkDirectMessagesReason'
           - type: 'null'
