@@ -25,26 +25,28 @@ files_touched:
   - web/src/components/default-notification-rules.test.tsx
   - web/src/components/account-links-table.tsx
   - web/src/components/account-links-table.test.tsx
+  - web/src/components/audit-diff.tsx
+  - web/src/components/audit-diff.test.tsx
   - web/src/components/profile-account-links.tsx
   - web/src/routes/admin.organization.alert-handling.tsx
+  - web/src/routes/admin.users.$userId.tsx
   - web/src/test/fixtures/notification-rules.ts
   - web/src/locales/en.json
   - web/src/locales/ru.json
   - web/e2e/notification-rules-editor.spec.ts
+  - web/e2e/support.ts
   - web/e2e/profile.spec.ts
   - web/e2e/account-links.spec.ts
   - web/e2e/organization-settings.spec.ts
-  - web/e2e/users.spec.ts
-  - web/e2e/phone-width.spec.ts
 acceptance:
   - "[C-41.FR-2, C-43.AC-13] The editor of a person's rules (C-41.FR-1) and of a User's rules (C-41.FR-7) lists \"Direct message\" beside \"Mention in the Thread\", \"Call through a Notification gateway\" and \"Wait\", with \"in {messenger}\" and the Account link to choose when more than one qualifies; the action is added, moved and removed as the others are (`notification-rule-list.test.tsx`, `notification-rules-editor.spec.ts`)."
   - "[C-43.FR-4, C-41.FR-3, C-41.AC-3, C-43.AC-9] Where the action cannot work the editor shows it unavailable with the reason: \"Link a Telegram, Mattermost or Slack account first\" without a qualifying link, \"The bridge does not declare direct messages\" for a Bridge link, \"Turned off by an Admin\" while `organization.direct_messages` is off, and for an unreachable link \"The bot is blocked in {messenger}\", \"{messenger} does not accept direct messages from the bot\" or \"The account is unavailable in {messenger}\", by its reason; a stored action reads, by its `unavailable_reason`, \"unavailable: the account link was deleted\" (`account_link_deleted`), \"… the Connection was deleted\" (`connection_deleted`), \"… the bridge no longer declares direct messages\" (`bridge_no_direct_messages`) or \"… turned off by an Admin\" (`direct_messages_disabled`), and may be kept or removed (`notification-rule-list.test.tsx`, `notification-rules-editor.test.tsx`, `notification-rules-editor.spec.ts`)."
-  - "[C-43.AC-14] A person with two qualifying links is offered both in \"in {messenger}\"; with one, the action shows it and sends no `account_link_id`, and a link added afterwards leaves the saved action on the first; the server's `422` at `/important/{i}/account_link_id` or at the action (`account_link_required`, `direct_messages_disabled`) shows at that action (`notification-rule-editor.test.ts`, `notification-rules-editor.spec.ts`)."
-  - "[C-41.FR-4, C-41.FR-5, C-41.AC-1] The check \"A rule needs a Mention or a call.\" reads \"A rule needs a Mention, a direct message or a call.\" and a rule of a direct message alone saves; the preview reads \"At once: a direct message in Telegram · After 3 min: the direct message again\", and the rules in words in the profile \"a direct message in {messenger}\" (`notification-rule-editor.test.ts`, `notification-rule-preview.test.tsx`, `notification-rules-section.test.tsx`)."
+  - "[C-43.AC-14] A person with two qualifying links is offered both in \"in {messenger}\"; when adding with exactly one qualifying link, the action shows it and omits `account_link_id`; an unreachable link still qualifies for the API, so with one available and another unreachable the editor sends the available link's id; a saved action keeps its id even after another link is added or its own link is removed; the server's `422` with `required` at `/important/{i}/account_link_id` or at the action (`account_link_required`, `direct_messages_disabled`) shows at that action (`notification-rule-editor.test.ts`, `notification-rules-editor.spec.ts`)."
+  - "[C-41.FR-4, C-41.FR-5, C-41.AC-1] The check \"A rule needs a Mention or a call.\" reads \"A rule needs a Mention, a direct message or a call.\" for personal rules and a rule of a direct message alone saves; default rules still need a Mention or a call; the preview reads \"At once: a direct message in Telegram · After 3 min: the direct message again\", and the rules in words in the profile \"a direct message in {messenger}\" (`notification-rule-editor.test.ts`, `notification-rule-preview.test.tsx`, `notification-rules-section.test.tsx`)."
   - "[C-43.FR-3, C-43.AC-15] The editor of the Organization's default rules on Organization → Alert handling (C-41.FR-9) never offers the action, and a `422` `direct_message_not_allowed` from a request made past it shows at the action; the action in a person's own rules saves (`default-notification-rules.test.tsx`, `organization-settings.spec.ts`)."
-  - "[C-43.FR-23, C-20.FR-1, C-43.AC-9] Organization → Alert handling has \"Direct messages\" with \"Muster may Page people by direct message from its bot. Alert titles then appear in personal chats.\" and a switch, saved with the other fields under `If-Match` by Admins with `organization:write` and shown read-only to others; turned off, the editors show the action \"Turned off by an Admin\" and the Audit log shows the change with its diff (`organization-settings.spec.ts`)."
-  - "[C-43.FR-19, C-18.FR-10, C-43.AC-6] Profile → \"Linked accounts\" and a User's page show an unreachable link with \"The bot is blocked: direct messages do not reach you\", \"{messenger} does not accept direct messages from the bot.\" or \"The account is unavailable in {messenger}: direct messages do not reach you\", by its reason, and the editor offers no new action through it while a stored one stays (`account-links-table.test.tsx`, `account-links.spec.ts`)."
-  - "[C-43.AC-13] In a real browser 360 CSS pixels wide, in English and in Russian, the person adds the action in the editor, sees it in the preview and in words in the profile, and sees a blocked link's warning; an Admin turns the Organization's setting off and the editor shows the action unavailable; no horizontal scrolling; every new text has its Russian, plurals included, and a missing key fails `make ci` (`phone-width.spec.ts`, `notification-rules-editor.spec.ts`, the missing-key check of `make ci`)."
+  - "[C-43.FR-23, C-20.FR-1, C-43.AC-9] Organization → Alert handling has \"Direct messages\" with \"Muster may Page people by direct message from its bot. Alert titles then appear in personal chats.\" and a switch, saved with the other fields under `If-Match` by Admins with `organization:write` and shown read-only to anyone with page access but no write Permission (C-41.FR-9 keeps Responders and Viewers out); turned off, the editors show the action \"Turned off by an Admin\" and the Audit log shows the change with its diff (`organization-settings.spec.ts`)."
+  - "[C-43.FR-19, C-18.FR-10, C-43.AC-6] Profile → \"Linked accounts\" and a User's page show an unreachable link with \"The bot is blocked: direct messages do not reach you\", \"{messenger} does not accept direct messages from the bot.\" or \"The account is unavailable in {messenger}: direct messages do not reach you\", by its reason, and the editor offers no new action through it while a stored one stays (`account-links-table.test.tsx`, `account-links.spec.ts`, `notification-rules-editor.spec.ts`)."
+  - "[C-43.AC-13] In a real browser 360 CSS pixels wide, in English and in Russian, the person adds the action in the editor, sees it in the preview and in words in the profile, and sees a blocked link's warning; an Admin turns the Organization's setting off and the editor shows the action unavailable; no horizontal scrolling; every new text has its Russian, plurals included, and a missing key fails `make ci` (`notification-rules-editor.spec.ts`, the missing-key check of `make ci`)."
 verify: "make ci e2e-web"
 operator_attention: false
 issue: 939
@@ -82,7 +84,8 @@ issue: 939
   or the User's) and passes the offers; `notification-rules-section.tsx` — the words; `user-notification-rules.tsx` —
   the User's links; `default-notification-rules.tsx` — no offer, and the problem shown at the action;
   `account-links-table.tsx`, `profile-account-links.tsx` — the state of each link; the route
-  `admin.organization.alert-handling.tsx` — the switch in the form of the Organization's settings.
+  `admin.organization.alert-handling.tsx` — the switch in the form of the Organization's settings;
+  `audit-diff.tsx` names `/direct_messages` with the same translated field label.
 - **Texts** (EN / RU; `en.json` and `ru.json`; a missing key fails CI): "Direct message" / «Личное сообщение»; "in
   {messenger}" / «в {messenger}»; "a direct message in {messenger}" / «личное сообщение в {messenger}»; "the direct
   message again" / «снова личное сообщение»; "Link a Telegram, Mattermost or Slack account first" / «Сначала привяжите
@@ -104,6 +107,17 @@ issue: 939
 - **Permissions**: the person's own rules from the web session; a User's rules with `users:write`, the
   `x-permission` of `updateUserNotificationRules`; the Organization's switch with `organization:write`; no new
   Permission.
+- **Requests and reads**: read the rules owner's links, never the viewing Admin's in place of a User's. Distinguish
+  two Connections of one messenger by name. A saved action always sends its stored id, including after a `412` when
+  the editor keeps edits and retries against the fresh ETag. Offer only available links for a new action but count
+  unreachable links for the API's choice of a sole qualifying link. Never send read-only link data.
+- **Refresh**: when the Organization's switch changes, refresh the owner's Account links and rules without losing
+  edits. After a refusal because the switch is off, Cancel returns to the updated rules in words. Removing a link
+  on a User's page (`admin.users.$userId.tsx`) also refreshes the rules beside the list, so the deleted link's
+  reason appears without a reload.
+- **Browser checks**: share the fake Telegram setup for a blocked Page in `web/e2e/support.ts` with S-255. Keep the
+  two languages, phone width, profile and User checks with the sequences they exercise, and check the switch and the
+  Audit log in the Organization settings suite. The profile hint and its test no longer deny direct messages. Restore changed settings and fake state.
 
 ## Steps
 
