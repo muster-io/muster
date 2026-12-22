@@ -946,7 +946,7 @@ func (f *fakeDB) RenewHeldReplyLease(_ context.Context, arg dbgen.RenewHeldReply
 	if r := f.reply(arg.ID); r.delivery == arg.DeliveryID && r.owner == arg.Owner && r.until.After(arg.Now) {
 		if arg.BridgeRoot.Valid {
 			d := f.delivery(r.delivery)
-			if !d.bridgeRootReady() || d.messageID == nil || *d.messageID != arg.BridgeRoot.String {
+			if !d.bridgeRootReady(arg.Owner) || d.messageID == nil || *d.messageID != arg.BridgeRoot.String {
 				r.owner, r.until = "", time.Time{}
 				return 0, nil
 			}
@@ -1347,11 +1347,11 @@ func (f *fakeDB) HoldBucket(_ context.Context, arg dbgen.HoldBucketParams) error
 	return nil
 }
 
-func (d *fakeDelivery) bridgeRootReady() bool {
+func (d *fakeDelivery) bridgeRootReady(replyOwner string) bool {
 	if d.state != "pending" {
 		return true
 	}
-	if d.restarted != nil || d.owner != "" {
+	if d.restarted != nil || d.owner != "" && (!d.configOnly || d.owner != replyOwner) {
 		return false
 	}
 	if d.desiredRetire || d.actualHash != nil && bytes.Equal(d.actualHash, d.hash) {
@@ -1365,7 +1365,7 @@ func (d *fakeDelivery) bridgeRootReady() bool {
 func (f *fakeDB) replyHasRoot(r *fakeReply) bool {
 	d := f.delivery(r.delivery)
 	if f.dests[r.dest].typ == delivery.TypeBridge && (r.event == "attached" || r.event == "detached") {
-		return d.publishedAt != nil && d.bridgeRootReady()
+		return d.publishedAt != nil && d.bridgeRootReady("")
 	}
 	return d.publishedAt != nil
 }

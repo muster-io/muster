@@ -517,10 +517,15 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 		lease.BridgeRoot = pgtype.Text{String: a.root.MessageID, Valid: true}
 		checkHold := c.CheckConnectionHold
 		c.CheckConnectionHold = func(ctx context.Context) *Outcome {
-			if held := checkHold(ctx); held != nil {
+			held := checkHold(ctx)
+			if held != nil && held.holdErr != nil {
 				return held
 			}
-			return w.renewReply(ctx, lease)
+			// Even a hold reschedules the reply, so it needs a live lease.
+			if stopped := w.renewReply(ctx, lease); stopped != nil {
+				return stopped
+			}
+			return held
 		}
 	}
 	var out Outcome

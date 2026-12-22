@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/muster-io/muster/internal/delivery"
@@ -605,41 +606,51 @@ func TestBridgeAttachReplyAfterInfo(t *testing.T) {
 }
 
 func TestBridgeAttachReplyInfoChecks(t *testing.T) {
-	for _, check := range []string{"hold", "NativeConnectionHold", "RenewHeldReplyLease"} {
+	for _, check := range []string{"hold", "hold after expiry", "NativeConnectionHold", "RenewHeldReplyLease"} {
 		t.Run(check, func(t *testing.T) {
 			e, _, w := publishedWindowed(t)
 			e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
 				attachEvent(2, groups.EventAttached))
 			e.w.PrepareCall(t, orgID, false)()
 			finish := e.w.PrepareCall(t, orgID, true)
+			r := e.db.replies[0]
+			owner, expires, due := r.owner, r.until, r.next
 			until := business0.Add(10 * time.Second)
 			e.log.Reset()
 			e.w.Adapters[delivery.TypeBridge] = &refreshingBridge{windowedRecorder: w, refresh: func() {
-				if check == "hold" {
+				if check == "hold after expiry" {
+					e.real.Advance(2 * delivery.Lease)
+				}
+				if check == "hold" || check == "hold after expiry" {
 					e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 1, refilled: until}
 				} else {
 					e.db.fail[check] = errBoom
 				}
 			}}
 			finish()
-			r := e.db.replies[0]
 			if len(e.replies()) != 0 || r.attempts != 0 || r.state != "pending" {
 				t.Fatalf("replies %d, attempts %d, state %s", len(e.replies()), r.attempts, r.state)
 			}
-			if check == "hold" {
+			switch check {
+			case "hold":
 				if !r.next.Equal(until.Add(delivery.TokenMargin)) {
 					t.Errorf("held until %v, due %v", until, r.next)
 				}
-			} else if !strings.Contains(e.log.String(), errBoom.Error()) {
-				t.Errorf("missing worker error: %s", e.log)
+			case "hold after expiry":
+				if r.owner != owner || !r.until.Equal(expires) || !r.next.Equal(due) {
+					t.Errorf("after expiry: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+				}
+			default:
+				if !strings.Contains(e.log.String(), errBoom.Error()) {
+					t.Errorf("missing worker error: %s", e.log)
+				}
 			}
 		})
 	}
 }
 
-// A configuration edit after Detach keeps the same Root message even past
-// the edit window. Its non-Urgent change must yield to the reply (C-11.FR-3).
-func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
+func detachedWithConfiguration(t *testing.T) (*env, *fakeDelivery) {
+	t.Helper()
 	e, d, _ := publishedWindowed(t)
 	e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
 		attachEvent(2, groups.EventAttached))
@@ -651,11 +662,62 @@ func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
 	if !d.configOnly {
 		t.Fatal("expected a configuration edit")
 	}
-	e.round(t)
-	if calls := e.rec.Calls(); callMethods(calls) != "reply,update" || calls[0].Root.MessageID != "m1" ||
-		textOf(calls[0]) != "#7 detached" {
-		t.Errorf("calls %s", callMethods(calls))
+	return e, d
+}
+
+// A configuration edit after Detach keeps the same Root message even past
+// the edit window. Its non-Urgent change must yield to the reply (C-11.FR-3).
+func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
+	for _, slots := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d slots", slots), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, d := detachedWithConfiguration(t)
+				e.w.Concurrency = slots
+				ctx := t.Context()
+				if slots == 2 {
+					e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+					// Keep the prepared reply waiting for its turn until this
+					// round has claimed the edit behind it on the same delivery.
+					claimed := make(chan struct{})
+					reply := e.db.replies[len(e.db.replies)-1].id
+					ctx = delivery.WithRoundHook(ctx, func(event string, id int64) {
+						switch {
+						case event == delivery.RoundRuns && id == reply:
+							<-claimed
+						case event == delivery.RoundWaits && id == d.id:
+							close(claimed)
+						}
+					})
+				}
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if calls := e.rec.Calls(); callMethods(calls) != "reply,update" || calls[0].Root.MessageID != "m1" ||
+					textOf(calls[0]) != "#7 detached" {
+					t.Errorf("calls %s", callMethods(calls))
+				}
+			})
+		})
 	}
+	t.Run("another replica", func(t *testing.T) {
+		e, d := detachedWithConfiguration(t)
+		reply := e.w.PrepareCall(t, orgID, true)
+		other := &delivery.Worker{Store: e.store, Lease: e.w.Lease, Organizations: e.w.Organizations,
+			Adapters: e.w.Adapters, Log: e.w.Log, Renderer: e.w.Renderer, Concurrency: 1}
+		other.Lease.Owner = "r2"
+		ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+			if event == delivery.RoundRuns && id == d.id {
+				reply()
+			}
+		})
+		if _, err := other.Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.round(t)
+		if got := callMethods(e.rec.Calls()); got != "update,reply" {
+			t.Errorf("calls %s", got)
+		}
+	})
 }
 
 // A stale worker leaves an expired lease and the original due time alone.

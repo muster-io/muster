@@ -1285,14 +1285,16 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_unt
 -- RenewHeldReplyLease counts a lease renewed at the turn of a prepared Thread reply.
 -- Release a live lease if a Bridge Attach or Detach needs a fresh preparation (ClaimDueReplies):
 -- the Root message changed or can be replaced. Keep its original due time and leave dropped,
--- expired and reassigned replies alone.
+-- expired and reassigned replies alone. Only at renewal can this replica already have
+-- claimed a configuration edit behind its prepared reply. The edit waits for this reply
+-- before preparation (flight.await), so it cannot have changed the Root message yet.
 -- name: RenewHeldReplyLease :one
 WITH target AS MATERIALIZED (
     SELECT sqlc.narg('bridge_root')::text IS NULL OR EXISTS (
         SELECT 1 FROM deliveries d
         WHERE d.org_id = @org_id AND d.id = @delivery_id AND d.message_id = sqlc.narg('bridge_root')::text
           AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
-               AND d.lease_until IS NULL
+               AND (d.lease_until IS NULL OR (d.configuration_only AND d.lease_owner = @owner::text))
                AND (d.desired_retire OR d.actual_hash = d.desired_hash
                     OR (d.actual_status = d.desired_payload->>'colour'
                         AND NOT (d.desired_payload @> '{"attached":true}')))))

@@ -8044,7 +8044,7 @@ WITH target AS MATERIALIZED (
         SELECT 1 FROM deliveries d
         WHERE d.org_id = $2 AND d.id = $3 AND d.message_id = $1::text
           AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
-               AND d.lease_until IS NULL
+               AND (d.lease_until IS NULL OR (d.configuration_only AND d.lease_owner = $4::text))
                AND (d.desired_retire OR d.actual_hash = d.desired_hash
                     OR (d.actual_status = d.desired_payload->>'colour'
                         AND NOT (d.desired_payload @> '{"attached":true}')))))
@@ -8052,10 +8052,10 @@ WITH target AS MATERIALIZED (
 ), renewed AS (
     UPDATE thread_replies r
     SET lease_owner = CASE WHEN t.ready THEN r.lease_owner END,
-        lease_until = CASE WHEN t.ready THEN $4::timestamptz END
+        lease_until = CASE WHEN t.ready THEN $5::timestamptz END
     FROM target t
-    WHERE r.org_id = $2 AND r.id = $5 AND r.delivery_id = $3
-      AND r.lease_owner = $6::text AND r.lease_until > $7::timestamptz
+    WHERE r.org_id = $2 AND r.id = $6 AND r.delivery_id = $3
+      AND r.lease_owner = $4::text AND r.lease_until > $7::timestamptz
     RETURNING r.lease_owner
 )
 SELECT count(lease_owner) FROM renewed
@@ -8065,24 +8065,26 @@ type RenewHeldReplyLeaseParams struct {
 	BridgeRoot pgtype.Text
 	OrgID      int64
 	DeliveryID int64
+	Owner      string
 	LeaseUntil time.Time
 	ID         int64
-	Owner      string
 	Now        time.Time
 }
 
 // RenewHeldReplyLease counts a lease renewed at the turn of a prepared Thread reply.
 // Release a live lease if a Bridge Attach or Detach needs a fresh preparation (ClaimDueReplies):
 // the Root message changed or can be replaced. Keep its original due time and leave dropped,
-// expired and reassigned replies alone.
+// expired and reassigned replies alone. Only at renewal can this replica already have
+// claimed a configuration edit behind its prepared reply. The edit waits for this reply
+// before preparation (flight.await), so it cannot have changed the Root message yet.
 func (q *Queries) RenewHeldReplyLease(ctx context.Context, arg RenewHeldReplyLeaseParams) (int64, error) {
 	row := q.db.QueryRow(ctx, renewHeldReplyLease,
 		arg.BridgeRoot,
 		arg.OrgID,
 		arg.DeliveryID,
+		arg.Owner,
 		arg.LeaseUntil,
 		arg.ID,
-		arg.Owner,
 		arg.Now,
 	)
 	var count int64
