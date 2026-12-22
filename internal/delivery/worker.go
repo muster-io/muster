@@ -866,7 +866,7 @@ func (w *Worker) claimDeliveries(urgent, configurationOnly bool, until, at time.
 		})
 		out := make([]claimedRow, len(rows))
 		for i, r := range rows {
-			out[i] = claimedRow{id: r.ID, key: attemptKey{id: r.ID}}
+			out[i] = claimedRow{id: r.ID, key: attemptKey{id: r.ID}, delivery: true}
 		}
 		return out, nil
 	}

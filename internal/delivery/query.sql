@@ -1095,6 +1095,8 @@ WHERE org_id = @org_id AND subject_kind = @subject_kind AND subject_id = @subjec
 -- hash and status still match a later change. With no lease or started republication, a final edit,
 -- matching hash or known unchanged status cannot replace the Root message. A line has no known status.
 -- Keep this check in NextDeliveryWork, both paths of NextLeasedWork and RenewHeldReplyLease too.
+-- This round can claim behind its own active delivery to keep the reply ahead of configuration
+-- edits. It waits for that delivery and checks its result before taking a token (prepareReply).
 -- A direct message edit and a Thread reply compete on due time in the same
 -- batch. Lock up to a batch of each, then lease only the first @lim of both.
 -- name: ClaimDueReplies :many
@@ -1106,11 +1108,11 @@ WITH replies AS MATERIALIZED (
     WHERE x.org_id = @org_id AND x.state IN ('collecting', 'pending') AND x.next_attempt_at <= @due::timestamptz
       AND (x.lease_until IS NULL OR x.lease_until <= @now::timestamptz) AND d.published_at IS NOT NULL
       AND CASE WHEN ds.type = 'bridge' AND d.state = 'pending' AND x.event IN ('attached', 'detached')
-               THEN d.republication_started_at IS NULL
-                    AND d.lease_until IS NULL
-                    AND (d.desired_retire OR d.actual_hash = d.desired_hash
-                         OR (d.actual_status = d.desired_payload->>'colour'
-                             AND NOT (d.desired_payload @> '{"attached":true}')))
+               THEN (d.lease_owner = @owner::text AND d.id = ANY(@active_deliveries::bigint[]))
+                    OR (d.republication_started_at IS NULL AND d.lease_until IS NULL
+                        AND (d.desired_retire OR d.actual_hash = d.desired_hash
+                             OR (d.actual_status = d.desired_payload->>'colour'
+                                 AND NOT (d.desired_payload @> '{"attached":true}'))))
                ELSE true END
       AND ds.health = 'healthy'
       AND CASE WHEN sqlc.narg('skip_destinations')::bigint[] IS NULL THEN true
@@ -1282,10 +1284,10 @@ UPDATE thread_replies
 SET lease_until = @lease_until::timestamptz
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text AND lease_until > @now::timestamptz;
 
--- RenewHeldReplyLease counts a lease renewed at the turn of a prepared Thread reply.
+-- RenewHeldReplyLease counts a lease renewed before taking tokens or at the reply's turn.
 -- Release a live lease if a Bridge Attach or Detach needs a fresh preparation (ClaimDueReplies):
 -- the Root message changed or can be replaced. Keep its original due time and leave dropped,
--- expired and reassigned replies alone. Only at renewal can this replica already have
+-- expired and reassigned replies alone. Only at the reply's turn can this replica already have
 -- claimed a configuration edit behind its prepared reply. The edit waits for this reply
 -- before preparation (flight.await), so it cannot have changed the Root message yet.
 -- name: RenewHeldReplyLease :one
@@ -1294,7 +1296,7 @@ WITH target AS MATERIALIZED (
         SELECT 1 FROM deliveries d
         WHERE d.org_id = @org_id AND d.id = @delivery_id AND d.message_id = sqlc.narg('bridge_root')::text
           AND (d.state <> 'pending' OR (d.republication_started_at IS NULL
-               AND (d.lease_until IS NULL OR (d.configuration_only AND d.lease_owner = @owner::text))
+               AND (d.lease_until IS NULL OR (@at_turn::boolean AND d.configuration_only AND d.lease_owner = @owner::text))
                AND (d.desired_retire OR d.actual_hash = d.desired_hash
                     OR (d.actual_status = d.desired_payload->>'colour'
                         AND NOT (d.desired_payload @> '{"attached":true}')))))

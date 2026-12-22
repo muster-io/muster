@@ -88,6 +88,7 @@ func (v *editVisit) again(ctx context.Context, full bool) bool {
 func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 	return func(ctx context.Context, org int64) ([]claimedRow, error) {
 		dests, conns := refusedOf(ctx)
+		var activeDeliveries []int64
 		var owners map[attemptKey]string
 		var inFlight int
 		var hidden editStops
@@ -99,9 +100,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				visit.left = -1
 				visit.pending = visit.flight.busyLines(ctx, visit.pending, false)
 			}
-			if w.DirectPages != nil {
-				owners, inFlight = visit.flight.directOwners()
-			}
+			activeDeliveries, owners, inFlight = visit.flight.replyBlockers()
 			conns = append(conns, visit.pending...)
 		}
 		var trimmed bool
@@ -192,7 +191,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 			claim := dbgen.ClaimDueRepliesParams{
 				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
 				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit,
-				StopConnections: stopConnections, StopAt: stopAt,
+				StopConnections: stopConnections, StopAt: stopAt, ActiveDeliveries: activeDeliveries,
 			}
 			var replies []dbgen.ClaimDueRepliesRow
 			for {
@@ -401,8 +400,17 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 		// Take the reply lock only after telegramThread took any copy and delivery locks. Attach can
 		// cancel the reply in between, so check the lease before spending the limiter tokens.
 		realNow = w.Lease.Clocks.Real.Now().UTC()
-		n, err := q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
-			Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		var n int64
+		if d.Type == TypeBridge && attachReply(groups.Event(row.Event)) {
+			// The local delivery this reply waited for may have left a
+			// replacement pending. Give up the reply before taking tokens.
+			n, err = q.RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{OrgID: org, ID: id,
+				DeliveryID: row.DeliveryID, BridgeRoot: row.MessageID, Owner: w.Lease.Owner,
+				Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		} else {
+			n, err = q.RenewReplyLease(ctx, dbgen.RenewReplyLeaseParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
+				Now: realNow, LeaseUntil: realNow.Add(w.Lease.Duration)})
+		}
 		if err != nil {
 			return fmt.Errorf("renew the lease of the thread reply: %w", err)
 		}
@@ -485,6 +493,7 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 // or Detach, again after reading info. Either wait can outlast the lease or
 // the Root message. A dropped reply has no lease even after another Detach.
 func (w *Worker) renewReply(ctx context.Context, lease dbgen.RenewHeldReplyLeaseParams) *Outcome {
+	lease.AtTurn = true
 	lease.Now = w.Lease.Clocks.Real.Now().UTC()
 	lease.LeaseUntil = lease.Now.Add(w.Lease.Duration)
 	n, err := w.Store.q().RenewHeldReplyLease(ctx, lease)
@@ -535,6 +544,12 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 		if err != nil {
 			leave()
 			return false, err
+		}
+		if lease.BridgeRoot.Valid {
+			if stopped := w.renewReply(ctx, lease); stopped != nil {
+				leave()
+				return false, stopped.holdErr
+			}
 		}
 	} else {
 	send:

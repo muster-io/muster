@@ -31,17 +31,23 @@ type flight struct {
 type activeAttempt struct {
 	done        chan struct{}
 	directOwner string
+	delivery    bool
 }
 
-// directOwners snapshots this round's active direct message leases and
-// counts all attempts that might still occupy a Connection during a claim.
+// replyBlockers snapshots the deliveries and direct message leases this
+// round can wait for, and counts all attempts that may occupy a Connection.
+// A Thread reply shares its delivery's key but cannot settle its edit.
 // A send can settle after the claim's snapshot and before it returns.
 // Waiting by person alone could mistake a foreign lease for the local one.
-func (f *flight) directOwners() (map[attemptKey]string, int) {
+func (f *flight) replyBlockers() ([]int64, map[attemptKey]string, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var deliveries []int64
 	var owners map[attemptKey]string
 	for key, a := range f.running {
+		if a.delivery {
+			deliveries = append(deliveries, key.id)
+		}
 		if a.directOwner != "" {
 			if owners == nil {
 				owners = make(map[attemptKey]string)
@@ -49,7 +55,7 @@ func (f *flight) directOwners() (map[attemptKey]string, int) {
 			owners[key] = a.directOwner
 		}
 	}
-	return owners, len(f.running)
+	return deliveries, owners, len(f.running)
 }
 
 // attemptKey is what an attempt keeps in order: a Root message (id, its delivery), whose own attempts and those of its
@@ -65,9 +71,10 @@ type attemptKey struct {
 
 // claimedRow is a row that a claim leased, with the key of its attempt.
 type claimedRow struct {
-	direct *directClaim
-	id     int64
-	key    attemptKey
+	direct   *directClaim
+	id       int64
+	key      attemptKey
+	delivery bool
 }
 
 // claimFunc claims one batch of an Organization's due rows of one rank, in the order they are attempted.
@@ -180,7 +187,7 @@ func (f *flight) busyLines(ctx context.Context, keys []int64, wait bool) []int64
 // marks the attempt ended and gives the slot back once finish returned.
 func (f *flight) start(ctx context.Context, row claimedRow, finish func(ctx context.Context)) {
 	key := row.key
-	a := activeAttempt{done: make(chan struct{})}
+	a := activeAttempt{done: make(chan struct{}), delivery: row.delivery}
 	if row.direct != nil {
 		a.directOwner = row.direct.owner
 	}

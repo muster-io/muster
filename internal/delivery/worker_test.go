@@ -946,7 +946,11 @@ func (f *fakeDB) RenewHeldReplyLease(_ context.Context, arg dbgen.RenewHeldReply
 	if r := f.reply(arg.ID); r.delivery == arg.DeliveryID && r.owner == arg.Owner && r.until.After(arg.Now) {
 		if arg.BridgeRoot.Valid {
 			d := f.delivery(r.delivery)
-			if !d.bridgeRootReady(arg.Owner) || d.messageID == nil || *d.messageID != arg.BridgeRoot.String {
+			var owner string
+			if arg.AtTurn {
+				owner = arg.Owner
+			}
+			if !d.bridgeRootReady(owner) || d.messageID == nil || *d.messageID != arg.BridgeRoot.String {
 				r.owner, r.until = "", time.Time{}
 				return 0, nil
 			}
@@ -1362,10 +1366,10 @@ func (d *fakeDelivery) bridgeRootReady(replyOwner string) bool {
 		*d.actualStatus == msg.Colour
 }
 
-func (f *fakeDB) replyHasRoot(r *fakeReply) bool {
+func (f *fakeDB) replyHasRoot(r *fakeReply, owner string, active []int64) bool {
 	d := f.delivery(r.delivery)
 	if f.dests[r.dest].typ == delivery.TypeBridge && (r.event == "attached" || r.event == "detached") {
-		return d.publishedAt != nil && d.bridgeRootReady("")
+		return d.publishedAt != nil && (d.bridgeRootReady("") || d.owner == owner && slices.Contains(active, d.id))
 	}
 	return d.publishedAt != nil
 }
@@ -1390,7 +1394,8 @@ func (f *fakeDB) ClaimDueReplies(_ context.Context, arg dbgen.ClaimDueRepliesPar
 	var due []*fakeReply
 	for _, r := range f.replies {
 		if (r.state != "collecting" && r.state != "pending") || r.next.After(arg.Due) ||
-			(r.owner != "" && r.until.After(arg.Now)) || !f.replyHasRoot(r) || !f.healthy(r.dest) ||
+			(r.owner != "" && r.until.After(arg.Now)) || !f.replyHasRoot(r, arg.Owner, arg.ActiveDeliveries) ||
+			!f.healthy(r.dest) ||
 			f.skipped(r.dest, arg.SkipDestinations, arg.SkipConnections) {
 			continue
 		}
@@ -1643,7 +1648,7 @@ func (f *fakeDB) queues(dests, conns []int64) fakeQueues {
 		}
 	}
 	for _, r := range f.replies {
-		if (r.state == "collecting" || r.state == "pending") && f.replyHasRoot(r) &&
+		if (r.state == "collecting" || r.state == "pending") && f.replyHasRoot(r, "", nil) &&
 			f.healthy(r.dest) && !skipped(r.dest) && !slices.ContainsFunc(f.replies, func(p *fakeReply) bool {
 			return p.delivery == r.delivery && p.state == "pending" && p.id < r.id
 		}) {

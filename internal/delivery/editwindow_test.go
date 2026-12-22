@@ -720,6 +720,118 @@ func TestBridgeDetachReplyBeforeConfiguration(t *testing.T) {
 	})
 }
 
+// A prepared edit of a Root message keeps its reply in order ahead of
+// configuration work on the same Connection. A failed replacement must
+// still leave the token and due time of the reply alone.
+func TestBridgeReplyBehindLocalEdit(t *testing.T) {
+	for _, mode := range []string{"edit", "replacement retry"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, d := detachedWithConfiguration(t)
+				r := e.db.replies[len(e.db.replies)-1]
+				if mode == "edit" {
+					e.enqueue(t, newGroup(e, 1, "other"), groups.System, created())
+					e.rec.Script(deliverytest.MethodPublish, publishedAs("other", "other-thread"))
+					e.w.PrepareCall(t, orgID, false)()
+					e.enqueue(t, newGroup(e, 1, "other changed"), groups.System)
+					e.retitled(t, groups.StatusFiring, "live", 4)
+				} else {
+					e.business.Advance(11 * time.Minute)
+					e.retitled(t, groups.StatusAcknowledged, "live", 4)
+					e.w.Batch = 1
+				}
+				e.rec.Reset()
+				e.rec.Script(deliverytest.MethodPublish, deliverytest.Failure(delivery.OutcomeTransient, "HTTP 502"))
+				takes := e.db.calls["TakeTokens"]
+				e.w.Concurrency = 2
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				release := make(chan struct{})
+				var waited bool
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					switch {
+					case event == delivery.RoundRuns && id == d.id:
+						<-release
+					case event == delivery.RoundWaits && id == r.id:
+						waited = true
+					}
+				})
+				done := make(chan error, 1)
+				go func() {
+					_, err := e.w.Round(ctx)
+					done <- err
+				}()
+				synctest.Wait()
+				close(release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				calls := e.rec.Calls()
+				if !waited {
+					t.Errorf("reply did not wait for the local delivery, calls %s", callMethods(calls))
+				}
+				if mode == "edit" {
+					if callMethods(calls) != "update,reply,update" || calls[0].MessageID != "m1" ||
+						calls[1].Root.MessageID != "m1" || textOf(calls[1]) != "#7 detached" || calls[2].MessageID != "other" {
+						t.Errorf("calls %s", callMethods(calls))
+					}
+				} else if callMethods(calls) != "publish" || e.db.calls["TakeTokens"] != takes+1 ||
+					r.owner != "" || r.state != "pending" || !r.next.Equal(business0) {
+					t.Errorf("calls %s, takes %d, reply %+v", callMethods(calls), e.db.calls["TakeTokens"]-takes, r)
+				}
+			})
+		})
+	}
+}
+
+// Another Root message on this Connection reaches the gate first.
+// Its RetryAfter can reschedule a prepared reply only while its lease is live.
+func TestBridgeAttachReplyAtHeldGate(t *testing.T) {
+	for _, lease := range []string{"live", "expired"} {
+		t.Run(lease, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, _, _ := publishedWindowed(t)
+				e.enqueue(t, newGroup(e, 1, "other"), groups.System, created())
+				e.round(t)
+				e.renderAttach(t, e.group(groups.StatusFiring, "Attached to #1 main"), true, false, false,
+					attachEvent(2, groups.EventAttached))
+				e.w.PrepareCall(t, orgID, false)()
+				r := e.db.replies[0]
+				e.enqueue(t, newGroup(e, 1, "changed"), groups.System, annotatedEvent())
+				e.rec.Reset()
+				e.w.Concurrency = 2
+				e.w.Store = delivery.NewTestStore(concurrentBeginner{}, e.db)
+				prepared := make(chan struct{})
+				ctx := delivery.WithRoundHook(t.Context(), func(event string, id int64) {
+					if event == delivery.RoundPrepared && id == r.id {
+						close(prepared)
+					}
+				})
+				hold := deliverytest.RetryAfter(10*time.Second, delivery.ScopeConnection)
+				hold.Then = func() {
+					<-prepared
+					if lease == "expired" {
+						e.real.Advance(2 * delivery.Lease)
+					}
+				}
+				e.rec.Script(deliverytest.MethodUpdate, hold)
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := callMethods(e.rec.Calls()); got != "update" || r.attempts != 0 || r.state != "pending" {
+					t.Fatalf("calls %s, reply %+v", got, r)
+				}
+				if lease == "expired" {
+					if r.owner != e.w.Lease.Owner || !r.until.Equal(real0.Add(delivery.Lease)) || !r.next.Equal(business0) {
+						t.Errorf("expired reply: owner %q, lease to %v, due %v", r.owner, r.until, r.next)
+					}
+				} else if r.owner != "" || !r.next.Equal(business0.Add(10*time.Second+delivery.TokenMargin)) {
+					t.Errorf("held reply: owner %q, due %v", r.owner, r.next)
+				}
+			})
+		})
+	}
+}
+
 // A stale worker leaves an expired lease and the original due time alone.
 func TestBridgeAttachReplyExpired(t *testing.T) {
 	e, _, _ := publishedWindowed(t)
