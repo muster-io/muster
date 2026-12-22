@@ -155,8 +155,11 @@ issue: 933
   and after another send returns a Transient answer. Only wait for a live attempt of this
   round. In `TestIntegrationDirectEditBehindSend`, queue two critical Pages for one person,
   give the Connection two tokens and release the first send after the worker sees its lease
-  at the rank of Thread replies. The second Page takes the remaining token before a later
-  reply or a non-urgent configuration edit, in this round or an immediate follow-up.
+  at the rank of Thread replies. When a local attempt finishes, check the remaining
+  Pages of the bounded visit before comparing edits and replies again, even after
+  an empty batch. The second Page takes the remaining token before an earlier or
+  later Thread reply, another person's earlier or equally due edit, or a non-urgent
+  configuration edit. Preserve the due order of replies and edits once no Page is due.
   A pending direct edit must not occupy the round waiting for an earlier call on the same Connection.
   Compare the next due item on that Connection again as the line clears. Check two people with one
   or several edits, an earlier Thread reply or send, and independent work behind full and short
