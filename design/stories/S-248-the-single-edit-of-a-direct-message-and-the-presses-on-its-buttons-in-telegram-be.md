@@ -167,6 +167,10 @@ issue: 933
   Between batches of configuration edits of non-urgent Alert Groups, carry the Connections
   with a waiting direct message edit from the live Thread reply pass into the next configuration
   claim. Recheck the order as each Connection becomes free and keep other Connections eligible.
+  This includes edits beyond the SQL batch limit. During the live pass, report their
+  Connections without locking or leasing those extra edits. Check the lock limit on
+  PostgreSQL and cover a Thread reply displacing a full batch of earlier edits in
+  `TestLiveReplyDisplacesDirectEdit`. Unrelated configuration edits can still run.
   In `rounds_test.go`, use one row per batch, two workers and two tokens. Make a direct message
   edit due while the first configuration edit is in flight and verify it gets the second token.
   In that live pass, exclude busy Connections before comparing edit times with Thread replies.
