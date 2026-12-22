@@ -105,11 +105,12 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 		}
 		var trimmed bool
 		var edits []dbgen.LockDueDirectEditsRow
+		live := visit != nil && until.IsZero()
 		owner := w.Lease.Owner + "/" + rand.Text()
 		rows, err := db.Claim(ctx, w.Store.begin, w.Lease, w.batch(), func(ctx context.Context, tx pgx.Tx, p db.ClaimParams) ([]dbgen.ClaimDueRepliesRow, error) {
 			q := w.Store.queries(tx)
 			due := dueBy(p.Due, until)
-			var times, stopAt []time.Time
+			var stopAt []time.Time
 			var stopConnections []int64
 			busy := map[int64]bool{}
 			if w.DirectPages != nil && (visit == nil || visit.left != 0) {
@@ -123,7 +124,7 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 				}
 				var err error
 				edits, err = q.LockDueDirectEdits(ctx, dbgen.LockDueDirectEditsParams{OrgID: org, Due: due, Now: p.Now,
-					SkipConnections: conns, Lim: limit, Live: visit != nil && until.IsZero()})
+					SkipConnections: conns, Lim: limit, Live: live})
 				if err != nil {
 					return nil, err
 				}
@@ -181,46 +182,69 @@ func (w *Worker) claimReplyBatch(until time.Time, visit *editVisit) claimFunc {
 						continue
 					}
 					free = append(free, edit)
-					times = append(times, edit.DueAt)
 				}
 				edits = free
 			}
 			for id := range busy {
 				conns = append(conns, id)
 			}
-			replies, err := q.ClaimDueReplies(ctx, dbgen.ClaimDueRepliesParams{
+			claim := dbgen.ClaimDueRepliesParams{
 				OrgID: org, Owner: p.Owner, LeaseUntil: p.LeaseUntil, Due: due, Now: p.Now,
-				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit, EditTimes: times,
+				SkipDestinations: dests, SkipConnections: conns, Lim: p.Limit,
 				StopConnections: stopConnections, StopAt: stopAt,
-			})
-			if err != nil {
-				return nil, err
 			}
-			// Replies win ties. If one of them took the turn, compare
-			// the edit again once the answer has been recorded.
-			chosen := int64(len(replies))
-			for _, r := range replies {
-				chosen = max(chosen, r.ChosenCount)
-				if slices.Contains(stopConnections, r.ConnectionID) {
-					busy[r.ConnectionID] = true
-					if !slices.Contains(pending, r.ConnectionID) {
-						pending = append(pending, r.ConnectionID)
+			var replies []dbgen.ClaimDueRepliesRow
+			for {
+				claim.EditTimes = claim.EditTimes[:0]
+				for _, edit := range edits {
+					claim.EditTimes = append(claim.EditTimes, edit.DueAt)
+				}
+				part, err := q.ClaimDueReplies(ctx, claim)
+				if err != nil {
+					return nil, err
+				}
+				replies = append(replies, part...)
+				// Replies win ties. If one of them took the turn, compare
+				// the edit again once the answer has been recorded.
+				limit, chosen := int64(claim.Lim), int64(len(part))
+				for _, r := range part {
+					claim.Lim-- // only leased replies take places in the batch
+					chosen = max(chosen, r.ChosenCount)
+					if slices.Contains(stopConnections, r.ConnectionID) {
+						busy[r.ConnectionID] = true
+						claim.SkipConnections = append(claim.SkipConnections, r.ConnectionID)
+						if !slices.Contains(pending, r.ConnectionID) {
+							pending = append(pending, r.ConnectionID)
+						}
 					}
 				}
-			}
-			edits = edits[:min(int64(len(edits)), int64(p.Limit)-chosen)]
-			visible := edits[:0]
-			for _, edit := range edits {
-				if busy[edit.ConnectionID] {
-					if !slices.Contains(pending, edit.ConnectionID) {
-						pending = append(pending, edit.ConnectionID)
+				n := min(int64(len(edits)), limit-chosen)
+				visible := edits[:0]
+				for _, edit := range edits[:n] {
+					if busy[edit.ConnectionID] {
+						if !slices.Contains(pending, edit.ConnectionID) {
+							pending = append(pending, edit.ConnectionID)
+						}
+						continue
 					}
-					continue
+					visible = append(visible, edit)
 				}
-				visible = append(visible, edit)
+				trimmed = chosen+n == limit && len(visible) < int(claim.Lim)
+				if !live || !trimmed || len(part) == 0 {
+					edits = visible
+					break
+				}
+				// Several replies or a reply and an edit on the same line
+				// can take just one turn. Fill the live batch in this
+				// transaction, excluding those lines. Each comparison
+				// reserves at least one more place for a leased reply.
+				for _, edit := range edits[n:] {
+					if !busy[edit.ConnectionID] {
+						visible = append(visible, edit)
+					}
+				}
+				edits = visible
 			}
-			trimmed = chosen+int64(len(edits)) == int64(p.Limit) && len(visible)+len(replies) < int(p.Limit)
-			edits = visible
 			if len(edits) > 0 {
 				ids := make([]int64, len(edits))
 				for i, edit := range edits {

@@ -3014,6 +3014,81 @@ func checkLiveReplyDisplacesDirectEdit(t *testing.T, pastLimit bool) {
 	}
 }
 
+// A reply and an edit on one Connection can occupy both places in
+// the SQL result. They take only one turn. Fill the remaining place
+// before configuration can take the other Connection's only token.
+func TestLiveReplyFillsIndependentTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		firstReplies int
+		firstEdit    time.Duration
+		otherEdit    time.Duration
+	}{
+		{"displaced edit", 1, 2 * time.Second, 0},
+		{"reply wins tie", 1, time.Second, 0},
+		{"several replies before edit", 3, 2 * time.Second, 0},
+		{"independent edit first", 1, 2 * time.Second, 2500 * time.Millisecond},
+		{"independent reply ties", 3, time.Second, 3 * time.Second},
+		{"independent reply first", 1, 2 * time.Second, 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := roundEnv(t, 2)
+			e.w.Concurrency = 1
+			configs := []*groups.Group{newGroup(e.env, 0, "first"), newGroup(e.env, 1, "second"),
+				groupOn(e.env, routeOther, 2, "last")}
+			threads := []*groups.Group{groupOn(e.env, routeOther, 3, "independent")}
+			for i := range tc.firstReplies {
+				threads = append(threads, newGroup(e.env, 4+i, "early"))
+			}
+			for _, g := range slices.Concat(configs, threads) {
+				e.enqueue(t, g, groups.System, created())
+			}
+			e.round(t)
+			now := e.business.Now()
+			for _, g := range threads {
+				e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "change"))
+			}
+			for _, r := range e.repliesTo(destMM) {
+				r.next = now.Add(time.Second)
+			}
+			for _, r := range e.repliesTo(destOther) {
+				r.next = now.Add(3 * time.Second)
+			}
+			e.round(t)
+			e.rec.Reset()
+			for _, g := range configs {
+				g.Title = "configuration"
+				if err := e.svc.Enqueue(t.Context(), nil, groups.Rendering{Group: g, Actor: groups.System, Configuration: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.db.connLimits[connOther] = [2]int64{1, 1}
+			e.db.buckets[bucketKey{"connection", connOther}] = &fakeBucket{tokens: 1, refilled: now}
+			q := addDirectEdit(e)
+			q.row.ConnectionID, q.due, q.editDue = connOther, now.Add(tc.otherEdit), tc.otherEdit > 0
+			q.otherHeads = []dbgen.LockDueDirectEditsRow{{ID: 14, UserID: 14, ConnectionID: connID, DueAt: now.Add(tc.firstEdit)}}
+			answer := deliverytest.OK()
+			answer.Then = func() { e.business.Advance(4 * time.Second) }
+			e.rec.Script(deliverytest.MethodUpdate, answer)
+			before := e.db.calls["ClaimDueReplies"]
+			e.round(t)
+			calls := e.rec.Calls()
+			claims := e.db.calls["ClaimDueReplies"] - before
+			if claims > 3 || len(calls)+q.edits != 4 || e.rec.Count(deliverytest.MethodUpdate) != 2 ||
+				calls[2].Method != deliverytest.MethodReply || calls[2].Destination.ID != destMM {
+				t.Fatalf("two turns after two configuration edits: %d claims, %d calls, %d edits", claims, len(calls), q.edits)
+			}
+			if tc.otherEdit > 0 && tc.otherEdit < 3*time.Second {
+				if q.edits != 1 {
+					t.Fatal("the earlier independent edit missed its turn")
+				}
+			} else if q.edits != 0 || calls[3].Method != deliverytest.MethodReply || calls[3].Destination.ID != destOther {
+				t.Fatal("the independent reply missed its turn")
+			}
+		})
+	}
+}
+
 // The live claim sees just one head on a free Connection. Finishing it
 // exposes a second edit of the same person ahead of configuration work.
 func TestDirectMessageEditsOnFreeConnectionBetweenConfigurationBatches(t *testing.T) {
