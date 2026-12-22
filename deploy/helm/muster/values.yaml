@@ -43,6 +43,8 @@ bootstrapAdmin:
   passwordKey: ""
 
 extraEnv: []
+extraVolumes: []
+extraVolumesMounts: []
 
 resources: {}
 

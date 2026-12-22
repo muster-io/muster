@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright The Muster Authors
+
+existingSecret: muster
+database:
+  existingSecret: muster-db-app
+
+extraVolumes:
+  - name: postgres-ca
+    configMap:
+      name: postgres-ca
+  - name: scratch
+    emptyDir: {}
+extraVolumesMounts:
+  - name: postgres-ca
+    mountPath: /etc/muster/postgres-ca
+    readOnly: true
+  - name: scratch
+    mountPath: /var/cache/muster
+    subPath: work

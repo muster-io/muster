@@ -139,6 +139,29 @@
       "description": "Extra environment variables of the Muster containers, as in a container spec.",
       "type": "array"
     },
+    "extraVolumes": {
+      "description": "Additional Pod volumes in Kubernetes volume format. The chart appends them to its Secret volumes.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "extraVolumesMounts": {
+      "description": "Additional volume mounts for both the migrate init container and the Muster server, in Kubernetes volumeMount format.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "mountPath"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "mountPath": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "resources": {
       "description": "The resource requests and limits of the Muster containers.",
       "type": "object"
