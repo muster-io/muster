@@ -208,8 +208,14 @@ issue: 932
   prevents a call still checks the shared deadlines for its target, the channel for a post or edit
   and the discussion group for a reply. A short Connection hold cannot make a prepared row spend a
   second token during a longer chat hold. Other chats keep their own deadlines. A Page takes its
-  token after waiting for its turn. Recheck the private chat and Connection after looking up the bot,
-  just before `sendMessage`. If a hold appeared during the lookup, return `NotSent` and retry at
+  token after waiting for its turn. After looking up the bot and preparing the request, make a final
+  check before `sendMessage`. Lock the Alert Group, the leased message and the Connection bucket in
+  that order. Check the private chat and Connection holds under the bucket lock and read the current
+  run, User, Organization, exact Account link and Connection again. Verify the lease on the real clock
+  after any waits. An expired or replaced owner must neither send nor settle. Apply the same stop and
+  refusal rules as at preparation, before a hold. Take no second token. Renew the current lease for
+  the call, release all locks and check expiry again before HTTP. A stop during the call still leaves
+  an accepted Page delivered. If a hold appeared during the lookup, return `NotSent` and retry at
   the later active deadline. Keep only the Connection deadline at the local gate. Record no new
   `429` receipt, attempt, error class or `direct_message_attempt_failed` for this wait.
   A shared hold before HTTP reschedules the work without counting
@@ -283,7 +289,8 @@ issue: 932
   hold in both orders. Both rows retry after the longer wait. When only the chat remains held, the
   Connection token stays available to another chat. Check shared holds between Account link replies
   and Pages on the fake Telegram server with manual clocks. Pause a Page during the Connection
-  lookup and set the hold from another replica before resuming.
+  lookup and set the hold from another replica before resuming. Repeat with a new owner, a stop
+  and changes in eligibility. Advance the real clock during the final bucket wait.
 5. Write `test/e2e/direct_messages_telegram_test.go`. Check: the Verification below; the load test on a lab VM.
 
 ## Verification
@@ -298,6 +305,13 @@ one Account link reply holds its chat or replies in two other chats hold the Con
 the fake sees only the replies and that the Page waits without a new receipt, failure log or attempt.
 After expiry the fake receives the Page once. `TestTelegramPreparedPage` also checks overlapping
 deadlines and advances the business clock between the last read and settlement.
+
+`TestIntegrationTelegramPageBeforeSend` pauses the same lookup. Expire the lease and deliver
+on a second replica. Resuming the first makes no second request and changes no outcome. In separate
+runs delete the Account link, turn off direct messages, demote the User or Acknowledge the Alert
+Group. Check the refusal reason or the drop, the person's outcome and the absence of a request,
+attempt or second token. `TestTelegramPageBeforeSend` checks lease expiry and cancellation during
+the final check with manual clocks and the fake Telegram server.
 
 `TestShortLivedPruningOfTelegramChatHolds` in `internal/leader` runs the Leader's `short_lived_pruning`
 task twice. Deleting two expired holds raises `muster_short_lived_rows_pruned_total{table="telegram_chat_holds"}`
