@@ -3870,6 +3870,7 @@ func TestIntegrationBridgeDirectAfterInfo(t *testing.T) {
 				{"relink", `UPDATE account_links SET external_id='other',connection_id=connection_id WHERE messenger='bridge'`},
 				{"proof", `UPDATE account_links SET bridge_inbound_bot_version=NULL WHERE messenger='bridge'`},
 				{"role", `UPDATE users SET role='viewer' WHERE login='alice'`},
+				{"disabled", `UPDATE organizations SET direct_messages=false`},
 				{"expired", `UPDATE direct_messages SET lease_until=created_at - interval '1 year'`},
 				{"stopped", ""},
 			} {
@@ -3892,6 +3893,14 @@ func TestIntegrationBridgeDirectAfterInfo(t *testing.T) {
 							b.exec(t, tc.sql)
 						}
 					})
+					if edit && (tc.name == "role" || tc.name == "disabled") {
+						b.want(t, m.Page, "sent", "")
+						if b.writes.Load() != before+1 || b.count(t, `SELECT count(*) FROM direct_messages WHERE page_id=$1
+							AND edit_state='edited' AND edit_attempts=1 AND edit_status='acknowledged'`, m.Page) != 1 {
+							t.Fatal("a change to who may receive a new Page prevented the one edit")
+						}
+						return
+					}
 					if b.writes.Load() != before {
 						t.Fatal("sent through a stale lease, Connection or Account link")
 					}

@@ -188,7 +188,10 @@ issue: 935
 
 6. Check both specs, regenerate, then test private answer fallback and CommonMark rendering. Bind a direct
    chat and message to the Connection before resolving the person. Exercise foreign presses in both modes.
-7. After a slow info read, validate the current Connection, recipient, lease and stop state before HTTP.
+7. After a slow info read, validate the current Connection, recipient and lease before HTTP.
+   Check the run, Organization switch and User eligibility only for a send. As in S-248, a delivered
+   Page still gets its one edit after a demotion or the switch being turned off. Check both changes
+   before and during refresh and on recovery from a stale client.
    Share holds before the recorder runs and check them after refresh for sends, edits and replies. Exercise
    these waits on two workers with deterministic barriers and check lease or read failures in worker unit tests. Extend the Request log probes and run lint 5.
 8. Guard the stored info against a concurrent read, since two replicas can read different capabilities for

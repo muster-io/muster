@@ -3660,6 +3660,70 @@ func TestBridgeDirectFirstButtons(t *testing.T) {
 	}
 }
 
+func TestBridgeDirectSendEligibility(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		for _, when := range []string{"before", "during info", "stale client"} {
+			for _, tc := range []struct{ change, reason string }{
+				{"disabled", groups.PageDirectMessagesDisabled},
+				{"demoted", groups.PageNoAccountLink},
+			} {
+				t.Run(fmt.Sprintf("%s/%s/edit=%t", tc.change, when, edit), func(t *testing.T) {
+					e := roundEnv(t, 0)
+					var q *directQueue
+					if edit {
+						q = addDirectEdit(e)
+						q.row.OriginalBotVersion = pgtype.Int8{Int64: 1, Valid: true}
+					} else {
+						q = addDirectQueue(e, 1)
+					}
+					e.w.Adapters[delivery.TypeBridge] = q
+					q.row.Messenger, q.row.CurrentBotVersion, q.row.BridgeInfo = delivery.TypeBridge, 1, []byte(bridgePageInfo)
+					change := func() {
+						q.row.Enabled, q.row.Eligible = tc.change != "disabled", tc.change != "demoted"
+					}
+					if when == "before" {
+						change()
+					}
+					q.beforeBridge = func(ctx context.Context, m *delivery.DirectContent) *delivery.DirectOutcome {
+						if when != "before" {
+							change()
+						}
+						if when == "stale client" && m.ConnectionVersion == 0 {
+							q.row.ConnectionVersion++
+							return &delivery.DirectOutcome{Outcome: delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true}}
+						}
+						_, stop := m.RecheckBridge(ctx)
+						return stop
+					}
+					e.round(t)
+					if !edit {
+						if q.sends != 0 || len(q.started) != 0 || len(q.recorded) != 1 || q.recorded[0].Counted ||
+							q.recorded[0].State != "not_delivered" || q.recorded[0].Reason.String != tc.reason {
+							t.Fatal(q.recorded)
+						}
+						return
+					}
+					wantAttempts := 1
+					if when == "stale client" {
+						if q.edits != 0 || len(q.edited) != 1 || q.edited[0].State != "due" || q.edited[0].Counted ||
+							q.edited[0].FailedAt.Valid || !q.edited[0].Due.Equal(e.business.Now().Add(delivery.FailureBackoff)) {
+							t.Fatal(q.edited)
+						}
+						wantAttempts++
+						q.editDue, q.due = true, q.edited[0].Due
+						e.business.Advance(delivery.FailureBackoff)
+						e.round(t)
+					}
+					if q.edits != 1 || len(q.ended) != 0 || len(q.edited) != wantAttempts || q.edited[wantAttempts-1].State != "edited" ||
+						e.db.calls["TakeTokens"] != wantAttempts {
+						t.Fatalf("edits %d, token checks %d, records %+v", q.edits, e.db.calls["TakeTokens"], q.edited)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestBridgeDirectOriginalBot(t *testing.T) {
 	for _, edit := range []bool{false, true} {
 		for _, change := range []string{"retry", "during info", "missing bot", "same bot", "rename", "unanswered"} {

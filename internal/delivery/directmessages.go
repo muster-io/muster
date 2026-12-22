@@ -425,7 +425,7 @@ func checkDirectCall(g *groups.Group, row dbgen.GetDirectAttemptRow, content *Di
 		}
 		return nil, stop
 	}
-	reason, info := directRefusal(row)
+	reason, info := directRefusal(row, edit)
 	switch {
 	case !edit && directStopped(g, row):
 		return nil, stop
@@ -581,15 +581,17 @@ func originalDirectBot(row dbgen.GetDirectAttemptRow) bool {
 	return row.OriginalBotVersion.Int64 == row.CurrentBotVersion
 }
 
-func directRefusal(row dbgen.GetDirectAttemptRow) (string, *bridgegen.Info) {
+// The Organization switch and the User's Role govern new Pages. An edit
+// still needs the original account and bot and current Bridge Page support.
+func directRefusal(row dbgen.GetDirectAttemptRow, edit bool) (string, *bridgegen.Info) {
 	switch {
-	case !row.Enabled:
+	case !edit && !row.Enabled:
 		return groups.PageDirectMessagesDisabled, nil
 	case row.Deleted:
 		return groups.PageConnectionDeleted, nil
 	case row.Account == "":
 		return groups.PageAccountLinkDeleted, nil
-	case !row.Eligible || !originalDirectBot(row):
+	case (!edit && !row.Eligible) || !originalDirectBot(row):
 		return groups.PageNoAccountLink, nil
 	case row.Messenger == TypeBridge:
 		info := notificationrules.BridgePageInfo(row.BridgeInfo, row.BridgeInbound)
@@ -623,7 +625,7 @@ func (w *Worker) readDirect(ctx context.Context, q queries, org int64, g *groups
 		// On first use, avoid creating a limiter for an already refused Page.
 		// A concurrent insert may make EnsureBuckets wait, so read again below.
 		row, now, readErr := read()
-		reason, _ := directRefusal(row)
+		reason, _ := directRefusal(row, c.edit)
 		if readErr != nil || (!c.edit && (directStopped(g, row) || reason != "")) || (c.edit && (!directChatMatches(row) || row.Deleted)) {
 			return row, now, readErr
 		}
@@ -664,7 +666,7 @@ func (w *Worker) prepareDirect(ctx context.Context, q queries, g *groups.Group, 
 		p.State = "dropped"
 		return nil, nil
 	}
-	if reason, _ := directRefusal(row); reason != "" {
+	if reason, _ := directRefusal(row, false); reason != "" {
 		p.State, p.Reason = "not_delivered", nonEmpty(reason)
 		return nil, nil
 	}
@@ -784,7 +786,7 @@ func (w *Worker) directResult(g *groups.Group, row dbgen.GetDirectAttemptRow, ou
 	case out.NotSent && out.Reason != "":
 		p.Reason = nonEmpty(out.Reason)
 	case unsentBridge(row, out.Outcome) && out.Kind == OutcomeTransient:
-		if reason, _ := directRefusal(row); reason != "" {
+		if reason, _ := directRefusal(row, false); reason != "" {
 			p.Reason = nonEmpty(reason)
 			return
 		}
@@ -1025,7 +1027,7 @@ func (w *Worker) editResult(row dbgen.GetDirectAttemptRow, out DirectOutcome, no
 		}
 	case OutcomeTransient:
 		if unsentBridge(row, out.Outcome) {
-			if reason, _ := directRefusal(row); reason != "" {
+			if reason, _ := directRefusal(row, true); reason != "" {
 				p.State, p.Error = "failed", nonEmpty(reason)
 			} else {
 				p.Due = now.Add(FailureBackoff)
