@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/requestlog"
 )
 
 // ParallelPresses is slack.parallel_presses: the most Slack presses one process handles at a time, over all its Slack
@@ -45,6 +46,7 @@ const typeBlockActions = "block_actions"
 
 // Bindings are delivery's reads of what a press is bound to; *delivery.Service implements them.
 type Bindings interface {
+	DirectBinding(ctx context.Context, connectionID int64, publicID, chatID, messageID string) (delivery.Binding, error)
 	SlackPressBinding(ctx context.Context, connectionID int64, channelID, ts string) (delivery.SlackBinding, error)
 	SlackTestDestination(ctx context.Context, connectionID int64, publicID, channelID string) (delivery.Destination,
 		bool, error)
@@ -73,6 +75,7 @@ type Commands interface {
 
 // The outcomes of a press, as slack_press logs them, besides the outcomes of a Command that ran.
 const (
+	outcomeOtherUser   = "other_user"
 	outcomeRefused     = "refused"
 	outcomeForbidden   = "forbidden"
 	outcomeNotLinked   = "not_linked"
@@ -195,9 +198,9 @@ func (v pressedValue) value() string {
 // pressed is what a press led to, as slack_press logs it, and the answer to show the person who pressed, empty for
 // none, with where it goes.
 type pressed struct {
-	group, command, outcome string
-	answer                  private
-	err                     error
+	group, direct, command, outcome string
+	answer                          private
+	err                             error
 }
 
 // slot waits until fewer than Parallel presses are being handled, or ctx ends, and returns the release of the slot it
@@ -311,11 +314,20 @@ func (p *Presses) Handle(ctx context.Context, c Conn, payload []byte) {
 		return
 	}
 	r := p.slotted(ctx, c, in, err)
+	// The channel used to route an answer can disagree with an earlier
+	// channel field or the signed action. Mask according to the raw press.
+	mask := err == nil && requestlog.PrivateSlackAction(payload)
 	how := ""
 	if r.answer.text != "" && ctx.Err() == nil {
+		if mask {
+			ctx = requestlog.WithDirect(ctx, logging.Secret(r.answer.channel), logging.Secret(r.answer.user))
+		}
 		var answerErr error
 		how, answerErr = p.answer(ctx, c, r.answer)
 		r.err = errors.Join(r.err, answerErr)
+	}
+	if r.err != nil && mask {
+		r.err = errors.New("could not handle the direct message press")
 	}
 	p.log(ctx, c, r, how)
 }
@@ -368,6 +380,13 @@ func (p *Presses) press(ctx context.Context, c Conn, in interaction) pressed {
 	}
 	lang := language(u, linked)
 	a, v := p.verify(in.Actions[0].value())
+	if strings.HasPrefix(in.Container.ChannelID, "D") || a.Subject == buttons.SubjectDirect {
+		if v != verified || a.Subject != buttons.SubjectDirect || !strings.HasPrefix(in.Container.ChannelID, "D") ||
+			(in.Channel.ID != "" && in.Channel.ID != in.Container.ChannelID) {
+			return answered(pressed{outcome: outcomeNotVerified}, messages.T(lang, "press.notVerified", nil))
+		}
+		return p.direct(ctx, c, in, a, u, linked)
+	}
 	if v == verified && a.Subject == buttons.SubjectTest {
 		d, ok, err := p.Bindings.SlackTestDestination(ctx, c.ID, a.PublicID, in.Container.ChannelID)
 		switch {
@@ -430,6 +449,64 @@ func (p *Presses) press(ctx context.Context, c Conn, in interaction) pressed {
 	var text string
 	r.outcome, text, r.err = refusal(lang, err)
 	return answered(r, text)
+}
+
+// direct binds the signed id to the exact private channel and message. The
+// dispatcher verifies the original Account link and the offered duration
+// again while it holds the Alert Group lock.
+func (p *Presses) direct(ctx context.Context, c Conn, in interaction, a buttons.Action, u accountlinks.User, linked bool) pressed {
+	to, lang := in.to(), language(u, linked)
+	r := pressed{direct: a.PublicID, command: a.Command}
+	answer := func(outcome, key string) pressed {
+		r.outcome = outcome
+		return withAnswer(r, to, messages.T(lang, key, nil))
+	}
+	b, err := p.Bindings.DirectBinding(ctx, c.ID, a.PublicID, to.channel, in.Container.MessageTS)
+	switch {
+	case errors.Is(err, delivery.ErrNotBound), err == nil && b.Direct == nil:
+		return answer(outcomeNotVerified, "press.notVerified")
+	case err != nil:
+		r.err = err
+		return answer(outcomeFailed, "press.failed")
+	}
+	r.group = b.Direct.GroupPublicID
+	to.links = outbound.Links{AlertGroup: b.AlertGroup}
+	switch {
+	case !linked:
+		r.outcome = outcomeNotLinked
+		return withAnswer(r, to, p.notLinked())
+	case u.ID != b.Direct.UserID:
+		return answer(outcomeOtherUser, "press.otherUser")
+	case u.Status == accountlinks.StatusDisabled:
+		return answer(outcomeDisabled, "press.disabled")
+	case b.Direct.LinkID == 0:
+		return answer(outcomeNotVerified, "press.notVerified")
+	}
+	caller := p.caller(u)
+	caller.NoTakeover = true
+	caller.CheckPress = b.CheckDirect(accountlinks.SpaceSlack(c.ID), to.user, u.ID, p.Roles, a.Argument)
+	var res groups.Result
+	switch {
+	case a.Command == buttons.CommandAcknowledge && a.Argument == 0:
+		res, err = p.Commands.Acknowledge(ctx, caller, r.group)
+	case a.Command == buttons.CommandSnooze && a.Argument >= 0 && a.Argument < min(maxOptions, len(b.SnoozeSeconds)):
+		until := p.Business.Now().Add(time.Duration(b.SnoozeSeconds[a.Argument]) * time.Second)
+		res, err = p.Commands.Snooze(ctx, caller, r.group, groups.SnoozeEnd{Until: &until})
+	default:
+		return answer(outcomeNotVerified, "press.notVerified")
+	}
+	switch {
+	case errors.Is(err, delivery.ErrDirectDisabled):
+		return answer(outcomeDisabled, "press.disabled")
+	case errors.Is(err, delivery.ErrNotBound):
+		return answer(outcomeNotVerified, "press.notVerified")
+	case err != nil:
+		var text string
+		r.outcome, text, r.err = refusal(lang, err)
+		return withAnswer(r, to, text)
+	}
+	r.outcome = string(res.Outcome)
+	return r
 }
 
 // to is where the answer to the press in goes: to the person who pressed, in the channel of the press.
@@ -565,7 +642,7 @@ func refusal(lang string, err error) (outcome, answer string, logged error) {
 // at all.
 func (p *Presses) log(ctx context.Context, c Conn, r pressed, how string) {
 	fields := []logging.Field{logging.F("connection", c.PublicID), logging.F("group", r.group),
-		logging.F("command", r.command), logging.F("outcome", r.outcome)}
+		logging.F("direct_message", r.direct), logging.F("command", r.command), logging.F("outcome", r.outcome)}
 	if how != "" {
 		fields = append(fields, logging.F("answer", how))
 	}

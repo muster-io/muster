@@ -624,9 +624,10 @@ var MattermostPress = newEvent("mattermost_press", LevelInfo, "C-13",
 		"with update: connection is the public_id of the Connection, empty when it does not exist; group the "+
 		"public_id of the Alert Group and command the Command, once the signed action id is verified; outcome done or "+
 		"unchanged for a Command that ran; refused, forbidden, not_linked, disabled or not_verified for a press that "+
-		"changed nothing and was answered, a not_verified one only on a post delivered to a Destination of the "+
-		"Connection in the channel of the press; expired for a press on a Reminder whose button was signed by a key "+
-		"that is no longer in the Keyring, answered that the button has expired; test for a press of a test message "+
+		"changed nothing, answered only after the post was matched. direct_message is the public_id of a direct "+
+		"message, empty for other presses. other_user is a press by someone else. expired for a press on a Reminder "+
+		"whose button was signed by a key that is no longer in the Keyring, answered that the button has expired; "+
+		"test for a press of a test message "+
 		"by a person, answered that nothing changed, and test_press for the bot's own press of it during a "+
 		"Destination test, answered with nothing; invalid_request for a body that is not a press, unknown_connection, "+
 		"or failed, answered once the press is bound to its post; answer how the person was answered: ephemeral_post "+
@@ -635,7 +636,7 @@ var MattermostPress = newEvent("mattermost_press", LevelInfo, "C-13",
 		"Thread, when that post was not made, absent when nothing was answered; error why the press failed or why "+
 		"its ephemeral post was not sent, masked of secrets, never the 403 of a bot without the permission to make "+
 		"ephemeral posts.",
-	"connection", "group", "command", "outcome", "answer", "error")
+	"connection", "group", "direct_message", "command", "outcome", "answer", "error")
 
 // TelegramPress is logged for each button press of a Telegram Connection that was not dropped (C-14.FR-4, FR-5).
 var TelegramPress = newEvent("telegram_press", LevelInfo, "C-14",
@@ -894,7 +895,8 @@ var DirectMessageNotDelivered = newEvent("direct_message_not_delivered", LevelWa
 	"A Page by direct message ended Not delivered with its reason.", "public_id", "connection", "group", "reason")
 
 var DirectMessageAttemptFailed = newEvent("direct_message_attempt_failed", LevelWarn, "C-43",
-	"A direct message will be retried. The error class identifies a Transient answer or RetryAfter.",
+	"A direct message will be retried. The error class identifies a Transient answer, RetryAfter or rejected "+
+		"markup before the plain text retry of a send or edit.",
 	"public_id", "connection", "group", "error_class")
 
 var DirectMessageEdited = newEvent("direct_message_edited", LevelInfo, "C-43",
@@ -1026,7 +1028,9 @@ var BridgePollFailed = newEvent("bridge_poll_failed", LevelWarn, "C-22",
 // SlackPress is logged for each press of a Slack Connection that was confirmed (C-24.FR-10, FR-11, FR-17).
 var SlackPress = newEvent("slack_press", LevelInfo, "C-24",
 	"A press of a Slack Connection was handled after Slack had its confirmation — the 200 of the callback in http "+
-		"mode: connection is the public_id of the Connection; group the public_id of the Alert Group and command the "+
+		"mode or the receipt in Socket Mode. direct_message is the public_id of the direct message, empty for other "+
+		"presses. other_user is a press by someone else. connection is the public_id of the Connection, group the "+
+		"public_id of the Alert Group and command the "+
 		"Command, once the signed action id is verified against the pressed message, the command alone for a test "+
 		"message; outcome done or unchanged for a Command that ran, which is not answered but \"Still on it\", which "+
 		"changes no message; refused, forbidden, not_linked, disabled or not_verified for a press that changed nothing "+
@@ -1035,10 +1039,10 @@ var SlackPress = newEvent("slack_press", LevelInfo, "C-24",
 		"changed; ignored for another kind of interaction, confirmed and not answered; failed when a read or the "+
 		"Command failed, or when the Connection could not be read and the callback answered 500. answer is how the "+
 		"person was answered: ephemeral for chat.postEphemeral in the channel of the press, in the Thread of the Root "+
-		"message for a press on a Reminder, or response_url for the press's response_url when that failed; absent "+
+		"message for a press on a Reminder, or response_url in a direct chat or when the ephemeral failed; absent "+
 		"when nothing was answered. error says why the press failed or why its answer was not made, with the tokens, "+
 		"the Slack signing secret and the response_url masked; an answer that fails both ways is not made again.",
-	"connection", "group", "command", "outcome", "answer", "error")
+	"connection", "group", "direct_message", "command", "outcome", "answer", "error")
 
 // SlackPressRejected is logged when the callback of Slack presses refused a request (C-24.FR-9, AC-11).
 var SlackPressRejected = newEvent("slack_press_rejected", LevelWarn, "C-24",

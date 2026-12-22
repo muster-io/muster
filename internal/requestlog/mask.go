@@ -5,13 +5,20 @@ package requestlog
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -555,4 +562,243 @@ func maskIncompleteCallback(s string) string {
 		rest = rest[match[1]:]
 	}
 	return s
+}
+
+// A private chat is identifiable even when the messenger assigns an opaque
+// id to it. In particular a Mattermost patch carries no channel or buttons.
+type directKey struct{}
+
+// WithDirect marks the requests of a Mattermost or Slack direct message,
+// including a private answer. The extra secrets also cover outbound's URL,
+// built after the per-request mask.
+func WithDirect(ctx context.Context, ids ...logging.Secret) context.Context {
+	return context.WithValue(outbound.WithSecrets(ctx, ids...), directKey{}, true)
+}
+
+// DirectMask is the per-request mask for the client. It runs on copies of
+// both bodies before credential redaction can change their size or syntax.
+func DirectMask(ctx context.Context) func(*outbound.Record) {
+	if ctx.Value(directKey{}) == true {
+		return maskDirect
+	}
+	return nil
+}
+
+const privateBody = `"[redacted]"`
+
+// A press and a provider's reply can repeat private data in any field,
+// including malformed text and header names. Keep the protocol structure,
+// typed results and error class. Never copy free text from a private chat.
+func maskDirect(r *outbound.Record) {
+	if len(r.RequestBody) > 0 {
+		if r.RequestBodyBytes == 0 {
+			r.RequestBodyBytes = int64(len(r.RequestBody))
+		}
+		if r.Operation == OperationInteractive && r.Method != MethodWebSocket && !json.Valid(r.RequestBody) {
+			form, _ := url.ParseQuery(string(r.RequestBody))
+			r.RequestBody = []byte("payload=" + url.QueryEscape(string(directJSON([]byte(form.Get("payload"))))))
+		} else {
+			r.RequestBody = directJSON(r.RequestBody)
+		}
+	}
+	if len(r.ResponseBody) > 0 {
+		if r.ResponseBodyBytes == 0 {
+			r.ResponseBodyBytes = int64(len(r.ResponseBody))
+		}
+		r.ResponseBody = directJSON(r.ResponseBody)
+	}
+	r.RequestHeader, r.ResponseHeader = directHeaders(r.RequestHeader), directHeaders(r.ResponseHeader)
+	if r.Error != "" {
+		r.Error = redacted
+	}
+	if r.URL != "" {
+		r.URL = directURL(*r)
+	}
+}
+
+func directURL(r outbound.Record) string {
+	switch r.Operation {
+	case "getUser":
+		return "/api/v4/users/" + redacted
+	case "getMe":
+		return "/api/v4/users/me"
+	case "createDirectChannel":
+		return "/api/v4/channels/direct"
+	case "createPost":
+		return "/api/v4/posts"
+	case "patchPost":
+		return "/api/v4/posts/" + redacted + "/patch"
+	case "createPostEphemeral":
+		return "/api/v4/posts/ephemeral"
+	case "chat.postMessage", "chat.update", "chat.postEphemeral":
+		return "/api/" + r.Operation
+	case "response_url":
+		return "/actions/" + redacted
+	case OperationPress:
+		return "/api/v1/callbacks/mattermost/" + redacted
+	case OperationInteractive:
+		if r.Method == MethodWebSocket {
+			return "wss://" + redacted + "/link/"
+		}
+		return "/api/v1/callbacks/slack/" + redacted
+	}
+	return redacted
+}
+
+func directHeaders(h http.Header) http.Header {
+	out := make(http.Header)
+	for _, key := range []string{"Authorization", "Cookie", "Set-Cookie", "X-Slack-Signature"} {
+		if h.Get(key) != "" {
+			out.Set(key, redacted)
+		}
+	}
+	switch ct := h.Get("Content-Type"); ct {
+	case "application/json", "application/json; charset=utf-8", "application/x-www-form-urlencoded", "application/problem+json":
+		out.Set("Content-Type", ct)
+	}
+	if n, err := strconv.ParseUint(h.Get("Retry-After"), 10, 31); err == nil {
+		out.Set("Retry-After", strconv.FormatUint(n, 10))
+	}
+	return out
+}
+
+func directJSON(body []byte) []byte {
+	var data any
+	if json.Unmarshal(body, &data) != nil {
+		return []byte(privateBody)
+	}
+	safe, _ := json.Marshal(directFields("", data, 0))
+	return safe
+}
+
+// Keep only protocol field names. Neither a duplicate member nor an
+// arbitrary error id may carry a private address into the record.
+func directFields(key string, value any, depth int) any {
+	if depth > 12 {
+		return redacted
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		for k, field := range v {
+			switch k {
+			case "ok", "error", "status_code", "type", "channel", "channel_id", "user", "user_id", "delete_at", "id", "ts", "message_ts",
+				"text", "message", "post", "post_id", "props", "attachments", "actions", "action", "action_id", "integration", "context", "key_id", "secret",
+				"blocks", "elements", "options", "selected_option", "value", "response_type", "replace_original", "response_url", "ephemeral_text",
+				"payload", "envelope_id", "container", "token", "is_bot", "unfurl_links", "unfurl_media", "url", "fallback":
+				v[k] = directFields(k, field, depth+1)
+			default:
+				delete(v, k)
+			}
+		}
+		return v
+	case []any:
+		for i, field := range v {
+			v[i] = directFields("", field, depth+1)
+		}
+		return v
+	case bool:
+		return v
+	case float64:
+		if key == "status_code" && v >= 100 && v < 600 && v == float64(int(v)) {
+			return v
+		}
+		if key == "delete_at" && v == 0 {
+			return v
+		}
+	case string:
+		// Link requests can still be distinguished from confirmations.
+		// Rebuild the fixed introduction from the catalogue. Never use
+		// a substring of a provider's text or the code itself.
+		if key == "text" || key == "message" {
+			for _, lang := range messages.Languages {
+				prompt := messages.T(lang, "accountLink.code", messages.Args{"code": ""})
+				if strings.HasPrefix(v, prompt) {
+					return prompt + redacted
+				}
+			}
+		}
+		if key == "type" || key == "response_type" {
+			switch v {
+			case "D", "interactive", "block_actions", "message", "message_attachment", "ephemeral", "section", "actions", "button", "static_select", "mrkdwn", "plain_text":
+				return v
+			}
+		}
+		if key == "error" || key == "id" {
+			switch v {
+			case "messages_tab_disabled", "cannot_dm_bot", "channel_not_found", "user_not_found", "user_deactivated",
+				"account_inactive", "invalid_auth", "not_authed", "token_revoked", "token_expired", "missing_scope", "message_not_found",
+				"internal_error", "service_unavailable", "request_timeout", "ratelimited", "invalid_blocks", "msg_too_long", "invalid_attachments", "no_text", "block_mismatch",
+				"api.channel.create_direct_channel.invalid_user.app_error", "api.context.permissions.app_error":
+				return v
+			}
+		}
+	}
+	return redacted
+}
+
+// Recognize private records also at the writer. Code messages and presses
+// can arrive without an adapter, and a rejected press without a binding.
+func privateRecord(direction string, r outbound.Record) bool {
+	if direction == DirectionInbound {
+		switch r.Operation {
+		case OperationPress:
+			return privateAction(r.RequestBody, false)
+		case OperationInteractive:
+			if r.Method == MethodWebSocket || bytes.HasPrefix(bytes.TrimSpace(r.RequestBody), []byte("{")) {
+				return PrivateSlackAction(r.RequestBody)
+			}
+			form, err := url.ParseQuery(string(r.RequestBody))
+			if err != nil || len(form["payload"]) == 0 {
+				return true
+			}
+			for _, payload := range form["payload"] {
+				if PrivateSlackAction([]byte(payload)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	switch r.Operation {
+	case "getUser", "createDirectChannel":
+		return true
+	case "createPost", "patchPost", "createPostEphemeral", "response_url":
+		return string(r.RequestBody) == privateBody || r.Operation == "createPost" && r.RequestBodyBytes == 0 && bytes.Contains(r.RequestBody, []byte("action")) && privateAction(r.RequestBody, false)
+	case "chat.postMessage", "chat.update", "chat.postEphemeral":
+		var to struct{ Channel string }
+		return string(r.RequestBody) == privateBody || json.Unmarshal(r.RequestBody, &to) == nil &&
+			(strings.HasPrefix(to.Channel, "U") || strings.HasPrefix(to.Channel, "W") || strings.HasPrefix(to.Channel, "D") || to.Channel == redacted)
+	}
+	return false
+}
+
+// PrivateSlackAction identifies private data in a Slack payload or envelope.
+// Use the same decision for the inbound record, answers and press errors.
+func PrivateSlackAction(body []byte) bool {
+	return privateAction(body, true)
+}
+
+// Inspect every occurrence, including duplicate keys and escaped values. A
+// malformed or incomplete callback cannot safely be attributed to a channel.
+func privateAction(body []byte, slack bool) bool {
+	if !json.Valid(body) {
+		return true
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var previous string
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		s, _ := token.(string)
+		if (strings.EqualFold(previous, "action") || strings.EqualFold(previous, "value")) && buttons.LooksDirect(s) {
+			return true
+		}
+		if slack && (strings.EqualFold(previous, "channel_id") || strings.EqualFold(previous, "id")) && strings.HasPrefix(s, "D") {
+			return true
+		}
+		previous = s
+	}
 }

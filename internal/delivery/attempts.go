@@ -433,6 +433,17 @@ func (g *gate) waitTurn(ctx context.Context, t ticket) (func(), error) {
 	return sync.OnceFunc(func() { g.pass(t) }), nil
 }
 
+// connectionUntil also sees a RetryAfter whose turn ended before its
+// transaction recorded the hold. Direct messages have no Destination.
+func (g *gate) connectionUntil(id int64) time.Time {
+	if g == nil {
+		return time.Time{}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.holds[limiterKey{connection: true, id: id}].until
+}
+
 // held is the outcome that stands for a call to d at now while its limiter or its Connection's is held: the RetryAfter
 // of the hold that lasts longest, for what is left of it, with the scope of its limiter and the error of its answer;
 // nil when neither is held.

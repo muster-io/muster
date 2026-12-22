@@ -19,6 +19,7 @@ package fakemattermost
 import (
 	"crypto/rand"
 	"encoding/json"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -130,6 +131,7 @@ type state struct {
 
 // Config is the part of the server configuration the fake models, as GET and PUT /_fake/config show it.
 type Config struct {
+	DeleteAt map[string]int64 `json:"delete_at,omitempty"`
 	// AllowedUntrustedInternalConnections lists host names, IP addresses and CIDR ranges, separated by spaces or
 	// commas, that presses may call although they resolve to a reserved address (F-022).
 	AllowedUntrustedInternalConnections string          `json:"allowed_untrusted_internal_connections"`
@@ -149,7 +151,8 @@ type RateLimitConfig struct {
 }
 
 type configPatch struct {
-	AllowedUntrustedInternalConnections *string `json:"allowed_untrusted_internal_connections"`
+	DeleteAt                            map[string]int64 `json:"delete_at"`
+	AllowedUntrustedInternalConnections *string          `json:"allowed_untrusted_internal_connections"`
 	RateLimit                           *struct {
 		Enabled *bool `json:"enabled"`
 	} `json:"rate_limit"`
@@ -160,6 +163,7 @@ type configPatch struct {
 
 // User is a Mattermost user as the API shows it.
 type User struct {
+	DeleteAt  int64  `json:"delete_at"`
 	ID        string `json:"id"`
 	Username  string `json:"username"`
 	IsBot     bool   `json:"is_bot"`
@@ -295,6 +299,7 @@ func New() *Fake {
 	f.Server = fakeserver.New("Mattermost", http.HandlerFunc(f.serve))
 
 	f.api.HandleFunc("GET "+publicPath, handleSystemPing)
+	f.api.HandleFunc("GET /api/v4/users/{user_id}", f.handleUser)
 	f.api.HandleFunc("GET /api/v4/users/me", f.handleMe)
 	f.api.HandleFunc("GET /api/v4/users/username/{username}", f.handleUserByName)
 	f.api.HandleFunc("GET /api/v4/users/me/teams", f.handleMyTeams)
@@ -372,6 +377,7 @@ func (f *Fake) Config() Config {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c := f.st.config
+	c.DeleteAt = maps.Clone(c.DeleteAt)
 	c.RevokedTokens = slices.Clone(c.RevokedTokens)
 	return c
 }
@@ -424,6 +430,9 @@ func (f *Fake) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	c := &f.st.config
+	if p.DeleteAt != nil {
+		c.DeleteAt = p.DeleteAt
+	}
 	if p.AllowedUntrustedInternalConnections != nil {
 		c.AllowedUntrustedInternalConnections = *p.AllowedUntrustedInternalConnections
 	}
@@ -778,6 +787,17 @@ func (f *Fake) handleMyMembership(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleUser exposes deactivation even though opening a chat and posting still succeed (F-145).
+func (f *Fake) handleUser(w http.ResponseWriter, r *http.Request) {
+	u, ok := userByID(r.PathValue("user_id"))
+	if !ok {
+		writeAppError(w, http.StatusNotFound, "store.sql_user.get.app_error", "user not found")
+		return
+	}
+	u.DeleteAt = f.Config().DeleteAt[u.ID]
+	fakeserver.WriteJSON(w, http.StatusOK, u)
+}
+
 // handleUserByName answers the user with the username, matched without case, as any session may read it; an unknown
 // one is 404.
 func (f *Fake) handleUserByName(w http.ResponseWriter, r *http.Request) {
@@ -793,11 +813,14 @@ func (f *Fake) handleUserByName(w http.ResponseWriter, r *http.Request) {
 // DM is a post in the direct channel of a bot and a person, as GET /_fake/dms lists it: the person, the bot, the post,
 // its message and when it was posted.
 type DM struct {
-	UserID   string `json:"user_id"`
-	BotID    string `json:"bot_id"`
-	PostID   string `json:"post_id"`
-	Message  string `json:"message"`
-	CreateAt int64  `json:"create_at"`
+	ChannelID string          `json:"channel_id"`
+	Props     json.RawMessage `json:"props"`
+	Edits     []Edit          `json:"edits"`
+	UserID    string          `json:"user_id"`
+	BotID     string          `json:"bot_id"`
+	PostID    string          `json:"post_id"`
+	Message   string          `json:"message"`
+	CreateAt  int64           `json:"create_at"`
 }
 
 // DMs returns the posts of the direct channels of the bots in the order they were created, each with the member who
@@ -823,7 +846,8 @@ func (f *Fake) DMs() []DM {
 		if bot == "" {
 			continue
 		}
-		out = append(out, DM{UserID: person, BotID: bot, PostID: p.ID, Message: p.Message, CreateAt: p.CreateAt})
+		out = append(out, DM{ChannelID: c.ID, Props: p.Props, Edits: append([]Edit{}, p.edits...),
+			UserID: person, BotID: bot, PostID: p.ID, Message: p.Message, CreateAt: p.CreateAt})
 	}
 	return out
 }
@@ -852,7 +876,7 @@ func (f *Fake) handleDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, id := range ids {
 		if _, ok := userByID(id); !ok {
-			invalidBody(w, "user_ids")
+			writeAppError(w, http.StatusBadRequest, "api.channel.create_direct_channel.invalid_user.app_error", "invalid user")
 			return
 		}
 	}

@@ -93,7 +93,7 @@ func TestSendDirect(t *testing.T) {
 	if o := send(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
 		t.Fatal("unsafe lookup failure")
 	}
-	m.CheckTelegram = func(context.Context) *delivery.DirectOutcome {
+	m.Check = func(context.Context) *delivery.DirectOutcome {
 		return &delivery.DirectOutcome{Outcome: delivery.Outcome{NotSent: true}, Reason: groups.PageConnectionDeleted}
 	}
 	if o := send(); !o.NotSent || o.Reason != groups.PageConnectionDeleted || o.Error != "" {
@@ -245,7 +245,7 @@ func TestEditDirect(t *testing.T) {
 	if o := edit(); o.Kind != delivery.OutcomeTransient || o.Error != "" {
 		t.Fatal("unsafe lookup failure")
 	}
-	m.CheckTelegram = func(context.Context) *delivery.DirectOutcome {
+	m.Check = func(context.Context) *delivery.DirectOutcome {
 		return &delivery.DirectOutcome{Outcome: delivery.Outcome{NotSent: true}, Reason: groups.PageConnectionDeleted}
 	}
 	if o := edit(); !o.NotSent || o.Reason != groups.PageConnectionDeleted || o.Error != "" {

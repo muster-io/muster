@@ -424,6 +424,7 @@ func metricOutcome(k OutcomeKind) string {
 
 // queries are the queries of the package.
 type queries interface {
+	NativeConnectionHold(context.Context, dbgen.NativeConnectionHoldParams) (time.Time, error)
 	ListRouteDestinations(ctx context.Context, arg dbgen.ListRouteDestinationsParams) (
 		[]dbgen.ListRouteDestinationsRow, error)
 	GetRouteDelivery(ctx context.Context, arg dbgen.GetRouteDeliveryParams) (dbgen.GetRouteDeliveryRow, error)
@@ -927,13 +928,26 @@ type DirectMessenger interface {
 
 // DirectContent lasts for one attempt. Account is personal data and must never reach a log or error.
 type DirectContent struct {
+	linkID                      int64
+	publicID, groupPublicID     string
+	plain                       bool
+	Messenger                   string
 	ConnectionPublicID, Account string
 	// ChatID and MessageID identify the sent message for its one edit.
 	ChatID, MessageID string
 	Message           messages.Message
-	// CheckTelegram runs after the bot lookup, immediately before sendMessage or editMessageText.
-	// A non-nil result prevents HTTP and goes back to the worker unchanged.
-	CheckTelegram func(context.Context) *DirectOutcome
+	// Check is supplied by the delivery worker. A non-nil result
+	// prevents HTTP and goes back to the worker unchanged.
+	Check func(context.Context) *DirectOutcome
+}
+
+// BeforeRequest checks the lease, Account link and holds after a
+// Connection lookup and before each subsequent messenger request.
+func (m DirectContent) BeforeRequest(ctx context.Context) *DirectOutcome {
+	if m.Check == nil {
+		return nil
+	}
+	return m.Check(ctx)
 }
 
 // DirectOutcome carries the messenger ids after acceptance, or the Page reason for a refusal.

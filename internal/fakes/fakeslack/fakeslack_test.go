@@ -2402,3 +2402,26 @@ func TestUsergroups(t *testing.T) {
 		t.Fatalf("SetConfig without user groups: %v, %+v", err, f.Config().Usergroups)
 	}
 }
+
+func TestDirectMessageBlocks(t *testing.T) {
+	f := start(t)
+	rc := newReceiver(t)
+	putConfig(t, f, `{"request_url":{"b":"`+rc.srv.URL+`/press"}}`)
+	ts := ok(t, post(t, f, map[string]any{"channel": fakeslack.UserAlice, "text": "Page", "blocks": []any{
+		textBlock("body", "Page"), actionsOf("actions", buttonOf("ack", "Ack", "data"))}}))
+	ch := fakeslack.DMChannel(fakeslack.UserAlice)
+	if got := control(t, f, http.MethodPost, "/_fake/press", `{"channel":"`+ch+`","ts":"`+ts+`","action":"ack","user":"U0FAKEALICE"}`); got.status != http.StatusOK {
+		t.Fatal(got.status)
+	}
+	_, p := rc.last(t)
+	if p["channel"].(map[string]any)["id"] != ch {
+		t.Fatal("wrong direct chat")
+	}
+	args := map[string]any{"channel": ch, "ts": ts, "text": "Taken", "blocks": []any{textBlock("body", "Taken")}}
+	ok(t, chat(t, f, "chat.update", botB, args))
+	if got := f.DirectMessages(fakeslack.AppB, fakeslack.UserAlice)[0]; len(got.Edits) != 1 || strings.Contains(string(got.Blocks), "actions") {
+		t.Fatal("missing edit")
+	}
+	f.Delete(fakeslack.AppB, ch, ts)
+	slackError(t, chat(t, f, "chat.update", botB, args), "message_not_found")
+}

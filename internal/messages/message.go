@@ -80,6 +80,10 @@ const (
 // name of who acknowledged an acknowledged Alert Group, made safe, set only in CommonMark for the `owner` of a
 // bridge's layout (C-29.FR-8), so that the Desired states of the other markups keep their hashes too.
 type Message struct {
+	// direct retains field boundaries only while fitting a private Page.
+	// It never enters the Desired state of a Root message or a bridge payload.
+	direct *directText
+
 	Kind              Kind                  `json:"kind"`
 	Language          string                `json:"language"`
 	TimeZone          string                `json:"time_zone"`

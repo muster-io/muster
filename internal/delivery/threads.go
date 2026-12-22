@@ -518,6 +518,14 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 				leave()
 				return false, w.recordRefusals(ctx, org, a, rejected, lost)
 			}
+			out, err = w.nativeHold(ctx, w.Store.q(), org, a.destination)
+			if err != nil {
+				leave()
+				return false, errors.Join(err, w.recordRefusals(ctx, org, a, rejected, lost))
+			}
+			if out.NotSent {
+				break send
+			}
 			out = w.sendReplyCall(ctx, a, c)
 			if c.Plain {
 				out = plain(out)

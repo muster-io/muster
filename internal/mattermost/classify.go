@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -67,4 +68,20 @@ func edited(ctx context.Context, c *Client, class outbound.Class, id string, r R
 // gone is the outcome of a Root message that no longer exists, with the masked text of the answer that said so.
 func gone(r Result) delivery.Outcome {
 	return delivery.Outcome{Kind: delivery.OutcomeGone, Error: r.Outcome.Error, Status: r.Status}
+}
+
+// A direct message never enters the deleted Root message flow. Even a
+// provider error id can echo personal data, so keep only the closed reason.
+func directFailure(r Result, opening bool) delivery.DirectOutcome {
+	o := delivery.DirectOutcome{Outcome: r.Outcome}
+	o.Error = ""
+	switch {
+	case opening && r.Status == http.StatusBadRequest && r.ErrorID == "api.channel.create_direct_channel.invalid_user.app_error":
+		o.Kind, o.Reason = delivery.OutcomeFatal, groups.PageAccountUnavailable
+	case opening && r.Status == http.StatusForbidden && r.ErrorID == errorPermissions:
+		o.Kind, o.Reason = delivery.OutcomeFatal, groups.PageDirectMessagesNotAccepted
+	case o.Kind == delivery.OutcomeFatal:
+		o.Reason = groups.PageDirectRefused
+	}
+	return o
 }

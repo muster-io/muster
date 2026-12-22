@@ -1136,7 +1136,7 @@ func (s *Service) client(row dbgen.GetConnectionRow) (*mattermost.Client, error)
 	}
 	return mattermost.NewClient(s.cfg.Network, mattermost.Settings{ServerURL: row.MattermostServerUrl.String,
 		Token: token, Proxy: p.Outbound(password), Owner: outbound.Owner{Connection: row.ID, PublicID: row.PublicID},
-		Route: s.cfg.MattermostRoute})
+		Route: s.cfg.MattermostRoute, Business: s.cfg.Clocks.Business})
 }
 
 // Target is where the Mattermost Destination destinationID posts, for the adapter: its team and channel and the client

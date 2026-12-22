@@ -130,10 +130,11 @@ type bindingKey struct {
 type postKey struct{ post, channel string }
 
 type fakeBindings struct {
-	bound        map[bindingKey]delivery.Binding
-	replies      map[bindingKey]delivery.Binding
-	posts        map[postKey]delivery.Destination
-	err, postErr error
+	directChat, directPost string
+	bound                  map[bindingKey]delivery.Binding
+	replies                map[bindingKey]delivery.Binding
+	posts                  map[postKey]delivery.Destination
+	err, postErr           error
 	// tests are the Destinations whose test messages may be pressed, by public_id and channel.
 	tests   map[postKey]delivery.Destination
 	testErr error
@@ -1423,6 +1424,65 @@ func TestPressRunTestMessage(t *testing.T) {
 			fakemattermost.ChannelAlertsProd, id, kid, ""))
 		if l := e.last(t); l["outcome"] != "not_verified" || len(runs.got) != 2 {
 			t.Errorf("a press in another channel: %v, handed %+v", l, runs.got)
+		}
+	})
+}
+
+func (f *fakeBindings) DirectBinding(_ context.Context, conn int64, id, chat, post string) (delivery.Binding, error) {
+	if conn != connID || id != directID || chat != f.directChat || post != f.directPost {
+		return delivery.Binding{}, delivery.ErrNotBound
+	}
+	return delivery.Binding{Language: "en", Direct: &delivery.DirectPress{GroupPublicID: groupB, UserID: bobUser.ID, LinkID: 3}, SnoozeSeconds: []int64{3600}}, f.err
+}
+
+func TestDirectMessagePress(t *testing.T) {
+	bots(t, func(t *testing.T, e *callbackEnv) {
+		a, m := directFixture(t, e)
+		out := a.SendDirect(t.Context(), delivery.Call{Class: outbound.ClassDelivery}, m)
+		if out.Kind != delivery.OutcomeOK {
+			t.Fatal(out.Kind)
+		}
+		chat, post := out.ChatID, out.MessageID
+		e.bindings.directChat, e.bindings.directPost = chat, post
+		ack, key := e.action(t, buttons.SubjectDirect, directID, buttons.CommandAcknowledge, 0)
+		for _, body := range []string{
+			bodyWith("u-bob", chat, post, ack, key, "wrong"),
+			e.body("u-bob", chat, postA, ack, key),
+			e.body("u-bob", fakemattermost.ChannelAlerts, post, ack, key),
+		} {
+			got := e.press(t, http.MethodPost, connectionPublicID, body)
+			e.expectUnanswered(t, got, 0)
+		}
+		press := func(user, action, kid string) string {
+			return e.press(t, http.MethodPost, connectionPublicID, e.body(user, chat, post, action, kid))
+		}
+		e.links.users["u-alice"] = accountlinks.User{ID: 81, Status: accountlinks.StatusActive}
+		e.expectAnswered(t, press("u-alice", ack, key), "u-alice", chat, messages.T("en", "press.otherUser", nil))
+		if e.expectLine(t, groupB, buttons.CommandAcknowledge, "other_user")["direct_message"] != directID {
+			t.Fatal("no direct message id")
+		}
+		if len(e.commands.calls) > 0 {
+			t.Fatal("a refused press reached the dispatcher")
+		}
+		expectAnswer(t, press("u-bob", ack, key), "")
+		snooze, k := e.action(t, buttons.SubjectDirect, directID, buttons.CommandSnooze, 0)
+		expectAnswer(t, press("u-bob", snooze, k), "")
+		if len(e.commands.calls) != 2 {
+			t.Fatal("missing command")
+		}
+		for _, d := range e.commands.calls {
+			if !d.caller.NoTakeover || d.caller.CheckPress == nil || d.caller.Transport != audit.TransportMattermost || d.group != groupB {
+				t.Fatal("unprotected direct press")
+			}
+		}
+		e.commands.err = delivery.ErrNotBound
+		e.expectAnswered(t, press("u-bob", snooze, k), "u-bob", chat, messages.T("en", "press.notVerified", nil))
+		e.commands.err = delivery.ErrDirectDisabled
+		e.expectAnswered(t, press("u-bob", ack, key), "u-bob", chat, messages.T("en", "press.disabled", nil))
+		e.commands.err = errors.New("leaked " + chat)
+		press("u-bob", ack, key)
+		if strings.Contains(e.log.String(), chat) {
+			t.Fatal("private chat reached log")
 		}
 	})
 }

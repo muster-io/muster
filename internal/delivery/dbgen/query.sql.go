@@ -749,7 +749,7 @@ const claimDueDirectMessages = `-- name: ClaimDueDirectMessages :many
 WITH heads AS MATERIALIZED (
     SELECT DISTINCT ON (m.connection_id, m.user_id) m.id, busy.id AS edit_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
     WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
@@ -1230,7 +1230,7 @@ func (q *Queries) CountDeliveryQueues(ctx context.Context, arg CountDeliveryQueu
 
 const countDueDirectMessages = `-- name: CountDueDirectMessages :one
 SELECT count(*) FROM direct_messages m
-JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
 WHERE m.org_id = $1 AND m.state IN ('waiting', 'sending')
   AND m.next_attempt_at <= $2::timestamptz
 `
@@ -2130,7 +2130,7 @@ func (q *Queries) GetDestinationState(ctx context.Context, arg GetDestinationSta
 }
 
 const getDirectAttempt = `-- name: GetDirectAttempt :one
-SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.attempts, m.first_failed_at,
+SELECT m.id, m.public_id, m.page_id, m.user_id, m.connection_id, m.account_link_id, m.attempts, m.first_failed_at,
        c.public_id AS connection_public_id, c.name AS connection_name, c.type AS messenger,
        m.chat_id, m.message_id, m.edit_status, m.edit_at, m.edit_until, m.edit_attempts, m.edit_first_failed_at,
        coalesce(actor.name, sa.name, '')::text AS edit_actor,
@@ -2189,6 +2189,7 @@ type GetDirectAttemptRow struct {
 	PageID                 int64
 	UserID                 int64
 	ConnectionID           int64
+	AccountLinkID          pgtype.Int8
 	Attempts               int32
 	FirstFailedAt          pgtype.Timestamptz
 	ConnectionPublicID     string
@@ -2239,6 +2240,7 @@ func (q *Queries) GetDirectAttempt(ctx context.Context, arg GetDirectAttemptPara
 		&i.PageID,
 		&i.UserID,
 		&i.ConnectionID,
+		&i.AccountLinkID,
 		&i.Attempts,
 		&i.FirstFailedAt,
 		&i.ConnectionPublicID,
@@ -2284,7 +2286,8 @@ FROM direct_messages m
 JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.deleted_at IS NULL
 JOIN alert_groups g ON g.org_id = m.org_id AND g.id = m.alert_group_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
-WHERE m.org_id = $1 AND m.public_id = $2 AND m.state = 'sent' AND m.connection_id = $3
+WHERE m.org_id = $1 AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
+  AND m.public_id = $2 AND m.state = 'sent' AND m.connection_id = $3
   AND m.chat_id = $4::text AND m.message_id = $5::text
 `
 
@@ -5458,7 +5461,8 @@ JOIN account_links a ON a.org_id = m.org_id AND a.id = m.account_link_id AND a.u
     AND a.connection_id = m.connection_id
 JOIN users u ON u.org_id = m.org_id AND u.id = m.user_id
 JOIN routes r ON r.org_id = m.org_id AND r.id = $1
-WHERE m.org_id = $2 AND m.public_id = $3 AND m.alert_group_id = $4
+WHERE m.org_id = $2 AND (c.type <> 'slack' OR m.snooze_buttons_confirmed)
+  AND m.public_id = $3 AND m.alert_group_id = $4
   AND m.user_id = $5 AND m.account_link_id = $6::bigint AND m.state = 'sent'
   AND m.connection_id = $7 AND m.chat_id = $8::text AND m.message_id = $9::text
   AND a.identity_space = $10 AND a.external_id = $11
@@ -5527,7 +5531,7 @@ WITH edits AS MATERIALIZED (
     FROM direct_messages m
     LEFT JOIN direct_messages busy ON busy.org_id = m.org_id AND busy.connection_id = m.connection_id
          AND busy.user_id = m.user_id AND busy.lease_until IS NOT NULL AND busy.id <> m.id
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     WHERE m.org_id = $3 AND m.edit_state = 'due' AND m.edit_next_attempt_at <= $2
       AND (m.lease_until IS NULL OR m.lease_until <= $1)
       AND ($4::bigint[] IS NULL
@@ -5993,13 +5997,33 @@ func (q *Queries) MarkProbeOnNextDelivery(ctx context.Context, arg MarkProbeOnNe
 	return err
 }
 
+const nativeConnectionHold = `-- name: NativeConnectionHold :one
+SELECT coalesce(max(refilled_at), '0001-01-01 00:00:00+00')::timestamptz AS held_until
+FROM rate_limit_buckets
+WHERE org_id = $1 AND subject_kind = 'connection' AND subject_id = $2 AND tokens = 1
+`
+
+type NativeConnectionHoldParams struct {
+	OrgID        int64
+	ConnectionID int64
+}
+
+// A token may have been reserved before another replica recorded a 429.
+// Read the absolute deadline at the call's turn without taking another token.
+func (q *Queries) NativeConnectionHold(ctx context.Context, arg NativeConnectionHoldParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, nativeConnectionHold, arg.OrgID, arg.ConnectionID)
+	var held_until time.Time
+	err := row.Scan(&held_until)
+	return held_until, err
+}
+
 const nextDeliveryWork = `-- name: NextDeliveryWork :one
 WITH due AS (
     -- A free message behind a lease of the same person must not make another replica spin.
     SELECT 'direct' AS kind, CASE WHEN m.edit_state = 'due' THEN m.edit_next_attempt_at ELSE m.next_attempt_at END AS at,
            m.lease_until, NULL::bigint AS destination_id
     FROM direct_messages m
-    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type = 'telegram'
+    JOIN connections c ON c.org_id = m.org_id AND c.id = m.connection_id AND c.type IN ('telegram', 'mattermost', 'slack')
     WHERE m.org_id = $2 AND (m.state IN ('waiting', 'sending') OR m.edit_state = 'due')
       AND ($3::bigint[] IS NULL
            OR m.connection_id <> ALL ($3::bigint[]))
@@ -6755,7 +6779,7 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     ended_at = CASE WHEN $1 = 'waiting' THEN NULL ELSE $3::timestamptz END,
     next_attempt_at = $4::timestamptz, chat_id = $5, message_id = $6,
     sent_at = CASE WHEN $1 = 'sent' THEN $3::timestamptz END,
-    snooze_buttons_confirmed = ($1 = 'sent'),
+    snooze_buttons_confirmed = ($1 = 'sent' AND NOT $7::boolean),
     edit_state = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN 'due' ELSE 'none' END,
     edit_next_attempt_at = CASE WHEN $1 = 'sent' AND edit_status IS NOT NULL AND account_link_id IS NOT NULL THEN $3::timestamptz END,
     edit_status = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_status END,
@@ -6763,11 +6787,11 @@ UPDATE direct_messages SET state = $1, reason = $2, lease_owner = NULL, lease_un
     edit_until = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_until END,
     edit_actor_user_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_user_id END,
     edit_actor_service_account_id = CASE WHEN $1 = 'sent' AND account_link_id IS NOT NULL THEN edit_actor_service_account_id END,
-    attempts = attempts + CASE WHEN $7::boolean THEN 1 ELSE 0 END,
-    last_error_class = $8::text,
-    first_failed_at = CASE WHEN $8::text = 'transient'
+    attempts = attempts + CASE WHEN $8::boolean THEN 1 ELSE 0 END,
+    last_error_class = $9::text,
+    first_failed_at = CASE WHEN $9::text = 'transient'
                            THEN coalesce(first_failed_at, $3::timestamptz) ELSE first_failed_at END
-WHERE org_id = $9 AND id = $10 AND lease_owner = $11::text AND lease_until > $12::timestamptz
+WHERE org_id = $10 AND id = $11 AND lease_owner = $12::text AND lease_until > $13::timestamptz
 `
 
 type RecordDirectAttemptParams struct {
@@ -6777,6 +6801,7 @@ type RecordDirectAttemptParams struct {
 	Due        time.Time
 	ChatID     pgtype.Text
 	MessageID  pgtype.Text
+	Plain      bool
 	Counted    bool
 	ErrorClass pgtype.Text
 	OrgID      int64
@@ -6794,6 +6819,7 @@ func (q *Queries) RecordDirectAttempt(ctx context.Context, arg RecordDirectAttem
 		arg.Due,
 		arg.ChatID,
 		arg.MessageID,
+		arg.Plain,
 		arg.Counted,
 		arg.ErrorClass,
 		arg.OrgID,

@@ -616,3 +616,47 @@ func TestPrivateTelegramAnswerSize(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectMessageRecords(t *testing.T) {
+	w, _, _ := newTestWriter(nil, 0)
+	action := signed(t, buttons.SubjectDirect, buttons.CommandAcknowledge)
+	const user = "U0PRIVATEPRESser"
+	const chat = "D0PRIVATECHAT"
+	payload := `{"type":"block_actions","user":{"id":"` + user + `"},"container":{"channel_id":"` + chat + `"},"actions":[{"value":"` + action + `"}]}`
+	for _, tc := range []struct{ direction, op, body string }{
+		{DirectionOutbound, "getUser", ""},
+		{DirectionOutbound, "createDirectChannel", `["bot","` + user + `"]`},
+		{DirectionOutbound, "createPost", `{"channel_id":"` + chat + `","props":{"attachments":[{"actions":[{"integration":{"context":{"action":"` + action + `"}}}]}]}}`},
+		{DirectionOutbound, "chat.postMessage", `{"channel":"` + user + `"}`},
+		{DirectionOutbound, "chat.update", `{"channel":"` + chat + `","ts":"1"}`},
+		{DirectionInbound, OperationPress, `{"channel_id":"` + chat + `","user_id":"` + user + `","context":{"\u0061ction":"` + action + `","ACTION":"invalid"}}`},
+		{DirectionInbound, OperationInteractive, "payload=" + url.QueryEscape(payload)},
+		{DirectionInbound, OperationInteractive, `{"container":{"channel_id":"\u00440PRIVATECHAT","channel_id":"C123"},"user":{"id":"` + user + `"}}`},
+		{DirectionInbound, OperationPress, `{"user_id":"` + user + `"`},
+	} {
+		echo := strings.Repeat("x", BodyMax-5) + chat + user
+		r := outbound.Record{Operation: tc.op, URL: "https://example.org/api/v4/users/" + user + "?echo=" + chat, RequestHeader: http.Header{user: {chat}}, RequestBody: []byte(tc.body), Status: 429,
+			ResponseHeader: http.Header{"X-Echo": {echo}, "Retry-After": {"8"}}, ResponseBody: []byte(`{"ok":false,"error":"ratelimited","echo":"` + echo + `"}`), Error: "echo " + chat + user}
+		p := w.paramsOf(tc.direction, r)
+		all := strings.Join(texts(p), " ")
+		if strings.Contains(all, user) || strings.Contains(all, chat) || strings.Contains(all, action) || !strings.Contains(all, "ratelimited") ||
+			!strings.Contains(string(p.ResponseHeaders), "Retry-After") || !p.ResponseBodyTruncated || p.ResponseBodyBytes != int64(len(r.ResponseBody)) || p.RequestBodyBytes != int64(len(tc.body)) {
+			t.Errorf("%s lost diagnostics or exposed a private value", tc.op)
+		}
+	}
+	for _, op := range []string{"createPost", "patchPost", "chat.postMessage", "chat.update"} {
+		body := `{"channel":"C123","channel_id":"public","text":"diagnostic"}`
+		p := w.paramsOf(DirectionOutbound, outbound.Record{Operation: op, RequestBody: []byte(body), Status: 400, ResponseBody: []byte(body), Error: "missing"})
+		if p.RequestBody != body || p.ResponseBody.String != body || p.Error.String != "missing" {
+			t.Errorf("%s changed a channel record", op)
+		}
+	}
+	q := &fakeQueries{}
+	writer, _, _ := newTestWriter(q, 0)
+	ack := `{"envelope_id":"` + user + `"}`
+	writer.RecordEnvelope(t.Context(), EnvelopeRecord{Operation: OperationInteractive, Envelope: []byte(`{"envelope_id":"` + user + `","payload":` + payload + `}`), Confirmation: []byte(ack), URL: "wss://socket/" + chat})
+	row := q.inserts[0]
+	if strings.Contains(strings.Join(texts(row), " "), "PRIVATE") || row.ResponseBodyBytes != int64(len(ack)) || !strings.Contains(row.ResponseBody.String, redacted) {
+		t.Fatal("the envelope or its confirmation exposed a private id")
+	}
+}

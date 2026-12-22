@@ -82,3 +82,30 @@ func TestEditedDirectMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectTextFit(t *testing.T) {
+	name := strings.Repeat("я & · 😀", 90)
+	in := DirectInput{PublicID: "DMK7M3QX9P2RTA", Language: "ru", Severity: "critical", Number: 321, Link: "https://example.org/my_muster/AG", Step: 2,
+		Title: "T" + name, Chain: "C" + name, Route: "R" + name, Team: "U" + name, OnCallTeam: "O" + name, Schedule: "S" + name, Importance: "important"}
+	m, err := DirectMessage(in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := EditedDirectMessage(in, DirectEdit{Status: "acknowledged", Actor: "A" + name, At: time.Date(2026, 1, 1, 8, 10, 0, 0, time.UTC), TimeZone: "UTC"})
+	for _, msg := range []Message{m, edit} {
+		fits := func(text string) bool { return len(text) <= 1500 }
+		original := strings.Join(msg.Lines, "\n")
+		text := msg.DirectText(EscapeMrkdwn, fits)
+		if !fits(text) || len(strings.Split(text, "\n")) != 6 || !strings.Contains(text, "#321 "+in.Link+"\nМаршрут R") ||
+			!strings.Contains(text, "Шаг 2 цепочки C") || !strings.Contains(text, "Oя") || !strings.Contains(text, "Sя") || !strings.Contains(text, "Uя") ||
+			!strings.Contains(text, "\nTя") || strings.Join(msg.Lines, "\n") != original {
+			t.Fatalf("shortened %q", text)
+		}
+		if msg.Lines[1] == edit.Lines[1] && !strings.Contains(text, " в 08:10\n") {
+			t.Fatal("edit lost its time")
+		}
+		if msg.Lines[1] == m.Lines[1] && !strings.HasSuffix(text, m.Lines[5]) {
+			t.Fatal("lost the prompt to act")
+		}
+	}
+}

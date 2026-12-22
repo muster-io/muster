@@ -151,7 +151,12 @@ func (w *Writer) RecordEnvelope(ctx context.Context, r EnvelopeRecord) {
 		Links:     outbound.Links{Destination: r.Links.Destination, AlertGroup: r.Links.AlertGroup},
 		Operation: op, Method: MethodWebSocket, URL: r.URL, RequestBody: r.Envelope, Latency: r.Latency,
 		Via: cmp.Or(r.Via, outbound.ViaDirect), Attempt: 1})
+	// The confirmation repeats the envelope id, chosen by Slack. Protect
+	// it with the same decision as the envelope, keeping the original size.
 	body, size, cut := textOf(r.Confirmation)
+	if op == OperationInteractive && len(r.Confirmation) > 0 && PrivateSlackAction(r.Envelope) {
+		body, _, cut = recordTextOf(directJSON(r.Confirmation), false, "", size)
+	}
 	p.ResponseBody = pgtype.Text{String: body, Valid: true}
 	p.ResponseBodyBytes, p.ResponseBodyTruncated = size, cut
 	w.insert(ctx, DirectionInbound, op, r.Links.ConnectionID, p)

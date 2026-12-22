@@ -4331,3 +4331,75 @@ func TestTelegramPreparedHold(t *testing.T) {
 		})
 	}
 }
+
+func TestNativePreparedHold(t *testing.T) {
+	for _, method := range []string{deliverytest.MethodPublish, deliverytest.MethodUpdate, deliverytest.MethodReply} {
+		for _, plain := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/plain=%t", method, plain), func(t *testing.T) {
+				e, d := pending(t)
+				if method != deliverytest.MethodPublish {
+					e.round(t)
+					e.rec.Reset()
+					if method == deliverytest.MethodReply {
+						e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, alertsAdded(2, groups.StatusFiring, "fp00"))
+					} else {
+						e.acknowledged(t, 2)
+					}
+				}
+				e.log.Reset()
+				until := e.business.Now().Add(9 * time.Second)
+				hold := func() {
+					e.db.mu.Lock()
+					defer e.db.mu.Unlock()
+					e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 1, refilled: until}
+				}
+				ctx := t.Context()
+				want := 0
+				if plain {
+					rejected := deliverytest.Failure(delivery.OutcomeMarkupRejected, "markup")
+					rejected.Then = hold
+					e.rec.Script(method, rejected)
+					want = 1
+				} else {
+					ctx = delivery.WithRoundHook(ctx, func(event string, _ int64) {
+						if event == delivery.RoundRuns {
+							hold()
+						}
+					})
+				}
+				if _, err := e.w.Round(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if n := e.rec.Count(method); n != want {
+					t.Fatalf("%d calls, want %d", n, want)
+				}
+				due := until.Add(delivery.TokenMargin)
+				if method == deliverytest.MethodReply {
+					r := e.db.replies[0]
+					if r.state != "pending" || r.attempts != 0 || r.owner != "" || !r.next.Equal(due) {
+						t.Fatalf("reply: %+v", r)
+					}
+				} else if d.state != "pending" || d.attempts != 0 || d.owner != "" || !d.next.Equal(due) || method == deliverytest.MethodPublish && d.started != nil {
+					t.Fatalf("delivery: %+v", d)
+				}
+				e.business.Set(due)
+				e.round(t)
+				if n := e.rec.Count(method); n != want+1 {
+					t.Fatalf("%d calls after hold", n)
+				}
+			})
+		}
+	}
+}
+
+func (f *fakeDB) NativeConnectionHold(_ context.Context, p dbgen.NativeConnectionHoldParams) (time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.call("NativeConnectionHold"); err != nil {
+		return time.Time{}, err
+	}
+	if b := f.buckets[bucketKey{"connection", p.ConnectionID}]; b != nil && b.tokens == 1 {
+		return b.refilled, nil
+	}
+	return time.Time{}, nil
+}

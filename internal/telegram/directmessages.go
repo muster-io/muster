@@ -48,8 +48,8 @@ func (a *Adapter) SendDirect(ctx context.Context, c delivery.Call, m delivery.Di
 // edit. Keep the shared hold check for callers without a worker.
 func (a *Adapter) checkDirect(ctx context.Context, m delivery.DirectContent, conn Conn, err error) *delivery.DirectOutcome {
 	// Even a failed lookup can be the result of a deleted Connection.
-	if m.CheckTelegram != nil {
-		if stop := m.CheckTelegram(ctx); stop != nil {
+	if m.Check != nil {
+		if stop := m.Check(ctx); stop != nil {
 			return stop
 		}
 	} else if err == nil {

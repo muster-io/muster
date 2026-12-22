@@ -1114,3 +1114,112 @@ func TestGoAndWait(t *testing.T) {
 		t.Errorf("%d answers", n)
 	}
 }
+
+const directID = "DMK7M3QX9P2RTA"
+
+func (b *pressBindings) DirectBinding(_ context.Context, connectionID int64, id, chat, ts string) (delivery.Binding, error) {
+	if connectionID != pressConnID || id != directID || chat != "D0BOB" || ts != pressRootTS {
+		return delivery.Binding{}, delivery.ErrNotBound
+	}
+	return delivery.Binding{AlertGroup: 42, Direct: &delivery.DirectPress{UserID: 7, LinkID: 6, GroupPublicID: otherGroup}, SnoozeSeconds: []int64{3600, 14400}}, b.err
+}
+
+func TestDirectMessagePress(t *testing.T) {
+	e := newPressEnv(t)
+	sign := func(cmd string, arg int) string {
+		return e.sign(t, buttons.Action{Subject: buttons.SubjectDirect, PublicID: directID, Command: cmd, Argument: arg})
+	}
+	ack := sign(buttons.CommandAcknowledge, 0)
+	snooze := sign(buttons.CommandSnooze, 1)
+	for _, p := range []pressIn{{value: ack}, {channel: "D0ALICE", value: ack}, {channel: "D0BOB", ts: otherRootTS, value: ack},
+		{channel: "D0BOB", value: e.act(t, buttons.CommandAcknowledge, 0)},
+		{channel: "D0BOB", value: sign(buttons.CommandSnooze, 2), menu: true}} {
+		if line := e.press(t, p); field(line, "outcome") != outcomeNotVerified {
+			t.Fatal(line)
+		}
+	}
+	for _, tc := range []struct{ user, outcome, text string }{
+		{"U0VERA", outcomeOtherUser, "This message was not sent to you"},
+		{"U0ALICE", outcomeNotLinked, "Link it in your profile"},
+	} {
+		line := e.press(t, pressIn{channel: "D0BOB", user: tc.user, value: ack})
+		answers := e.responses()
+		if field(line, "outcome") != tc.outcome || field(line, "direct_message") != directID || field(line, "answer") != answeredResponseURL ||
+			len(answers) == 0 || !strings.Contains(answers[len(answers)-1], tc.text) {
+			t.Fatal(line)
+		}
+	}
+	if len(e.commands.ran()) != 0 {
+		t.Fatal("a refused press reached the dispatcher")
+	}
+	for _, p := range []pressIn{{channel: "D0BOB", value: ack}, {channel: "D0BOB", value: snooze, menu: true}} {
+		line := e.press(t, p)
+		if field(line, "group") != otherGroup || field(line, "outcome") != "done" || field(line, "answer") != "" {
+			t.Fatal(line)
+		}
+	}
+	ran := e.commands.ran()
+	if len(ran) != 2 || ran[1].end == nil || !ran[1].end.Until.Equal(pressNow.Add(4*time.Hour)) {
+		t.Fatal("incorrect duration")
+	}
+	for _, r := range ran {
+		if r.group != otherGroup || !r.caller.NoTakeover || r.caller.CheckPress == nil || r.caller.Transport != audit.TransportSlack {
+			t.Fatal("unprotected press")
+		}
+	}
+	for _, tc := range []struct {
+		err     error
+		outcome string
+	}{
+		{delivery.ErrNotBound, outcomeNotVerified}, {delivery.ErrDirectDisabled, outcomeDisabled},
+		{errors.New("D0BOB"), outcomeFailed},
+	} {
+		e.commands.err = tc.err
+		line := e.press(t, pressIn{channel: "D0BOB", value: ack})
+		if field(line, "outcome") != tc.outcome || strings.Contains(field(line, "error"), "D0BOB") {
+			t.Fatal(line)
+		}
+	}
+}
+
+// The decoded channel decides how to answer. Earlier fields, even those
+// overwritten by a later occurrence, still identify the private press.
+func TestDirectMessagePressPrivacy(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields string
+		direct, mask bool
+	}{
+		{"channel conflicts with container", `"channel":{"id":"D0PRIVATE"},`, true, true},
+		{"overwritten container", `"container":{"channel_id":"D0PRIVATE"},`, false, true},
+		{"overwritten channel", `"channel":{"id":"D0PRIVATE"},"channel":{"id":"C0ALERTS"},`, false, true},
+		{"direct action only", "", true, true},
+		{"channel", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPressEnv(t)
+			value := "unknown"
+			if tc.direct {
+				value = e.sign(t, buttons.Action{Subject: buttons.SubjectDirect, PublicID: directID, Command: buttons.CommandAcknowledge})
+			}
+			payload := fmt.Sprintf(`{"type":"block_actions","user":{"id":"U0BOB"},%s
+				"container":{"message_ts":"1.000001","channel_id":"C0ALERTS"},
+				"actions":[{"value":%q}],"response_url":%q}`, tc.fields, value, e.responseURL())
+			echo := answerJSON(http.StatusOK, `{"ok":false,"error":"rejected_U0BOB_D0PRIVATE"}`)
+			e.answerWith(echo, echo)
+			e.presses.Handle(t.Context(), e.conn, []byte(payload))
+			lines := e.log.lines(t, "slack_press")
+			if len(lines) != 1 || field(lines[0], "outcome") != outcomeNotVerified || len(e.commands.ran()) != 0 {
+				t.Fatal("wrong press outcome")
+			}
+			records := e.rec.got()
+			if len(records) != 2 || records[0].Operation != "chat.postEphemeral" || records[1].Operation != "response_url" {
+				t.Fatal("expected both attempts to answer the refused press")
+			}
+			for _, value := range []string{string(records[0].RequestBody), string(records[0].ResponseBody), string(records[1].ResponseBody), field(lines[0], "error")} {
+				if value == "" || strings.Contains(value, "U0BOB") == tc.mask || tc.mask && strings.Contains(value, "D0PRIVATE") {
+					t.Fatal("wrong handling of the address in the answer or error")
+				}
+			}
+		})
+	}
+}

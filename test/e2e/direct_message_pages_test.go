@@ -115,11 +115,23 @@ func TestDirectMessagePages(t *testing.T) {
 	// Check the exact Page reference and both public reads, also for repeated actions at one instant.
 	check := func(g, state string, messengers ...string) {
 		t.Helper()
+		// Only Telegram waits. Each Mattermost Page already reached Ivan,
+		// including after the run stops and only its edit is left.
+		outcome := func(m string) string {
+			if m == "mattermost" {
+				return "delivered"
+			}
+			return state
+		}
+		connection := map[string]string{"telegram": e.conn, "mattermost": e.mmConn}
 		var count int64
 		for _, m := range messengers {
 			if m == "telegram" {
 				count++
 			}
+		}
+		if n := int64(len(messengers)) - count; n > 0 {
+			x.waitDirect(g, "d.state='sent' AND d.lease_until IS NULL AND d.chat_id IS NOT NULL AND d.message_id IS NOT NULL AND p.state='delivered' AND u.outcome='delivered'", n)
 		}
 		if state == "pending" && count > 0 {
 			eventually(t, "all private Pages waiting through the Telegram hold", func() bool {
@@ -143,12 +155,29 @@ func TestDirectMessagePages(t *testing.T) {
 			if x.Event != "paged" {
 				continue
 			}
-			if x.PageKind == nil || *x.PageKind != "direct_message" || x.Outcome == nil || string(*x.Outcome) != state ||
+			c := x.DirectConnection.MustGet()
+			messenger := string(c.Type)
+			want := outcome(messenger)
+			if x.PageKind == nil || *x.PageKind != "direct_message" || x.Outcome == nil || string(*x.Outcome) != want || c.Id != connection[messenger] ||
 				x.Loudness != "quiet" || len(x.Mentions) != 0 || !x.Reason.IsNull() || len(x.PagedUsers) != 1 ||
 				x.PagedUsers[0].Login == nil || *x.PagedUsers[0].Login != "ivan" || x.Importance.MustGet() != "important" {
 				t.Fatalf("direct message Timeline entry: %+v", x)
 			}
-			got = append(got, string(x.DirectConnection.MustGet().Type))
+			queue := map[string]string{"pending": "waiting", "not_delivered": "dropped", "delivered": "sent"}[want]
+			// Timeline exposes its entry id, while runs expose ordered Pages.
+			// Compare the exact referenced Page and its ordinal, even for two
+			// Telegram actions due together with the same timestamp.
+			if n := h.count(t, fmt.Sprintf(`SELECT count(*) FROM timeline_entries t
+                JOIN pages p ON p.id=t.direct_page_id AND p.alert_group_id=t.alert_group_id
+                JOIN direct_messages d ON d.page_id=p.id AND d.alert_group_id=t.alert_group_id AND d.connection_id=p.direct_connection_id
+                JOIN connections c ON c.id=d.connection_id
+                JOIN alert_groups g ON g.id=t.alert_group_id
+                WHERE g.public_id='%s' AND t.public_id='%s' AND c.public_id='%s' AND d.public_id LIKE 'DM%%' AND d.state='%s' AND p.state='%s'
+                AND (SELECT count(*) FROM pages earlier WHERE earlier.alert_group_id=g.id AND earlier.kind='direct_message' AND earlier.id<p.id)=%d`,
+				g, x.Id, c.Id, queue, want, len(got))); n != 1 {
+				t.Fatalf("wrong Page for Timeline entry %s of %s", x.Id, g)
+			}
+			got = append(got, messenger)
 		}
 		if !slices.Equal(got, messengers) {
 			t.Fatalf("Timeline of %s: got %v, want %v", g, got, messengers)
@@ -167,8 +196,14 @@ func TestDirectMessagePages(t *testing.T) {
 					if p.Kind == "mention" {
 						continue
 					}
-					if p.Kind != "direct_message" || string(p.Outcome) != state || !p.Reason.IsNull() ||
-						len(p.People) != 1 || p.People[0].User.Login == nil || *p.People[0].User.Login != "ivan" || p.People[0].Outcome != "pending" {
+					c := p.DirectConnection.MustGet()
+					messenger := string(c.Type)
+					person := "pending"
+					if messenger == "mattermost" {
+						person = "delivered"
+					}
+					if p.Kind != "direct_message" || string(p.Outcome) != outcome(messenger) || c.Id != connection[messenger] || !p.Reason.IsNull() ||
+						len(p.People) != 1 || p.People[0].User.Login == nil || *p.People[0].User.Login != "ivan" || string(p.People[0].Outcome) != person {
 						t.Fatalf("direct message Page: %+v", p)
 					}
 					got = append(got, string(p.DirectConnection.MustGet().Type))
@@ -179,9 +214,8 @@ func TestDirectMessagePages(t *testing.T) {
 			t.Fatalf("run of %s: got %v, want %v", g, got, messengers)
 		}
 		if n := h.count(t, `SELECT count(*) FROM direct_messages d
-			JOIN alert_groups a ON a.id=d.alert_group_id JOIN timeline_entries t ON t.direct_page_id=d.page_id
-			WHERE a.public_id='`+g+`' AND d.public_id LIKE 'DM%' AND d.state='`+
-			map[string]string{"pending": "waiting", "not_delivered": "dropped"}[state]+`'`); n != int64(len(messengers)) {
+			JOIN alert_groups a ON a.id=d.alert_group_id
+			WHERE a.public_id='`+g+`'`); n != int64(len(messengers)) {
 			t.Fatalf("%d queue rows joined to the Timeline of %s", n, g)
 		}
 	}
@@ -280,9 +314,15 @@ func TestDirectMessagePages(t *testing.T) {
 		t.Fatalf("overdue action order without a Destination: %v", got)
 	}
 	save(telegram, mention, mattermost)
-	order(e.fire("ordered", "APIDown", "published", true), "telegram", "mention", "mattermost")
+	ordered := e.fire("ordered", "APIDown", "published", true)
+	order(ordered, "telegram", "mention", "mattermost")
+	x.waitDirect(ordered, "d.state='sent' AND p.state='delivered' AND u.outcome='delivered'", 1)
+	e.adv(2)
 	save(telegram, mattermost, telegram)
-	check(fire("together"), "pending", "telegram", "mattermost", "telegram")
+	together := fire("together")
+	check(together, "pending", "telegram", "mattermost", "telegram")
+	e.command(together, "acknowledge")
+	check(together, "not_delivered", "telegram", "mattermost", "telegram")
 	save(action{Kind: "mention"}, wait, telegram, wait, telegram, wait, mattermost, telegram)
 	late := fire("late")
 	e.adv(600)
@@ -290,6 +330,8 @@ func TestDirectMessagePages(t *testing.T) {
 	if got := e.pageEntries(late, "page_not_delivered"); !slices.Equal(got, []string{"page_not_delivered/no_root_message/ivan"}) {
 		t.Fatalf("Mention without a Root message: %v", got)
 	}
+	e.command(late, "resolve")
+	check(late, "not_delivered", "telegram", "mattermost")
 	save(telegram)
 	(&runs{mm: e.mm}).putTeam(team, func(m map[string]any) {
 		m["team_mentions"] = []map[string]string{{"connection_id": e.mmConn, "group": "devops-oncall"}}

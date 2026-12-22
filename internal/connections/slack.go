@@ -222,7 +222,7 @@ func (s *Service) slackClient(row dbgen.GetConnectionRow) (*slack.Client, error)
 	}
 	return slack.NewClient(slack.Network(s.cfg.Network), slack.Settings{BotToken: token, AppToken: app,
 		SigningSecret: signing, Proxy: p.Outbound(password),
-		Owner: outbound.Owner{Connection: row.ID, PublicID: row.PublicID}, Route: s.cfg.SlackRoute})
+		Owner: outbound.Owner{Connection: row.ID, PublicID: row.PublicID}, Route: s.cfg.SlackRoute, Business: s.cfg.Clocks.Business})
 }
 
 // cachedSlackClient is the Slack client of the Connection id at version for delivery, built again when the version

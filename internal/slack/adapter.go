@@ -53,6 +53,7 @@ type Targets interface {
 // of C-24.FR-3, which the Broken probe runs in the delivery class (C-24.FR-15). Version is the version the context of
 // a Root message names. The message id is the Root message's `ts`.
 type Adapter struct {
+	Conns   LinkConnections
 	Targets Targets
 	Version string
 }
