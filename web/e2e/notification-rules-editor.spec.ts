@@ -36,12 +36,15 @@ import {
   chooseLanguage,
   confirmContact,
   createChain,
+  dropAssignees,
   dropRouting,
   ensureGateway,
   ensureLocalUser,
   expectNoHorizontalScroll,
   fbr,
   linkMattermost,
+  linkTelegram,
+  pageBlockedTelegram,
   openProfile,
   removeChains,
   removeConnection,
@@ -403,13 +406,15 @@ test("checks the limits, warns about waits, and shows a refusal of the server at
   }
   await setMinutes(normal, 1, 60);
   await expect(save).toBeEnabled();
-  // Without a Mention or a call.
+  // Without a Mention, a direct message or a call.
   await normal.getByRole("button", { name: "Remove: action 1", exact: true }).click();
   for (let i = 0; i < 8; i++) {
     await normal.getByRole("button", { name: "Remove: action 2", exact: true }).click();
   }
   await expect(normal.getByTestId("rule-action")).toHaveCount(1);
-  await expect(normal.getByTestId("rule-problem")).toHaveText("A rule needs a Mention or a call.");
+  await expect(normal.getByTestId("rule-problem")).toHaveText(
+    "A rule needs a Mention, a direct message or a call.",
+  );
   await expect(save).toBeDisabled();
   await shot(page, "rules-editor-problems");
 
@@ -782,6 +787,7 @@ test("reads in Russian, with its plurals", async ({ page }) => {
     ).toHaveText([
       "Упоминание в треде",
       "Звонок через шлюз оповещений — Сначала подтвердите контакт для звонков/SMS ниже.",
+      /^Личное сообщение(?: — .+)?$/,
       "Ожидание",
     ]);
     await expect(actionAt(normal, 0).getByRole("button")).toHaveText([
@@ -825,6 +831,7 @@ const NO_PERMISSION = "You do not have permission to see this page.";
 const STALE_SETTINGS = "Someone else changed these settings. Reload to see them.";
 
 interface OrganizationRead {
+  direct_messages: boolean;
   name: string;
   instance_labels: string[];
   managed_by: string | null;
@@ -876,7 +883,7 @@ async function organizationUpdate(
 }
 
 /** Sets the Admin's language through the API, which the next page load applies. */
-async function adminLanguage(language: "en" | "ru"): Promise<void> {
+async function adminLanguage(language: "en" | "ru" | null): Promise<void> {
   const admin = await adminApi();
   try {
     const me = await admin.call<{ user: { name: string } }>("GET", "/api/v1/me");
@@ -1230,3 +1237,273 @@ test("an Admin edits the Organization's default rules on Alert handling under th
     }
   }
 });
+
+for (const language of ["en", "ru"] as const) {
+  test(`Direct messages at 360 px in ${language}: choice, preview, blocked Telegram and the Organization switch`, async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    const ru = language === "ru";
+    const key = "direct" + language;
+    const login = key + "-ivan";
+    const telegramId = ru ? 7642 : 7641;
+    const admin = await adminApi();
+    const initial = await readOrganization();
+    const me = await admin.call<{ user: { language?: "en" | "ru" | null } }>("GET", "/api/v1/me");
+    const context = await browser.newContext({ viewport: { width: 360, height: 820 } });
+    try {
+      if (!initial.direct_messages) await putOrganization({ direct_messages: true });
+      await dropAssignees(key);
+      const seed = await seedRouting(key);
+      const userId = await ensureLocalUser(admin, login, "responder");
+      const telegram = await linkTelegram(admin, login, telegramId);
+      await page.setViewportSize({ width: 360, height: 820 });
+      await signIn(page, login, TEAM_SPEC_PASSWORD);
+      await page.goto("/profile");
+      if (ru) await chooseLanguage(page, "ru");
+      const section = page.getByTestId("notification-rules-section");
+      const edit = section.getByRole("button", {
+        name: ru ? "Редактировать цепочки" : "Edit sequences",
+      });
+      const editor = section.getByTestId("notification-rules-editor");
+      const important = ruleOf(editor, "important");
+      const normal = ruleOf(editor, "normal");
+      const save = editor.getByRole("button", { name: ru ? "Сохранить" : "Save", exact: true });
+      const cancel = editor.getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true });
+      const kind = (rule: Locator, index: number) =>
+        actionAt(rule, index).getByRole("combobox").first();
+      const link = (rule: Locator, index: number) =>
+        actionAt(rule, index).getByRole("combobox").nth(1);
+      await edit.click();
+      await expect(kind(important, 0).locator("option[value=direct_message]")).toHaveText(
+        ru ? "Личное сообщение" : "Direct message",
+      );
+      await kind(important, 0).selectOption("direct_message");
+      await setMinutes(important, 1, 3);
+      await kind(important, 2).selectOption("direct_message");
+      await expect(
+        actionAt(important, 0).getByText(ru ? "в Telegram" : "in Telegram", { exact: true }),
+      ).toBeVisible();
+      await expect(moments(important)).toHaveText(
+        ru
+          ? ["Сразу: личное сообщение в Telegram", "Через 3 мин: снова личное сообщение"]
+          : ["At once: a direct message in Telegram", "After 3 min: the direct message again"],
+      );
+      await selectsFit(page, editor);
+      const sending = page.waitForRequest(
+        (req) => req.method() === "PUT" && req.url().endsWith("/api/v1/me/notification-rules"),
+      );
+      await save.click();
+      const sent: { important: unknown[] } = (await sending).postDataJSON();
+      expect(sent.important).toEqual([
+        { kind: "direct_message" },
+        { kind: "wait", wait_seconds: 180 },
+        { kind: "direct_message" },
+      ]);
+      await expect(section.getByTestId("rule-important")).toContainText(
+        ru ? "личное сообщение в Telegram" : "a direct message in Telegram",
+      );
+      await expectNoHorizontalScroll(page);
+
+      await linkMattermost(login, seed.connectionId, "ivan", "u-ivan");
+      await page.reload();
+      await edit.click();
+      await expect(link(important, 0)).toHaveValue(telegram);
+      for (const messenger of ["Telegram", "Mattermost"]) {
+        await expect(
+          link(important, 0).locator("option", { hasText: (ru ? "в " : "in ") + messenger }),
+        ).toBeEnabled();
+      }
+      await selectsFit(page, editor);
+      if (!ru) {
+        // Change just the outgoing action, past the editor's checks, to exercise both real 422 pointers.
+        for (const [id, message] of [
+          [undefined, "Choose an Account link."],
+          ["AK0000000000A1", "Link a Telegram, Mattermost or Slack account first"],
+        ] as const) {
+          await setMinutes(important, 1, 4);
+          await page.route("**/api/v1/me/notification-rules", async (route) => {
+            if (route.request().method() !== "PUT") return route.continue();
+            const body: { important: unknown[] } = route.request().postDataJSON();
+            body.important[0] = { kind: "direct_message", account_link_id: id };
+            await route.continue({ postData: JSON.stringify(body) });
+          });
+          await save.click();
+          await expect(actionAt(important, 0).getByTestId("rule-action-problems")).toHaveText(
+            message,
+          );
+          await page.unrouteAll();
+          if (id === undefined) {
+            await expect(link(important, 0)).toHaveValue("");
+            await expect(save).toBeDisabled();
+            await link(important, 0).selectOption(telegram);
+            await expect(save).toBeEnabled();
+          }
+          await setMinutes(important, 1, 3);
+        }
+      }
+      await cancel.click();
+      await pageBlockedTelegram(admin, seed, userId, telegramId);
+      await page.reload();
+      const warning = ru
+        ? "Бот заблокирован: личные сообщения до вас не доходят"
+        : "The bot is blocked: direct messages do not reach you";
+      await expect(page.getByTestId("link-unreachable")).toHaveText(warning);
+      await edit.click();
+      await expect(link(important, 0)).toHaveValue(telegram);
+      await expect(actionAt(important, 0).getByTestId("rule-action-unavailable")).toContainText(
+        ru ? "Бот заблокирован в Telegram" : "The bot is blocked in Telegram",
+      );
+      await kind(normal, 0).selectOption("direct_message");
+      await expect(link(normal, 0).locator("option", { hasText: "Telegram" })).toBeDisabled();
+      await expect(moments(normal)).toContainText(
+        ru ? "личное сообщение в Mattermost" : "a direct message in Mattermost",
+      );
+      await selectsFit(page, editor);
+
+      const settings = await context.newPage();
+      await adminLanguage(language);
+      await signInAdmin(settings);
+      await settings.goto(`/admin/users/${userId}`);
+      await expect(settings.getByTestId("link-unreachable")).toHaveText(warning);
+      await settings
+        .getByTestId("user-notification-rules")
+        .getByRole("button", { name: ru ? "Редактировать цепочки" : "Edit sequences" })
+        .click();
+      await expect(
+        settings
+          .getByTestId("editor-important")
+          .getByTestId("rule-action")
+          .first()
+          .getByRole("combobox")
+          .nth(1),
+      ).toHaveValue(telegram);
+      await expectNoHorizontalScroll(settings);
+      await settings.goto("/admin/organization/alert-handling");
+      const setDirectMessages = async (enabled: boolean) => {
+        await settings
+          .getByRole("switch", { name: ru ? "Личные сообщения" : "Direct messages", exact: true })
+          .setChecked(enabled);
+        await settings
+          .getByRole("button", { name: ru ? "Сохранить" : "Save", exact: true })
+          .click();
+        await expect(settings.getByTestId("alert-handling-status")).toHaveText(
+          ru ? "Сохранено." : "Saved.",
+        );
+      };
+      await setDirectMessages(false);
+      await expectNoHorizontalScroll(settings);
+      const disabled = ru ? "Выключено администратором" : "Turned off by an Admin";
+      await save.click();
+      await expect(actionAt(normal, 0).getByTestId("rule-action-problems")).toHaveText(disabled);
+      await cancel.click();
+      const unavailable = ru
+        ? "личное сообщение в Telegram — недоступно: выключено администратором"
+        : "a direct message in Telegram — unavailable: turned off by an Admin";
+      await expect(section.getByTestId("rule-important")).toContainText(unavailable);
+      await edit.click();
+      await expect(moments(important).first()).toContainText(unavailable);
+      const option = kind(normal, 0).locator("option[value=direct_message]");
+      await expect(option).toBeDisabled();
+      await expect(option).toContainText(disabled);
+      await expect(actionAt(important, 0).getByTestId("rule-action-unavailable")).toHaveText(
+        ru ? "недоступно: выключено администратором" : "unavailable: turned off by an Admin",
+      );
+      await selectsFit(page, editor);
+      await setMinutes(important, 1, 6);
+      await save.click();
+      await expect(editor).toHaveCount(0);
+      expect((await myRules(login)).important[0]).toMatchObject({
+        kind: "direct_message",
+        account_link_id: telegram,
+        unavailable_reason: "direct_messages_disabled",
+      });
+
+      // A hint to the still-open editor must replace the disabled states from the API in place.
+      await edit.click();
+      await setMinutes(important, 1, 7);
+      await expect(link(important, 0)).toBeDisabled();
+      await setDirectMessages(true);
+      await expect(link(important, 0)).toBeEnabled();
+      await expect(link(important, 0)).toHaveValue(telegram);
+      await expect(option).toBeEnabled();
+      await expect(moments(important).first()).toHaveText(
+        ru ? "Сразу: личное сообщение в Telegram" : "At once: a direct message in Telegram",
+      );
+      await expect(actionAt(important, 1).getByRole("spinbutton")).toHaveValue("7");
+      await cancel.click();
+      await expect(section.getByTestId("rule-important")).not.toContainText(unavailable);
+
+      // The saved words on both pages follow the switch without opening either editor.
+      const userPage = await context.newPage();
+      await userPage.goto(`/admin/users/${userId}`);
+      const userRules = userPage
+        .getByTestId("user-notification-rules")
+        .getByTestId("rule-important");
+      await expect(userRules).toContainText(
+        ru ? "личное сообщение в Telegram" : "a direct message in Telegram",
+      );
+      const saved = [section.getByTestId("rule-important"), userRules];
+      await setDirectMessages(false);
+      for (const words of saved) await expect(words).toContainText(unavailable);
+      await edit.click();
+      await expect(moments(important).first()).toContainText(unavailable);
+      await cancel.click();
+      await expect(section.getByTestId("rule-important")).toContainText(unavailable);
+      await setDirectMessages(true);
+      for (const words of saved) {
+        await expect(words).toContainText(
+          ru ? "личное сообщение в Telegram" : "a direct message in Telegram",
+        );
+        await expect(words).not.toContainText(unavailable);
+      }
+
+      // A blocked link can outlive its rule. Neither editor is open during these changes.
+      await edit.click();
+      for (const index of [0, 2]) await kind(important, index).selectOption("mention");
+      await save.click();
+      await expect(editor).toHaveCount(0);
+      await userPage.goto(`/admin/users/${userId}`);
+      for (const words of saved) {
+        await expect(words).toBeVisible();
+        await expect(words).not.toContainText("Telegram");
+      }
+      const warnings = [page, userPage].map((p) => p.getByTestId("link-unreachable"));
+      for (const status of warnings) await expect(status).toHaveText(warning);
+      await setDirectMessages(false);
+      for (const status of warnings) await expect(status).toHaveCount(0);
+      await setDirectMessages(true);
+      for (const status of warnings) await expect(status).toHaveText(warning);
+
+      // The API accepts an unreachable link. Restore a saved action before removing its link.
+      const restored = await putMyRules(login, {
+        state: "custom",
+        normal: DEFAULTS.normal,
+        important: [{ kind: "direct_message", account_link_id: telegram }],
+      });
+      expect(restored.status).toBe(200);
+      await userPage.goto(`/admin/users/${userId}`);
+      await expect(userRules).toContainText("Telegram");
+      // Removing the link must immediately update the rules beside it on the Admin's User page.
+      await userPage
+        .getByTestId("account-link-row")
+        .filter({ hasText: "Telegram" })
+        .getByRole("button", { name: ru ? /^Удалить / : /^Remove / })
+        .click();
+      await userPage
+        .getByRole("dialog")
+        .getByRole("button", { name: ru ? "Удалить" : "Remove", exact: true })
+        .click();
+      await expect(userRules).toContainText(
+        ru ? "недоступно: привязка аккаунта удалена" : "unavailable: the account link was deleted",
+      );
+    } finally {
+      await context.close();
+      await putOrganization({ direct_messages: initial.direct_messages });
+      await adminLanguage(me.user.language ?? null);
+      await admin.dispose();
+      await dropAssignees(key);
+    }
+  });
+}

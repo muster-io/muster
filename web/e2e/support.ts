@@ -1770,6 +1770,89 @@ async function newMattermostCode(userId: string, before: number): Promise<string
   return code;
 }
 
+/** Starts the demo Telegram bot in a private chat through the person's own web session and returns the Account link id. */
+export async function linkTelegram(admin: Api, login: string, telegramId: number): Promise<string> {
+  const owner = await Api.signIn(login, TEAM_SPEC_PASSWORD);
+  try {
+    const connection = await connectionNamed(admin, "Example Telegram");
+    const start = await owner.call<{ deep_link: string }>(
+      "POST",
+      "/api/v1/me/account-links/telegram",
+      { connection_id: connection },
+    );
+    const token = new URL(start.deep_link).searchParams.get("start");
+    await ftg("POST", "/private", {
+      token: "123456:dev-telegram-token",
+      from: { id: telegramId, username: "ivan_t" },
+      text: `/start ${token}`,
+    });
+    let id = "";
+    await expect
+      .poll(
+        async () => {
+          const links = await owner.call<{ items: { id: string; messenger: string }[] }>(
+            "GET",
+            "/api/v1/me/account-links",
+          );
+          id = links.items.find((link) => link.messenger === "telegram")?.id ?? "";
+          return id;
+        },
+        { timeout: 30_000 },
+      )
+      .not.toBe("");
+    return id;
+  } finally {
+    await owner.dispose();
+  }
+}
+
+/** Page the User importantly through their stored rules with Telegram blocked. dropAssignees removes this seed. */
+export async function pageBlockedTelegram(
+  admin: Api,
+  seed: RoutingSeed,
+  userId: string,
+  telegramId: number,
+): Promise<string> {
+  const chain = await createChain(admin, `${seed.prefix}-direct`, null, [
+    { kind: "page_people", user_ids: [userId], importance: "important" },
+    { kind: "wait", wait_seconds: 3600 },
+  ]);
+  const profiles = await admin.call<{ items: { id: string; policy: unknown }[] }>(
+    "GET",
+    "/api/v1/route-profiles",
+  );
+  await admin.call("POST", "/api/v1/routes", {
+    name: `${seed.prefix}-direct`,
+    matchers: [{ label: "category", op: "=", value: seed.category }],
+    group_key: ["alertname"],
+    destination_entries: [
+      { destination_id: seed.destination("infra-notice").id, severity_condition: "any" },
+    ],
+    chain_entries: [{ chain_id: chain, severity_condition: "any" }],
+    deliver_to_teams: false,
+    policy: profiles.items.find((profile) => profile.id === "paging")?.policy,
+  });
+  const alertname = seed.alertName("Blocked");
+  await ftg("PUT", `/people/${telegramId}`, { blocked: true });
+  try {
+    await seed.fire([{ alertname, team: seed.slugs.pay, severity: "warning" }]);
+    await expect
+      .poll(
+        async () => {
+          const links = await admin.call<{
+            items: { messenger: string; direct_messages: { reason: string | null } }[];
+          }>("GET", `/api/v1/users/${userId}/account-links`);
+          return links.items.find((link) => link.messenger === "telegram")?.direct_messages.reason;
+        },
+        { timeout: 60_000 },
+      )
+      .toBe("bot_blocked");
+    return await alertGroupOf(seed.integrationId, alertname);
+  } finally {
+    await ftg("PUT", `/people/${telegramId}`, { started: true, blocked: false });
+  }
+}
+
 /** Links the user with the login to the Mattermost user of the fake server through the Connection, as the person does in their profile. */
 export async function linkMattermost(
   login: string,

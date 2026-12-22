@@ -81,6 +81,7 @@ export function DefaultNotificationRules({
             contacts={[]}
             gateways={known.gateways}
             organization={undefined}
+            direct={null}
             onClose={() => {
               refocus.current = true;
               setEditing(false);

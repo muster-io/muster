@@ -24,6 +24,7 @@ import type {
 } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
+import { accountLink } from "../test/fixtures/notification-rules";
 import { bridgeConnection } from "../test/fixtures/connections";
 import { AccountLinksTable } from "./account-links-table";
 import { ProfileAccountLinks } from "./profile-account-links";
@@ -151,6 +152,34 @@ afterEach(async () => {
 });
 
 describe("the Account links", () => {
+  test.each([
+    [
+      accountLink("telegram", "bot_blocked"),
+      "The bot is blocked: direct messages do not reach you",
+    ],
+    [
+      accountLink("slack", "direct_messages_not_accepted"),
+      "Slack does not accept direct messages from the bot.",
+    ],
+    [
+      accountLink("mattermost", "account_unavailable"),
+      "The account is unavailable in Mattermost: direct messages do not reach you",
+    ],
+  ] as const)("shows the messenger refusal for %s", async (link, message) => {
+    await render(
+      providers(
+        <AccountLinksTable
+          links={[link]}
+          loading={false}
+          error={null}
+          empty="none"
+          label="Account links"
+        />,
+      ),
+    );
+    await expect.element(rows().getByTestId("link-unreachable")).toHaveTextContent(message);
+  });
+
   test("read a Telegram link as valid for all Telegram bots, a Mattermost link per Connection", async () => {
     await render(
       providers(

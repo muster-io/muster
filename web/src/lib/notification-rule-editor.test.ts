@@ -3,18 +3,22 @@
 
 import { describe, expect, test } from "vitest";
 
+import { accountLink, directAt } from "../test/fixtures/notification-rules";
 import type { NotificationRuleAction } from "../api/gen/model";
 import {
   type ActionDraft,
   type CallContext,
   type Draft,
   MAX_ACTIONS,
+  actionDraft,
   actionOf,
   addAfter,
   canMerge,
   changeAction,
   changeKind,
   checkDraft,
+  directOffers,
+  directState,
   draftOf,
   issuesOf,
   keptCalls,
@@ -56,7 +60,7 @@ const kinds = (rule: readonly ActionDraft[]) =>
   rule.map((a) => (a.kind === "wait" ? `wait ${a.minutes}` : a.kind));
 
 describe("the draft and its conversion", () => {
-  test("keeps direct messages as read, distinguishes the links and counts each as a Page", () => {
+  test("keeps stored ids even for deleted links, distinguishes the links and counts each as a Page", () => {
     const first: NotificationRuleAction = {
       kind: "direct_message",
       account_link_id: "AK0000000000A1",
@@ -71,10 +75,133 @@ describe("the draft and its conversion", () => {
     const read = { normal: [first], important: [first, second] };
     const d = draftOf(read);
     expect(checkDraft(d, ctx()).ok).toBe(true);
-    expect(setOf(d)).toEqual(read);
+    const saved = { kind: first.kind, account_link_id: first.account_link_id };
+    expect(setOf(d, first.account_link_id)).toEqual({
+      normal: [saved],
+      important: [saved, second],
+    });
     const reordered = setOf({ ...d, important: move(d.important, 1, -1) });
-    expect(reordered.important).toEqual([second, first]);
+    expect(reordered.important).toEqual([second, saved]);
     expect(sameSet(read, reordered)).toBe(false);
+  });
+
+  test("omits the sole link only on addition and counts unreachable links for the API", () => {
+    const live = accountLink();
+    const blocked = accountLink("slack", "direct_messages_not_accepted", "AK0000000000A2");
+    const unsupported = accountLink("bridge", "bridge_no_direct_messages", "AK0000000000A3");
+    const only = directOffers([live, unsupported], true);
+    const multiple = directOffers([blocked, live], true);
+    const added = draft(changeKind([mention()], 0, "direct_message", "", only));
+    expect(setOf(added, only.soleId).normal).toEqual([{ kind: "direct_message" }]);
+    expect(setOf(added, multiple.soleId).normal).toEqual([
+      { kind: "direct_message", account_link_id: live.id },
+    ]);
+    const explicit = draft(changeKind([mention()], 0, "direct_message", "", multiple));
+    expect(setOf(explicit, multiple.soleId).normal).toEqual([
+      { kind: "direct_message", account_link_id: live.id },
+    ]);
+    expect(checkDraft(explicit, ctx()).ok).toBe(true);
+    expect(checkDraft(explicit, ctx({ callable: null })).normal.problems).toEqual(["needs_page"]);
+    expect(directOffers([live], false).first).toBeUndefined();
+  });
+
+  test("a refreshed link distinguishes removal, unsupported Pages and an unreachable account for saved and new actions", () => {
+    const link = accountLink("bridge");
+    const saved = draftOf({
+      normal: [
+        {
+          kind: "direct_message",
+          account_link_id: link.id,
+          available: false,
+          unavailable_reason: "direct_messages_disabled",
+        },
+      ],
+      important: [],
+    });
+    const added = changeKind([mention()], 0, "direct_message", "", directOffers([link], true));
+    for (const action of [...saved.normal, ...added]) {
+      const unknown = directOffers(undefined, true);
+      expect(unknown.first).toBeUndefined();
+      expect(unknown.soleId).toBeUndefined();
+      expect(directState(action, unknown).unavailableReason).toBe(action.unavailableReason);
+      expect(directState(action, directOffers([], true)).unavailableReason).toBe(
+        "account_link_deleted",
+      );
+      expect(
+        directState(
+          action,
+          directOffers([accountLink("bridge", "bridge_no_direct_messages")], true),
+        ).unavailableReason,
+      ).toBe("bridge_no_direct_messages");
+      expect(
+        directState(action, directOffers([accountLink("bridge", "connection_deleted")], true))
+          .unavailableReason,
+      ).toBe("connection_deleted");
+      expect(
+        directState(action, directOffers([accountLink("bridge", "bot_blocked")], true))
+          .unavailableReason,
+      ).toBeNull();
+      expect(directState(action, directOffers([link], false)).unavailableReason).toBe(
+        "direct_messages_disabled",
+      );
+      expect(directState(action, directOffers([link], true)).unavailableReason).toBeNull();
+      expect(actionOf(action)).toEqual({ kind: "direct_message", account_link_id: link.id });
+    }
+  });
+
+  test("a missing list uses only the latest matching saved link and cannot create new offers", () => {
+    const original = accountLink("bridge", "direct_messages_disabled");
+    const action = actionDraft(directAt(original));
+    const other = directAt(accountLink("slack", null, "AK0000000000A2"));
+    const unmatched = directOffers(undefined, true, { normal: [other], important: [] });
+    expect(directState(action, unmatched)).toMatchObject({
+      current: action.link,
+      unavailableReason: "direct_messages_disabled",
+    });
+    const changed = directAt({
+      ...accountLink("bridge", "connection_deleted"),
+      connection: { id: "CN0000000000A1", name: "Renamed" },
+    });
+    const matching = directOffers(undefined, true, { normal: [other], important: [changed] });
+    expect(matching.first).toBeUndefined();
+    expect(directState(action, matching)).toMatchObject({
+      current: changed.account_link,
+      unavailableReason: "connection_deleted",
+    });
+    const deleted = directOffers(undefined, true, {
+      normal: [{ ...changed, account_link: null, unavailable_reason: "account_link_deleted" }],
+      important: [],
+    });
+    expect(directState(action, deleted)).toMatchObject({
+      current: null,
+      unavailableReason: "account_link_deleted",
+    });
+    expect(
+      directState(
+        action,
+        directOffers([accountLink("bridge")], true, { normal: [changed], important: [] }),
+      ).unavailableReason,
+    ).toBeNull();
+  });
+
+  test("maps direct message problems to their action, including default rules", () => {
+    expect(
+      issuesOf([
+        { pointer: "/important/1/account_link_id", code: "required" },
+        { pointer: "/normal/0", code: "account_link_required" },
+        { pointer: "/important/2", code: "direct_messages_disabled" },
+      ]).issues,
+    ).toEqual([
+      { rule: "important", index: 1, problem: "account_link_choice" },
+      { rule: "normal", index: 0, problem: "account_link_required" },
+      { rule: "important", index: 2, problem: "direct_messages_disabled" },
+    ]);
+    expect(
+      issuesOf(
+        [{ pointer: "/notification_rules/important/0", code: "direct_message_not_allowed" }],
+        "/notification_rules",
+      ).issues,
+    ).toEqual([{ rule: "important", index: 0, problem: "direct_message_not_allowed" }]);
   });
 
   test("a read becomes a draft and goes back as only kind, gateway_id and wait_seconds", () => {
@@ -184,7 +311,7 @@ describe("the checks of notification_rule.limits", () => {
     }
   });
 
-  test("a rule needs a Mention or a call", () => {
+  test("a rule needs a Mention, a direct message or a call", () => {
     const checks = checkDraft(draft([wait(3)], []), ctx());
     expect(checks.normal.problems).toEqual(["needs_page"]);
     expect(checks.important.problems).toEqual(["needs_page"]);

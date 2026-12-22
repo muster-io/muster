@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
 import type { GatewayContact, NotificationRuleAction } from "../api/gen/model";
+import { accountLink, directAt } from "../test/fixtures/notification-rules";
 import i18n from "../i18n";
 import { callGatewayId, confirmedContact, ruleWords } from "./notification-rules";
 
@@ -44,6 +45,16 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await i18n.changeLanguage("en");
+});
+
+test("names the messenger of a direct message, including a Bridge, and a missing link", async () => {
+  expect(words([directAt(accountLink())])).toBe("a direct message in Telegram");
+  expect(words([directAt(accountLink("bridge"))])).toBe("a direct message in Example bridge");
+  expect(words([{ kind: "direct_message", account_link: null }])).toBe(
+    "a direct message — unavailable: the account link was deleted",
+  );
+  await i18n.changeLanguage("ru");
+  expect(words([directAt(accountLink("slack"))])).toBe("личное сообщение в Slack");
 });
 
 describe("the default rules", () => {

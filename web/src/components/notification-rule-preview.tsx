@@ -3,7 +3,7 @@
 
 // What happens when an Escalation step Pages the owner with one rule (C-41.FR-5), from the draft alone and without a
 // request: the moments from the Page — "At once", "After N min" — each with what is made then: a Mention in the Thread,
-// a call to the masked contact through the named gateway, "a call that reaches nobody: {reason}" for a call that cannot
+// a direct message, a call to the masked contact through the named gateway, "a call that reaches nobody: {reason}" for a call that cannot
 // run, or the same again; then the line on when it stops. It follows every change of the draft at once. Its title
 // names whom it Pages: the viewer, a User, or anyone who follows the Organization's rules, whose calls name only their
 // gateway.
@@ -16,6 +16,8 @@ import type { GatewayContact } from "../api/gen/model";
 import {
   type ActionCheck,
   type ActionDraft,
+  type DirectOffers,
+  directState,
   type Moment,
   type RuleCheck,
   type RuleName,
@@ -24,12 +26,13 @@ import {
   momentsOf,
   sameMoment,
 } from "../lib/notification-rule-editor";
-import { confirmedContact } from "../lib/notification-rules";
+import { confirmedContact, directWords } from "../lib/notification-rules";
 import { momentText } from "./notification-rule-list";
 
 export interface RulePreviewProps {
   /** Whose rule it is, which the title names: the viewer by default. */
   owner?: RulesOwner;
+  direct?: DirectOffers | null;
   rule: RuleName;
   actions: readonly ActionDraft[];
   check: RuleCheck;
@@ -92,8 +95,8 @@ function makes(
   moment.actions.forEach((action, j) => {
     if (action.kind === "call") {
       parts.push(callText(t, action, check.actions[moment.first + j], names, contacts));
-    } else if (action.kind !== "mention") {
-      parts.push(action.kind);
+    } else if (action.kind === "direct_message") {
+      parts.push(directWords(t, action.link, action.unavailableReason));
     }
   });
   return parts.join(` ${t("notificationRules.words.and")} `);
@@ -113,6 +116,9 @@ function titleText(t: TFunction, owner: RulesOwner, importance: string): string 
 
 function againText(t: TFunction, moment: Moment): string {
   const [only] = moment.actions;
+  if (moment.actions.length === 1 && only?.kind === "direct_message") {
+    return t("notificationRules.editor.again.direct");
+  }
   if (moment.actions.length === 1 && only?.kind === "call") {
     return t("notificationRules.editor.again.call");
   }
@@ -124,6 +130,7 @@ function againText(t: TFunction, moment: Moment): string {
 
 export function NotificationRulePreview({
   owner = { kind: "me" },
+  direct,
   rule,
   actions,
   check,
@@ -132,7 +139,13 @@ export function NotificationRulePreview({
 }: RulePreviewProps) {
   const { t } = useTranslation();
   const id = useId();
-  const moments = momentsOf(actions);
+  const moments = momentsOf(
+    actions.map((action) => {
+      if (action.kind !== "direct_message" || !direct) return action;
+      const { current, unavailableReason } = directState(action, direct);
+      return { ...action, link: current, unavailableReason };
+    }),
+  );
   const texts = moments.map((m) => makes(t, m, check, names, contacts));
   const importance =
     rule === "normal"
@@ -152,7 +165,10 @@ export function NotificationRulePreview({
           {moments.map((m, i) => {
             const before = moments[i - 1];
             const again =
-              before !== undefined && sameMoment(m, before) && texts[i] === texts[i - 1];
+              before !== undefined &&
+              sameMoment(m, before) &&
+              texts[i] === texts[i - 1] &&
+              !m.actions.some((a) => a.kind === "direct_message" && a.unavailableReason);
             return (
               <li
                 key={m.actions[0]?.key ?? i}

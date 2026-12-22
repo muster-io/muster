@@ -16,6 +16,8 @@ import { render } from "vitest-browser-react";
 import type { EntityRef } from "../api/gen/model";
 import i18n from "../i18n";
 import {
+  directOffers,
+  type DirectOffers,
   type ActionDraft,
   type ActionProblem,
   type RuleProblem,
@@ -23,6 +25,7 @@ import {
   checkDraft,
   newAction,
 } from "../lib/notification-rule-editor";
+import { accountLink, directAt } from "../test/fixtures/notification-rules";
 import { hasText } from "../test/fixtures/schedules";
 import { NotificationRuleList } from "./notification-rule-list";
 
@@ -36,6 +39,7 @@ const wait = (minutes: number) => ({ ...newAction("wait"), minutes: String(minut
 
 interface Setup {
   actions: ActionDraft[];
+  direct?: DirectOffers;
   gateways?: EntityRef[];
   callable?: string[] | null;
   kept?: [string, number][];
@@ -76,6 +80,7 @@ function Harness({ setup }: { setup: Setup }) {
       gateways={gateways}
       names={names}
       callable={ctx.callable}
+      direct={setup.direct ?? directOffers([], true)}
       noContact={NO_CONTACT}
       disabled={false}
       onChange={(next) => {
@@ -115,15 +120,73 @@ afterEach(async () => {
 });
 
 describe("the actions of a rule", () => {
-  test("a direct message can move and be removed but its kind cannot change", async () => {
-    const action = actionDraft({ kind: "direct_message", account_link_id: "AK0000000000A1" });
-    await renderList({ actions: [action, mention()] });
-    await expect.element(select(1)).toBeDisabled();
+  test("a direct message can be added, moved, changed and removed", async () => {
+    const first = accountLink("mattermost");
+    const second = {
+      ...accountLink("mattermost", null, "AK0000000000A2"),
+      connection: { id: "CN0000000000A2", name: "Backup" },
+    };
+    await renderList({
+      actions: [mention(), mention()],
+      direct: directOffers([first, second], true),
+    });
+    await userEvent.selectOptions(select(1), "direct_message");
+    const links = page.getByRole("combobox", { name: "Account link: action 1" });
+    await hasText(links, "in Mattermost · Example mattermost");
+    await hasText(links, "in Mattermost · Backup");
+    await userEvent.selectOptions(links, second.id);
+    const action = current[0];
+    expect(action?.accountLinkId).toBe(second.id);
     await expect.element(select(1)).toHaveValue("direct_message");
     await userEvent.click(button("Move down: action 1"));
     expect(current[1]).toEqual(action);
+    await userEvent.selectOptions(select(2), "mention");
+    expect(current[1]?.accountLinkId).toBeUndefined();
     await userEvent.click(button("Remove: action 2"));
     expect(kinds()).toEqual(["mention"]);
+  });
+
+  test.each([
+    [accountLink("telegram", "bot_blocked"), "The bot is blocked in Telegram"],
+    [
+      accountLink("bridge", "bridge_no_direct_messages"),
+      "The bridge does not declare direct messages",
+    ],
+    [
+      accountLink("slack", "direct_messages_not_accepted"),
+      "Slack does not accept direct messages from the bot.",
+    ],
+    [accountLink("mattermost", "account_unavailable"), "The account is unavailable in Mattermost"],
+  ] as const)("offers no new action through %s", async (link, reason) => {
+    await renderList({ actions: [mention()], direct: directOffers([link], true) });
+    const option = page.getByRole("option", { name: /^Direct message/ });
+    await expect.element(option).toBeDisabled();
+    await hasText(option, reason);
+  });
+
+  test.each([
+    ["account_link_deleted", "the account link was deleted"],
+    ["connection_deleted", "the Connection was deleted"],
+    ["bridge_no_direct_messages", "the bridge no longer declares direct messages"],
+    ["direct_messages_disabled", "turned off by an Admin"],
+  ] as const)("names the reason of a stored action: %s", async (unavailable_reason, text) => {
+    const action = actionDraft({
+      ...directAt(accountLink()),
+      available: false,
+      unavailable_reason,
+    });
+    const links =
+      unavailable_reason === "account_link_deleted"
+        ? []
+        : [accountLink("bridge", unavailable_reason)];
+    await renderList({
+      actions: [action],
+      direct: directOffers(links, unavailable_reason !== "direct_messages_disabled"),
+    });
+    await hasText(page.getByTestId("rule-action-unavailable"), "unavailable: " + text);
+    await expect.element(select(1)).toBeEnabled();
+    await userEvent.click(button("Remove: action 1"));
+    expect(kinds()).toEqual([]);
   });
 
   test("show their kind, minutes and moment, actions without a wait between them as one moment", async () => {
@@ -208,7 +271,7 @@ describe("the actions of a rule", () => {
     expect(page.getByTestId("rule-full").elements()).toHaveLength(0);
   });
 
-  test("a wait of 0 or 61 minutes and a rule without a Mention or call show their problem", async () => {
+  test("a wait of 0 or 61 minutes and a rule without a Page show their problem", async () => {
     await renderList({ actions: [mention(), wait(3), mention()] });
     const minutes = row(1).getByRole("spinbutton");
     for (const value of ["0", "61", "2.5"]) {
@@ -220,7 +283,10 @@ describe("the actions of a rule", () => {
     expect(row(1).getByTestId("rule-action-problems").elements()).toHaveLength(0);
     await userEvent.click(button("Remove: action 3"));
     await userEvent.click(button("Remove: action 1"));
-    await hasText(page.getByTestId("rule-problem"), "A rule needs a Mention or a call.");
+    await hasText(
+      page.getByTestId("rule-problem"),
+      "A rule needs a Mention, a direct message or a call.",
+    );
   });
 
   test("a wait at the end and two waits in a row warn; Merge the waits makes 20 and 30 one of 50", async () => {
@@ -331,7 +397,12 @@ test("reads in Russian, with the plurals of minutes", async () => {
   await expect.element(button("Объединить ожидания")).toBeVisible();
   const kind = page.getByRole("combobox", { name: "Действие 1", exact: true });
   const options = [...kind.element().querySelectorAll("option")].map((o) => o.textContent);
-  expect(options).toEqual(["Упоминание в треде", "Звонок через шлюз оповещений", "Ожидание"]);
+  expect(options).toEqual([
+    "Упоминание в треде",
+    "Звонок через шлюз оповещений",
+    "Личное сообщение — Сначала привяжите аккаунт Telegram, Mattermost или Slack",
+    "Ожидание",
+  ]);
   await userEvent.fill(row(1).getByRole("spinbutton"), "0");
   await hasText(row(1), "Ожидание — от 1 до 60 минут.");
 });

@@ -16,12 +16,21 @@
 // person's and a User's rules are never managed by the Terraform provider, so the editor shows no "Managed by" marker;
 // the Organization's page shows its own warning above the editor.
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  type QueryKey,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import {
+  getListMyAccountLinksQueryKey,
+  getListUserAccountLinksQueryKey,
+} from "../api/gen/endpoints/account-links/account-links";
 import {
   getGetMyNotificationRulesQueryKey,
   getGetUserNotificationRulesQueryKey,
@@ -49,6 +58,7 @@ import { isApiError, problemText } from "../lib/api";
 import {
   type ActionDraft,
   type ActionProblem,
+  type DirectOffers,
   type Draft,
   RULE_NAMES,
   type RuleName,
@@ -239,8 +249,21 @@ function issuesAt(
   return { issues: out, rest };
 }
 
+/** A read started by a live hint or refusal may still hold the version this save replaced. */
+export async function cacheSavedRules(
+  client: QueryClient,
+  queryKey: QueryKey,
+  saved: NotificationRules | Organization,
+) {
+  await client.cancelQueries({ queryKey, exact: true });
+  client.setQueryData(queryKey, saved);
+}
+
 export interface NotificationRulesEditorProps {
   owner: RulesOwner;
+  /** Only personal rules can name an Account link. */
+  direct: DirectOffers | null;
+  linkError?: unknown;
   /** The rules in effect when the editor opened: a person's, or the Organization as read for its own. */
   rules: NotificationRules | Organization;
   /** The owner's contacts at Notification gateways; none for the Organization. */
@@ -256,6 +279,8 @@ export interface NotificationRulesEditorProps {
 
 export function NotificationRulesEditor({
   owner,
+  direct,
+  linkError,
   rules,
   contacts,
   gateways,
@@ -275,10 +300,19 @@ export function NotificationRulesEditor({
   const [current, setCurrent] = useState<RulesRead | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [failure, setFailure] = useState<unknown>(null);
-  const done = (fresh: RulesRead) => {
+  // A 412 reads directly, outside the query cache. Only the latest read in this open editor may apply.
+  const recovery = useRef<Promise<RulesRead> | null>(null);
+  useEffect(
+    () => () => {
+      recovery.current = null;
+    },
+    [],
+  );
+  const done = async (fresh: RulesRead) => {
+    recovery.current = null;
     // The page hears of the save before its query does, so that nothing on it takes the save for someone else's.
     onSaved?.(raw(fresh));
-    queryClient.setQueryData(api.queryKey, raw(fresh));
+    await cacheSavedRules(queryClient, api.queryKey, raw(fresh));
     onClose();
   };
   const save = useMutation({
@@ -348,18 +382,45 @@ export function NotificationRulesEditor({
     setFailure(null);
   };
 
+  const linksKey =
+    owner.kind === "organization"
+      ? null
+      : owner.kind === "me"
+        ? getListMyAccountLinksQueryKey()
+        : getListUserAccountLinksQueryKey(owner.id);
+  // Re-enabling allows retrying the same draft after the server refused direct messages.
+  const [previousEnabled, setPreviousEnabled] = useState(direct?.enabled);
+  if (direct?.enabled !== previousEnabled) {
+    setPreviousEnabled(direct?.enabled);
+    if (direct?.enabled)
+      setIssues((all) => all.filter((i) => i.problem !== "direct_messages_disabled"));
+  }
+
+  // Another tab can link an account after the automatic choice was made. Refresh the choices so
+  // the person can fix a refusal in place, keeping the link they chose across a stale If-Match.
+  const refreshLinks = () => {
+    if (!linksKey) return;
+    void queryClient.invalidateQueries({ queryKey: linksKey, exact: true });
+    void queryClient.invalidateQueries({ queryKey: getGetOrganizationQueryKey() });
+  };
+
   const reload = async () => {
+    refreshLinks();
+    const request = api.read();
+    recovery.current = request;
     try {
-      const fresh = await api.read();
+      const fresh = await request;
+      if (recovery.current !== request) return;
       queryClient.setQueryData(api.queryKey, raw(fresh));
       setBase(fresh);
       setCurrent(fresh);
     } catch (err) {
-      setFailure(err);
+      if (recovery.current === request) setFailure(err);
     }
   };
 
   const onSave = () => {
+    recovery.current = null;
     // Custom rules, or the Organization's, saved unchanged change nothing; the other states become custom.
     if ((base.state === "custom" || base.state === null) && !dirty) {
       onClose();
@@ -370,7 +431,7 @@ export function NotificationRulesEditor({
     setFailure(null);
     setCurrent(null);
     save.mutate(
-      { set: setOf(sent), from: base },
+      { set: setOf(sent, direct?.soleId), from: base },
       {
         onError: (err) => {
           if (isApiError(err) && err.status === 412) {
@@ -380,6 +441,18 @@ export function NotificationRulesEditor({
           if (isApiError(err) && err.status === 422 && (err.errors?.length ?? 0) > 0) {
             const found = issuesAt(sent, err.errors ?? [], api.pointer);
             setIssues(found.issues);
+            if (
+              found.issues.some(
+                (i) =>
+                  i.problem === "account_link_choice" ||
+                  i.problem === "account_link_required" ||
+                  i.problem === "direct_messages_disabled",
+              )
+            ) {
+              refreshLinks();
+              // Cancel may close the editor before the settings read returns.
+              void queryClient.invalidateQueries({ queryKey: api.queryKey, exact: true });
+            }
             if (found.rest.length > 0) {
               setFailure(err);
             }
@@ -438,12 +511,14 @@ export function NotificationRulesEditor({
                 gateways={live}
                 names={names}
                 callable={callable}
+                direct={direct}
                 noContact={noContact}
                 disabled={pending}
                 onChange={(next) => edit(rule, next)}
               />
               <NotificationRulePreview
                 owner={owner}
+                direct={direct}
                 rule={rule}
                 actions={draft[rule]}
                 check={checks[rule]}
@@ -454,6 +529,16 @@ export function NotificationRulesEditor({
           ))}
         </div>
       </div>
+      {direct && !direct.linksKnown && linkError == null && (
+        <p className="text-sm text-muted-foreground" role="status" data-testid="rule-links-loading">
+          {t("common.loading")}
+        </p>
+      )}
+      {linkError != null && (
+        <Alert variant="destructive">
+          <AlertDescription className="text-current">{problemText(t, linkError)}</AlertDescription>
+        </Alert>
+      )}
       {live.length === 0 && <GatewayUnavailable />}
       {current !== null && (
         <Alert data-testid="rules-stale">

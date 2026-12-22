@@ -19,12 +19,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { getGetUserNotificationRulesQueryKey } from "../api/gen/endpoints/notification-rules/notification-rules";
+import { getGetOrganizationQueryKey } from "../api/gen/endpoints/organization/organization";
 import type { Permission, User } from "../api/gen/model";
 import i18n from "../i18n";
 import {
   GATEWAY,
   type RulesApi,
   SECOND_GATEWAY,
+  accountLink,
   contactAt,
   installRulesApi,
   mention,
@@ -71,6 +74,7 @@ async function renderRules(canWrite: boolean) {
       </QueryClientProvider>
     </I18nextProvider>,
   );
+  return queryClient;
 }
 
 const card = () => page.getByTestId("user-notification-rules");
@@ -115,6 +119,45 @@ describe("an Admin", () => {
     const last = api.calls.filter((c) => c.method === "PUT").at(-1);
     expect(last?.body).toEqual({ state: "organization" });
     expect(last?.ifMatch).toBe('"2"');
+  });
+
+  test("reset keeps the User's new version when a switch refresh started before it", async () => {
+    const link = accountLink();
+    api.links = [link];
+    api.stored = {
+      ...api.stored,
+      state: "custom",
+      normal: [mention],
+      important: [{ kind: "direct_message", account_link_id: link.id }],
+    };
+    const client = await renderRules(true);
+    const org = getGetOrganizationQueryKey();
+    await expect.poll(() => client.getQueryData(org)).toMatchObject({ direct_messages: true });
+    let release: (() => void) | undefined;
+    api.waitForRules = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api.directMessages = false;
+    api.organizationVersion += 1;
+    const pending = () =>
+      client.isFetching({ queryKey: getGetUserNotificationRulesQueryKey(USER.id), exact: true });
+    try {
+      await client.invalidateQueries({ queryKey: org });
+      await expect.poll(pending).toBe(1);
+      await userEvent.click(
+        page.getByRole("button", { name: "Reset to the Organization's rules" }),
+      );
+      await expect.element(radio("As in the Organization")).toBeChecked();
+    } finally {
+      release?.();
+    }
+    await expect.poll(pending).toBe(0);
+    await userEvent.click(radio("Call"));
+    await expect.element(radio("Call")).toBeChecked();
+    expect(api.calls.filter((c) => c.method === "PUT").map((c) => c.ifMatch)).toEqual([
+      '"1"',
+      '"2"',
+    ]);
   });
 
   test("resets custom rules to the Organization's", async () => {
@@ -198,10 +241,67 @@ describe("anyone without users:write", () => {
     await renderRules(false);
     await hasText(card(), "You do not have permission to do this.");
     expect(page.getByTestId("rule-normal").elements()).toHaveLength(0);
+    expect(
+      api.calls.some((c) => c.url.endsWith("/account-links") || c.url.endsWith("/organization")),
+    ).toBe(false);
   });
 });
 
 describe("Edit sequences, for users:write", () => {
+  test("a failed first link read keeps the User's saved reason and messenger in the list and preview", async () => {
+    const link = accountLink("bridge", "bridge_no_direct_messages");
+    api.links = [link];
+    api.linksStatus = 403;
+    api.stored = {
+      ...api.stored,
+      state: "custom",
+      normal: [mention],
+      important: [{ kind: "direct_message", account_link_id: link.id }],
+    };
+    await renderRules(true);
+    await userEvent.click(page.getByRole("button", { name: "Edit sequences" }));
+    const editor = page.getByTestId("notification-rules-editor");
+    await hasText(editor, "You do not have permission to do this.");
+    const list = editor.getByTestId("editor-important");
+    const reason = "unavailable: the bridge no longer declares direct messages";
+    await hasText(list.getByTestId("rule-action"), "in Example bridge");
+    await hasText(list.getByTestId("rule-action-unavailable"), reason);
+    await hasText(
+      list.getByTestId("preview-moment"),
+      "a direct message in Example bridge — " + reason,
+    );
+    await expect
+      .element(
+        editor
+          .getByTestId("editor-normal")
+          .getByRole("option", { name: "Direct message", exact: true }),
+      )
+      .toBeDisabled();
+    expect(api.calls.filter((c) => c.url.endsWith("/account-links")).map((c) => c.url)).toEqual([
+      `/api/v1/users/${USER.id}/account-links`,
+    ]);
+  });
+
+  test("offers only the User's links and names the available one beside an unreachable one", async () => {
+    const live = accountLink("mattermost", null, "AK0000000000A2");
+    api.links = [accountLink("telegram", "bot_blocked"), live];
+    await renderRules(true);
+    await userEvent.click(page.getByRole("button", { name: "Edit sequences" }));
+    const normal = page.getByTestId("editor-normal");
+    await userEvent.selectOptions(
+      normal.getByRole("combobox", { name: "Action 1", exact: true }),
+      "direct_message",
+    );
+    await expect.element(normal.getByRole("option", { name: /^in Telegram/ })).toBeDisabled();
+    await hasText(normal, "a direct message in Mattermost");
+    expect(api.calls.some((call) => call.url === "/api/v1/me/account-links")).toBe(false);
+    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    await expect.element(page.getByTestId("notification-rules-editor")).not.toBeInTheDocument();
+    expect(api.calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+      normal: [{ kind: "direct_message", account_link_id: live.id }],
+    });
+  });
+
   test("opens the editor of the User's rules, which saves them as custom with If-Match", async () => {
     await renderRules(true);
     await userEvent.click(page.getByRole("button", { name: "Edit sequences" }));

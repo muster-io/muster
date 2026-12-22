@@ -3,8 +3,9 @@
 
 // One Notification rule in the editor of whole sequences (C-41.FR-2 to FR-4): its actions in order, each with its kind
 // — "Mention in the Thread", "Call through a Notification gateway" with "Call through" and the gateway when there is a
-// choice, "Wait" with its minutes —, the buttons "Move up", "Move down", "Remove" and "Add action" after it, which work
-// from the keyboard and at phone width, and its problems and warnings at the row. Actions without a wait between them
+// choice, "Direct message" with the owner's Account link and "Wait" with its minutes. The buttons
+// "Move up", "Move down", "Remove" and "Add action" after it work
+// from the keyboard and at phone width. Problems and warnings appear at the row. Actions without a wait between them
 // are one moment and are marked as such. A call is offered only through a gateway at which the owner has a confirmed
 // contact; the other gateways are listed as unavailable with their reason. "Add action" is unavailable at 10 actions.
 // Dragging is not offered.
@@ -14,12 +15,13 @@ import { ArrowDownIcon, ArrowUpIcon, PlusIcon, TriangleAlertIcon, XIcon } from "
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { EntityRef } from "../api/gen/model";
+import type { AccountLink, EntityRef } from "../api/gen/model";
 import {
   ACTION_KINDS,
   type ActionDraft,
   type ActionKind,
   type ActionProblem,
+  type DirectOffers,
   MAX_ACTIONS,
   MAX_WAIT_MINUTES,
   MIN_WAIT_MINUTES,
@@ -28,6 +30,8 @@ import {
   addAfter,
   changeAction,
   changeKind,
+  chooseLink,
+  directState,
   mergeWaits,
   momentsOf,
   move,
@@ -35,6 +39,7 @@ import {
   removeAt,
   waitMinutes,
 } from "../lib/notification-rule-editor";
+import { directMessenger, directReason } from "../lib/notification-rules";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
@@ -43,6 +48,8 @@ import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 /** The name of an action's kind. */
 export function kindText(t: TFunction, kind: ActionKind): string {
   switch (kind) {
+    case "direct_message":
+      return t("notificationRules.editor.kinds.direct");
     case "call":
       return t("notificationRules.editor.kinds.call");
     case "wait":
@@ -68,6 +75,14 @@ export function actionProblemText(t: TFunction, problem: ActionProblem, noContac
       return t("notificationRules.editor.problems.waitRange");
     case "gateway_required":
       return t("gatewayUnavailable.title");
+    case "account_link_choice":
+      return t("notificationRules.editor.problems.chooseLink");
+    case "account_link_required":
+      return t("notificationRules.editor.problems.linkFirst");
+    case "direct_messages_disabled":
+      return t("notificationRules.editor.problems.disabled");
+    case "direct_message_not_allowed":
+      return t("notificationRules.editor.problems.directNotAllowed");
     case "gateway_choice":
       return t("fieldErrors.required");
     case "gateway_deleted":
@@ -82,12 +97,14 @@ export function actionProblemText(t: TFunction, problem: ActionProblem, noContac
 }
 
 /** The text of a problem at a rule. */
-export function ruleProblemText(t: TFunction, problem: RuleProblem): string {
+export function ruleProblemText(t: TFunction, problem: RuleProblem, defaults: boolean): string {
   switch (problem) {
     case "too_many":
       return t("notificationRules.editor.problems.tooMany");
     case "needs_page":
-      return t("notificationRules.editor.problems.needsPage");
+      return defaults
+        ? t("notificationRules.editor.problems.defaultNeedsPage")
+        : t("notificationRules.editor.problems.needsPage");
     default:
       return t("fieldErrors.invalid");
   }
@@ -106,6 +123,7 @@ export interface RuleListProps {
   names: ReadonlyMap<string, string>;
   /** The gateways at which the owner has a confirmed contact; null for an owner without contacts. */
   callable: ReadonlySet<string> | null;
+  direct: DirectOffers | null;
   /** The owner's text for a gateway without a confirmed contact. */
   noContact: string;
   disabled: boolean;
@@ -114,6 +132,107 @@ export interface RuleListProps {
 
 function unique<T>(items: readonly T[]): T[] {
   return [...new Set(items)];
+}
+
+function linkProblem(t: TFunction, link: NonNullable<ActionDraft["link"]>): string {
+  const messenger = directMessenger(t, link);
+  switch (link.direct_messages?.reason) {
+    case "bot_blocked":
+      return t("notificationRules.editor.problems.blocked", { messenger });
+    case "account_unavailable":
+      return t("notificationRules.editor.problems.accountUnavailable", { messenger });
+    case "direct_messages_not_accepted":
+      return t("notificationRules.editor.problems.refused", { messenger });
+    case "bridge_no_direct_messages":
+      return t("notificationRules.editor.problems.bridge");
+    case "connection_deleted":
+      return t("notificationRules.editor.reasons.connectionDeleted");
+    case "direct_messages_disabled":
+      return t("notificationRules.editor.problems.disabled");
+    default:
+      return "";
+  }
+}
+
+function DirectChoice({
+  action,
+  direct,
+  number,
+  needsChoice,
+  disabled,
+  onSelect,
+}: {
+  action: ActionDraft;
+  direct: DirectOffers;
+  number: number;
+  needsChoice: boolean;
+  disabled: boolean;
+  onSelect: (link: AccountLink) => void;
+}) {
+  const { t } = useTranslation();
+  const { selected, current, unavailableReason } = directState(action, direct);
+  const reason = directReason(t, unavailableReason) || (current ? linkProblem(t, current) : "");
+  const label = (link: NonNullable<ActionDraft["link"]>) => {
+    const name = t("notificationRules.editor.inMessenger", { messenger: directMessenger(t, link) });
+    return link.connection &&
+      link.messenger !== "bridge" &&
+      direct.links.some((other) => other.id !== link.id && other.messenger === link.messenger)
+      ? [name, link.connection.name].join(" · ")
+      : name;
+  };
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1 text-sm wrap-anywhere">
+      {needsChoice || direct.links.length > (selected ? 1 : 0) ? (
+        <NativeSelect
+          className="w-full max-w-full min-w-0"
+          value={needsChoice ? "" : (action.accountLinkId ?? "")}
+          disabled={disabled || !direct.first}
+          aria-label={t("notificationRules.editor.linkAt", { number })}
+          onChange={(event) => {
+            const link = direct.links.find((item) => item.id === event.target.value);
+            if (link?.direct_messages.state === "available") onSelect(link);
+          }}
+        >
+          {needsChoice && (
+            <NativeSelectOption value="" disabled>
+              {t("notificationRules.editor.problems.chooseLink")}
+            </NativeSelectOption>
+          )}
+          {!selected && !needsChoice && (
+            <NativeSelectOption value={action.accountLinkId ?? ""} disabled>
+              {current ? label(current) : t("notificationRules.editor.reasons.linkDeleted")}
+            </NativeSelectOption>
+          )}
+          {direct.links.map((link) => {
+            const problem = direct.enabled
+              ? linkProblem(t, link)
+              : t("notificationRules.editor.problems.disabled");
+            return (
+              <NativeSelectOption
+                key={link.id}
+                value={link.id}
+                disabled={!direct.enabled || link.direct_messages.state !== "available"}
+              >
+                {problem
+                  ? t("notificationRules.editor.optionUnavailable", {
+                      name: label(link),
+                      reason: problem,
+                    })
+                  : label(link)}
+              </NativeSelectOption>
+            );
+          })}
+        </NativeSelect>
+      ) : (
+        current && <span>{label(current)}</span>
+      )}
+      {reason && (
+        <p data-testid="rule-action-unavailable" className="text-muted-foreground">
+          {t("notificationRules.editor.unavailable", { reason })}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /** The actions of one rule, with the buttons that change them. */
@@ -125,6 +244,7 @@ export function NotificationRuleList({
   gateways,
   names,
   callable,
+  direct,
   noContact,
   disabled,
   onChange,
@@ -146,6 +266,13 @@ export function NotificationRuleList({
       }
     }
   });
+  const directOff =
+    direct && !direct.first && (direct.linksKnown || !direct.enabled)
+      ? !direct.enabled
+        ? t("notificationRules.editor.problems.disabled")
+        : unique(direct.links.map((link) => linkProblem(t, link))).join(" · ") ||
+          t("notificationRules.editor.problems.linkFirst")
+      : null;
   const full = actions.length >= MAX_ACTIONS;
   const canCall = (gatewayId: string) => callable === null || callable.has(gatewayId);
   const callableIds = gateways.filter((g) => canCall(g.id));
@@ -235,19 +362,22 @@ export function NotificationRuleList({
                     id={kindId}
                     className="w-full max-w-full min-w-0"
                     value={action.kind}
-                    disabled={disabled || action.original !== undefined}
+                    disabled={disabled}
                     aria-invalid={problems.length > 0 ? true : undefined}
                     aria-describedby={problems.length > 0 ? problemId : undefined}
                     onChange={(e) => {
                       const kind = ACTION_KINDS.find((k) => k === e.target.value) ?? "mention";
-                      onChange(changeKind(actions, index, kind, callableIds[0]?.id ?? ""));
+                      onChange(
+                        changeKind(
+                          actions,
+                          index,
+                          kind,
+                          callableIds[0]?.id ?? "",
+                          direct ?? undefined,
+                        ),
+                      );
                     }}
                   >
-                    {action.original !== undefined && (
-                      <NativeSelectOption value={action.kind}>
-                        {kindText(t, action.kind)}
-                      </NativeSelectOption>
-                    )}
                     <NativeSelectOption value="mention">
                       {kindText(t, "mention")}
                     </NativeSelectOption>
@@ -256,8 +386,28 @@ export function NotificationRuleList({
                         ? unavailableOption(kindText(t, "call"), callUnavailable)
                         : kindText(t, "call")}
                     </NativeSelectOption>
+                    {direct && (
+                      <NativeSelectOption
+                        value="direct_message"
+                        disabled={!direct.first && action.kind !== "direct_message"}
+                      >
+                        {directOff && action.kind !== "direct_message"
+                          ? unavailableOption(kindText(t, "direct_message"), directOff)
+                          : kindText(t, "direct_message")}
+                      </NativeSelectOption>
+                    )}
                     <NativeSelectOption value="wait">{kindText(t, "wait")}</NativeSelectOption>
                   </NativeSelect>
+                  {direct && action.kind === "direct_message" && (
+                    <DirectChoice
+                      action={action}
+                      direct={direct}
+                      number={number}
+                      needsChoice={problems.includes("account_link_choice")}
+                      disabled={disabled}
+                      onSelect={(link) => onChange(chooseLink(actions, index, link))}
+                    />
+                  )}
                   {choices.length > 1 && (
                     <div className="flex w-full min-w-0 flex-col gap-1">
                       <Label htmlFor={control(action.key, "gateway")}>
@@ -433,10 +583,21 @@ export function NotificationRuleList({
           })}
         </ol>
       )}
+      {directOff && (
+        <p
+          className="text-sm text-muted-foreground wrap-anywhere"
+          data-testid="rule-direct-unavailable"
+        >
+          {t("notificationRules.editor.optionUnavailable", {
+            name: kindText(t, "direct_message"),
+            reason: directOff,
+          })}
+        </p>
+      )}
       <div aria-live="polite" className="flex flex-col gap-1 empty:-mt-3">
         {ruleProblems.map((p) => (
           <p key={p} className="text-sm text-destructive" data-testid="rule-problem">
-            {ruleProblemText(t, p)}
+            {ruleProblemText(t, p, direct === null)}
           </p>
         ))}
       </div>

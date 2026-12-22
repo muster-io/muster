@@ -336,10 +336,10 @@ test("Personal notification rules: the rules in words, the switch unavailable wi
       headings.indexOf("Contact for calls and SMS"),
     );
     await expect(
-      page.getByText("A Page is a Mention in the Thread; it reaches only a linked account."),
+      page.getByText("Link an account to receive Mentions in the Thread or direct messages."),
     ).toBeVisible();
     await expect(section).toContainText(
-      "What happens when an Escalation step calls you 'normally' or 'importantly'. Muster sends no direct messages.",
+      "What happens when an Escalation step calls you 'normally' or 'importantly'.",
     );
     await expect(section.getByTestId("rule-normal")).toHaveText(normal);
     await expect(section.getByTestId("rule-important")).toHaveText(important);

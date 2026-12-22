@@ -9,6 +9,7 @@
 // through a gateway as the owner's stored rules have pass, across both rules, as the API keeps them.
 
 import type {
+  AccountLink,
   EntityRef,
   NotificationRuleAction,
   NotificationRuleActionKind,
@@ -36,7 +37,7 @@ export type RulesOwner =
 export type RuleName = "normal" | "important";
 export const RULE_NAMES: readonly RuleName[] = ["normal", "important"];
 export type ActionKind = NotificationRuleActionKind;
-export const ACTION_KINDS: readonly ActionKind[] = ["mention", "call", "wait"];
+export const ACTION_KINDS: readonly ActionKind[] = ["mention", "call", "direct_message", "wait"];
 
 /** One action as the editor holds it: a call's gateway, "" for none, and a wait's minutes as typed. */
 export interface ActionDraft {
@@ -44,8 +45,14 @@ export interface ActionDraft {
   kind: ActionKind;
   gatewayId: string;
   minutes: string;
-  /** Keep actions that this editor cannot yet edit exactly as they were read. */
-  original?: NotificationRuleAction;
+  /** Keep the id even when the Account link was deleted. Only a new action may use the sole link implicitly. */
+  accountLinkId?: string;
+  link?:
+    | (Pick<AccountLink, "id" | "messenger" | "connection"> &
+        Partial<Pick<AccountLink, "direct_messages">>)
+    | null;
+  implicit?: boolean;
+  unavailableReason?: NotificationRuleUnavailableReason | null;
 }
 
 export type Draft = Record<RuleName, ActionDraft[]>;
@@ -72,7 +79,11 @@ export function actionDraft(action: NotificationRuleAction): ActionDraft {
   return {
     key: newKey(),
     kind: action.kind,
-    original: ACTION_KINDS.includes(action.kind) ? undefined : action,
+    ...(action.kind === "direct_message" && {
+      accountLinkId: action.account_link_id ?? action.account_link?.id,
+      link: action.account_link,
+      unavailableReason: action.unavailable_reason,
+    }),
     gatewayId: action.kind === "call" ? (callGatewayId(action) ?? "") : "",
     minutes:
       action.kind === "wait" && action.wait_seconds !== undefined
@@ -92,8 +103,62 @@ export function waitMinutes(action: ActionDraft): number {
   return text === "" ? Number.NaN : Number(text);
 }
 
-/** Send only the editable fields for known kinds. The API accepts a read back for the others. */
-export function actionOf(action: ActionDraft): NotificationRuleAction {
+/** A messenger can reject a Page without disqualifying the link for the API's automatic choice. */
+export function directOffers(
+  items: readonly AccountLink[] | undefined,
+  enabled: boolean,
+  rules?: NotificationRuleSet,
+) {
+  const links = items ?? [];
+  const qualifying = links.filter((link) => link.direct_messages.state !== "unsupported");
+  return {
+    enabled,
+    linksKnown: items !== undefined,
+    saved: items === undefined && rules ? [...rules.normal, ...rules.important] : [],
+    links,
+    first: enabled
+      ? qualifying.find((link) => link.direct_messages.state === "available")
+      : undefined,
+    soleId: qualifying.length === 1 ? qualifying[0]?.id : undefined,
+  };
+}
+
+export type DirectOffers = ReturnType<typeof directOffers>;
+
+/** Resolve visibility from the latest owner read without replacing the draft or changing its chosen id.
+ * Unreachable links still run, while unsupported links are skipped. */
+export function directState(action: ActionDraft, direct: DirectOffers) {
+  const selected = direct.links.find((link) => link.id === action.accountLinkId);
+  // The latest rules may have refreshed while a link read failed or is still pending. Match by
+  // id across both rules because the draft may already have moved or replaced this action.
+  const saved = direct.saved.find(
+    (a) =>
+      a.kind === "direct_message" &&
+      action.accountLinkId !== undefined &&
+      (a.account_link_id ?? a.account_link?.id) === action.accountLinkId,
+  );
+  const current = saved ? saved.account_link : (selected ?? action.link);
+  if (!direct.enabled)
+    return { selected, current, unavailableReason: "direct_messages_disabled" as const };
+  if (!direct.linksKnown)
+    return {
+      selected,
+      current,
+      unavailableReason: saved ? saved.unavailable_reason : action.unavailableReason,
+    };
+  if (!selected) return { selected, current, unavailableReason: "account_link_deleted" as const };
+  const { reason } = selected.direct_messages;
+  const unavailableReason =
+    reason === "bridge_no_direct_messages" ||
+    reason === "connection_deleted" ||
+    reason === "direct_messages_disabled"
+      ? reason
+      : null;
+  return { selected, current, unavailableReason };
+}
+
+/** Send only editable fields. Compare and preview by id even for a new action that can omit it on save. */
+export function actionOf(action: ActionDraft, soleId?: string): NotificationRuleAction {
   switch (action.kind) {
     case "call":
       return action.gatewayId === ""
@@ -101,14 +166,19 @@ export function actionOf(action: ActionDraft): NotificationRuleAction {
         : { kind: "call", gateway_id: action.gatewayId };
     case "wait":
       return { kind: "wait", wait_seconds: Math.round(waitMinutes(action) * 60) };
+    case "direct_message":
+      return action.implicit && action.accountLinkId === soleId
+        ? { kind: action.kind }
+        : { kind: action.kind, account_link_id: action.accountLinkId };
     default:
-      return action.original ?? { kind: action.kind };
+      return { kind: action.kind };
   }
 }
 
 /** Both rules as a request sends them. */
-export function setOf(draft: Draft): NotificationRuleSet {
-  return { normal: draft.normal.map(actionOf), important: draft.important.map(actionOf) };
+export function setOf(draft: Draft, soleId?: string): NotificationRuleSet {
+  const send = (action: ActionDraft) => actionOf(action, soleId);
+  return { normal: draft.normal.map(send), important: draft.important.map(send) };
 }
 
 function signature(action: NotificationRuleAction): string {
@@ -118,7 +188,7 @@ function signature(action: NotificationRuleAction): string {
     case "wait":
       return `wait:${action.wait_seconds ?? ""}`;
     case "direct_message":
-      return `direct_message:${action.account_link_id ?? ""}`;
+      return `direct_message:${action.account_link_id ?? action.account_link?.id ?? ""}`;
     default:
       return action.kind;
   }
@@ -152,10 +222,16 @@ export function changeKind(
   index: number,
   kind: ActionKind,
   gatewayId = "",
+  offers?: DirectOffers,
 ): ActionDraft[] {
-  return rule.map((a, i) =>
-    i === index && a.kind !== kind ? { ...newAction(kind, gatewayId), key: a.key } : a,
-  );
+  return rule.map((a, i) => {
+    if (i !== index || a.kind === kind) return a;
+    const next = { ...newAction(kind, gatewayId), key: a.key };
+    if (kind !== "direct_message") return next;
+    const link = offers?.first;
+    if (!link) return a;
+    return { ...next, link, accountLinkId: link.id, implicit: link.id === offers?.soleId };
+  });
 }
 
 /** The rule with one field of the action at index changed. */
@@ -165,6 +241,19 @@ export function changeAction(
   change: Partial<Pick<ActionDraft, "gatewayId" | "minutes">>,
 ): ActionDraft[] {
   return rule.map((a, i) => (i === index ? { ...a, ...change } : a));
+}
+
+/** A deliberate choice always names the Account link. */
+export function chooseLink(
+  rule: readonly ActionDraft[],
+  index: number,
+  link: AccountLink,
+): ActionDraft[] {
+  return rule.map((action, i) =>
+    i === index
+      ? { ...action, link, accountLinkId: link.id, implicit: false, unavailableReason: null }
+      : action,
+  );
 }
 
 /** The rule with the action at index moved up (-1) or down (1); unchanged at either end. */
@@ -265,6 +354,10 @@ export type ActionProblem =
   | "gateway_choice"
   | "gateway_deleted"
   | "contact_required"
+  | "account_link_choice"
+  | "account_link_required"
+  | "direct_messages_disabled"
+  | "direct_message_not_allowed"
   | "invalid";
 export type RuleProblem = "too_many" | "needs_page" | "invalid";
 export type Warning = "wait_at_end" | "waits_in_row";
@@ -336,7 +429,14 @@ function checkRule(
   if (rule.length > MAX_ACTIONS) {
     problems.push("too_many");
   }
-  if (!rule.some((a) => a.kind !== "wait")) {
+  if (
+    !rule.some(
+      (a) =>
+        a.kind === "call" ||
+        a.kind === "mention" ||
+        (a.kind === "direct_message" && ctx.callable !== null),
+    )
+  ) {
     problems.push("needs_page");
   }
   const actions = rule.map((action, index): ActionCheck => {
@@ -344,7 +444,13 @@ function checkRule(
       return { ...checkCall(action, ctx, kept), warnings: [], mergeable: false };
     }
     if (action.kind !== "wait") {
-      return { problems: [], warnings: [], mergeable: false, call: null };
+      const forbidden = action.kind === "direct_message" && ctx.callable === null;
+      return {
+        problems: forbidden ? ["direct_message_not_allowed"] : [],
+        warnings: [],
+        mergeable: false,
+        call: null,
+      };
     }
     const warnings: Warning[] = [];
     if (index === rule.length - 1) {
@@ -387,6 +493,17 @@ function ruleName(text: string | undefined): RuleName | undefined {
 }
 
 function actionProblem(field: string | undefined, code: string): ActionProblem {
+  if (field === "account_link_id") {
+    return code === "required" ? "account_link_choice" : "account_link_required";
+  }
+  if (
+    field === undefined &&
+    (code === "account_link_required" ||
+      code === "direct_messages_disabled" ||
+      code === "direct_message_not_allowed")
+  ) {
+    return code;
+  }
   if (field === "wait_seconds") {
     return "wait_range";
   }
@@ -407,7 +524,7 @@ function actionProblem(field: string | undefined, code: string): ActionProblem {
 
 /**
  * The field errors of a 422 at the places the editor shows them: /normal and /important at the rule, out_of_range for
- * too many actions and required for one without a Mention or call; /{rule}/{i}/wait_seconds, /{rule}/{i}/gateway_id
+ * too many actions and required for one without a Page; /{rule}/{i}/wait_seconds, /{rule}/{i}/gateway_id, /{rule}/{i}/account_link_id
  * and /{rule}/{i} at the action. The pointers of the Organization's rules carry the prefix "/notification_rules". The
  * errors at any other pointer are returned as they are.
  */

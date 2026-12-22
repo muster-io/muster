@@ -84,6 +84,19 @@ export interface RemoveLink {
   onDone: () => void;
 }
 
+function unreachableText(t: TFunction, link: AccountLink, messenger: string): string | null {
+  switch (link.direct_messages.reason) {
+    case "bot_blocked":
+      return t("accountLinks.list.blocked");
+    case "account_unavailable":
+      return t("accountLinks.list.accountUnavailable", { messenger });
+    case "direct_messages_not_accepted":
+      return t("notificationRules.editor.problems.refused", { messenger });
+    default:
+      return null;
+  }
+}
+
 function LinkRow({
   link,
   connections,
@@ -103,6 +116,8 @@ function LinkRow({
   const telegram = link.messenger === "telegram";
   const bridge = link.messenger === "bridge";
   const messenger = linkMessenger(t, link, connections);
+  const warning =
+    link.direct_messages.state === "unreachable" ? unreachableText(t, link, messenger) : null;
   const summary = (
     telegram
       ? [messenger, accountName(link), t("accountLinks.list.allTelegramBots")]
@@ -138,6 +153,14 @@ function LinkRow({
       >
         {summary.join(" · ")}
       </span>
+      {warning && (
+        <span
+          data-testid="link-unreachable"
+          className="wrap-anywhere text-amber-700 dark:text-warning"
+        >
+          {warning}
+        </span>
+      )}
       {via.length > 0 && (
         <span
           className="break-words text-muted-foreground"

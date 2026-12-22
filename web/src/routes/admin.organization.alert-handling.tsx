@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 // Organization → Alert handling (C-20.FR-1): the Instance labels, whose change alone makes a new Alert a Replacement
-// (C-09.FR-7), and the buttons of Root messages (C-28.FR-8), in one form; then the Organization's default Notification
+// (C-09.FR-7), the buttons of Root messages (C-28.FR-8) and Direct messages (C-43.FR-23) in one form, then the default Notification
 // rules with their own editor and save (C-41.FR-9), below the page's warning of a "Managed by" mark.
 
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -13,6 +13,8 @@ import { z } from "zod";
 
 import type { Organization } from "../api/gen/model";
 import { UpdateOrganizationBody } from "../api/gen/zod/organization/organization.zod";
+import { useCan } from "../components/app-shell";
+import { Label } from "../components/ui/label";
 import { DefaultNotificationRules } from "../components/default-notification-rules";
 import { ButtonSetEditor } from "../components/button-set-editor";
 import { LABEL_NAME } from "../components/labels-editor";
@@ -36,6 +38,7 @@ const item = UpdateOrganizationBody.def.left.shape.buttons.unwrap().shape.items.
 
 const schema = z
   .object({
+    direct_messages: z.boolean(),
     instance_labels: z.array(z.string()),
     buttons: z.object({ follows: z.boolean(), items: z.array(item) }),
   })
@@ -64,17 +67,21 @@ type AlertHandlingValues = z.infer<typeof schema>;
 
 function AlertHandlingForm({ organization }: { organization: Organization }) {
   const { t } = useTranslation();
+  const canWrite = useCan("organization:write");
   const { form, formRef, onSubmit, state, adopt } = useOrganizationForm<AlertHandlingValues>({
     organization,
     values: (org) => ({
+      direct_messages: org.direct_messages,
       instance_labels: org.instance_labels,
       buttons: organizationButtons(org.buttons),
     }),
     patch: (v) => ({
+      direct_messages: v.direct_messages,
       instance_labels: v.instance_labels.map((l) => l.trim()),
       buttons: organizationButtonsInput(v.buttons),
     }),
     fields: (v) => [
+      "direct_messages",
       "instance_labels",
       "buttons",
       ...v.instance_labels.map((_, i) => `instance_labels.${i}` as const),
@@ -131,6 +138,32 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
                 />
               )}
             />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <input
+                id="organization-direct-messages"
+                type="checkbox"
+                role="switch"
+                className="size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                disabled={!canWrite}
+                aria-describedby="organization-direct-messages-hint"
+                {...form.register("direct_messages")}
+              />
+              <Label htmlFor="organization-direct-messages">
+                {t("organization.alertHandling.direct")}
+              </Label>
+            </div>
+            <p id="organization-direct-messages-hint" className="text-sm text-muted-foreground">
+              {t("organization.alertHandling.directHint")}
+            </p>
+            {errors.direct_messages && (
+              <p role="alert" className="text-sm text-destructive">
+                {errorText(t, errors.direct_messages)}
+              </p>
+            )}
           </CardContent>
         </Card>
         <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>

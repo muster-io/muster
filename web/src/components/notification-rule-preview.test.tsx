@@ -22,7 +22,7 @@ import {
   checkDraft,
   newAction,
 } from "../lib/notification-rule-editor";
-import { contactAt } from "../test/fixtures/notification-rules";
+import { accountLink, contactAt, directAt } from "../test/fixtures/notification-rules";
 import { NotificationRulePreview } from "./notification-rule-preview";
 
 const GW = { id: "CN00000000GW01", name: "Example Gateway" };
@@ -31,7 +31,7 @@ const PHONE = "+10000000005";
 
 const mention = () => newAction("mention");
 const call = (gatewayId = GW.id) => newAction("call", gatewayId);
-const direct = (id: string) => actionDraft({ kind: "direct_message", account_link_id: id });
+const direct = (id: string) => actionDraft(directAt(accountLink("telegram", null, id)));
 const wait = (minutes: number) => ({ ...newAction("wait"), minutes: String(minutes) });
 
 interface Setup {
@@ -98,9 +98,20 @@ afterEach(async () => {
 });
 
 describe("the preview", () => {
-  test("names a direct message by its kind, and distinguishes a later one through another link", async () => {
+  test("names a direct message by its messenger, and distinguishes a later one through another link", async () => {
     await renderPreview({ actions: [direct("AK0000000000A1"), wait(3), direct("AK0000000000A2")] });
-    expect(moments()).toEqual(["At once: direct_message", "After 3 min: direct_message"]);
+    expect(moments()).toEqual([
+      "At once: a direct message in Telegram",
+      "After 3 min: a direct message in Telegram",
+    ]);
+  });
+
+  test("a repeat through the same link reads the direct message again", async () => {
+    await renderPreview({ actions: [direct("AK0000000000A1"), wait(3), direct("AK0000000000A1")] });
+    expect(moments()).toEqual([
+      "At once: a direct message in Telegram",
+      "After 3 min: the direct message again",
+    ]);
   });
 
   test("Mention, wait 3, call, wait 10, call reads three moments at once, after 3 and after 13 minutes", async () => {
