@@ -3501,7 +3501,12 @@ a rise to critical after the webhook was removed and added back with the critica
 entry. Removing the last entry stops new events. Returning with an unmet condition does not resume them.</p>
 <p>Migration 0081 checks existing pairs when a Team joins an Alert Group or delivery to its Teams
 changes on the Route. A matching Team entry can restore the webhook even on an earlier replica.</p>
-<p>Migrations 0071 to 0081 each run in a single transaction with a <code>lock_timeout</code> of 5 seconds and a
+<p>Migration 0082 adds the Organization's direct messages setting, on by default, and records which Bridge bot
+received an Account link token. Existing links have no record of an inbound message. This migration only adds
+columns and triggers. <strong>Wait for every replica to upgrade</strong> before changing the setting or adding a direct
+message to a Notification rule. An earlier replica ignores the setting and can skip the action. The default
+rules stay unchanged.</p>
+<p>Migrations 0071 to 0082 each run in a single transaction with a <code>lock_timeout</code> of 5 seconds and a
 <code>statement_timeout</code> of 5 minutes. If the version is dirty, stop the replicas and any migration process.
 Use the same database role and schema as Muster. Check <code>SELECT version, dirty FROM schema_migrations;</code>
 and inspect only the objects of the dirty version in <code>psql</code> against its migration file.</p>
@@ -3529,11 +3534,16 @@ and inspect only the objects of the dirty version in <code>psql</code> against i
 <li><strong>81</strong>. Check <code>\d routes</code> for <code>route_team_webhook_membership</code> and <code>\d alert_group_teams</code> for
   <code>joined_team_webhook_membership</code>, both <code>DEFERRABLE INITIALLY DEFERRED</code>. Check
   <code>\df+ sync_team_webhook_membership</code> for their function.</li>
+<li><strong>82</strong>. Check <code>\d organizations</code> for <code>direct_messages</code> (boolean, default true) and <code>\d connections</code> for
+  <code>bridge_bot_version</code> (bigint, default 1), both non-null. Check the nullable bigint columns
+  <code>account_link_requests.bridge_bot_version</code> and <code>account_links.bridge_inbound_bot_version</code>. Check the triggers
+  <code>connections_change_bridge_bot</code> and <code>account_links_clear_bridge_inbound_bot</code> and their functions
+  <code>change_bridge_bot</code> and <code>clear_bridge_inbound_bot</code>.</li>
 </ul>
 <p>If <strong>none</strong> of that migration's objects exist, correct the cause of the failure and roll the version back one.
 If <strong>all</strong> exist and match the migration, the transaction committed before the flag cleared. Keep the version.
 If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
-dirty version 71, run <strong>only one</strong> of the following statements. Substitute 72 to 81 for 71 in the condition
+dirty version 71, run <strong>only one</strong> of the following statements. Substitute 72 to 82 for 71 in the condition
 when recovering those versions.</p>
 <p>If no objects exist, run</p>
 <div class="highlight"><pre><span></span><code><span class="k">UPDATE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">dirty</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">71</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">dirty</span><span class="p">;</span>
@@ -3541,8 +3551,8 @@ when recovering those versions.</p>
 <p>If all objects match, run</p>
 <div class="highlight"><pre><span></span><code><span class="k">UPDATE</span><span class="w"> </span><span class="n">schema_migrations</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">dirty</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">71</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="n">dirty</span><span class="p">;</span>
 </code></pre></div>
-<p>Confirm one row changed. Run <code>muster migrate</code> and check that the version is 81 and clean before restarting.</p>
-<p>A 0.2.3 replica that starts after these migrations refuses schema 81 with <code>schema_too_new</code>, so going back to 0.2.3
+<p>Confirm one row changed. Run <code>muster migrate</code> and check that the version is 82 and clean before restarting.</p>
+<p>A 0.2.3 replica that starts after these migrations refuses schema 82 with <code>schema_too_new</code>, so going back to 0.2.3
 needs the database backup taken before the upgrade, as <a href="../../operations/upgrades/">Upgrades</a> describes.</p>
 </dd>
 <dt>0.2.3</dt>

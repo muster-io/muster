@@ -768,7 +768,13 @@ while the schema is still dirty.
     Migration 0081 checks existing pairs when a Team joins an Alert Group or delivery to its Teams
     changes on the Route. A matching Team entry can restore the webhook even on an earlier replica.
 
-    Migrations 0071 to 0081 each run in a single transaction with a `lock_timeout` of 5 seconds and a
+    Migration 0082 adds the Organization's direct messages setting, on by default, and records which Bridge bot
+    received an Account link token. Existing links have no record of an inbound message. This migration only adds
+    columns and triggers. **Wait for every replica to upgrade** before changing the setting or adding a direct
+    message to a Notification rule. An earlier replica ignores the setting and can skip the action. The default
+    rules stay unchanged.
+
+    Migrations 0071 to 0082 each run in a single transaction with a `lock_timeout` of 5 seconds and a
     `statement_timeout` of 5 minutes. If the version is dirty, stop the replicas and any migration process.
     Use the same database role and schema as Muster. Check `SELECT version, dirty FROM schema_migrations;`
     and inspect only the objects of the dirty version in `psql` against its migration file.
@@ -796,11 +802,16 @@ while the schema is still dirty.
     - **81**. Check `\d routes` for `route_team_webhook_membership` and `\d alert_group_teams` for
       `joined_team_webhook_membership`, both `DEFERRABLE INITIALLY DEFERRED`. Check
       `\df+ sync_team_webhook_membership` for their function.
+    - **82**. Check `\d organizations` for `direct_messages` (boolean, default true) and `\d connections` for
+      `bridge_bot_version` (bigint, default 1), both non-null. Check the nullable bigint columns
+      `account_link_requests.bridge_bot_version` and `account_links.bridge_inbound_bot_version`. Check the triggers
+      `connections_change_bridge_bot` and `account_links_clear_bridge_inbound_bot` and their functions
+      `change_bridge_bot` and `clear_bridge_inbound_bot`.
 
     If **none** of that migration's objects exist, correct the cause of the failure and roll the version back one.
     If **all** exist and match the migration, the transaction committed before the flag cleared. Keep the version.
     If the objects are incomplete or differ, stop and investigate before changing the version. For example, for
-    dirty version 71, run **only one** of the following statements. Substitute 72 to 81 for 71 in the condition
+    dirty version 71, run **only one** of the following statements. Substitute 72 to 82 for 71 in the condition
     when recovering those versions.
 
     If no objects exist, run
@@ -815,9 +826,9 @@ while the schema is still dirty.
     UPDATE schema_migrations SET dirty = false WHERE version = 71 AND dirty;
     ```
 
-    Confirm one row changed. Run `muster migrate` and check that the version is 81 and clean before restarting.
+    Confirm one row changed. Run `muster migrate` and check that the version is 82 and clean before restarting.
 
-    A 0.2.3 replica that starts after these migrations refuses schema 81 with `schema_too_new`, so going back to 0.2.3
+    A 0.2.3 replica that starts after these migrations refuses schema 82 with `schema_too_new`, so going back to 0.2.3
     needs the database backup taken before the upgrade, as [Upgrades](https://muster-io.github.io/muster/latest/operations/upgrades.md) describes.
 
 0.2.3
