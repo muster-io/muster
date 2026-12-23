@@ -2572,7 +2572,8 @@ SELECT pg_notify('muster_open_group_updates', '');
 -- name: PendingPresentationChanges :many
 -- LockPresentationWork excludes moves and new saves. The dispatcher then
 -- takes the Alert Group locks, including attached groups, in its own order.
-SELECT c.alert_group_id, c.desired_revision
+SELECT c.alert_group_id, c.desired_revision,
+       (coalesce((c.fields->'/team_label'->>'revision')::bigint, 0) > c.applied_revision)::boolean AS evaluate_teams
 FROM alert_group_presentation_changes c
 JOIN alert_groups g ON g.org_id = @org_id AND g.id = c.alert_group_id
 WHERE c.org_id = @org_id AND c.work_route_id = @route_id AND g.route_id = @route_id

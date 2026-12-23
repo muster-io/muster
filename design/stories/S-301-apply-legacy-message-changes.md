@@ -33,6 +33,7 @@ files_touched:
   - internal/routing/messageprofiles_test.go
   - internal/messageprofiles/upgrade.go
   - internal/messageprofiles/upgrade_test.go
+  - internal/messageprofiles/impact_test.go
   - internal/messageprofiles/projection.go
   - internal/runtime/runtime.go
   - test/upgrade/migrations_test.go
@@ -41,6 +42,7 @@ files_touched:
   - api/README.md
   - test/e2e/apply_legacy_message_changes_test.go
   - test/e2e/route_message_layout_render_test.go
+  - test/e2e/message_profile_impact_test.go
 acceptance:
   - "[C-44.FR-8, C-44.AC-8] With the worker paused a change to 3 followed by a switch to Detailed with 10 leaves the first Alert Group at 3 and a later one at 10. A second old write affects only those open at its own commit."
   - "[C-44.FR-31, C-44.FR-32, C-44.AC-8] An ambiguous pinned variant prevents even a uniquely mapped current Route update. Repeating a claimed job cannot restore stale Desired state or leak the patch to another Route."
@@ -94,6 +96,8 @@ None.
   same result for ordinary events, retries and key rotation. Delivery's rerender.go covers only
   the last of those. No new API operation, permission or problem code is needed.
 
+- Extend the impact tests through binding the reset and calling updateRoute.
+  A confirmed block deletion can leave a shorter order in the saved positions.
 - Exercise both the full C-38 representation and the narrower per-recipient
   delta in routing tests, including a reset under a changed channel parent.
 - Keep both draft sample readers independent of the delivery reader. Test the

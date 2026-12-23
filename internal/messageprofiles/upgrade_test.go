@@ -240,3 +240,37 @@ func TestPinnedLegacyAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+func TestPinnedLegacyCombination(t *testing.T) {
+	doc := builtin(Compact)
+	desc := doc.Blocks[2].Settings
+	desc["enabled"], desc["differences"] = false, "per_alert"
+	pinned, err := Freeze(doc, Differences{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc["differences"] = "first"
+	current, err := Freeze(doc, Differences{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits, err := ResolveLegacyEdits(current, []LegacyChange{{Field: limitField, Value: 2}, {Field: descriptionField, Value: true}}, Legacy{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range channels {
+		c := pinned[ch]
+		f, ok := errors.AsType[*FieldError](c.ApplyPinned(edits[ch]))
+		if !ok || f.Pointer != string(descriptionField) || f.Code != "invalid_format" || f.Detail != "The resulting presentation is invalid. Use the Message profile editor." {
+			t.Fatalf("%s: %v", ch, f)
+		}
+		// Disabling Alerts in the same request makes the final combination valid.
+		if err := c.ApplyPinned(append(edits[ch], LegacyChange{Field: alertsField, Value: false})); err != nil {
+			t.Fatal(err)
+		}
+		f, ok = errors.AsType[*FieldError](c.ApplyPinned([]LegacyChange{{Field: alertsField, Value: true, Reset: true}}))
+		if !ok || f.Pointer != string(alertsField) {
+			t.Fatalf("reset %s: %v", ch, f)
+		}
+	}
+}

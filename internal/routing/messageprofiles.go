@@ -303,7 +303,11 @@ func (r Route) LegacyEdits() (messageprofiles.LegacyEdits, error) {
 	if r.presentation.parent.Key == messageprofiles.Compact {
 		compact = &r.MessageProfile.Differences
 	}
-	return messageprofiles.ResolveLegacyEdits(current, changes, r.CompatibilityView().legacy(), compact)
+	fallback := r.CompatibilityView().legacy()
+	// A channel that resets an explicit selection to inheritance needs the
+	// computed Route list, even if the common profile chose its own labels.
+	fallback.Labels = r.MessageLabels
+	return messageprofiles.ResolveLegacyEdits(current, changes, fallback, compact)
 }
 
 // PinnedLayout keeps the representable C-38 settings while profile-aware

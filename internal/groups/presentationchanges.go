@@ -60,8 +60,9 @@ type presentationField struct {
 }
 
 type presentationEdit struct {
-	fields map[string]presentationField
-	edits  messageprofiles.LegacyEdits
+	fields           map[string]presentationField
+	edits            messageprofiles.LegacyEdits
+	groupKey, labels []string
 }
 
 func (e *presentationEdit) put(path string, value any, reset bool) {
@@ -69,7 +70,12 @@ func (e *presentationEdit) put(path string, value any, reset bool) {
 }
 
 func routeEdit(before, next routing.Route, changes messageprofiles.LegacyEdits) presentationEdit {
-	e := presentationEdit{fields: map[string]presentationField{}, edits: changes}
+	e := presentationEdit{fields: map[string]presentationField{}, edits: changes, groupKey: next.GroupKey, labels: next.MessageLabels}
+	// A new key changes the derived display list, never the key by which
+	// these Alerts were grouped. Explicit labels mask this until reset.
+	if !next.OwnMessageLabels && !slices.Equal(before.GroupKey, next.GroupKey) {
+		e.put("/group_key", next.GroupKey, false)
+	}
 	for ch, edits := range changes {
 		for _, change := range edits {
 			path := string(change.Field)
@@ -144,11 +150,15 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 			p.WeekStart = f.Value.(string)
 		case "/instance_labels":
 			p.InstanceLabels = f.Value.([]string)
+		case "/group_key":
+			p.DisplayGroupKey = e.groupKey
+			if !p.OwnLabels {
+				p.Labels = e.labels
+			}
 		case "/message_labels":
-			p.OwnLabels = !f.Reset
-			var resolved messageprofiles.Legacy
-			resolved.ApplyValues(e.edits["mattermost"])
-			p.Labels = resolved.Labels
+			// Explicit channel choices stay in their own blocks. The
+			// fallback is the Route list, never another channel's choice.
+			p.OwnLabels, p.Labels, p.DisplayGroupKey = !f.Reset, e.labels, e.groupKey
 		default:
 			if strings.HasPrefix(path, "/message_layout/") {
 				p.OwnLayout = !f.Reset
@@ -156,6 +166,9 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 		}
 	}
 	if recompute && !p.OwnLabels {
+		if p.DisplayGroupKey != nil {
+			key = p.DisplayGroupKey
+		}
 		p.Labels = routing.MessageLabels(nil, key, p.SeverityLabel, p.TeamLabel)
 	}
 	if p.Layouts == nil {
@@ -188,10 +201,13 @@ func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, 
 	}
 	edit := routeEdit(before, next, changes)
 	if len(edit.fields) == 0 {
-		return true, nil
+		// A rename alone still uses the ordinary Route walk. When a
+		// change is captured, its recipients already see the new name.
+		return before.Name == next.Name, nil
 	}
 	kind := KindRouteMessageSettings
-	if _, labels := edit.fields["/message_labels"]; labels {
+	_, key := edit.fields["/group_key"]
+	if _, labels := edit.fields["/message_labels"]; labels || key || before.Name != next.Name {
 		kind = KindRouteMessageLabels
 	}
 	return s.captureEdit(ctx, dbgen.New(tx), before.ID, kind, edit)
@@ -302,13 +318,23 @@ func (s *Service) presentationBatch(ctx context.Context, q Queries, work present
 	if err != nil {
 		return batchOutcome{}, err
 	}
+	done := len(rows) < limit
+	render := s.rerender
+	// A Route wake-up or a transfer can also carry a pending Team label.
+	// Classify only its recipients and render in the same transaction.
+	// A group that was closed during the save can share the wake-up after
+	// Reopen. Leave its independent revision for the next batch.
+	if slices.ContainsFunc(rows, func(r dbgen.PendingPresentationChangesRow) bool { return r.EvaluateTeams }) {
+		before := len(rows)
+		rows = slices.DeleteFunc(rows, func(r dbgen.PendingPresentationChangesRow) bool { return !r.EvaluateTeams })
+		done = done && len(rows) == before
+		render = s.evaluateAndRerender
+	}
 	ids := make([]int64, len(rows))
 	for i, next := range rows {
 		ids[i] = next.AlertGroupID
 	}
-	// Team classification is an independent team_evaluation job. An edit
-	// never expands its recipients through the current Route or its Teams.
-	changed, err := s.rerender(ctx, q, ids, after)
+	changed, err := render(ctx, q, ids, after)
 	if err != nil {
 		return batchOutcome{}, err
 	}
@@ -323,7 +349,7 @@ func (s *Service) presentationBatch(ctx context.Context, q Queries, work present
 			return batchOutcome{}, errors.New("lost Alert Group presentation revision")
 		}
 	}
-	out := batchOutcome{changed: changed, done: len(ids) < limit}
+	out := batchOutcome{changed: changed, done: done}
 	if out.done {
 		err = q.DeleteOpenGroupUpdate(ctx, dbgen.DeleteOpenGroupUpdateParams{OrgID: s.orgID, ID: row.ID})
 	} else {

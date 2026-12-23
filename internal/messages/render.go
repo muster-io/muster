@@ -375,6 +375,7 @@ type Presentation struct {
 	OwnLabels       bool                               `json:"own_message_labels"`
 	OwnLayout       bool                               `json:"own_message_layout"`
 	Labels          []string                           `json:"message_labels"`
+	DisplayGroupKey []string                           `json:"display_group_key"`
 	TimeZone        string                             `json:"time_zone"`
 	WorkdayStart    string                             `json:"workday_start"`
 	WeekStart       string                             `json:"week_start"`

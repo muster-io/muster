@@ -46,7 +46,7 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 		Root: in.TemplateRootMessage.String, Line: in.TemplateLine.String, AckTimeout: in.TemplateAckTimeoutNotice.String,
 		TimeZone: in.TimeZone, WorkdayStart: in.WorkdayStart, WeekStart: in.WeekStart, SeverityLabel: in.SeverityLabel,
 		TeamLabel: in.TeamLabel, InstanceLabels: in.InstanceLabels, Exclusions: in.MessageLabelExclusions,
-		OwnLabels: previous.OwnLabels, OwnLayout: previous.OwnLayout, Labels: previous.Labels}
+		OwnLabels: previous.OwnLabels, OwnLayout: previous.OwnLayout, Labels: previous.Labels, DisplayGroupKey: in.GroupKey}
 	var err error
 	if legacy {
 		p.Styles, p.Exclusions = messageprofiles.PreviousStyles(), []string{}

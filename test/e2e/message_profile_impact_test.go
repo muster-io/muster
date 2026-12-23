@@ -471,3 +471,34 @@ func TestMessageProfileImpactSavedCycle(t *testing.T) {
 		t.Fatal("refusal left the original layout impossible to reset")
 	}
 }
+
+func TestMessageProfileImpactLegacyResetAfterDelete(t *testing.T) {
+	h := Start(t, DevProcess)
+	api := adminAPI(t, h.Replicas[0].App)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": compact["id"], "name": "Prune positions"}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	_, labels := profileBlock(t, doc, "labels")
+	_, info := profileBlock(t, doc, "information")
+	_, alerts := profileBlock(t, doc, "alerts")
+	rt := impactRoute(t, h, api, h.text(t, "SELECT public_id FROM routes WHERE is_default"))
+	original := savedProfileRoute(rt, func(m profileJSON) {
+		m["message_profile"] = profileJSON{"profile_id": p["id"], "route_override": profileJSON{"changes": []profileJSON{{"id": info["id"], "after": alerts["id"]}}}}
+	})
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"], m["own_message_labels"], m["message_labels"] = true, true, []string{}
+		m["message_layout"].(profileJSON)["order"] = []string{"alerts", "labels", "fields", "text"}
+	})
+	change := profileJSON{"action": "delete_block", "profile_id": p["id"], "block_id": labels["id"]}
+	applyImpact(api, change, analyzeImpact(api, change))
+	if h.count(t, `SELECT count(*) FROM routes WHERE is_default AND message_overrides?'legacy_positions'`) != 1 {
+		t.Fatal("missing saved positions after deletion")
+	}
+	restored := savedProfileRoute(rt, func(m profileJSON) { delete(m, "message_profile"); m["own_message_layout"] = false })
+	if restored["own_message_layout"] != false || restored["own_message_labels"] != false ||
+		!reflect.DeepEqual(restored["message_profile"], original["message_profile"]) ||
+		h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) != 0 {
+		t.Fatalf("old reset after removal failed to restore the surviving move: %v", restored)
+	}
+}

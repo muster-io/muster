@@ -1530,7 +1530,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		// the Root messages show writes one row, and a later save reuses a row no worker has claimed yet. A change of
 		// the stored message layout, a reset included, is such a setting (C-38.FR-14).
 		switch {
-		case captured && before.Name == next.Name:
+		case captured:
 			// The committed recipient list owns this re-render.
 		case !slices.Equal(before.MessageLabels, next.MessageLabels) || before.Name != next.Name:
 			if err := s.requestOpenGroupUpdate(ctx, q, before, KindMessageLabels); err != nil {

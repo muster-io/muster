@@ -7636,7 +7636,8 @@ func (q *Queries) PeekGroup(ctx context.Context, arg PeekGroupParams) (PeekGroup
 }
 
 const pendingPresentationChanges = `-- name: PendingPresentationChanges :many
-SELECT c.alert_group_id, c.desired_revision
+SELECT c.alert_group_id, c.desired_revision,
+       (coalesce((c.fields->'/team_label'->>'revision')::bigint, 0) > c.applied_revision)::boolean AS evaluate_teams
 FROM alert_group_presentation_changes c
 JOIN alert_groups g ON g.org_id = $1 AND g.id = c.alert_group_id
 WHERE c.org_id = $1 AND c.work_route_id = $2 AND g.route_id = $2
@@ -7653,6 +7654,7 @@ type PendingPresentationChangesParams struct {
 type PendingPresentationChangesRow struct {
 	AlertGroupID    int64
 	DesiredRevision int64
+	EvaluateTeams   bool
 }
 
 // LockPresentationWork excludes moves and new saves. The dispatcher then
@@ -7666,7 +7668,7 @@ func (q *Queries) PendingPresentationChanges(ctx context.Context, arg PendingPre
 	items := []PendingPresentationChangesRow{}
 	for rows.Next() {
 		var i PendingPresentationChangesRow
-		if err := rows.Scan(&i.AlertGroupID, &i.DesiredRevision); err != nil {
+		if err := rows.Scan(&i.AlertGroupID, &i.DesiredRevision, &i.EvaluateTeams); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

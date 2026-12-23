@@ -142,15 +142,18 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		if err != nil || len(claims) != 1 || !claims[0].PresentationWork {
 			t.Fatalf("claim %+v %v", claims, err)
 		}
-		in.Policy.Language = "en"
+		// A rename plus language must reuse even a leased presentation
+		// wake-up. No worker is running to hide a second ordinary walk.
+		in.Name, in.Policy.Language = r.Name+" renamed", "en"
 		if err := save(); err != nil {
 			t.Fatal(err)
 		}
 		if n, err := q.FinishPresentationChange(ctx, dbgen.FinishPresentationChangeParams{OrgID: e.orgID, RouteID: r.ID, AlertGroupID: first, Revision: 1}); err != nil || n != 0 {
 			t.Fatalf("stale claim acknowledged revision 1: %d %v", n, err)
 		}
-		if e.count(t, "SELECT count(*) FROM open_group_updates WHERE presentation_work") != 1 {
-			t.Fatal("wake-up was not shared")
+		if e.count(t, "SELECT count(*) FROM open_group_updates") != 1 ||
+			e.count(t, "SELECT count(*) FROM open_group_updates WHERE presentation_work AND leased_by='lost'") != 1 {
+			t.Fatal("rename and language did not share the claimed wake-up")
 		}
 		input := inputOf(org)
 		input.TimeZone = after.TimeZone

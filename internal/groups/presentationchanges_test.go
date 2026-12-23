@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestPresentationFieldChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, b := routing.Route{}, routing.Route{}
+	a, b := routing.Route{}, routing.Route{OwnMessageLabels: true, MessageLabels: []string{}, GroupKey: row.GroupKey}
 	a.Policy.Templates.RootMessage = &p.Root
 	b.Policy.Language = "en"
 	b.Policy.SnoozeDurationsSeconds = []int64{900}
@@ -81,6 +82,7 @@ type changeQueries struct {
 	recipients []dbgen.PresentationRecipientsRow
 	savedEdits []dbgen.SavePresentationChangeParams
 	wakes      []dbgen.WakePresentationRouteParams
+	limit      int32
 	pending    []dbgen.PendingPresentationChangesRow
 	applied    []dbgen.FinishPresentationChangeParams
 }
@@ -107,7 +109,7 @@ func (q *changeQueries) WakePresentationRoute(_ context.Context, p dbgen.WakePre
 }
 func (q *changeQueries) NotifyPresentationWork(context.Context) error { return q.failure("notify") }
 func (q *changeQueries) PendingPresentationChanges(_ context.Context, p dbgen.PendingPresentationChangesParams) ([]dbgen.PendingPresentationChangesRow, error) {
-	if p.OrgID != orgID || p.RouteID != 2 || p.Lim != 1 {
+	if p.OrgID != orgID || p.RouteID != 2 || p.Lim != q.limit {
 		return nil, errors.New("wrong claim")
 	}
 	return q.pending, q.failure("pending")
@@ -175,7 +177,7 @@ func TestPresentationProgress(t *testing.T) {
 	h := newHarness(t)
 	h.svc.d.rerender = nil
 	lease := db.Lease{Owner: "r", Duration: UpdateLease, Clocks: clock.Clocks{Real: h.clock, Business: h.clock}}
-	q := &changeQueries{pending: []dbgen.PendingPresentationChangesRow{{AlertGroupID: 4, DesiredRevision: 8}}}
+	q := &changeQueries{limit: 1, pending: []dbgen.PendingPresentationChangesRow{{AlertGroupID: 4, DesiredRevision: 8}}}
 	row := dbgen.LockOpenGroupUpdateRow{ID: 1, AfterAlertGroupID: 7, PresentationWork: true}
 	row.RouteID.Int64 = 2
 	h.db.updates = []*fakeUpdate{{id: 1}}
@@ -215,5 +217,101 @@ func TestPinnedCompatibilityLayout(t *testing.T) {
 		if !layout.Equal(want) {
 			t.Fatalf("%s layout after selecting only labels: %+v", ch, layout)
 		}
+	}
+}
+
+func TestPresentationLabelResetAndKey(t *testing.T) {
+	row := presentationInputs()
+	row.GroupKey = []string{"alertname", "system"}
+	row.MessageOverrides = []byte(`{"route_channels":{"mattermost":{"changes":[{"id":"MB0000000000AE","settings":{"labels":["region"]}}]}}}`)
+	parent, err := presentationOf(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.MessageOverrides, row.MessageLabels = nil, []string{"zone"}
+	p, err := presentationOf(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := routing.Route{OwnMessageLabels: true, GroupKey: row.GroupKey, MessageLabels: row.MessageLabels}
+	next := routing.Route{GroupKey: row.GroupKey, MessageLabels: parent.Labels}
+	changes, err := messageprofiles.ResolveLegacyEdits(parent.Channels, []messageprofiles.LegacyChange{{Field: "/message_labels", Reset: true}}, messageprofiles.Legacy{Labels: parent.Labels}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset := routeEdit(before, next, changes)
+	if err := reset.apply(&p, row.GroupKey); err != nil || p.OwnLabels {
+		t.Fatalf("reset: %v %+v", err, p)
+	}
+	check := func(want []string) {
+		t.Helper()
+		if !slices.Equal(p.Labels, want) {
+			t.Fatalf("fallback %v, want %v", p.Labels, want)
+		}
+		for ch, c := range p.Channels {
+			expected := want
+			if ch == "mattermost" {
+				expected = []string{"region"}
+			}
+			if got := c.LegacyLabels(p.Labels); !slices.Equal(got, expected) {
+				t.Fatalf("%s labels %v, want %v", ch, got, expected)
+			}
+		}
+	}
+	check([]string{"system", "team", "namespace"})
+	changed := next
+	changed.GroupKey = []string{"alertname", "cluster"}
+	changed.MessageLabels = []string{"cluster", "team", "namespace"}
+	keyEdit := routeEdit(next, changed, nil)
+	if err := keyEdit.apply(&p, row.GroupKey); err != nil || len(keyEdit.fields) != 1 {
+		t.Fatalf("key: %v %+v", err, keyEdit)
+	}
+	check(changed.MessageLabels)
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	org := organizationEdit(organization.Organization{TeamLabel: "team"}, organization.Organization{TeamLabel: "owner"})
+	if err := org.apply(&p, row.GroupKey); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{"cluster", "owner", "namespace"})
+	if !slices.Equal(row.GroupKey, []string{"alertname", "system"}) {
+		t.Fatal("changed grouping labels")
+	}
+	changed.OwnMessageLabels = true
+	if got := routeEdit(before, changed, nil); len(got.fields) != 0 {
+		t.Fatal("explicit selection changed with key")
+	}
+	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, next, routing.Route{GroupKey: next.GroupKey, Name: "renamed"}); err != nil || ok {
+		t.Fatalf("a rename alone needs its ordinary walk: %v %v", ok, err)
+	}
+}
+
+func TestPresentationTeamLabelCoalesced(t *testing.T) {
+	e := newEvaluation(t)
+	_, other := e.fire(t, 2, map[string]string{"alertname": "Reopened", "cluster": "b", "team": "search"})
+	_, g := e.fire(t, 2, map[string]string{"alertname": "Probe", "cluster": "a", "team": "search"})
+	var r renders
+	r.install(t, e.svc)
+	row := dbgen.LockOpenGroupUpdateRow{ID: 1, Kind: KindRouteMessageLabels, PresentationWork: true}
+	row.RouteID.Int64 = 2
+	e.db.updates = []*fakeUpdate{{id: 1}}
+	independent := dbgen.PendingPresentationChangesRow{AlertGroupID: other.ID, DesiredRevision: 1}
+	work := &changeQueries{limit: 3, pending: []dbgen.PendingPresentationChangesRow{independent, {AlertGroupID: g.ID, DesiredRevision: 3, EvaluateTeams: true}}}
+	run := func() (batchOutcome, error) {
+		return e.svc.presentationBatch(t.Context(), e.db, work, e.worker.Lease, row, 3, new(committed))
+	}
+	out, err := run()
+	if err != nil || out.done || out.changed != 1 || len(work.applied) != 1 || work.applied[0].AlertGroupID != g.ID || !slices.Equal(r.got, []string{fmt.Sprintf("%d:", g.ID), fmt.Sprintf("%d:team_joined/quiet", g.ID)}) {
+		t.Fatalf("coalesced team evaluation %+v %v %v", out, r.got, err)
+	}
+	work.pending = []dbgen.PendingPresentationChangesRow{independent}
+	r.got = nil
+	if out, err = run(); err != nil || !out.done || len(work.applied) != 2 || work.applied[1].AlertGroupID != other.ID || !slices.Equal(r.got, []string{fmt.Sprintf("%d:", other.ID)}) {
+		t.Fatalf("independent revision %+v %v %v", out, r.got, err)
 	}
 }

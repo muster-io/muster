@@ -8,6 +8,7 @@ package e2e
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -293,4 +294,203 @@ func TestLegacyResetAndMove(t *testing.T) {
 	savedProfileRoute(def, changeLegacyLimit(4))
 	c.settled()
 	effectivePresentation(t, h, id, 4, 4)
+}
+
+// On reset the Mattermost parent supplies its own labels. All other channels
+// follow the Route. Render a new event while the saved wake-up is still held.
+func TestLegacyChannelLabelReset(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	compact := readBuiltinProfiles(t, api)["compact"]
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Channel labels", "source_id": compact["id"]}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	_, labels := profileBlock(t, doc, "labels")
+	doc["profile_channels"] = profileJSON{"mattermost": profileJSON{"changes": []profileJSON{{"id": labels["id"], "settings": profileJSON{"labels": []string{"region"}}}}}}
+	api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", p["etag"].(string))
+	rt := impactRoute(t, h, api, c.routeOf("Label reset", "reset", []string{"alertname", "system"}, dests, ""))
+	savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"profile_id": p["id"]} })
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_labels"], m["message_labels"] = true, []string{}
+	})
+	id := c.fire("reset", "LabelReset", nil, map[string]string{"category": "reset", "system": "displayalpha", "region": "displaybeta", "pod": "one"})
+	c.root(c.number(id))
+	c.settled()
+	wait, resume := pausePresentationClaim(t, h)
+	savedProfileRoute(rt, func(m profileJSON) { delete(m, "message_profile"); m["own_message_labels"] = false })
+	wait()
+	got := effectivePresentation(t, h, id, 1, 5)
+	if got.OwnLabels {
+		t.Fatal("retained explicit empty labels")
+	}
+	c.alert("reset", "reset-1", `{"category":"reset","system":"displayalpha","region":"displaybeta","pod":"two"}`, "")
+	c.notify("reset", "new alerts added")
+	for i, ch := range []string{"mattermost", "telegram", "slack", "bridge"} {
+		want := []string{"system", "team", "namespace"}
+		present, absent := "displayalpha", "displaybeta"
+		if ch == "mattermost" {
+			want = []string{"region"}
+			present, absent = absent, present
+		}
+		if effective := got.Channels[ch].LegacyLabels(got.Labels); !slices.Equal(effective, want) {
+			t.Fatalf("%s effective labels %v", ch, effective)
+		}
+		if h.count(t, fmt.Sprintf(`SELECT count(*) FROM alert_group_presentation_changes
+		WHERE applied_revision=0 AND fields->'/message_labels'->>'reset'='true'
+		AND fields->'/message_labels'->'value'->'%s'='%s'::jsonb`, ch, draftJSON(t, want))) != 1 {
+			t.Fatalf("%s stored labels", ch)
+		}
+		desired := h.text(t, fmt.Sprintf(`SELECT coalesce(d.desired_text,'')||coalesce(d.desired_payload::text,'')
+			FROM deliveries d JOIN destinations x ON x.org_id=d.org_id AND x.id=d.destination_id
+			JOIN alert_groups g ON g.org_id=d.org_id AND g.id=d.alert_group_id
+			WHERE x.public_id='%s' AND g.public_id='%s'`, dests[i], id))
+		if !strings.Contains(desired, present) || strings.Contains(desired, absent) {
+			t.Fatalf("%s Desired state after reset: %s", ch, desired)
+		}
+	}
+	resume()
+	c.settled()
+}
+
+func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
+	h := Start(t, FakesInProcess)
+	first := h.StartReplica(t, ReplicaOptions{})
+	second := h.StartReplica(t, ReplicaOptions{ListenApp: ":8080", ListenIngest: ":8081", ListenInternal: ":8082"})
+	c, dests := newCompact(t, h, first)
+	api := c.api
+	rt := impactRoute(t, h, api, c.routeOf("Before", "derived", []string{"alertname", "system"}, dests[:2], ""))
+	api.json(http.MethodPost, "/api/v1/teams", `{"name":"Operations","slug":"ops","own_working_hours":false}`, http.StatusCreated)
+	c.settled()
+	id := c.fire("derived", "Derived", nil, map[string]string{"category": "derived", "system": "old", "cluster": "west", "owner": "ops", "pod": "one"})
+	n := c.number(id)
+	c.root(n)
+	c.tgText(n)
+	c.settled()
+	before := c.edits(n)[n]
+	notified, tgNotified := len(c.notifications()), len(c.tg.notifications())
+	grouping := func() string {
+		return h.text(t, fmt.Sprintf(`SELECT jsonb_build_array(group_key_values,group_key_labels,group_key_sha256)::text FROM alert_groups WHERE public_id='%s'`, id))
+	}
+	key := grouping()
+	wait, resume := pausePresentationClaim(t, h)
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["name"] = "After"
+		m["policy"].(profileJSON)["language"] = "ru"
+	})
+	wait()
+	if h.count(t, `SELECT count(*) FROM open_group_updates`) != 1 ||
+		h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work AND kind='route_message_labels'`) != 1 {
+		t.Fatal("the name with a language must enqueue just one Route wake-up")
+	}
+	savedProfileRoute(rt, func(m profileJSON) { delete(m, "message_profile"); m["group_key"] = []string{"alertname", "cluster"} })
+	check := func(rev int64, team string) {
+		t.Helper()
+		p := effectivePresentation(t, h, id, rev, 5)
+		if p.OwnLabels || !slices.Equal(p.Labels, []string{"cluster", team, "namespace"}) || grouping() != key {
+			t.Fatalf("display labels %v, original grouping %s, now %s", p.Labels, key, grouping())
+		}
+	}
+	check(2, "team")
+	// Hold only the independent evaluation, on both replicas. The original
+	// Route wake-up must join the new Team and render in one transaction.
+	h.exec(t, `CREATE FUNCTION hold_evaluation() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		NEW.leased_by:='paused';
+		NEW.lease_until:='2099-01-01 00:00:00+00';
+		RETURN NEW;
+	END; $$;
+	CREATE TRIGGER hold_evaluation BEFORE INSERT ON open_group_updates
+	FOR EACH ROW WHEN (NEW.kind='team_evaluation') EXECUTE FUNCTION hold_evaluation()`)
+	other := api
+	other.base = second.App
+	if a := putOrganization(other, func(m profileJSON) { m["team_label"] = "owner" }); a.status != http.StatusOK {
+		t.Fatalf("update %d %s", a.status, a.body)
+	}
+	check(3, "owner")
+	if h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) != 1 ||
+		h.count(t, `SELECT count(*) FROM alert_group_presentation_changes WHERE fields->'/group_key'->>'revision'='2'
+		AND fields->'/team_label'->>'revision'='3' AND applied_revision=0`) != 1 {
+		t.Fatal("lost the coalesced key or Team label")
+	}
+	resume()
+	eventually(t, "the coalesced Route edit without the Team walk", func() bool {
+		return h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) == 0 &&
+			h.count(t, `SELECT count(*) FROM deliveries WHERE state='pending'`) == 0
+	})
+	quiet := func() {
+		t.Helper()
+		after := c.edits(n)[n]
+		if after.mm != before.mm+1 || after.tg != before.tg+1 || len(c.notifications()) != notified || len(c.tg.notifications()) != tgNotified {
+			t.Fatalf("expected one Quiet edit per Root message, before %+v after %+v", before, after)
+		}
+		a := c.root(n).attachment(t)
+		for _, body := range []string{a.Text + " " + fieldValues(a), c.tgText(n)} {
+			if !strings.Contains(body, "cluster=west") || !strings.Contains(body, "owner=ops") || !strings.Contains(body, "Operations") || strings.Contains(body, "system=old") {
+				t.Fatalf("intermediate edit: %s", body)
+			}
+		}
+	}
+	quiet()
+	if h.count(t, `SELECT count(*) FROM open_group_updates WHERE kind='team_evaluation' AND leased_by='paused'`) != 1 {
+		t.Fatal("missing independent evaluation")
+	}
+	h.exec(t, `UPDATE open_group_updates SET leased_by=NULL,lease_until=NULL WHERE kind='team_evaluation'; NOTIFY muster_open_group_updates`)
+	c.settled()
+	quiet()
+	check(3, "owner")
+}
+
+func TestLegacyPinnedCombinationRefused(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	compact := readBuiltinProfiles(t, api)["compact"]
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Private layout", "source_id": compact["id"]}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	_, description := profileBlock(t, doc, "description")
+	settings := description["settings"].(profileJSON)
+	settings["enabled"] = false
+	change := func(value string) {
+		t.Helper()
+		settings["differences"] = value
+		p = api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", p["etag"].(string))
+	}
+	change("per_alert")
+	rt := impactRoute(t, h, api, c.routeOf("Private", "private", []string{"alertname"}, dests[:1], ""))
+	savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"profile_id": p["id"]} })
+	id := c.fire("private", "PrivateLayout", nil, map[string]string{"category": "private", "pod": "one"})
+	c.root(c.number(id))
+	c.settled()
+	change("first")
+	admin := newAgentSignedIn(t, h.Replicas[0])
+	writer := patClient{t: t, base: h.Replicas[0].App, token: admin.json(http.MethodPost, "/api/v1/me/personal-access-tokens",
+		`{"name":"Legacy writer","permissions":["routes:write"]}`, http.StatusCreated)["value"].(string)}
+	fakes := &layoutPreview{compact: c, h: h}
+	before, sent := legacyEffects(t, h), fakes.sends()
+	_, tag := rt.read()
+	bad := profileRoutePut(rt, writer, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["show_description"] = true
+	})
+	profileFieldError(t, bad, "/message_layout/show_description")
+	for _, secret := range []string{p["id"].(string), id, description["id"].(string), "per_alert", "differences", "/document", "Private layout"} {
+		if strings.Contains(string(bad.body), secret) {
+			t.Fatalf("private diagnostic %s", bad.body)
+		}
+	}
+	if _, now := rt.read(); now != tag || legacyEffects(t, h) != before || fakes.sends() != sent {
+		t.Fatal("a rejected presentation changed the Route, audit, queue or deliveries")
+	}
+	// The same write is valid on the current parent alone.
+	c.alert("private", "private-0", `{"category":"private","pod":"one"}`, `,"status":"resolved"`)
+	c.notify("private", "resolved")
+	eventually(t, "old variant closed", func() bool { return c.alertGroup(id)["status"] == "resolved" })
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["show_description"] = true
+	})
 }

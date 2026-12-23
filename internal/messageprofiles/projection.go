@@ -98,17 +98,26 @@ var layoutParts = map[string][]string{
 // layoutIDs expands the composite text setting as adjacent Summary and
 // Description. Unrelated blocks keep their relative order and settings.
 func layoutIDs(r Resolved, order []string) ([]string, bool) {
+	return layoutIDsExcept(r, order, nil)
+}
+
+func layoutIDsExcept(r Resolved, order []string, removed map[string]bool) ([]string, bool) {
 	var ids []string
+	count := 0
 	for _, part := range order {
 		for _, kind := range layoutParts[part] {
+			count++
 			b, ok := one(r, kind)
 			if !ok {
+				if removed[kind] && !slices.ContainsFunc(r.Blocks, func(b Block) bool { return b.Kind == kind }) {
+					continue
+				}
 				return nil, false
 			}
 			ids = append(ids, b.ID)
 		}
 	}
-	return ids, len(ids) == 5
+	return ids, count == 5
 }
 
 // Project reads only representable settings from the common presentation.
@@ -702,6 +711,48 @@ func (c Channel) LegacyLabels(fallback []string) []string {
 	return fallback
 }
 
+// A confirmed deletion can prune the saved positions used by editOrder.
+// Preserve all four compatibility positions for older recipients. A newer
+// recipient can lack only the deleted parts, never a second occurrence.
+type prunedOrder struct {
+	parts   []string
+	removed map[string]bool
+}
+
+func (o prunedOrder) MarshalJSON() ([]byte, error) { return json.Marshal(o.parts) }
+
+func resolvedOrder(r Resolved, fallback []string, useDefault, reset bool) (any, error) {
+	if _, ok := layoutIDs(r, fallback); ok {
+		if useDefault {
+			return fallback, nil
+		}
+		return legacyOrder(r), nil
+	}
+	if !reset {
+		return nil, ambiguous(orderField)
+	}
+	// ApplyLegacy already required saved positions for this reset. Merge
+	// the survivors with the default positions of any absent parts.
+	removed := map[string]bool{}
+	for _, parts := range layoutParts {
+		for _, kind := range parts {
+			removed[kind] = true
+		}
+	}
+	for _, b := range r.Blocks {
+		delete(removed, b.Kind)
+	}
+	if _, ok := layoutIDsExcept(r, fallback, removed); !ok {
+		return nil, ambiguous(orderField)
+	}
+	survivors := legacyOrder(r)
+	pins := map[string]bool{}
+	for _, part := range survivors {
+		pins[part] = true
+	}
+	return prunedOrder{parts: mergeOrder(fallback, survivors, pins), removed: removed}, nil
+}
+
 // LegacyEdits contains the values to apply to each pinned channel. Even a
 // reset is a concrete value from the parent at the time of the save.
 type LegacyEdits map[string][]LegacyChange
@@ -715,14 +766,12 @@ func ResolveLegacyEdits(current map[string]Channel, changes []LegacyChange, fall
 		fields, order := compactDefaults(compact, ch)
 		for _, change := range changes {
 			if change.Field == orderField {
-				if _, ok := layoutIDs(r, fallback.Order); !ok {
-					return nil, ambiguous(change.Field)
+				value, err := resolvedOrder(r, fallback.Order, order, change.Reset)
+				if err != nil {
+					return nil, err
 				}
 				if change.Reset {
-					change.Value = fallback.Order
-					if !order {
-						change.Value = legacyOrder(r)
-					}
+					change.Value = value
 				}
 			} else {
 				slot := slots[change.Field]
@@ -793,7 +842,11 @@ func (c *Channel) ApplyPinned(changes []LegacyChange) error {
 	for _, change := range changes {
 		if change.Field == orderField {
 			parts, _ := stringList(change.Value)
-			ids, ok := layoutIDs(r, parts)
+			var removed map[string]bool
+			if pruned, ok := change.Value.(prunedOrder); ok {
+				parts, removed = pruned.parts, pruned.removed
+			}
+			ids, ok := layoutIDsExcept(r, parts, removed)
 			if !ok {
 				return ambiguous(change.Field)
 			}
@@ -835,6 +888,18 @@ func (c *Channel) ApplyPinned(changes []LegacyChange) error {
 			c.Thread["limit"] = change.Value
 		}
 	}
+	// Visibility edits can expose a combination that was disabled on this
+	// recipient, even when the current Route is valid. Check the final state
+	// only and keep diagnostics relative to the legacy input.
+	for _, change := range changes {
+		if (change.Field == descriptionField || change.Field == alertsField) && change.Value == true {
+			r.Sources = make(map[string]*BlockSource, len(r.Blocks))
+			for _, b := range r.Blocks {
+				r.Sources[b.ID] = &BlockSource{}
+			}
+			return RouteError(r.validateCombination(), []LegacyChange{change})
+		}
+	}
 	return nil
 }
 
@@ -852,7 +917,11 @@ func (v *Legacy) ApplyValues(changes []LegacyChange) {
 		case fieldsField:
 			v.Fields, _ = stringList(c.Value)
 		case orderField:
-			v.Order, _ = stringList(c.Value)
+			if pruned, ok := c.Value.(prunedOrder); ok {
+				v.Order = pruned.parts
+			} else {
+				v.Order, _ = stringList(c.Value)
+			}
 		case summaryField:
 			v.Summary = c.Value == true
 		case descriptionField:
