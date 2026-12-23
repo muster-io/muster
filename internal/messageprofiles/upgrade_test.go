@@ -82,3 +82,71 @@ func TestFreezeEffectiveChannels(t *testing.T) {
 		t.Fatal("returned a partial snapshot")
 	}
 }
+
+func TestFreezeLegacyCompactLinks(t *testing.T) {
+	compact := builtin(Compact)
+	rules := []string{"KR0000000000AA"}
+	layout := Legacy{Fields: []string{"severity", "started_at"}, Labels: []string{"pod"}, Limit: 3,
+		Summary: true, Description: true, ShowLabels: true, Alerts: true}
+	links, ok := one(Resolved{Blocks: compact.Blocks}, "links")
+	if !ok || links.Settings["placement"] != "beside_alert" {
+		t.Fatal("expected the original Compact Links")
+	}
+	// Every 0.2.5 permutation keeps the link line after the movable parts,
+	// including when the line is hidden and when Text follows Alerts.
+	order := []string{"fields", "labels", "alerts", "text"}
+	var visit func(int)
+	visit = func(i int) {
+		if i < len(order) {
+			for j := i; j < len(order); j++ {
+				order[i], order[j] = order[j], order[i]
+				visit(i + 1)
+				order[i], order[j] = order[j], order[i]
+			}
+			return
+		}
+		layout.Order = order
+		want := []string{"heading"}
+		for _, part := range order {
+			switch part {
+			case "fields":
+				want = append(want, "information")
+			case "text":
+				want = append(want, "summary", "description")
+			default:
+				want = append(want, part)
+			}
+		}
+		want = append(want, "links", "service", "buttons")
+		for _, show := range []bool{true, false} {
+			layout.Links = show
+			got, err := FreezeLegacy(compact, layout, rules)
+			if err != nil {
+				t.Fatalf("%v: %v", order, err)
+			}
+			for _, ch := range channels {
+				var kinds []string
+				for _, b := range got[ch].Blocks {
+					if b.Kind == "annotations" && b.Settings["enabled"] == false {
+						continue
+					}
+					kinds = append(kinds, b.Kind)
+					if b.Kind == "links" && (b.ID != links.ID || b.Settings["enabled"] != show ||
+						b.Settings["placement"] != "shared" || !reflect.DeepEqual(b.Settings["rules"], rules)) {
+						t.Fatalf("%s %v: incorrect Links %+v", ch, order, b)
+					}
+				}
+				if !slices.Equal(kinds, want) {
+					t.Fatalf("%s %v: got %v, want %v", ch, order, kinds, want)
+				}
+			}
+		}
+	}
+	visit(0)
+	if links.Settings["placement"] != "beside_alert" || links.Settings["rules"] != "all" {
+		t.Fatal("backfill modified Compact")
+	}
+	if _, err := FreezeLegacy(Document{}, layout, nil); err == nil {
+		t.Fatal("accepted a missing Compact")
+	}
+}

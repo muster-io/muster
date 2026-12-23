@@ -192,11 +192,13 @@ WHERE org_id = @org_id AND id = @id AND version = @expected AND system_key IS NU
 WITH live AS (
     SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > @live_since::timestamptz
 ), claims AS (
-    SELECT lease_owner FROM deliveries WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
-    UNION ALL SELECT lease_owner FROM thread_replies WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
-    UNION ALL SELECT leased_by FROM open_group_updates WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
-    UNION ALL SELECT lease_owner FROM timers WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
-    UNION ALL SELECT lease_owner FROM ingest_claims WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
+    -- Only the stale Alert scanner shares a replica's identity under
+    -- another owner. Its suffix is valid exclusively on ingest_claims.
+    SELECT lease_owner, false AS ingest FROM deliveries WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
+    UNION ALL SELECT lease_owner, false FROM thread_replies WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
+    UNION ALL SELECT leased_by, false FROM open_group_updates WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
+    UNION ALL SELECT lease_owner, false FROM timers WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
+    UNION ALL SELECT lease_owner, true FROM ingest_claims WHERE org_id = @org_id AND lease_until > @real_now::timestamptz
 ), progress AS (
     SELECT count(*) AS total, count(*) FILTER (WHERE p.alert_group_id IS NULL) AS missing
     FROM alert_groups g
@@ -208,6 +210,7 @@ SELECT u.phase, progress.total, progress.missing,
        (SELECT count(*) FROM live WHERE message_profile_phase = 0) AS legacy_replicas,
        (NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= @live_since::timestamptz))::integer AS draining,
        (SELECT count(*) FROM claims c WHERE NOT EXISTS
-          (SELECT FROM live r WHERE r.replica_id = c.lease_owner AND r.message_profile_phase >= 1)) AS legacy_leases
+          (SELECT FROM live r WHERE r.message_profile_phase >= 1
+             AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan')))) AS legacy_leases
 FROM message_profile_upgrade u CROSS JOIN progress
 WHERE u.org_id = @org_id;

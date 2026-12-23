@@ -264,6 +264,7 @@ func (f *fixture) write(a api, id, owner string) writer {
 	}
 	body["own_message_layout"] = true
 	body["message_layout"].(object)["alerts_listed"] = 3
+	body["message_layout"].(object)["order"] = []string{"fields", "labels", "alerts", "text"}
 	w := writer{id: id, etag: current.etag, owner: owner, done: make(chan response, 1)}
 	ctx := f.t.Context()
 	go func() { w.done <- a.call(ctx, http.MethodPut, path, body, w.etag) }()

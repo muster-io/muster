@@ -6,6 +6,7 @@ package messageprofiles
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/muster-io/muster/internal/keyring"
@@ -57,6 +58,26 @@ func Freeze(doc Document, d Differences, rules []string) (map[string]Channel, er
 		return nil, err
 	}
 	return out, nil
+}
+
+// FreezeLegacy binds even computed 0.2.5 values. The C-38 link line is
+// shared and follows all four movable parts, independent of their order.
+// Pin its ID explicitly so moving Alerts cannot pull Links along with it.
+// Ordinary profile edits keep the placement selected by the profile.
+func FreezeLegacy(compact Document, layout Legacy, rules []string) (map[string]Channel, error) {
+	layout.OwnLabels, layout.OwnLayout = true, true
+	d, err := ApplyLegacy(compact, Differences{}, Differences{}, layout.Changes(Legacy{}, true, nil))
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range compact.Blocks {
+		if b.Kind == "links" {
+			editSetting(&d.Route, b.ID, "placement", "shared", false)
+			d.Route.Order = slices.DeleteFunc(d.Route.Order, func(id string) bool { return id == b.ID })
+			d.Route.Order = append(d.Route.Order, b.ID)
+		}
+	}
+	return Freeze(compact, d, rules)
 }
 
 // PreviousStyles is the palette of the 0.2.5 adapters. Later Organization

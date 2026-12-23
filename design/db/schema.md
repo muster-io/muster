@@ -1536,8 +1536,9 @@ There is no foreign key to a profile or its history. The guard checks the Organi
 Group. Removing its summary cascades to its presentation. A later Destination and Reopen reuse the row.
 
 During `backfill`, an existing Alert Group has a provisional `legacy` document with the computed or
-explicit 0.2.5 layout, both independent flags and the old palette and heading semantics. Only these
-provisional rows are reconciled. An isolated development installation can already pin its new profiles.
+explicit 0.2.5 layout, both independent flags and the old palette and heading semantics. Links keep
+their shared line after all four movable parts, even when Text follows Alerts. Only provisional
+rows are reconciled. An isolated development installation can already pin its new profiles.
 The previous production reader, delivery queue, leases and operation keys remain unchanged.
 
 - Each source write, Alert Group transition and relevant queue mutation takes a transaction-scoped
@@ -1559,7 +1560,9 @@ The previous production reader, delivery queue, leases and operation keys remain
   registration. The first registration with a pre-existing Organization or Alert Groups also
   starts a safety interval, even when a retiring replica has yet to commit its first Alert Group.
   These intervals and claim expiry use the real clock. An unexpired claim with no live supporting
-  owner counts as legacy. Neither deleting a replica record nor observing zero counts activates delivery.
+  owner counts as legacy. Match a replica ID exactly, also accepting that ID with the suffix
+  `/stale-scan` on `ingest_claims` alone. Neither deleting a replica record nor observing zero
+  counts activates delivery.
 
 Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 [ADR-0016](../adr/0016-flat-domain-packages-command-layer-and-architecture-lints.md). Written only by `groups`, through

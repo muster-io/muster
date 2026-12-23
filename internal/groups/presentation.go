@@ -67,24 +67,21 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 		TimeZone: in.TimeZone, WorkdayStart: in.WorkdayStart, WeekStart: in.WeekStart, SeverityLabel: in.SeverityLabel,
 		TeamLabel: in.TeamLabel, InstanceLabels: in.InstanceLabels, Exclusions: in.MessageLabelExclusions,
 		OwnLabels: previous.OwnLabels, OwnLayout: previous.OwnLayout, Labels: previous.Labels}
-	var differences messageprofiles.Differences
+	var err error
 	if legacy {
-		// Bind the computed 0.2.5 layout too. Only the two flags above
-		// describe ownership. Never carry a candidate palette into this view.
-		previous.OwnLabels, previous.OwnLayout = true, true
 		p.Styles, p.Exclusions = messageprofiles.PreviousStyles(), []string{}
-	} else {
-		if err := json.Unmarshal(in.MessageStatusStyles, &p.Styles); err != nil {
+		p.Channels, err = messageprofiles.FreezeLegacy(doc, previous, in.RuleIds)
+		return p, err
+	}
+	if err := json.Unmarshal(in.MessageStatusStyles, &p.Styles); err != nil {
+		return Presentation{}, err
+	}
+	var differences messageprofiles.Differences
+	if len(in.MessageOverrides) > 0 {
+		if err := json.Unmarshal(in.MessageOverrides, &differences); err != nil {
 			return Presentation{}, err
 		}
-		if len(in.MessageOverrides) > 0 {
-			if err := json.Unmarshal(in.MessageOverrides, &differences); err != nil {
-				return Presentation{}, err
-			}
-		}
-	}
-	var err error
-	if legacy || len(in.MessageOverrides) == 0 && in.SystemKey.String == messageprofiles.Compact && (previous.OwnLabels || previous.OwnLayout) {
+	} else if in.SystemKey.String == messageprofiles.Compact && (previous.OwnLabels || previous.OwnLayout) {
 		edits := previous.Changes(messageprofiles.Legacy{}, true, nil)
 		differences, err = messageprofiles.ApplyLegacy(doc, differences, differences, edits)
 		if err != nil {

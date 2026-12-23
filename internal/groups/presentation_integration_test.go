@@ -17,6 +17,7 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
@@ -57,9 +58,11 @@ func TestIntegrationPresentationBackfill(t *testing.T) {
 		exec(`INSERT INTO link_rules (org_id,public_id,name,scope_type,url_template,created_at,updated_at)
             VALUES ($1,'KR0000000000AA','Rule','alert_group','https://example.org',$2,$2)`, e.orgID, t0)
 		reconcilePresentations(t, e)
-		if e.count(t, `SELECT count(*) FROM alert_group_presentations WHERE legacy AND
-             EXISTS (SELECT FROM jsonb_array_elements(document#>'{channels,slack,blocks}') b
-                WHERE b->>'kind'='links' AND b#>>'{settings,rules,0}'='KR0000000000AA')`) != 2 ||
+		if e.count(t, `SELECT count(*) FROM alert_group_presentations WHERE org_id=$1 AND legacy
+             AND (SELECT count(*) FROM jsonb_each(document->'channels') c
+                  WHERE EXISTS (SELECT FROM jsonb_array_elements(c.value->'blocks') b
+                                WHERE b->>'kind'='links' AND b#>>'{settings,placement}'='shared'
+                                  AND b#>>'{settings,rules,0}'='KR0000000000AA'))=4`, e.orgID) != 2 ||
 			e.count(t, `SELECT count(*) FROM alert_group_presentations WHERE org_id=$1`, p.other) != 0 {
 			t.Fatal("wrong selection or scope")
 		}
@@ -245,5 +248,57 @@ func TestIntegrationPresentationCheckpoint(t *testing.T) {
             AND revision>$2 AND after_group_id=0`, e.orgID, d.Revision) != 1 {
 			t.Fatal("stale checkpoint consumed a newer source")
 		}
+	})
+}
+
+func TestIntegrationPresentationLeaseOwners(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e, ctx := setup(t, s), t.Context()
+		service := messageprofiles.New(e.orgID, messageprofiles.NewStore(e.d.Pool))
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := e.d.Pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(want int64) {
+			t.Helper()
+			status, err := service.UpgradeStatus(ctx, e.real.Now())
+			if err != nil || status.LegacyLeases != want {
+				t.Fatalf("want %d old leases, got %+v, %v", want, status, err)
+			}
+		}
+		until := t0.Add(keyring.LiveExpiry + time.Second)
+		exec(`INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at,message_profile_phase)
+            VALUES ('current','dev','{}',$1,$1,1), ('old','dev','{}',$1,$1,0)`, t0)
+		for _, tc := range []struct {
+			owner string
+			want  int64
+		}{
+			{"current", 0}, {"old", 1}, {"old/stale-scan", 1},
+			{"current/other", 1}, {"current/stale-scan/other", 1}, {"current/stale-scan", 0},
+		} {
+			exec(`INSERT INTO ingest_claims(org_id,integration_id,lease_owner,lease_until)
+                VALUES ($1,$2,$3,$4) ON CONFLICT (integration_id) DO UPDATE
+                SET lease_owner=excluded.lease_owner,lease_until=excluded.lease_until`, e.orgID, e.intID, tc.owner, until)
+			check(tc.want)
+		}
+		// Only ingest has a stale scanner. The same suffix on a different
+		// queue must never make its unknown owner count as supported.
+		exec(`INSERT INTO open_group_updates(org_id,kind,requested_at,leased_by,lease_until)
+            VALUES ($1,'organization_buttons',$2,'current/stale-scan',$3)`, e.orgID, t0, until)
+		check(1)
+		exec(`UPDATE open_group_updates SET leased_by='current' WHERE org_id=$1 AND leased_by='current/stale-scan'`, e.orgID)
+		e.clock.Advance(time.Hour)
+		check(0)
+		exec("DELETE FROM replicas WHERE replica_id='current'")
+		check(2)
+		exec(`INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at,message_profile_phase)
+            VALUES ('current','dev','{}',$1,$1,1)`, t0)
+		check(0)
+		e.real.Advance(keyring.LiveExpiry)
+		check(2)
+		e.real.Advance(time.Second)
+		check(0)
 	})
 }

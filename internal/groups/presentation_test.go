@@ -38,7 +38,7 @@ func presentationInputs() dbgen.PresentationInputsRow {
             {"id":"MB0000000000AD","kind":"information"},
             {"id":"MB0000000000AE","kind":"labels"},
             {"id":"MB0000000000AF","kind":"alerts","settings":{"limit":5}},
-            {"id":"MB0000000000AG","kind":"links","settings":{"rules":"all"}},
+            {"id":"MB0000000000AG","kind":"links","settings":{"rules":"all","placement":"beside_alert"}},
             {"id":"MB0000000000AH","kind":"service"},
             {"id":"MB0000000000AJ","kind":"buttons"}]}`),
 	}
@@ -61,8 +61,14 @@ func TestPresentationLegacyAndProfile(t *testing.T) {
 		if err != nil || !got.OwnLayout || !got.OwnLabels || got.Labels == nil || len(got.Labels) != 0 || len(got.Channels) != 4 {
 			t.Fatalf("explicit legacy fields: %+v %v", got, err)
 		}
+		placement := "beside_alert"
+		if old {
+			placement = "shared"
+		}
 		for ch, c := range got.Channels {
-			if c.Blocks[1].Kind != "alerts" || c.Blocks[1].Settings["limit"] != 3 || c.Thread["limit"] != 3 {
+			i := slices.IndexFunc(c.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "links" })
+			if i < 0 || c.Blocks[i].Settings["placement"] != placement ||
+				c.Blocks[1].Kind != "alerts" || c.Blocks[1].Settings["limit"] != 3 || c.Thread["limit"] != 3 {
 				t.Errorf("%s: %+v", ch, c)
 			}
 		}

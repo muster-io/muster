@@ -45,11 +45,16 @@ func (f *fixture) assertLegacy(route string, want int) {
           AND p.document->'instance_labels'=to_jsonb(o.instance_labels)
           AND p.document->>'own_message_layout'='true'
           AND (SELECT count(*) FROM jsonb_each(p.document->'channels') c
-               WHERE c.value#>>'{thread,limit}'='3' AND EXISTS (
-                   SELECT FROM jsonb_array_elements(c.value->'blocks') b
-                   WHERE b->>'kind'='alerts' AND b#>>'{settings,limit}'='3'))=4`, f.org, route)
+               WHERE c.value#>>'{thread,limit}'='3'
+               AND ARRAY(SELECT b->>'kind' FROM jsonb_array_elements(c.value->'blocks') WITH ORDINALITY AS x(b,n)
+                         WHERE b->>'kind'<>'annotations' ORDER BY n)
+                   = ARRAY['heading','information','labels','alerts','summary','description','links','service','buttons']
+               AND EXISTS (SELECT FROM jsonb_array_elements(c.value->'blocks') b
+                           WHERE b->>'kind'='links' AND b#>>'{settings,placement}'='shared')
+               AND EXISTS (SELECT FROM jsonb_array_elements(c.value->'blocks') b
+                           WHERE b->>'kind'='alerts' AND b#>>'{settings,limit}'='3'))=4`, f.org, route)
 	if got != want {
-		f.t.Fatalf("%s: complete 0.2.5 presentations with limit 3 and current revisions %d/%d", route, got, want)
+		f.t.Fatalf("%s: 0.2.5 presentations with shared links after Text, limit 3 and current revisions %d/%d", route, got, want)
 	}
 }
 
