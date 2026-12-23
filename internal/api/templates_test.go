@@ -635,3 +635,34 @@ func TestProfileAlertListRows(t *testing.T) {
 		t.Errorf("empty list: %+v", empty)
 	}
 }
+
+func TestProfileHeadingAndNoticesAPI(t *testing.T) {
+	var section gen.ProfilePreviewSection
+	setProfileContent(&section, messages.ProfileBlock{Kind: "heading", Header: &messages.HeaderBlock{
+		Text: "Pods", URL: "https://muster.example.org/alert-groups/AG0000000000AA", ShowTitle: true, Status: "firing", StatusWord: "Firing", Emoji: "🟣", Color: "#010203"}})
+	if h := section.Heading; h == nil || h.ShowNumber || !h.ShowTitle || h.Status != "firing" || h.StatusWord != "Firing" || h.Text != "Pods" || h.Emoji != "🟣" || h.Color != "#010203" {
+		t.Errorf("heading: %+v", h)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "description", BodyText: &messages.TextBlock{Source: "note", Bold: true, Values: []string{}},
+		Rows: []messages.ProfileRow{{AlertID: 33, Fingerprint: "x", Annotations: []messages.ProfileValue{{Key: "note", Values: []string{"first"}}}}}})
+	if section.Text == nil || section.Text.Source != "note" || !section.Text.Bold || section.Rows == nil || (*section.Rows)[0].Fingerprint != "x" {
+		t.Errorf("text: %+v", section)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "information", Information: &messages.InformationBlock{Caption: "Clock",
+		Fields: []messages.ProfileInformationField{{Field: "duration", Caption: "Time", Icon: "⏱", Value: "40 min"}}}})
+	if section.Information == nil || section.Information.Caption != "Clock" || section.Information.Fields[0].Value != "40 min" {
+		t.Errorf("fields: %+v", section)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "service", Service: &messages.ServiceBlock{Items: []messages.ProfileNotice{{Field: "unclaimed", Text: "Unclaimed", Required: true}}}})
+	if section.Service == nil || !section.Service.Items[0].Required {
+		t.Errorf("service: %+v", section)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "buttons", Buttons: &messages.ButtonBlock{Items: []messages.ProfileButton{{Command: "resolve", Label: "Resolve"}}}})
+	if section.Buttons == nil || section.Buttons.Items[0].Command != "resolve" {
+		t.Errorf("buttons: %+v", section)
+	}
+}

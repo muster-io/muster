@@ -119,7 +119,8 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 				first_seen_at,last_seen_at,severity_level,updated_at)
 			SELECT $1,i.id,'fp-'||n,jsonb_build_object('alertname','Pods','pod','pod-'||n,
 				'node',CASE WHEN n=1001 THEN 'B' ELSE 'A' END),
-				jsonb_build_object('detail',CASE WHEN n=1001 THEN 'different' ELSE 'same' END),
+				jsonb_build_object('detail',CASE WHEN n=1001 THEN 'different' ELSE 'same' END,
+					'message',CASE WHEN n=1001 THEN 'available' ELSE '' END),
 				'firing',$2::timestamptz-n*interval '1 second',$2,$2,$2,'warning',$2
 			FROM integrations i CROSS JOIN generate_series(1,1001) n
 			WHERE i.org_id=$1 AND i.public_id='NT0000000000AA' RETURNING id,starts_at,annotations)
@@ -143,7 +144,7 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		var got dbgen.GetProfileAlertsRow
 		params := dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true,
 			ActiveOrder: "identifier", InstanceLabels: []string{"pod"}, ResolvedOrder: "latest",
-			LabelLimit: 5, AnnotationKeys: []string{"detail"}, UniqueAnnotationKeys: []string{}}
+			LabelLimit: 5, AnnotationKeys: []string{"detail", "message"}, TextKeys: []string{"message"}, UniqueAnnotationKeys: []string{}}
 		measureProfile := func(name string) {
 			t.Helper()
 			read.measure(t, name, func() error {
@@ -155,10 +156,11 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		measureProfile("GetProfileAlerts")
 		var rows []messages.SourceAlert
 		var pairs []struct {
-			Key      string
-			Distinct int     `json:"distinct_count"`
-			First    *string `json:"first_value"`
-			Samples  []string
+			Key       string
+			Distinct  int     `json:"distinct_count"`
+			First     *string `json:"first_value"`
+			FirstText *string `json:"first_text"`
+			Samples   []string
 		}
 		if err := json.Unmarshal(got.Alerts, &rows); err != nil {
 			t.Fatal(err)
@@ -175,8 +177,11 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 			if p.Key == "detail" && (p.First == nil || *p.First != "same") {
 				t.Fatalf("first annotation: %+v", p)
 			}
+			if p.Key == "message" && (p.First == nil || *p.First != "" || p.FirstText == nil || *p.FirstText != "available") {
+				t.Fatalf("first nonempty text outside the display limit: %+v", p)
+			}
 		}
-		if got.Firing != 1001 || len(rows) != 5 || distinct["node"] != 2 || distinct["detail"] != 2 || distinct["pod"] != 1001 {
+		if got.Firing != 1001 || len(rows) != 5 || distinct["node"] != 2 || distinct["message"] != 2 || distinct["detail"] != 2 || distinct["pod"] != 1001 {
 			t.Fatalf("wrong sample: %d firing, %d rows, distinct %v", got.Firing, len(rows), distinct)
 		}
 		for i, row := range rows {
@@ -214,7 +219,7 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 				t.Fatalf("limit %d first detail: %q", limit, first)
 			}
 		}
-		params.Lim, params.ActiveOrder = 5, "identifier"
+		params.Lim, params.ActiveOrder, params.TextKeys = 5, "identifier", nil
 
 		// With a single selected key the unselected 8 KiB values must not
 		// become a second, unbounded copy of the memberships in Pairs.

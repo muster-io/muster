@@ -52,7 +52,11 @@ func (q *Queries) ClearTemplateError(ctx context.Context, arg ClearTemplateError
 }
 
 const getGroupIDByPublicID = `-- name: GetGroupIDByPublicID :one
-SELECT g.id, g.resolved_at, o.retention_alert_details_days,
+SELECT g.id, g.resolved_at, g.acknowledged_at, g.resolve_reason_text, o.retention_alert_details_days,
+       (g.status = 'firing' AND EXISTS (
+           SELECT 1 FROM escalation_runs er
+           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
+             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
        (SELECT coalesce(max(per_type.ends_at), '0001-01-01 00:00:00+00')
         FROM (SELECT per_object.object_type, min(per_object.ends_at) AS ends_at
               FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
@@ -75,7 +79,10 @@ type GetGroupIDByPublicIDParams struct {
 type GetGroupIDByPublicIDRow struct {
 	ID                        int64
 	ResolvedAt                pgtype.Timestamptz
+	AcknowledgedAt            pgtype.Timestamptz
+	ResolveReasonText         pgtype.Text
 	RetentionAlertDetailsDays int64
+	Escalating                bool
 	MaintenanceUntil          time.Time
 }
 
@@ -90,7 +97,10 @@ func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPubl
 	err := row.Scan(
 		&i.ID,
 		&i.ResolvedAt,
+		&i.AcknowledgedAt,
+		&i.ResolveReasonText,
 		&i.RetentionAlertDetailsDays,
+		&i.Escalating,
 		&i.MaintenanceUntil,
 	)
 	return i, err
@@ -208,6 +218,7 @@ WITH latest AS (
     -- Numeric runs compare by length and then digits, without a numeric cast
     -- or a locale-dependent collation. The raw value breaks ties such as 2/02.
     SELECT d.annotation, d.key, d.value, d.occurrences, d.first_pos, d.collect_unique, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
+           min(first_pos) FILTER (WHERE d.value <> '') OVER (PARTITION BY d.annotation, d.key) AS first_text_pos,
            row_number() OVER (PARTITION BY d.annotation, d.key ORDER BY
         CASE WHEN (NOT d.annotation AND $12::bigint > 0) OR d.collect_unique
          THEN (SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
@@ -220,6 +231,10 @@ WITH latest AS (
     SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
            max(value) FILTER (WHERE first_pos = earliest AND (
               $13::text[] IS NULL OR key = ANY($13::text[]))) AS first_value,
+           -- A present empty annotation is significant to Annotations. Text
+           -- needs the first nonempty value only when it differs from first_value.
+           max(value) FILTER (WHERE first_pos = first_text_pos AND first_pos <> earliest
+              AND key = ANY($14::text[])) AS first_text,
            array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
               OR (NOT annotation AND (rank = 1 OR rank <= $12::bigint))) AS samples
     FROM ranked
@@ -227,7 +242,7 @@ WITH latest AS (
 ), displayed AS (
     SELECT e.alert_id, e.integration_id, e.fingerprint, e.episode, e.labels, e.annotations,
            e.starts_at, e.ended_at, e.firing, o.pos
-    FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT $14) o ON o.alert_id = e.alert_id
+    FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT $15) o ON o.alert_id = e.alert_id
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
@@ -250,6 +265,7 @@ type GetProfileAlertsParams struct {
 	UniqueAnnotationKeys []string
 	LabelLimit           int64
 	AnnotationKeys       []string
+	TextKeys             []string
 	Lim                  int32
 }
 
@@ -278,6 +294,7 @@ func (q *Queries) GetProfileAlerts(ctx context.Context, arg GetProfileAlertsPara
 		arg.UniqueAnnotationKeys,
 		arg.LabelLimit,
 		arg.AnnotationKeys,
+		arg.TextKeys,
 		arg.Lim,
 	)
 	var i GetProfileAlertsRow

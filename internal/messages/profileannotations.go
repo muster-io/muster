@@ -51,10 +51,7 @@ func (p profileAnnotations) annotations(s map[string]any, block *ProfileBlock) {
 				}
 				rows[i].Annotations = append(rows[i].Annotations, profileValue(s, key, value))
 				if Cap(value) == value {
-					if p.rows[i] == nil {
-						p.rows[i] = make(map[profilePair]bool)
-					}
-					p.rows[i][pair], p.detailed[pair] = true, true
+					p.claim(i, pair)
 				}
 			}
 		}
@@ -80,24 +77,19 @@ func (p profileAnnotations) add(s map[string]any, block *ProfileBlock, key strin
 	}
 }
 
-// A disabled or unavailable text block cannot reserve an annotation. Never
-// infer the values used by a free template from its output.
-func (p profileAnnotations) annotationBlocks(blocks []messageprofiles.Block, sections []ProfileSection, src *Source, out []ProfileBlock) {
+func (p profileAnnotations) claim(i int, pair profilePair) {
+	if p.rows[i] == nil {
+		p.rows[i] = make(map[profilePair]bool)
+	}
+	p.rows[i][pair], p.detailed[pair] = true, true
+}
+
+// Visible text takes precedence over an Annotations block anywhere in
+// the document. A missing, shortened or unavailable value reserves nothing.
+func (p profileAnnotations) annotationBlocks(blocks []messageprofiles.Block, out []ProfileBlock) {
 	for i, b := range blocks {
-		if sections[i].Status != "rendered" || b.Settings["template"] != nil {
-			continue
-		}
-		var value string
-		switch b.Kind {
-		case "summary":
-			value = src.Summary
-		case "description":
-			value = src.Description
-		default:
-			continue
-		}
-		if Cap(value) == value {
-			p.shared[profilePair{b.Kind, value}] = true
+		if (b.Kind == "summary" || b.Kind == "description") && b.Settings["enabled"] != false && b.Settings["template"] == nil {
+			p.textBlock(b, &out[i])
 		}
 	}
 	for i, b := range blocks {

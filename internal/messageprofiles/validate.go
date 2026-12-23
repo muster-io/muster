@@ -127,13 +127,13 @@ var controls = map[string][]string{
 	"heading":     {"show_title", "show_number", "template"},
 	"summary":     {"source", "bold", "differences", "template", "limit"},
 	"description": {"source", "bold", "differences", "template", "limit"},
-	"information": {"fields", "caption"},
+	"information": {"fields", "caption", "captions", "icons"},
 	"labels":      {"source", "format", "bold_names", "distinct_values", "distinct_limit", "labels", "caption", "exclude", "allow", "inherit_exclusions", "aliases", "repeat"},
 	"annotations": {"annotations", "differences", "caption", "aliases", "repeat"},
 	"alerts":      {"single", "show_resolved", "resolved_order", "resolved_order_label", "resolved_style", "format", "labels", "label_priority", "order", "order_label", "limit", "annotations", "template", "exclude", "allow", "inherit_exclusions"},
 	"links":       {"rules", "placement"},
 	"custom_text": {"text", "template", "format"},
-	"service":     {"fields"},
+	"service":     {"fields", "icons", "show_time"},
 	"buttons":     {},
 }
 
@@ -184,6 +184,17 @@ func canonicalRules(v any, path string) (any, error) {
 	return out, nil
 }
 
+func validProfileField(kind, field string) bool {
+	switch kind {
+	case "information":
+		return slices.Contains([]string{"started_at", "resolved_at", "duration", "severity", "route", "teams", "firing_total"}, field) ||
+			strings.HasPrefix(field, "label:") && strings.TrimSpace(strings.TrimPrefix(field, "label:")) != ""
+	case "service":
+		return slices.Contains([]string{"owner", "acknowledgement", "snooze", "resolution", "reopen", "escalation", "maintenance"}, field)
+	}
+	return false
+}
+
 func validateValue(kind, key string, v any, path string) error {
 	s, isString := v.(string)
 	// PostgreSQL jsonb cannot store U+0000. Even disabled values are persisted.
@@ -200,12 +211,15 @@ func validateValue(kind, key string, v any, path string) error {
 	}
 	var valid bool
 	switch key {
-	case "aliases":
+	case "aliases", "icons", "captions":
 		aliases, ok := v.(map[string]any)
 		if !ok {
-			return invalid(path, "Expected aliases by source key.")
+			return invalid(path, "Expected display strings by source key.")
 		}
 		for _, name := range slices.Sorted(maps.Keys(aliases)) {
+			if key != "aliases" && !validProfileField(kind, name) {
+				return invalid(path+"/"+pointerKey(name), "Unknown field for this block.")
+			}
 			alias, ok := aliases[name].(string)
 			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(alias) == "" ||
 				strings.ContainsRune(name, 0) || strings.ContainsRune(alias, 0) {
@@ -213,7 +227,7 @@ func validateValue(kind, key string, v any, path string) error {
 			}
 		}
 		return nil
-	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names", "repeat", "inherit_exclusions":
+	case "enabled", "show_time", "show_number", "show_title", "show_resolved", "bold", "bold_names", "repeat", "inherit_exclusions":
 		_, valid = v.(bool)
 		if kind == "heading" && key == "enabled" && v == false {
 			return invalid(path, "The Heading must remain visible.")
@@ -230,7 +244,14 @@ func validateValue(kind, key string, v any, path string) error {
 			return fieldError(path, "out_of_range", "The Alert limit must be between 1 and 20.")
 		}
 		valid = n >= 1
-	case "fields", "annotations", "exclude", "allow":
+	case "fields":
+		valid = isList
+		for i, field := range values {
+			if !validProfileField(kind, field) {
+				return invalid(fmt.Sprintf("%s/%d", path, i), "Unknown field for this block.")
+			}
+		}
+	case "annotations", "exclude", "allow":
 		valid = isList
 	case "order_label", "resolved_order_label":
 		valid = isString && strings.TrimSpace(s) != ""

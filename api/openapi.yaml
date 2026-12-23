@@ -23159,7 +23159,16 @@ components:
         settings:
           type: object
           description: |
-            Values for this block kind in the document's format version. For Labels, source is
+            Values for this block kind in the document's format version. Heading uses show_number
+            and show_title, both true by default. Summary and Description select an annotation
+            by source (default the block kind), bold, limit in characters and differences
+            first (first nonempty), per_alert, hide or unique. Information uses caption and an
+            ordered fields list of started_at, resolved_at, duration, severity, route, teams,
+            firing_total and label:<name>. Set captions and icons by field name. Service fields
+            select owner, acknowledgement, snooze, resolution, reopen, escalation and maintenance.
+            Service accepts icons by field and show_time. Required warnings, Unclaimed and
+            pre-acknowledgement assignments remain visible. Buttons accepts enabled, never a
+            replacement for the Destination's set. For Labels, source is
             group, common, route, aggregate or all (the default). An explicit labels array selects
             and orders names, even when empty. Format is inline, lines or values. Set bold_names
             to emphasize the names. For differing values choose distinct_values count, unique
@@ -23671,6 +23680,101 @@ components:
           format: int64
         more_url:
           type: string
+    HeaderBlock:
+      type: object
+      description: The composed plain heading. The emoji is outside the link and the status word is data only.
+      required: [text, url, show_number, show_title, status, status_word, emoji, color]
+      properties:
+        text:
+          type: string
+        url:
+          type: string
+        show_number:
+          type: boolean
+        show_title:
+          type: boolean
+        status:
+          type: string
+        status_word:
+          type: string
+        emoji:
+          type: string
+        color:
+          type: string
+    TextBlock:
+      type: object
+      description: Summary or Description. Per-Alert values are in the section's rows instead of the shared values.
+      required: [source, bold, values]
+      properties:
+        source:
+          type: string
+        bold:
+          type: boolean
+        values:
+          type: array
+          items:
+            type: string
+    InformationBlock:
+      type: object
+      required: [caption, fields]
+      properties:
+        caption:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileInformationField'
+    ProfileInformationField:
+      type: object
+      required: [field, caption, icon, value]
+      properties:
+        field:
+          type: string
+        caption:
+          type: string
+        icon:
+          type: string
+        value:
+          type: string
+    ServiceBlock:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileNotice'
+    ProfileNotice:
+      type: object
+      required: [field, text, icon, required]
+      properties:
+        field:
+          type: string
+        text:
+          type: string
+        icon:
+          type: string
+        required:
+          type: boolean
+    ButtonBlock:
+      type: object
+      description: Inert preview of the effective buttons for the current status. Contains no action IDs.
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileButton'
+    ProfileButton:
+      type: object
+      required: [command, argument, label]
+      properties:
+        command:
+          type: string
+        argument:
+          type: integer
+        label:
+          type: string
     ProfilePreviewSection:
       type: object
       required: [id, status, output]
@@ -23688,6 +23792,16 @@ components:
           type: string
         diagnostic:
           type: string
+        heading:
+          $ref: '#/components/schemas/HeaderBlock'
+        text:
+          $ref: '#/components/schemas/TextBlock'
+        information:
+          $ref: '#/components/schemas/InformationBlock'
+        service:
+          $ref: '#/components/schemas/ServiceBlock'
+        buttons:
+          $ref: '#/components/schemas/ButtonBlock'
         labels:
           $ref: '#/components/schemas/ProfileLabelBlock'
         annotations:
@@ -23708,6 +23822,10 @@ components:
       type: object
       required: [blocks, sources, thread, thread_sources, sections, sample, format, output]
       properties:
+        required_service:
+          description: Mandatory notices before the buttons when the Service block is absent or hidden.
+          allOf:
+            - $ref: '#/components/schemas/ServiceBlock'
         blocks:
           type: array
           items:

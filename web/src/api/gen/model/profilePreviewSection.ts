@@ -3,11 +3,16 @@
  * Do not edit manually.
  */
 import type { AlertListBlock } from './alertListBlock';
+import type { ButtonBlock } from './buttonBlock';
+import type { HeaderBlock } from './headerBlock';
+import type { InformationBlock } from './informationBlock';
 import type { ProfileAlertRow } from './profileAlertRow';
 import type { ProfileAnnotationBlock } from './profileAnnotationBlock';
 import type { ProfileLabelBlock } from './profileLabelBlock';
 import type { ProfilePreviewSectionStatus } from './profilePreviewSectionStatus';
 import type { PublicId } from './publicId';
+import type { ServiceBlock } from './serviceBlock';
+import type { TextBlock } from './textBlock';
 
 /**
  * One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
@@ -19,6 +24,11 @@ export interface ProfilePreviewSection {
   status: ProfilePreviewSectionStatus;
   output: string;
   diagnostic?: string;
+  heading?: HeaderBlock;
+  text?: TextBlock;
+  information?: InformationBlock;
+  service?: ServiceBlock;
+  buttons?: ButtonBlock;
   labels?: ProfileLabelBlock;
   annotations?: ProfileAnnotationBlock;
   alerts?: AlertListBlock;

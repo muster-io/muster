@@ -275,6 +275,28 @@ An omitted key differs from a present empty string. The Alerts section exposes `
 `resolved_count` and bounded `rows`. Each real row carries the Integration public ID, fingerprint
 and episode. A row limit never changes the counts or the values used for comparison.
 
+### Heading, text and notices in a draft
+
+The Heading uses `show_number` and `show_title`. Its `text` is the composed link text. Add the
+status emoji once outside the link and keep the status word for machine readers. Changing the
+heading never renames the Alert Group. An unavailable template renderer returns a diagnostic.
+
+Summary and Description each select an annotation with `source`, emphasis with `bold` and an
+optional positive character `limit`. Choose `differences` independently. The default `first` takes
+the first nonempty value in Alert order. A shared value appears once. For `per_alert` the rows
+carry identities and the corresponding values. Use `hide` to omit differences or `unique` for
+distinct values. Missing text produces no line.
+
+Information keeps `fields` in request order. Set a block `caption` or maps of `captions` and
+`icons` by field. Start, end and duration use `started_at`, `resolved_at` and `duration`.
+The last two apply only while resolved. Elapsed time starts at creation and spans every Reopen.
+Other fields include `severity`, `teams`, `route`, `firing_total` and `label:<name>`.
+
+Service accepts `fields`, `icons` and `show_time`. With no Service block or a disabled one, the
+preview still puts `required_service` before the buttons. It includes required warnings, Unclaimed
+and the Assignees before acknowledgement. Buttons may hide the whole set via `enabled`. Visible
+buttons follow the Destination and current status. Their preview has no executable action IDs.
+
 ### Alert lists in a draft
 
 The Alerts block and its Thread override use the same settings. Firing Alerts fill the available

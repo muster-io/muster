@@ -7129,6 +7129,11 @@ type BulkCommandResult struct {
 // BulkOutcome defines model for BulkOutcome.
 type BulkOutcome string
 
+// ButtonBlock Inert preview of the effective buttons for the current status. Contains no action IDs.
+type ButtonBlock struct {
+	Items []ProfileButton `json:"items"`
+}
+
 // ButtonSetItem One entry of a button set (C-28.FR-8): `acknowledge` (Acknowledge, with Unacknowledge on an acknowledged Root message), `resolve`, `snooze` — one Snooze duration by its value, `snooze_seconds`, at least 1 and required with `snooze` — or `snooze_preset` — one Snooze preset, `preset`, required with `snooze_preset`. Fields the button does not take are ignored. A duration that no Route has is accepted and simply never shown. Refused with `422` `validation-failed` at the item's pointer: `required` for a missing `snooze_seconds` or `preset`, `out_of_range` for a `snooze_seconds` below 1, `duplicate` for the same button, duration or preset a second time.
 type ButtonSetItem struct {
 	Button ButtonSetItemButton `json:"button"`
@@ -8349,6 +8354,18 @@ type GroupKeyPreviewSide struct {
 	Examples []GroupKeyPreviewExample `json:"examples"`
 }
 
+// HeaderBlock The composed plain heading. The emoji is outside the link and the status word is data only.
+type HeaderBlock struct {
+	Color      string `json:"color"`
+	Emoji      string `json:"emoji"`
+	ShowNumber bool   `json:"show_number"`
+	ShowTitle  bool   `json:"show_title"`
+	Status     string `json:"status"`
+	StatusWord string `json:"status_word"`
+	Text       string `json:"text"`
+	Url        string `json:"url"`
+}
+
 // HeaderTemplate defines model for HeaderTemplate.
 type HeaderTemplate struct {
 	Name string `json:"name"`
@@ -8523,6 +8540,12 @@ type InUseRef struct {
 
 // InUseRefType defines model for InUseRef.Type.
 type InUseRefType string
+
+// InformationBlock defines model for InformationBlock.
+type InformationBlock struct {
+	Caption string                    `json:"caption"`
+	Fields  []ProfileInformationField `json:"fields"`
+}
 
 // Integration defines model for Integration.
 type Integration struct {
@@ -9490,7 +9513,16 @@ type MessageBlock struct {
 	// Kind The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs.
 	Kind string `json:"kind"`
 
-	// Settings Values for this block kind in the document's format version. For Labels, source is
+	// Settings Values for this block kind in the document's format version. Heading uses show_number
+	// and show_title, both true by default. Summary and Description select an annotation
+	// by source (default the block kind), bold, limit in characters and differences
+	// first (first nonempty), per_alert, hide or unique. Information uses caption and an
+	// ordered fields list of started_at, resolved_at, duration, severity, route, teams,
+	// firing_total and label:<name>. Set captions and icons by field name. Service fields
+	// select owner, acknowledgement, snooze, resolution, reopen, escalation and maintenance.
+	// Service accepts icons by field and show_time. Required warnings, Unclaimed and
+	// pre-acknowledgement assignments remain visible. Buttons accepts enabled, never a
+	// replacement for the Destination's set. For Labels, source is
 	// group, common, route, aggregate or all (the default). An explicit labels array selects
 	// and orders names, even when empty. Format is inline, lines or values. Set bold_names
 	// to emphasize the names. For differing values choose distinct_values count, unique
@@ -9756,14 +9788,17 @@ type MessageProfilePreview struct {
 	Format MessageProfilePreviewFormat `json:"format"`
 
 	// Output The available parts in effective order, escaped for this messenger.
-	Output        string                      `json:"output"`
-	ProfileEtag   *string                     `json:"profile_etag,omitempty"`
-	RouteEtag     *string                     `json:"route_etag,omitempty"`
-	Sample        MessageProfilePreviewSample `json:"sample"`
-	Sections      []ProfilePreviewSection     `json:"sections"`
-	Sources       []BlockSource               `json:"sources"`
-	Thread        map[string]interface{}      `json:"thread"`
-	ThreadSources ProfileSources              `json:"thread_sources"`
+	Output      string  `json:"output"`
+	ProfileEtag *string `json:"profile_etag,omitempty"`
+
+	// RequiredService Mandatory notices before the buttons when the Service block is absent or hidden.
+	RequiredService *ServiceBlock               `json:"required_service,omitempty"`
+	RouteEtag       *string                     `json:"route_etag,omitempty"`
+	Sample          MessageProfilePreviewSample `json:"sample"`
+	Sections        []ProfilePreviewSection     `json:"sections"`
+	Sources         []BlockSource               `json:"sources"`
+	Thread          map[string]interface{}      `json:"thread"`
+	ThreadSources   ProfileSources              `json:"thread_sources"`
 }
 
 // MessageProfilePreviewFormat defines model for MessageProfilePreview.Format.
@@ -10783,6 +10818,13 @@ type ProfileAnnotationBlock struct {
 	Items []ProfileDisplayValue `json:"items"`
 }
 
+// ProfileButton defines model for ProfileButton.
+type ProfileButton struct {
+	Argument int    `json:"argument"`
+	Command  string `json:"command"`
+	Label    string `json:"label"`
+}
+
 // ProfileChange Choose exactly one action. change_default takes default_profile_id. assign_route takes route_id
 // and profile_id (null restores inheritance). change_route_owner takes route_id and owning_team_id
 // (null clears the owner). transfer_profile takes profile_id and owning_team_id (null returns the
@@ -10867,6 +10909,14 @@ type ProfileImpact struct {
 	Teams    []ImpactRevision `json:"teams"`
 }
 
+// ProfileInformationField defines model for ProfileInformationField.
+type ProfileInformationField struct {
+	Caption string `json:"caption"`
+	Field   string `json:"field"`
+	Icon    string `json:"icon"`
+	Value   string `json:"value"`
+}
+
 // ProfileLabelBlock defines model for ProfileLabelBlock.
 type ProfileLabelBlock struct {
 	Items  []ProfileDisplayValue `json:"items"`
@@ -10875,6 +10925,14 @@ type ProfileLabelBlock struct {
 
 // ProfileLayer defines model for ProfileLayer.
 type ProfileLayer string
+
+// ProfileNotice defines model for ProfileNotice.
+type ProfileNotice struct {
+	Field    string `json:"field"`
+	Icon     string `json:"icon"`
+	Required bool   `json:"required"`
+	Text     string `json:"text"`
+}
 
 // ProfileOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
 // local order. An inherited block absent from this list follows its nearest surviving predecessor
@@ -10899,16 +10957,27 @@ type ProfilePreviewSection struct {
 
 	// Annotations Shared, first or unique annotations. Per-Alert annotations are in the section's rows.
 	Annotations *ProfileAnnotationBlock `json:"annotations,omitempty"`
-	Diagnostic  *string                 `json:"diagnostic,omitempty"`
-	FiringCount *int64                  `json:"firing_count,omitempty"`
+
+	// Buttons Inert preview of the effective buttons for the current status. Contains no action IDs.
+	Buttons     *ButtonBlock `json:"buttons,omitempty"`
+	Diagnostic  *string      `json:"diagnostic,omitempty"`
+	FiringCount *int64       `json:"firing_count,omitempty"`
+
+	// Heading The composed plain heading. The emoji is outside the link and the status word is data only.
+	Heading *HeaderBlock `json:"heading,omitempty"`
 
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id            PublicId                    `json:"id"`
+	Information   *InformationBlock           `json:"information,omitempty"`
 	Labels        *ProfileLabelBlock          `json:"labels,omitempty"`
 	Output        string                      `json:"output"`
 	ResolvedCount *int64                      `json:"resolved_count,omitempty"`
 	Rows          *[]ProfileAlertRow          `json:"rows,omitempty"`
+	Service       *ServiceBlock               `json:"service,omitempty"`
 	Status        ProfilePreviewSectionStatus `json:"status"`
+
+	// Text Summary or Description. Per-Alert values are in the section's rows instead of the shared values.
+	Text *TextBlock `json:"text,omitempty"`
 }
 
 // ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
@@ -11951,6 +12020,11 @@ type ServiceAccountTokenCreated struct {
 // ServiceAccountTokenList defines model for ServiceAccountTokenList.
 type ServiceAccountTokenList struct {
 	Items []ServiceAccountToken `json:"items"`
+}
+
+// ServiceBlock defines model for ServiceBlock.
+type ServiceBlock struct {
+	Items []ProfileNotice `json:"items"`
 }
 
 // Session defines model for Session.
@@ -13272,6 +13346,13 @@ type TestStep struct {
 
 // TestStepName `message` — the test message to a messenger; `press` — for a Mattermost Destination, the bot's own press of the test message's first button (`POST /api/v4/posts/{post_id}/actions/{action_id}`): `error_class` `none` when the press reached Muster's callback; otherwise `error` says to add the host of `MUSTER_INGEST_URL` to `ServiceSettings.AllowedUntrustedInternalConnections` on the Mattermost server, and `limited` means no limiter token was free for it; `event` and `create` — the requests of an outgoing webhook. A Slack Destination's `message` is sent with `chat.postMessage`.
 type TestStepName string
+
+// TextBlock Summary or Description. Per-Alert values are in the section's rows instead of the shared values.
+type TextBlock struct {
+	Bold   bool     `json:"bold"`
+	Source string   `json:"source"`
+	Values []string `json:"values"`
+}
 
 // Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
 type Theme string

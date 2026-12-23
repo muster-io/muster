@@ -177,6 +177,10 @@ type Source struct {
 	ReopenCount       int64
 	ResolvedByKind    string
 	ResolveReason     string
+	ResolveReasonText string
+	AcknowledgedAt    *time.Time
+	ResolvedAt        *time.Time
+	Escalating        bool
 	SnoozeUntil       *time.Time
 	SnoozeNoEnd       bool
 	Unclaimed         bool
@@ -317,7 +321,7 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 			return nil, err
 		}
 	}
-	if err := r.withAssignees(ctx, db, src); err != nil {
+	if err := r.withAssignees(ctx, db, src, true); err != nil {
 		return nil, err
 	}
 	return src, nil
@@ -325,7 +329,7 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 
 // withAssignees reads the Assignees of src through db while it is firing and has any, each with their Account links,
 // once per person and Team.
-func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source) error {
+func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source, includeLinks bool) error {
 	if src.Status != ColourFiring || !src.hasAssignees {
 		return nil
 	}
@@ -338,7 +342,7 @@ func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source) erro
 		return nil
 	}
 	var linked map[int64]map[string]mentions.User
-	if r.names != nil {
+	if includeLinks && r.names != nil {
 		if linked, err = r.names.AssigneeUsers(ctx, db, src.ID); err != nil {
 			return err
 		}
