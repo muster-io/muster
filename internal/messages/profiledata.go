@@ -75,13 +75,22 @@ func addAnnotationKeys(keys []string, names any) []string {
 	return append(keys, profileNames(names)...)
 }
 
-func profileQuery(blocks []messageprofiles.Block) dbgen.GetProfileAlertsParams {
+func profileQuery(blocks []messageprofiles.Block, instance, exclusions []string) dbgen.GetProfileAlertsParams {
 	p := dbgen.GetProfileAlertsParams{ShowResolved: true, Lim: CompactAlertsListed,
+		InstanceLabels: instance, ActiveOrder: "newest", ResolvedOrder: "latest",
 		AnnotationKeys: []string{}, UniqueAnnotationKeys: []string{}}
 	for _, b := range blocks {
 		s := b.Settings
 		if b.Kind == "alerts" {
 			p.ShowResolved = s["show_resolved"] != false
+			p.ActiveOrder = cmp.Or(profileString(s["order"]), "identifier")
+			p.ResolvedOrder = cmp.Or(profileString(s["resolved_order"]), "latest")
+			p.OrderLabel, p.ResolvedOrderLabel = profileString(s["order_label"]), profileString(s["resolved_order_label"])
+			p.AllowedKeys = profileNames(s["allow"])
+			p.ExcludedKeys = profileNames(s["exclude"])
+			if s["inherit_exclusions"] != false {
+				p.ExcludedKeys = slices.Concat(p.ExcludedKeys, exclusions)
+			}
 			if n := profileNumber(s["limit"], CompactAlertsListed); n >= 1 && n <= 20 {
 				p.Lim = int32(n)
 			}
@@ -104,8 +113,8 @@ func profileQuery(blocks []messageprofiles.Block) dbgen.GetProfileAlertsParams {
 
 // loadProfileData reads membership and aggregates together. Never mix the
 // results of two statements racing a Resolve, a move or another firing.
-func (r *Renderer) loadProfileData(ctx context.Context, q queries, src *Source, blocks []messageprofiles.Block) (profileData, error) {
-	p := profileQuery(blocks)
+func (r *Renderer) loadProfileData(ctx context.Context, q queries, src *Source, blocks []messageprofiles.Block, exclusions []string) (profileData, error) {
+	p := profileQuery(blocks, src.InstanceLabels, exclusions)
 	if src.ID == 0 {
 		return sampleProfileData(src.Alerts, p), nil
 	}
@@ -150,9 +159,60 @@ func sampleProfileData(alerts []SourceAlert, p dbgen.GetProfileAlertsParams) pro
 		eligible = append(eligible, a)
 	}
 	d.labels = sampleAggregates(eligible, false, nil, nil)
+	identifier := d.identifier(p.InstanceLabels, func(key string) bool {
+		return slices.Contains(p.AllowedKeys, key) || !slices.ContainsFunc(p.ExcludedKeys, func(mask string) bool {
+			return profileMask(mask, key)
+		})
+	})
+	slices.SortStableFunc(eligible, func(a, b SourceAlert) int {
+		if a.Firing != b.Firing {
+			if a.Firing {
+				return -1
+			}
+			return 1
+		}
+		order, key := p.ActiveOrder, p.OrderLabel
+		if !a.Firing {
+			order, key = p.ResolvedOrder, p.ResolvedOrderLabel
+		}
+		n := compareProfileAlerts(a, b, order, key, identifier)
+		return cmp.Or(n, cmp.Compare(a.AlertID, b.AlertID))
+	})
 	d.annotations = sampleAggregates(eligible, true, p.AnnotationKeys, p.UniqueAnnotationKeys)
 	d.rows = eligible[:min(len(eligible), int(p.Lim))]
 	return d
+}
+
+// Match the SQL ordering for samples already in memory. In the absence
+// of membership IDs the stable sort keeps equal values in source order.
+func compareProfileAlerts(a, b SourceAlert, order, key, identifier string) int {
+	switch order {
+	case "oldest":
+		return a.StartsAt.Compare(b.StartsAt)
+	case "newest":
+		return b.StartsAt.Compare(a.StartsAt)
+	case "latest":
+		switch {
+		case a.EndsAt != nil && b.EndsAt != nil:
+			return b.EndsAt.Compare(*a.EndsAt)
+		case a.EndsAt != nil:
+			return -1
+		case b.EndsAt != nil:
+			return 1
+		}
+		return 0
+	case "identifier":
+		key = identifier
+	}
+	x, xOK := a.Labels[key]
+	y, yOK := b.Labels[key]
+	if xOK == yOK {
+		return naturalCompare(x, y)
+	}
+	if xOK {
+		return -1
+	}
+	return 1
 }
 
 func sampleAggregates(alerts []SourceAlert, annotation bool, keys, unique []string) map[string]profileAggregate {

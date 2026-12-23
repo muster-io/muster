@@ -28,6 +28,7 @@ type ProfileRequest struct {
 type ProfileSection struct {
 	ID, Status, Output, Diagnostic string
 	Block                          ProfileBlock
+	Alerts                         *AlertListBlock
 }
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
@@ -71,7 +72,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			src = r.example(set)
 		}
 		if err == nil && content {
-			data, err = r.loadProfileData(ctx, q, src, in.Blocks)
+			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
 		}
 		return err
 	})
@@ -97,13 +98,20 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		res.Sections = append(res.Sections, profileSection(b, m, in.Format, in.Event))
 	}
 	if content && !m.Attached {
-		res.profileContent(src, in, data, set.exclusions)
+		res.profileContent(src, in, data, set.exclusions, r.GroupURL(src.PublicID))
 	}
 	var lines []string
 	for i, part := range res.Sections {
 		if part.Output != "" {
 			lines = append(lines, part.Output)
 			block := part.Block
+			if part.Alerts != nil {
+				// Empty source rows identify the input in the editor only.
+				block.Rows = make([]ProfileRow, 0, len(part.Alerts.Rows))
+				for _, row := range part.Alerts.Rows {
+					block.Rows = append(block.Rows, part.Block.Rows[row.RowIndex])
+				}
+			}
 			if block.Kind == "" {
 				b := in.Blocks[i]
 				block = ProfileBlock{ID: b.ID, Kind: b.Kind, Text: profileSection(b, m, MarkupPlain, in.Event).Output}
@@ -119,7 +127,7 @@ func needsProfileContent(b messageprofiles.Block) bool {
 	return b.Settings["enabled"] != false && (b.Kind == "labels" || b.Kind == "annotations" || b.Kind == "alerts")
 }
 
-func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data profileData, exclusions []string) {
+func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data profileData, exclusions []string, groupURL string) {
 	blocks := make([]ProfileBlock, len(in.Blocks))
 	labels := profileLabels{src: src, data: data, exclusions: exclusions, shown: make(map[profilePair]bool)}
 	for i, b := range in.Blocks {
@@ -141,6 +149,13 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		rows: make([]map[profilePair]bool, len(data.rows)),
 	}
 	annotations.annotationBlocks(in.Blocks, p.Sections, src, blocks)
+	resolved := Message{Colour: ColourResolved, StatusStyles: p.Message.StatusStyles}.profileEmoji()
+	style := "strike"
+	for _, b := range in.Blocks {
+		if b.Kind == "alerts" && b.Settings["enabled"] != false && b.Settings["resolved_style"] == "emoji" {
+			style = "emoji"
+		}
+	}
 	for i, b := range in.Blocks {
 		part := &p.Sections[i]
 		if part.Status == "hidden" {
@@ -148,15 +163,25 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		}
 		switch b.Kind {
 		case "alerts":
-			labels.rows(b.Settings, &blocks[i])
-			part.Block = blocks[i]
-		case "labels", "annotations":
-			part.Block = blocks[i]
-			part.Output = profileItemsText(part.Block, src.Route.Language, in.Format)
-			part.Diagnostic, part.Status = "", "rendered"
-			if part.Output == "" {
-				part.Status = "empty"
+			if b.Settings["template"] != nil {
+				continue
 			}
+			blocks[i].GroupURL, blocks[i].ResolvedStyle = groupURL, style
+			labels.alertRows(b.Settings, &blocks[i], annotations)
+			part.Block = blocks[i]
+			part.Alerts, part.Output = profileAlertText(part.Block, src.Route.Language, in.Format, resolved)
+		case "labels", "annotations":
+			if len(blocks[i].Rows) != 0 {
+				blocks[i].ResolvedStyle = style
+			}
+			part.Block = blocks[i]
+			part.Output = profileItemsText(part.Block, src.Route.Language, in.Format, resolved)
+		default:
+			continue
+		}
+		part.Diagnostic, part.Status = "", "rendered"
+		if part.Output == "" {
+			part.Status = "empty"
 		}
 	}
 }

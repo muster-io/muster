@@ -167,29 +167,7 @@ func (p profileLabels) aggregate(s map[string]any, key string, a profileAggregat
 	return v, len(v.Values) > 0
 }
 
-// The row identities and allowed pairs are available before formatting.
-// Selection, presentation and overflow links belong to the Alert list.
-func (p profileLabels) rows(s map[string]any, block *ProfileBlock) {
-	block.Firing, block.Resolved = p.data.firing, p.data.resolved
-	for _, a := range p.data.rows {
-		row := profileRow(a)
-		names := profileNames(s["labels"])
-		if names == nil {
-			names = slices.Sorted(maps.Keys(a.Labels))
-		}
-		for _, k := range names {
-			value, ok := a.Labels[k]
-			if !ok || !p.allowed(s, k) || p.shown[profilePair{k, value}] ||
-				s["labels"] == "all_differences" && p.data.common(p.data.labels[k]) {
-				continue
-			}
-			row.Labels = append(row.Labels, profileValue(s, k, value))
-		}
-		block.Rows = append(block.Rows, row)
-	}
-}
-
-func profileItemsText(b ProfileBlock, lang string, format Markup) string {
+func profileItemsText(b ProfileBlock, lang string, format Markup, emoji string) string {
 	escape := Escaper(format)
 	var parts []string
 	add := func(v ProfileValue) {
@@ -219,8 +197,13 @@ func profileItemsText(b ProfileBlock, lang string, format Markup) string {
 		add(v)
 	}
 	for _, row := range b.Rows {
+		start := len(parts)
 		for _, v := range row.Annotations {
 			add(v)
+		}
+		if row.Resolved && start < len(parts) {
+			text := strings.Join(parts[start:], "\n")
+			parts = append(parts[:start], profileResolved(text, b.ResolvedStyle, emoji, format))
 		}
 	}
 	sep := " · "

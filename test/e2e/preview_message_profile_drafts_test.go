@@ -93,7 +93,8 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 			byID(out, "sources", alerts)["settings"].(obj)["limit"] != source || out["route_etag"] != tag ||
 			out["sample"] != "example" || out["format"] != "html" || !strings.Contains(out["output"].(string), "HighErrorRate") ||
 			strings.Contains(out["output"].(string), "DraftGroup") || len(out["sections"].([]any)) != len(blocks) ||
-			byID(out, "sections", alerts)["diagnostic"] != "block_renderer_unavailable" {
+			byID(out, "sections", alerts)["status"] != "rendered" ||
+			!strings.Contains(byID(out, "sections", alerts)["output"].(string), "checkout-1") {
 			t.Fatalf("want limit %d from %s with example data: %v", limit, source, out)
 		}
 	}

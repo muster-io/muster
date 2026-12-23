@@ -620,3 +620,18 @@ func TestProfilePreviewPublicRows(t *testing.T) {
 		t.Errorf("annotations: %+v", section)
 	}
 }
+
+func TestProfileAlertListRows(t *testing.T) {
+	block := messages.ProfileBlock{Kind: "alerts", Format: "d", ResolvedStyle: "strike"}
+	list := messages.AlertListBlock{ResolvedEmoji: "🟢", MoreURL: "https://muster.example.org/alert-groups/AG0000000000AA",
+		MoreFiring: 1, MoreResolved: 4, Rows: []messages.AlertDisplayRow{{RowIndex: 1, Output: "• pod: pod-2"}}}
+	got := profileAlertList(block, &list)
+	if got.Format != "d" || got.ResolvedEmoji != "🟢" || got.ResolvedStyle != "strike" || got.MoreUrl == nil || *got.MoreUrl != list.MoreURL ||
+		got.MoreFiring != 1 || got.MoreResolved != 4 || len(got.Rows) != 1 || got.Rows[0].RowIndex != 1 || got.Rows[0].Output != list.Rows[0].Output {
+		t.Fatalf("display row association: %+v", got)
+	}
+	empty := profileAlertList(block, &messages.AlertListBlock{})
+	if empty.Rows == nil || empty.MoreUrl != nil {
+		t.Errorf("empty list: %+v", empty)
+	}
+}

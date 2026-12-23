@@ -9,9 +9,18 @@ covers: [C-44.FR-10, C-44.FR-33, C-44.AC-10]
 files_touched:
   - internal/messages/profilealerts.go
   - internal/messages/profilealerts_test.go
+  - internal/messages/message.go
+  - internal/messages/query.sql
+  - internal/messages/profiledata.go
+  - internal/messages/profiledata_test.go
   - internal/messages/profilelabels.go
+  - internal/messages/profilelabels_test.go
+  - internal/messages/profileannotations.go
+  - internal/messages/profileannotations_test.go
   - internal/messages/profilepreview.go
+  - internal/messages/profilepreview_test.go
   - internal/messageprofiles/validate.go
+  - internal/messageprofiles/validate_test.go
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
   - design/prd/l1/defaults.md
@@ -19,7 +28,12 @@ files_touched:
   - api/README.md
   - internal/api/problem.go
   - internal/api/server_test.go
+  - internal/api/messageprofiles.go
+  - internal/api/templates_test.go
   - test/e2e/profile_alert_lists_test.go
+  - test/e2e/preview_message_profile_drafts_test.go
+  - test/e2e/profile_labels_and_annotations_test.go
+  - test/load/profile_test.go
 acceptance:
   - "[C-44.FR-10, C-44.AC-10] Active Alerts take the available places first. With a limit of one and ten eligible Alerts, show one and a link for the remaining nine. One eligible Alert with no instance or selected label produces no empty bullet or one-of-one count. After shortening, one link distinguishes remaining firing Alerts from remaining resolved ones. Enabled annotations that differ default to per-Alert text."
   - "[C-44.FR-33, C-44.AC-10] Reject incompatible compact choices before saving. Natural pod-2 precedes pod-10. A hidden resolved Alert contributes neither a row nor an overflow count, while an eligible clipped one contributes to the count."
@@ -56,7 +70,20 @@ issue: 993
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-POST the same mixed Alert Group to /message-profile-previews with each format, then hide resolved Alerts and reverse the sort. Compare stable row identities and the link counts. A limit of 21 returns 422 at the limit field. Use six eligible Alerts, two firing and four resolved. When only one firing row fits, require one link for one more firing and four resolved. Hide resolved Alerts and verify their remainder disappears.
+POST a draft for the same mixed Alert Group to `/message-profile-previews` with each format and label
+selection. Check the example, a Stored Snapshot and a real Alert Group separately. Keep the saved
+presentation and C-38 unchanged. Compare the returned rows by Integration public ID, fingerprint and
+episode. Verify separate ordering of active and resolved rows before the SQL limit with natural values,
+missing keys and equal values. Check both ends of 1–20 and require a 422 at the field for 21, a missing
+sort key or incompatible A, including a save attempt. Verify the effective inherited Thread settings.
+
+Use two firing Alerts and four resolved. When only one firing row fits, require one link for one more
+firing and four resolved. Hide resolved Alerts and verify their remainder disappears. Compare a limit
+of one over ten with a single eligible Alert with no usable label. Exercise counts 1, 2 and 5 in English
+and Russian, per-Alert annotations and resolved multiline entries on each channel. Re-run the S-263
+refire, moved and 1001-Alert cases. In the lab run
+`go test -tags integration -count=1 -v -run '^TestIntegrationProfileReadCost$' ./test/load` on PostgreSQL
+14 and 17 for plans, client allocations and bounded reads with the first rows outside the old limit.
 
 **Failure check.** Reject incompatible compact choices before saving. Natural pod-2 precedes pod-10. A hidden resolved Alert contributes neither a row nor an overflow count, while an eligible clipped one contributes to the count.
 

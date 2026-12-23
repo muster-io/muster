@@ -19,8 +19,17 @@ export interface MessageBlock {
      * Both kinds accept caption, aliases (an object from source key to nonempty display
      * name) and repeat (a boolean to display an already shown pair). Labels and Alerts
      * accept exclude (additional exact or * patterns), inherit_exclusions (default true)
-     * and allow (local exceptions by original name). Invalid settings return 422 with a
-     * pointer into the supplying layer.
+     * and allow (local exceptions by original name).
+     * Alerts labels can be distinguishing (default), all_differences, an ordered array of
+     * keys, selected (label_priority or Route labels) or all (selected first, then the rest).
+     * Use format a for one distinguishing or explicitly named label inline with no per-Alert
+     * text, b for one line per Alert (default), c for separate sections or d for annotations
+     * below labels. Select additional annotation keys with annotations. Single is hidden,
+     * instance (default) or all. Order is identifier (default), label with order_label,
+     * newest or oldest. Resolved_order is latest (default), identifier or label with
+     * resolved_order_label. Set resolved_style to strike (default) or emoji. Show_resolved
+     * defaults to true. Limit is 1 through 20, default 5. Thread overrides inherit these
+     * settings. Invalid settings return 422 with a pointer into the supplying layer.
      */
   settings: MessageBlockSettings;
 }

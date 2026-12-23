@@ -784,6 +784,10 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
  * resolved Alerts before computing common and distinct values. A missing key differs from an
  * empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
  * of its Integration and its fingerprint, and a firing of that Alert by its episode.
+ * Alerts are sorted before slicing. Firing Alerts come first. Within each state a missing
+ * sort value is last and the Alert ID breaks ties. The Alerts section gives displayed rows
+ * and a single link for omitted firing and resolved Alerts. Incompatible inline settings
+ * return 422 with a pointer to the contributing layer and a suggestion to use format D.
  * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
  * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
  * and its RouteMessageLayout remain independent.

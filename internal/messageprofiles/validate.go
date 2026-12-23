@@ -130,7 +130,7 @@ var controls = map[string][]string{
 	"information": {"fields", "caption"},
 	"labels":      {"source", "format", "bold_names", "distinct_values", "distinct_limit", "labels", "caption", "exclude", "allow", "inherit_exclusions", "aliases", "repeat"},
 	"annotations": {"annotations", "differences", "caption", "aliases", "repeat"},
-	"alerts":      {"single", "show_resolved", "resolved_order", "resolved_style", "format", "labels", "order", "limit", "annotations", "template", "exclude", "allow", "inherit_exclusions"},
+	"alerts":      {"single", "show_resolved", "resolved_order", "resolved_order_label", "resolved_style", "format", "labels", "label_priority", "order", "order_label", "limit", "annotations", "template", "exclude", "allow", "inherit_exclusions"},
 	"links":       {"rules", "placement"},
 	"custom_text": {"text", "template", "format"},
 	"service":     {"fields"},
@@ -232,6 +232,17 @@ func validateValue(kind, key string, v any, path string) error {
 		valid = n >= 1
 	case "fields", "annotations", "exclude", "allow":
 		valid = isList
+	case "order_label", "resolved_order_label":
+		valid = isString && strings.TrimSpace(s) != ""
+	case "label_priority":
+		valid = isList
+		seen := make(map[string]bool)
+		for i, name := range values {
+			if strings.TrimSpace(name) == "" || seen[name] {
+				return invalid(fmt.Sprintf("%s/%d", path, i), "Expected a distinct, nonempty label name.")
+			}
+			seen[name] = true
+		}
 	case "labels":
 		valid = isList
 		if kind != "labels" && isString {
@@ -329,13 +340,34 @@ func latestField(first settingField, others ...settingField) string {
 // validateAlertStyle checks the effective root or Thread after inheritance.
 // Only the root can also have a per-Alert Description block.
 func validateAlertStyle(values map[string]any, src, perAlert *BlockSource) error {
-	if values["format"] != "a" || values["enabled"] == false {
+	if values["enabled"] == false {
 		return nil
+	}
+	for _, order := range []string{"order", "resolved_order"} {
+		if values[order] == "label" && values[order+"_label"] == nil {
+			return invalid(src.field(order).path, "Choose the label to sort by in "+order+"_label.")
+		}
+	}
+	if values["format"] != "a" {
+		return nil
+	}
+	if values["single"] == "all" {
+		return src.inlineConflict(src.field("single"), nil)
 	}
 	if perAlert != nil {
 		return src.inlineConflict(perAlert.field("differences"), perAlert)
 	}
 	labels := values["labels"]
+	if labels == "selected" {
+		if names, _ := stringList(values["label_priority"]); len(names) != 1 {
+			field := src.field("labels")
+			if priority := src.field("label_priority"); priority.path != "" && latestField(priority, field) == priority.path {
+				field = priority
+			}
+			return src.inlineConflict(field, nil)
+		}
+		labels = values["label_priority"]
+	}
 	if names, ok := stringList(labels); ok && len(names) != 1 || !ok && labels != nil && labels != "distinguishing" {
 		return src.inlineConflict(src.field("labels"), nil)
 	}

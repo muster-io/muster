@@ -142,6 +142,7 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		}
 		var got dbgen.GetProfileAlertsRow
 		params := dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true,
+			ActiveOrder: "identifier", InstanceLabels: []string{"pod"}, ResolvedOrder: "latest",
 			LabelLimit: 5, AnnotationKeys: []string{"detail"}, UniqueAnnotationKeys: []string{}}
 		measureProfile := func(name string) {
 			t.Helper()
@@ -175,6 +176,42 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		if got.Firing != 1001 || len(rows) != 5 || distinct["node"] != 2 || distinct["detail"] != 2 || distinct["pod"] != 1001 {
 			t.Fatalf("wrong sample: %d firing, %d rows, distinct %v", got.Firing, len(rows), distinct)
 		}
+		for i, row := range rows {
+			if row.Fingerprint != fmt.Sprintf("fp-%d", i+1) {
+				t.Fatalf("natural identifier order: %s at %d", row.Fingerprint, i)
+			}
+		}
+
+		// The oldest Alert is absent from the legacy read. The same row must
+		// supply the first annotation, even when only one row is requested.
+		params.ActiveOrder = "oldest"
+		for _, limit := range []int32{1, 20} {
+			params.Lim = limit
+			got, err = q.GetProfileAlerts(ctx, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(got.Alerts, &rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(got.Pairs, &pairs); err != nil {
+				t.Fatal(err)
+			}
+			if got.Firing != 1001 || len(rows) != int(limit) || rows[0].Fingerprint != "fp-1001" ||
+				rows[len(rows)-1].Fingerprint != fmt.Sprintf("fp-%d", 1002-limit) {
+				t.Fatalf("limit %d applied before oldest: %s", limit, got.Alerts)
+			}
+			first := ""
+			for _, p := range pairs {
+				if p.Key == "detail" && p.First != nil {
+					first = *p.First
+				}
+			}
+			if first != "different" {
+				t.Fatalf("limit %d first detail: %q", limit, first)
+			}
+		}
+		params.Lim, params.ActiveOrder = 5, "identifier"
 
 		// With a single selected key the unselected 8 KiB values must not
 		// become a second, unbounded copy of the memberships in Pairs.

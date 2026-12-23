@@ -101,6 +101,25 @@ func TestProfilePreviewDiagnostics(t *testing.T) {
 	}
 }
 
+func TestProfileAlertListDiagnostics(t *testing.T) {
+	g := source("firing", 2)
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{{ID: "list", Kind: "alerts", Settings: map[string]any{"template": "{{ .Labels.pod }}"}}}}
+	for _, enabled := range []bool{true, false} {
+		in.Blocks[0].Settings["enabled"] = enabled
+		out, err := r.PreviewProfile(t.Context(), in)
+		if err != nil || len(out.Sections) != 1 || out.Sections[0].Alerts != nil || out.Output != "" || len(out.Message.Blocks) != 0 {
+			t.Fatalf("unexpected template content: %+v, %v", out, err)
+		}
+		section := out.Sections[0]
+		if enabled && (section.Status != "unavailable" || section.Diagnostic != "template_renderer_unavailable") ||
+			!enabled && (section.Status != "hidden" || section.Diagnostic != "") {
+			t.Errorf("diagnostic: %+v", section)
+		}
+	}
+}
+
 // draftRuleStore supplies one applicable rule that always fails at execution.
 type draftRuleStore struct {
 	links.Store

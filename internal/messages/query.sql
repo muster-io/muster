@@ -218,26 +218,60 @@ WITH latest AS (
     ORDER BY m.alert_id, m.episode DESC
 ), eligible AS MATERIALIZED (
     SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations,
-           m.starts_at, m.ended_at, m.state = 'firing' AS firing,
-           row_number() OVER (ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.alert_id) AS pos
+           m.starts_at, m.ended_at, m.state = 'firing' AS firing
     FROM latest m
     JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
     JOIN integrations i ON i.org_id = @org_id AND i.id = a.integration_id
     WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
-), pairs AS (
-    SELECT false AS annotation, l.key, l.value, e.pos
+), label_values AS MATERIALIZED (
+    -- Reuse these exact counts for identifier selection and label aggregates.
+    SELECT l.key, l.value, count(*) AS occurrences
     FROM eligible e CROSS JOIN LATERAL jsonb_each_text(e.labels) AS l(key, value)
-    UNION ALL
-    SELECT true AS annotation, n.key, n.value, e.pos
-    FROM eligible e CROSS JOIN LATERAL jsonb_each_text(e.annotations) AS n(key, value)
+    GROUP BY l.key, l.value
+), identifier AS (
+    SELECT l.key
+    FROM label_values l
+    WHERE l.key = ANY(@allowed_keys::text[]) OR NOT EXISTS (
+        SELECT 1 FROM unnest(@excluded_keys::text[]) AS x(mask)
+        WHERE l.key LIKE replace(replace(replace(replace(x.mask, '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') ESCAPE '!')
+    GROUP BY l.key
+    HAVING count(*) > 1 OR sum(l.occurrences) < (SELECT count(*) FROM eligible)
+    ORDER BY array_position(@instance_labels::text[], l.key) NULLS LAST, l.key COLLATE "C"
+    LIMIT 1
+), keyed AS (
+    SELECT e.alert_id, e.firing, e.starts_at, e.ended_at,
+           e.labels ->> CASE WHEN e.firing THEN
+                CASE @active_order::text WHEN 'identifier' THEN (SELECT key FROM identifier)
+                     WHEN 'label' THEN @order_label::text END
+           ELSE CASE @resolved_order::text WHEN 'identifier' THEN (SELECT key FROM identifier)
+                     WHEN 'label' THEN @resolved_order_label::text END END AS sort_value
+    FROM eligible e
+), ordered AS MATERIALIZED (
+    -- Sort only keys and IDs. The same position selects the first annotation
+    -- and the bounded rows. Empty strings sort before missing keys.
+    SELECT k.alert_id, row_number() OVER (ORDER BY k.firing DESC,
+        CASE WHEN k.firing AND @active_order::text = 'oldest' THEN k.starts_at END,
+        CASE WHEN k.firing AND @active_order::text = 'newest' THEN k.starts_at END DESC,
+        CASE WHEN NOT k.firing AND @resolved_order::text = 'latest' THEN k.ended_at END DESC NULLS LAST,
+        CASE WHEN k.sort_value IS NOT NULL THEN coalesce((
+            SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
+                   THEN '0' || lpad(length(ltrim(part[1], '0'))::text, 10, '0') || ltrim(part[1], '0')
+                   ELSE part[1] END, '' ORDER BY ord)
+            FROM regexp_matches(k.sort_value, '[0-9]+|[^0-9]+', 'g') WITH ORDINALITY AS tokens(part, ord)
+        ), '') END COLLATE "C" NULLS LAST, k.alert_id) AS pos
+    FROM keyed k
 ), distinct_pairs AS (
+    SELECT false AS annotation, l.key, l.value, l.occurrences, NULL::bigint AS first_pos, false AS collect_unique
+    FROM label_values l
+    UNION ALL
     -- A NULL array selects all keys, an empty array selects none. Keep exact
     -- counts for every key without collecting unrequested annotation text.
-    SELECT annotation, key, value, count(*) AS occurrences, min(pos) AS first_pos,
-           (annotation AND (sqlc.narg('unique_annotation_keys')::text[] IS NULL
-                         OR key = ANY(sqlc.narg('unique_annotation_keys')::text[]))) AS collect_unique
-    FROM pairs
-    GROUP BY annotation, key, value
+    SELECT true, n.key, n.value, count(*), min(o.pos),
+           (sqlc.narg('unique_annotation_keys')::text[] IS NULL
+            OR n.key = ANY(sqlc.narg('unique_annotation_keys')::text[]))
+    FROM eligible e JOIN ordered o ON o.alert_id = e.alert_id
+    CROSS JOIN LATERAL jsonb_each_text(e.annotations) AS n(key, value)
+    GROUP BY n.key, n.value
 ), ranked AS (
     -- Numeric runs compare by length and then digits, without a numeric cast
     -- or a locale-dependent collation. The raw value breaks ties such as 2/02.
@@ -252,17 +286,16 @@ WITH latest AS (
     FROM distinct_pairs d
 ), aggregates AS (
     SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
-           max(value) FILTER (WHERE first_pos = earliest AND (NOT annotation
-              OR sqlc.narg('annotation_keys')::text[] IS NULL OR key = ANY(sqlc.narg('annotation_keys')::text[]))) AS first_value,
+           max(value) FILTER (WHERE first_pos = earliest AND (
+              sqlc.narg('annotation_keys')::text[] IS NULL OR key = ANY(sqlc.narg('annotation_keys')::text[]))) AS first_value,
            array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
               OR (NOT annotation AND (rank = 1 OR rank <= @label_limit::bigint))) AS samples
     FROM ranked
     GROUP BY annotation, key
 ), displayed AS (
-    SELECT alert_id, integration_id, fingerprint, episode, labels, annotations, starts_at, ended_at, firing, pos
-    FROM eligible
-    ORDER BY pos
-    LIMIT @lim
+    SELECT e.alert_id, e.integration_id, e.fingerprint, e.episode, e.labels, e.annotations,
+           e.starts_at, e.ended_at, e.firing, o.pos
+    FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT @lim) o ON o.alert_id = e.alert_id
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,

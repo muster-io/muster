@@ -151,17 +151,19 @@ type Message struct {
 // ProfileBlock is one visible occurrence in document order. Diagnostics and
 // source settings belong to the editor, never to this representation.
 type ProfileBlock struct {
-	ID        string         `json:"id"`
-	Kind      string         `json:"kind"`
-	Source    string         `json:"source,omitempty"`
-	Caption   string         `json:"caption,omitempty"`
-	Format    string         `json:"format,omitempty"`
-	BoldNames bool           `json:"bold_names,omitempty"`
-	Text      string         `json:"text,omitempty"`
-	Items     []ProfileValue `json:"items,omitempty"`
-	Rows      []ProfileRow   `json:"rows,omitempty"`
-	Firing    int64          `json:"firing_count,omitempty"`
-	Resolved  int64          `json:"resolved_count,omitempty"`
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"`
+	Source        string         `json:"source,omitempty"`
+	Caption       string         `json:"caption,omitempty"`
+	Format        string         `json:"format,omitempty"`
+	BoldNames     bool           `json:"bold_names,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	Items         []ProfileValue `json:"items,omitempty"`
+	Rows          []ProfileRow   `json:"rows,omitempty"`
+	Firing        int64          `json:"firing_count,omitempty"`
+	Resolved      int64          `json:"resolved_count,omitempty"`
+	ResolvedStyle string         `json:"resolved_style,omitempty"`
+	GroupURL      string         `json:"group_url,omitempty"`
 }
 
 // ProfileValue preserves the source key separately from its display name.
