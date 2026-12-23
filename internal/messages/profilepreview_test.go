@@ -31,7 +31,7 @@ func TestProfilePreviewExample(t *testing.T) {
 	for _, format := range []Markup{MarkupHTML, MarkupMarkdown, MarkupMrkdwn, MarkupCommonMark} {
 		in.Format = format
 		p, err := r.PreviewProfile(t.Context(), in)
-		if err != nil || p.Sample != SampleExample || len(p.Sections) != len(in.Blocks) || !strings.Contains(p.Output, "HighErrorRate") ||
+		if err != nil || p.Sample != SampleExample || len(p.Sections) != len(in.Blocks) || strings.Count(p.Output, "HighErrorRate") != 1 ||
 			!strings.Contains(p.Output, "Error rate above 5%") || strings.Contains(p.Output, "private") ||
 			strings.Contains(p.Output, "@everyone") || strings.Contains(p.Output, "preview:") || strings.Count(p.Output, "🔴") != 1 {
 			t.Fatalf("%s preview %+v, %v", format, p, err)
@@ -215,5 +215,52 @@ func TestProfileHeadingFromGroupKey(t *testing.T) {
 			len(p.Sections[3].Block.Rows[0].Labels) != 0 {
 			t.Fatalf("%+v: %+v, %v", tc, p.Sections, err)
 		}
+	}
+}
+
+func TestProfileStoredSnapshotHeadingSource(t *testing.T) {
+	// The fallback title "x" comes from cluster. One Alert happens to have
+	// the same alertname, and both Alert names must remain available.
+	f := &fakeQueries{snapshots: [][]byte{[]byte(`{"status":"firing","groupLabels":{"cluster":"x"},"alerts":[
+		{"status":"firing","fingerprint":"a","labels":{"cluster":"x","alertname":"x"}},
+		{"status":"firing","fingerprint":"b","labels":{"cluster":"x","alertname":"y"}}]}`)}}
+	r := withFake(t, f)
+	head := map[string]any{}
+	group := map[string]any{"source": "group", "aliases": map[string]any{"cluster": "Region"}}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{SnapshotID: "SS000000000000", Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading", Settings: head},
+			{ID: "g", Kind: "labels", Settings: group},
+			{ID: "names", Kind: "labels", Settings: map[string]any{"labels": []string{"alertname"}, "distinct_values": "unique"}},
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"labels": []string{"alertname", "cluster"}}},
+		}}
+	for _, tc := range []struct{ title, repeat, region bool }{
+		{true, false, false}, {true, true, true}, {false, false, true},
+	} {
+		head["show_title"], group["repeat"] = tc.title, tc.repeat
+		p, err := r.PreviewProfile(t.Context(), in)
+		if err != nil || p.Sample != SampleStoredSnapshot || strings.Contains(p.Sections[0].Output, "#1 x") != tc.title ||
+			strings.Contains(p.Sections[1].Output, "Region: x") != tc.region || p.Sections[2].Output != "alertname: x, y" {
+			t.Fatalf("%+v: %s, %v", tc, p.Output, err)
+		}
+		rows := p.Sections[3].Block.Rows
+		if len(rows) != 2 {
+			t.Fatalf("rows: %+v", rows)
+		}
+		for i, name := range []string{"x", "y"} {
+			if labels := rows[i].Labels; len(labels) != 1 || labels[0].Key != "alertname" || labels[0].Values[0] != name {
+				t.Fatalf("%+v: row %d: %+v", tc, i, rows[i])
+			}
+		}
+	}
+
+	// If the common alertname and Group key text coincide, the title now
+	// uses alertname. Only that label should disappear.
+	f.snapshots[0] = []byte(`{"status":"firing","groupLabels":{"cluster":"x"},"commonLabels":{"alertname":"x"},
+		"alerts":[{"status":"firing","labels":{"cluster":"x","alertname":"x"}}]}`)
+	head["show_title"], group["repeat"] = true, false
+	p, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || !strings.Contains(p.Sections[1].Output, "Region: x") || p.Sections[2].Status != "empty" {
+		t.Fatalf("common alertname: %s, %v", p.Output, err)
 	}
 }

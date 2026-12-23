@@ -592,8 +592,11 @@ func (r *Renderer) sampleSource(d templates.Data, set settings) *Source {
 	if len(src.CommonLabels) == 0 && len(d.Alerts) > 0 {
 		src.CommonLabels = commonOf(d.Alerts)
 	}
-	src.Title = cmp.Or(d.GroupLabels["alertname"], src.CommonLabels["alertname"],
-		strings.Join(d.GroupLabels.Values(), " "))
+	src.Title = cmp.Or(d.GroupLabels["alertname"], src.CommonLabels["alertname"])
+	if src.Title == "" {
+		src.Title = strings.Join(d.GroupLabels.Values(), " ")
+		src.TitleFromGroupKey = src.Title != ""
+	}
 	for _, a := range d.Alerts {
 		firing := a.Status == templates.StatusFiring
 		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: a.Labels, Annotations: a.Annotations,
