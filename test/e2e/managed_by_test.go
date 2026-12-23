@@ -55,9 +55,20 @@ func TestManagedBy(t *testing.T) {
 		!strings.Contains(string(spec.body), "  license:\n    name: MIT\n    identifier: MIT\n") {
 		t.Errorf("openapi.yaml = %d, its license is not MIT", spec.status)
 	}
-	if n := h.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
-		AND column_name = 'managed_by' AND data_type = 'text' AND is_nullable = 'YES'`); n != 12 {
-		t.Errorf("%d columns managed_by", n)
+	// Check the twelve original tables by name and the Message profiles of 0088 separately.
+	const marks = `SELECT count(*) FROM information_schema.columns WHERE table_schema = current_schema()
+		AND column_name = 'managed_by'`
+	const nullableMarks = marks + ` AND data_type = 'text' AND is_nullable = 'YES' AND column_default IS NULL`
+	if n := h.count(t, nullableMarks+` AND table_name IN ('integrations', 'routes', 'teams', 'schedules',
+		'escalation_chains', 'lookup_tables', 'link_rules', 'connections', 'destinations', 'organizations',
+		'outbound_policies', 'oidc_settings')`); n != 12 {
+		t.Errorf("managed_by on %d of the 12 tables of 0056", n)
+	}
+	if n := h.count(t, nullableMarks+` AND table_name = 'message_profiles'`); n != 1 {
+		t.Error("message_profiles.managed_by must be nullable text without a default")
+	}
+	if n := h.count(t, marks); n != 13 {
+		t.Errorf("%d managed_by columns, want 13", n)
 	}
 
 	var profiles struct {

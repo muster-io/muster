@@ -24,6 +24,7 @@ files_touched:
   - internal/messageprofiles/profiles.go
   - internal/messageprofiles/profiles_test.go
   - internal/messageprofiles/query.sql
+  - internal/managedby/queries_test.go
   - sqlc.yaml
   - internal/messageprofiles/profiles_integration_test.go
   - internal/auth/permissions.go
@@ -38,6 +39,7 @@ files_touched:
   - design/prd/l1/defaults.md
   - internal/api/roles.go
   - test/e2e/built_in_message_profiles_test.go
+  - test/e2e/managed_by_test.go
 acceptance:
   - "[C-44.FR-1, C-44.AC-1] Two startups show exactly one profile per built-in key in the Organization, the same public IDs, Compact selected and the five configured styles."
   - "[C-44.FR-30, C-44.AC-1] A token without profile read access cannot list profiles. A foreign ID exposes neither content nor ownership. A catalogue read cannot grant access to Organization secrets."
