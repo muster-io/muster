@@ -13,6 +13,10 @@ ADR-0018). The one-message test of C-16 stays as it is; this capability carries 
 Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.md). The questions of the draft were
 decided by the maintainer in its review (#673).
 
+**Editor test sessions in 0.2.x.** [C-45](C-45-message-previews-and-editor-tests.md) leaves the run and the
+messages described by FR-6 here under their original rules. It adds a separate editor session with independent
+ownership, manual cleanup and an independent timeout.
+
 ## Scenarios
 
 1. The Admin opens the Destination `infra-critical`, chooses "Step-by-step test" with the source "Example" and the

@@ -11,6 +11,10 @@ Alert Groups, comes later in L2.
 
 Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.md).
 
+**Profile transition in 0.2.x.** [C-44](C-44-message-profiles.md) revises FR-1 to FR-8 for new Alert Groups. It
+preserves the previously configured presentation on upgrade. Its compatibility rules fix the affected open Alert
+Groups when an old setting is saved. Profile-only changes apply to future Alert Groups.
+
 ## Scenarios
 
 1. A firing `KubernetesContainerOOMKilled` Alert Group of three Alerts shows, in `infra-notice` on a phone: "#1287

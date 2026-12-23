@@ -43,6 +43,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   _Revised for L2 (2026-11-22):_ from C-43 a Page by direct message is sent and edited by the delivery worker from the
   table `direct_messages`, never reconciled (C-43.FR-9); the interactive path still serves only what a person waits
   for, the direct messages of Account links and the answers to presses among them.
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-45.FR-5 to C-45.FR-7 use interactive delivery for isolated editor test actions, including reply edits and manual cleanup. Normal delivery is unchanged.
 - **C-11.FR-3** Each Destination and each Connection has a limiter; a delivery waits for both (outgoing webhooks have
   only the Destination's). Every call takes one token, a send and an edit alike, since Telegram counts both against one
   budget per chat (C-14.FR-2). The limiters are shared by all replicas: their token buckets live in PostgreSQL, so

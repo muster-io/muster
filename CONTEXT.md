@@ -414,6 +414,21 @@ The final state of a delivery that retrying cannot fix, such as an unknown respo
 How long Muster collects new thread messages for an Alert Group before sending them as one.
 _Avoid_: Debounce
 
+**Message profile**:
+A named presentation of Root messages and Thread replies, with common settings and differences by messenger.
+A Route can inherit the Organization's choice or set its own. A Route profile sets routing behaviour separately.
+
+**Message block**:
+One identified part of a Message profile. Its identity stays with it through a move or a change of display name.
+
+**Pinned presentation**:
+The effective presentation kept by one Alert Group from creation, including all messenger variants and accepted
+changes made through earlier configuration operations.
+
+**Editor test session**:
+The set of test messages one user can update or remove from one editor for a verified Destination.
+The step-by-step Destination test has its own messages.
+
 **Fallback template**:
 The built-in message template Muster uses when a configured template fails.
 

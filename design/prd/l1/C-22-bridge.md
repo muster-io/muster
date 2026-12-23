@@ -102,6 +102,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   markup for a bridge. Thread replies, Storm summaries and test messages use the same body rules.
   _Revised for L2 (2026-10-26):_ from 0.2.0 the envelope of a Root message and of a test message also carries `layout`,
   the compact layout as plain-text data (C-29.FR-8).
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-19 extends version 1 with optional structured blocks and a separate capability for reply edits. Earlier envelopes and direct Page semantics remain usable.
 - **C-22.FR-5** When `info` declares `buttons`, a Root message carries the buttons of its status
   ([reference.md](reference.md#buttons-and-links-by-status)), with Snooze durations and then the Snooze presets
   (C-10.FR-18) as separate buttons, and a Reminder carries "Still on it" and "Unack" (C-17.FR-4). Each button has a
@@ -275,6 +276,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   its `/v1/` paths and `protocol_version` `1`. An additive change keeps version 1; a change that breaks bridges takes a
   new major path, and CI fails a pull request that breaks it (oasdiff against the base branch). It is published on the
   documentation site as a rendered reference, and it is licensed MIT.
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-19 keeps both copies of the capabilities schema synchronized and introduces an open block kind distinct from the existing order enum.
 - **C-22.FR-21** `muster bridge check <url>` runs the protocol against a bridge, without a Muster database, with the
   token from `--token-file` and a channel from `--channel`: `getInfo`; `checkChannel`; `postMessage`, and the same
   request again with its `Idempotency-Key`, which must return the same `message_id` with `replayed`; `editMessage`;
@@ -292,6 +294,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md). Th
   `direct_message_page` checks a Page with layout and any buttons, both returned ids and the edit that removes
   buttons (C-43.FR-7, C-43.FR-8 and C-43.FR-13). Like other optional steps in AC-22 and AC-25, this step is
   skipped where the bridge lacks the capability, including the example chat that supports Account link codes only.
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-19 to FR-21 add the four capability combinations and the shared request corpus to the CLI and SDK checks.
 - **C-22.FR-22** The example bridge, in Go under the MIT licence, lives in the repository of the Go bridge library
   (FR-25) and is built on it — never in Muster's repository, binary, image or chart (ADR-0017): a small chat server with
   its own web page — channels, Threads, buttons, direct messages, users found by login — that offers every feature of

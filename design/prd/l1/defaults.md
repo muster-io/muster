@@ -165,6 +165,42 @@ Other lifecycle values:
 | `message.layout_fields` | 10 fields in a Route's message layout, the `fields` Slack takes in one `section` (P-94, confirmed by S-209 and F-149); above that `422` (`too_long`) | built in | C-38 | decided |
 | `message.layout_preview_groups` | the 20 most recent Alert Groups of the Route offered by the layout preview | built in | C-38 | P-95 |
 
+## Message profiles
+
+Proposed for the 0.2.x releases of C-44 through C-46. The previous layout settings continue to describe the old
+API and pre-transition presentation. All values below are product settings or built-in behaviour.
+
+| Name | Default | Set on | Capability | Status |
+|---|---|---|---|---|
+| `organization.default_message_profile_id` | Built-in Compact at creation and upgrade | Organization | C-44 | decided |
+| `organization.message_status_styles` | firing 🔴 #d32f2f, acknowledged 🟠 #f57c00, snoozed ⚪ #9e9e9e, resolved 🟢 #388e3c, Storm ⛈ #6a1b9a | Organization, each status separately | C-44 | decided |
+| `organization.message_label_exclusions` | No additional exclusions. Exact keys or `*` masks | Organization with per-block changes | C-44 | proposed initial list |
+| `route.message_profile_id` | Inherit the Organization choice | Route, including Default route | C-44 | decided |
+| `route.message_overrides` | Empty unless there were explicit settings at upgrade | Route and channel | C-44 | decided |
+| `message_profile.alert_limit` | Compact 5, Detailed 10, range 1 through 20 | Profile, channel, Route or Thread | C-44 | decided |
+| `message_profile.distinct_values` | Compact count, Detailed five natural-order unique values and remainder | Labels block | C-44 | decided |
+| `message_profile.status_emoji_length` | 1 through 8 code points for Bridge compatibility | built in | C-44 | decided |
+| `destination.is_test` | false, including previously stored Destinations | Messenger Destination | C-45 | decided |
+| `message_test.idle_timeout` | 4 hours of inactivity, independent of `destination_test.idle_timeout` | built in | C-45 | decided |
+| `message_editor.undo_limit` | Last 100 actions | built in per editor | C-46 | decided |
+| `organization.message_profile_history_limit` | 50, range 1 through 100 including current | Organization | C-46 | decided |
+
+| Part | Compact | Detailed |
+|---|---|---|
+| Heading | One status emoji and linked #number and title, no status word | Same |
+| Summary | First value, bold | Same |
+| Description | First value, regular text | Shared value or differences per Alert, regular text |
+| Information | Start time | Start time, then end and duration only when resolved |
+| Route, Team, Severity and duplicate footer link | Hidden | Hidden |
+| Labels | Selected Route labels with the conventional selection when inherited | Group Labels and Common Labels in separate blocks, one pair per line |
+| Extra annotations | Off | Off |
+| Alert rows | A, one differing label in natural identifier order | D, all differences, newest firing first |
+| Single Alert | Instance labels then selected labels, suppress empty output | Same |
+| Resolved Alerts | After active rows, most recently resolved first, every line struck or the resolved emoji | Same |
+| Links | All current rules at creation, named links beside the matching Alert | Same |
+| Actions | The Destination's applicable buttons | Same |
+| Thread | Inherit the root Alert style | Same |
+
 ## Connections and Destinations
 
 | Name | Default | Set on | Capability | Status |

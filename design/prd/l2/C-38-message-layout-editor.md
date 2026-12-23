@@ -11,6 +11,11 @@ and the link to Muster.
 
 Names in the form `area.setting` refer to rows of [defaults.md](../l1/defaults.md).
 
+**Profile transition in 0.2.x.** The four-block contract below remains the old API representation.
+[C-44](C-44-message-profiles.md#compatibility-writes) preserves its reads, flags, independent resets and FR-14 edits,
+and defines the expanded editor, title, Thread overrides and limits. Its baseline draft preview and existing
+test work before [C-45](C-45-message-previews-and-editor-tests.md) adds simulation and editor sessions.
+
 ## Scenarios
 
 1. The Admin opens "Message layout" on the Route "Infrastructure". The preview shows #1287

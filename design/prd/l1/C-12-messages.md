@@ -62,10 +62,12 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   replaces the order above; the status colour, the notices, the footer and the buttons keep their meaning there, the
   `summary` is joined by the `description`, and the label sections give way to one line of the Route's "Labels in the
   message".
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-11 and C-44.FR-33 define the default block order and linked heading for new Alert Groups. Previously posted messages keep their pinned presentation.
 - **C-12.FR-2** A Route's Root message template, if set, renders only the body — items 3 to 8; the status colour,
   heading, links, notices, footer and buttons always come from Muster, so no template can lose the buttons or the link
   to Muster. A Route's line template, if set, replaces the default line of each Alert in item 8.
   _Revised for L2 (2026-10-26):_ from 0.2.0 a Root message template renders items 3 to 5 of C-29.FR-1 (C-29.FR-5).
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-12 retains previously configured templates and allows voluntary migration through a draft.
 - **C-12.FR-3** Built-in texts exist in English and Russian for: the default Root message, new-Alert Thread replies,
   Replacement, Reopen, Takeover, Snooze ended, rise to Urgent, resolution by the system, ack timeout notices, Unclaimed,
   Reminders, auto-unacknowledge, the Storm summary, delivered late, deleted and republished, and "no longer updated
@@ -88,6 +90,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   footer and buttons — is used, `muster_template_errors_total{route,destination,template}` grows, the Route shows a
   template error, the Timeline records it and the Internal alert `MusterTemplateError` is raised; it resolves when the
   template renders again. A failing Link rule is left out of the message and counted.
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-12 and FR-15 isolate failures and use a pinned profile or the protected minimum for profile messages. No emergency path may reveal all labels.
 - **C-12.FR-7** Safe output: alert data is escaped for the Destination's markup (HTML in Telegram, Markdown in
   Mattermost, mrkdwn in Slack — implemented by the adapters, C-13.FR-8, C-14.FR-13 and C-24.FR-7); `@` in alert data
   is neutralized with a
@@ -131,6 +134,7 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   _Revised for L2 (2026-11-22, #591, #626, #690):_ the Timeline records "Mention not delivered" with the reason
   `message_too_long` for each person, group, Team mention or mention of everyone left out, also in the Thread reply of
   a Page (C-28.FR-3).
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ For profiles, C-44.FR-15 reserves the protected minimum and reduces content by priority.
 - **C-12.FR-12** A Mention of a user with an Account link in the Destination's identity space uses the messenger's own
   form — `@username` in Mattermost, a `tg://user?id=` link whose text is the display name in Telegram, `<@U…>` in Slack,
   a Mention marker through a Bridge (C-22.FR-16) — and of a user without one the display name as text, which notifies

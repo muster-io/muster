@@ -25,6 +25,7 @@
   template mode — both, one after the other, when the Destination uses both.
   _Revised for L2 (2026-11-21, #375):_ from C-38 the message layout editor sends a test message with the layout it has
   not saved yet, built from the Alert Group its preview shows, of whichever Route (C-38.FR-17).
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-16 accepts a profile draft through the existing test. C-45.FR-5 defines a separate editor test session with its own side effects.
 - **C-16.FR-2** The result shows the request (Secrets, the Signing secret and tokens masked), the response status and
   body (truncated, shown as untrusted text, masked), extracted values, duration and the error class. When no limiter
   token is free within `delivery.interactive_budget`, nothing is sent and the step's error class is `limited`.
@@ -45,6 +46,7 @@
   sending it.
   _Revised for L2 (2026-10-26):_ from 0.2.0 the preview and the test message show the compact layout (C-29.FR-1) and the
   buttons of the Destination's set (C-28.FR-9).
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-2 and C-45.FR-1 also support server-side preview of an unsaved profile without a send.
 - **C-16.FR-5** Sending a test message is recorded in the Audit log.
 - **C-16.FR-6** Testing the full lifecycle on a test message (update, Thread replies, commands) is not part of L1.
 - **C-16.FR-7** A successful test of a Broken Destination ends its Broken state and resolves `MusterDestinationBroken`,
