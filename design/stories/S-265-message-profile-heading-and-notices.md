@@ -88,9 +88,12 @@ and differing annotations, including two descriptions without an Annotations blo
 errors on save and preview. Compare a Destination's effective buttons before and after hiding the block.
 Use a real Escalation chain and a Maintenance window to verify protected content even with service
 information disabled or absent. Compare the persisted title and messenger traffic before and after
-preview. Delay a Resolve Thread reply with a Mattermost Retry-After and advance the development
-clock. Verify the reply was sent and wait for both deliveries and Thread replies before counting
-preview traffic. Run the legacy C-38 and profile draft preview tests alongside the new end-to-end test.
+preview. Keep the test Route's first ack timeout beyond the 40-minute scenario. After each clock
+advance, wait for every replica to observe it. Delay only the second Resolve Thread reply with a
+Mattermost Retry-After. Check its pending retry, advance the clock past it and verify the two
+successful replies with one 429 between them on the same Root message. Wait for both deliveries and
+Thread replies before counting preview traffic. Repeat with one and two replicas. Run the legacy C-38
+and profile draft preview tests alongside the new end-to-end test.
 
 For Gone, Stale and a deleted Integration use the stored reason and text produced by ingestion. Expect
 one localized reason in English and Russian. Preserve the person's text on manual resolution. Check

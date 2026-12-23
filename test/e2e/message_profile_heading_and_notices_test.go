@@ -35,6 +35,20 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	}
 	buttons := c.buttonsOf(dest)
 	route := c.routeOf("Heading", "head", []string{"alertname"}, []string{dest}, "")
+	// Paging normally queues an ack timeout reply 15 minutes into each
+	// firing period. Keep this Route's timer outside the two clock jumps.
+	savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) {
+		o["policy"].(profileJSON)["ack_timeout"].(profileJSON)["first_interval_seconds"] = 3600
+	})
+	advanceAll := func(seconds int) {
+		t.Helper()
+		clock := advance(t, r, seconds)
+		for _, rep := range h.Replicas {
+			eventually(t, rep.name()+" on the advanced clock", func() bool {
+				return readClock(t, rep).OffsetSeconds == clock.OffsetSeconds
+			})
+		}
+	}
 	c.group("clock", "QueueDelay")
 	notify := func(status, reason string) {
 		t.Helper()
@@ -47,7 +61,10 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	}
 	notify("firing", "first notification")
 	group := c.groupOf("clock")
-	c.root(c.number(group))
+	root := c.root(c.number(group))
+	const resolvedReply = "Resolved automatically"
+	resolveReplies := `SELECT count(*) FROM thread_replies t JOIN alert_groups g ON g.id = t.alert_group_id
+		WHERE g.public_id = '` + group + `' AND t.event = 'resolved'`
 	traffic := &layoutPreview{compact: c, h: h}
 	title := c.alertGroup(group)["title"].(string)
 	post := func(draft profileJSON) profileJSON {
@@ -65,8 +82,20 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 				+ (SELECT count(*) FROM deliveries WHERE state = 'pending')
 				+ (SELECT count(*) FROM thread_replies WHERE state IN ('collecting','pending'))`) == 0
 		})
-		if minutes == 40 && h.count(t, `SELECT count(*) FROM thread_replies WHERE event = 'resolved' AND state = 'sent'`) != 2 {
-			t.Fatal("the delayed Resolve reply must be sent before preview")
+		if minutes > 0 {
+			want, replies := []int{http.StatusCreated}, int64(1)
+			if minutes == 40 {
+				want, replies = append(want, http.StatusTooManyRequests, http.StatusCreated), 2
+			}
+			var statuses []int
+			for _, call := range c.calls(http.MethodPost, "/api/v4/posts") {
+				if strings.Contains(call.Body, `"root_id":"`+root.ID+`"`) && strings.Contains(call.Body, resolvedReply) {
+					statuses = append(statuses, call.Status)
+				}
+			}
+			if sent := h.count(t, resolveReplies+` AND t.state = 'sent'`); sent != replies || !slices.Equal(statuses, want) {
+				t.Fatalf("Resolve replies before preview under %s: %v, %d sent", root.ID, statuses, sent)
+			}
 		}
 		before := traffic.sends()
 		seconds := int64(0)
@@ -143,7 +172,7 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 		profileFieldError(t, a, "/document/blocks/4/settings/icons/started_at")
 	}
 	delete(info, "icons")
-	advance(t, r, 1200)
+	advanceAll(1200)
 	notify("resolved", "resolved")
 	check("resolved", 20)
 	notify("firing", "firing again")
@@ -151,17 +180,16 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	if c.alertGroup(group)["reopen_count"] != float64(1) {
 		t.Fatal("not the original Alert Group after Reopen")
 	}
-	advance(t, r, 1200)
-	// Hold the second Resolve reply past the Root edit. Moving the clock
-	// after Resolve leaves the stored 40-minute duration unchanged.
-	c.fault(fakeserver.Fault{Path: "/api/v4/posts", BodyContains: `"root_id"`,
+	advanceAll(1200)
+	// A 429 holds the entire Connection. Target only the second Resolve
+	// reply, then wait for its retry to commit before releasing the hold.
+	c.fault(fakeserver.Fault{Path: "/api/v4/posts", BodyContains: resolvedReply,
 		Status: http.StatusTooManyRequests, RetryAfterSeconds: 120, Times: 1})
 	notify("resolved", "resolved")
 	eventually(t, "delayed Resolve reply", func() bool {
-		return h.count(t, `SELECT count(*) FROM thread_replies
-			WHERE event = 'resolved' AND state = 'pending' AND last_error_class = 'retry_after'`) == 1
+		return h.count(t, resolveReplies+` AND t.state = 'pending' AND t.last_error_class = 'retry_after'`) == 1
 	})
-	advance(t, r, 121)
+	advanceAll(121)
 	check("resolved", 40)
 
 	// A separate sample exercises the state-dependent actions and the
