@@ -99,6 +99,7 @@ func Resolve(d Draft, channel string) (Resolved, error) {
 
 func resolveChannel(d Draft, ch string) (Resolved, error) {
 	r := Resolved{Sources: make(map[string]*BlockSource), Thread: make(map[string]any), ThreadSources: make(map[string]Layer)}
+	threadPaths := map[string]string{}
 	for _, l := range []struct {
 		layer    Layer
 		path     string
@@ -116,7 +117,7 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 		if l.layer == ProfileCommon {
 			thread, path = d.Thread, ""
 		}
-		if err := applySettings("thread", r.Thread, r.ThreadSources, nil, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
+		if err := applySettings("thread", r.Thread, r.ThreadSources, threadPaths, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
 			return Resolved{}, err
 		}
 		if err := r.validateCombination(); err != nil {
@@ -132,8 +133,12 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 		for key, v := range b.Settings {
 			if _, explicit := r.Thread[key]; !explicit && key != "enabled" {
 				r.Thread[key], r.ThreadSources[key] = v, r.Sources[b.ID].Settings[key]
+				threadPaths[key] = r.Sources[b.ID].paths[key]
 			}
 		}
+	}
+	if err := validateAlertStyle(r.Thread, &BlockSource{Settings: r.ThreadSources, paths: threadPaths}, nil); err != nil {
+		return Resolved{}, err
 	}
 	return r, nil
 }

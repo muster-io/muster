@@ -17,6 +17,7 @@ files_touched:
   - internal/messageprofiles/resolve_test.go
   - internal/messageprofiles/validate.go
   - internal/messageprofiles/validate_test.go
+  - internal/messages/preview.go
   - internal/messages/profilepreview.go
   - internal/messages/profilepreview_test.go
   - internal/api/templates.go

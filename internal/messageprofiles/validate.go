@@ -103,13 +103,16 @@ func applySettings(kind string, dst map[string]any, sources map[string]Layer, pa
 		if !settingAllowed(kind, key) {
 			return invalid(p, "This setting does not apply to this block.")
 		}
-		if err := validateValue(kind, key, v, p); err != nil {
+		if key == "rules" {
+			rules, err := canonicalRules(v, p)
+			if err != nil {
+				return err
+			}
+			v = rules
+		} else if err := validateValue(kind, key, v, p); err != nil {
 			return err
 		}
-		dst[key], sources[key] = v, layer
-		if paths != nil {
-			paths[key] = p
-		}
+		dst[key], sources[key], paths[key] = v, layer, p
 	}
 	return nil
 }
@@ -153,9 +156,31 @@ func stringList(v any) ([]string, bool) {
 	return nil, false
 }
 
+// canonicalRules never rewrites the draft or an array owned by a saved profile.
+func canonicalRules(v any, path string) (any, error) {
+	if v == "all" {
+		return "all", nil
+	}
+	ids, ok := stringList(v)
+	if !ok {
+		return nil, invalid(path, "Expected all or a list of Link rule IDs.")
+	}
+	out := make([]string, len(ids))
+	seen := map[string]bool{}
+	for i, id := range ids {
+		normalized, err := publicid.Parse(publicid.LinkRule, id)
+		if err != nil || seen[normalized] {
+			return nil, invalid(fmt.Sprintf("%s/%d", path, i), "Expected a distinct Link rule ID.")
+		}
+		out[i] = normalized
+		seen[normalized] = true
+	}
+	return out, nil
+}
+
 func validateValue(kind, key string, v any, path string) error {
 	s, isString := v.(string)
-	valid := false
+	var valid bool
 	switch key {
 	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names":
 		_, valid = v.(bool)
@@ -176,23 +201,6 @@ func validateValue(kind, key string, v any, path string) error {
 		valid = n >= 1
 	case "fields", "annotations", "exclude", "allow":
 		_, valid = stringList(v)
-	case "rules":
-		if s == "all" {
-			return nil
-		}
-		ids, ok := stringList(v)
-		if !ok {
-			break
-		}
-		seen := map[string]bool{}
-		for i, id := range ids {
-			normalized, err := publicid.Parse(publicid.LinkRule, id)
-			if err != nil || seen[normalized] {
-				return invalid(fmt.Sprintf("%s/%d", path, i), "Expected a distinct Link rule ID.")
-			}
-			seen[normalized] = true
-		}
-		valid = true
 	case "labels":
 		_, valid = stringList(v)
 		if kind != "labels" && isString {
@@ -231,7 +239,8 @@ func (r *Resolved) validateCombination() error {
 		switch b.Kind {
 		case "heading":
 			if b.Settings["show_title"] == false && b.Settings["show_number"] == false && b.Settings["template"] == nil {
-				return invalid(r.Sources[b.ID].paths["show_title"], "The Heading needs a title or number.")
+				src := r.Sources[b.ID]
+				return invalid(latestField(src.field("show_title"), src.field("show_number")), "The Heading needs a title or number.")
 			}
 		case "alerts":
 			alerts = b
@@ -239,23 +248,61 @@ func (r *Resolved) validateCombination() error {
 			description = b
 		}
 	}
-	if alerts.Settings["format"] != "a" {
+	var perAlert *BlockSource
+	if description.Settings["differences"] == "per_alert" {
+		perAlert = r.Sources[description.ID]
+	}
+	return validateAlertStyle(alerts.Settings, r.Sources[alerts.ID], perAlert)
+}
+
+type settingField struct {
+	layer Layer
+	path  string
+}
+
+func (s *BlockSource) field(key string) settingField {
+	return settingField{layer: s.Settings[key], path: s.paths[key]}
+}
+
+// A combination error points at the most specific edit that introduced it.
+// In one layer an explicit Thread setting wins over the inherited root setting.
+func latestField(first settingField, others ...settingField) string {
+	order := []Layer{ProfileCommon, ProfileChannel, RouteCommon, RouteChannel}
+	for _, other := range others {
+		if slices.Index(order, other.layer) > slices.Index(order, first.layer) ||
+			other.layer == first.layer && strings.Contains(other.path, "/thread/") && !strings.Contains(first.path, "/thread/") {
+			first = other
+		}
+	}
+	return first.path
+}
+
+// validateAlertStyle checks the effective root or Thread after inheritance.
+// Only the root can also have a per-Alert Description block.
+func validateAlertStyle(values map[string]any, src, perAlert *BlockSource) error {
+	if values["format"] != "a" || values["enabled"] == false {
 		return nil
 	}
-	const detail = "Inline format A needs one label and no per-Alert text. Use D for detailed rows."
-	if description.Settings["differences"] == "per_alert" {
-		return invalid(r.Sources[description.ID].paths["differences"], detail)
+	conflict := func(field settingField) error {
+		fields := []settingField{src.field("format"), src.field("enabled")}
+		if perAlert != nil {
+			fields = append(fields, perAlert.field("enabled"))
+		}
+		path := latestField(field, fields...)
+		return invalid(path, "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
 	}
-	paths := r.Sources[alerts.ID].paths
-	labels := alerts.Settings["labels"]
-	if values, ok := stringList(labels); ok && len(values) != 1 || !ok && labels != nil && labels != "distinguishing" {
-		return invalid(paths["labels"], detail)
+	if perAlert != nil {
+		return conflict(perAlert.field("differences"))
 	}
-	if rows, _ := stringList(alerts.Settings["annotations"]); len(rows) > 0 {
-		return invalid(paths["annotations"], detail)
+	labels := values["labels"]
+	if names, ok := stringList(labels); ok && len(names) != 1 || !ok && labels != nil && labels != "distinguishing" {
+		return conflict(src.field("labels"))
 	}
-	if template, _ := alerts.Settings["template"].(string); strings.ContainsAny(template, "\r\n") {
-		return invalid(paths["template"], detail)
+	if rows, _ := stringList(values["annotations"]); len(rows) > 0 {
+		return conflict(src.field("annotations"))
+	}
+	if template, _ := values["template"].(string); strings.ContainsAny(template, "\r\n") {
+		return conflict(src.field("template"))
 	}
 	return nil
 }

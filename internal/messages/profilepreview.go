@@ -41,7 +41,9 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	res := ProfilePreview{Sample: SampleExample}
 	switch {
 	case in.AlertGroupID != "":
-		src, err = r.readGroup(ctx, r.db, in.AlertGroupID, true)
+		// Load only fields used by the available sections. Full delivery reads
+		// evaluate Link rules and report failures against the real Alert Group.
+		src, err = r.readGroupWith(ctx, r.db, in.AlertGroupID, true, r.loadGroup)
 		if err == nil && in.RouteID != "" {
 			src.Route = set.route
 		}
@@ -57,6 +59,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	}
 	src.Route.Language = language(cmp.Or(in.Language, src.Route.Language))
 	layout := DefaultLayout(CompactAlertsListed)
+	layout.ShowAlerts, layout.ShowLabels, layout.ShowLinks = false, false, false
 	src.Route.Layout = &layout
 	m, err := r.previewMessage(src, TemplateRootMessage, nil, in.Format)
 	if err != nil {

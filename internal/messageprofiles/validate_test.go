@@ -104,3 +104,72 @@ func TestDraftDuplicateAcrossChannels(t *testing.T) {
 		t.Errorf("different occurrences shared an ID: %v", err)
 	}
 }
+
+func TestEffectiveThreadFormat(t *testing.T) {
+	for key, bad := range map[string]any{"labels": []any{"pod", "node"}, "annotations": []any{"region"}, "template": "first\nsecond"} {
+		t.Run(key, func(t *testing.T) {
+			d := Draft{Document: builtin(Compact)}
+			thread := map[string]any{key: bad}
+			d.RouteChannels = map[string]Override{"telegram": {Thread: thread}}
+			for _, ch := range []string{"telegram", "bridge"} {
+				_, err := Resolve(d, ch)
+				var f *FieldError
+				if !errors.As(err, &f) || f.Pointer != "/route_channels/telegram/thread/"+key || !strings.Contains(f.Detail, "Use D") {
+					t.Fatalf("in %s: %v", ch, err)
+				}
+			}
+			thread["format"] = "d"
+			resolveDraft(t, d)
+			d.RouteChannels["telegram"] = Override{Thread: thread, ResetThread: []string{"format"}}
+			if _, err := Resolve(d, "slack"); err == nil {
+				t.Fatal("reset lost inherited format A")
+			}
+			d.RouteChannels = nil
+			d.Thread = map[string]any{key: bad, "format": "d"}
+			d.Route = Override{Thread: map[string]any{"format": "a"}}
+			if _, err := Resolve(d, "telegram"); err == nil || !strings.Contains(err.Error(), "/route_override/thread/format") {
+				t.Fatalf("changing only the format: %v", err)
+			}
+		})
+	}
+}
+
+func TestDraftFormatChangePointsToOverride(t *testing.T) {
+	d := Draft{Document: builtin(Detailed)}
+	var alerts string
+	for _, b := range d.Document.Blocks {
+		if b.Kind == "alerts" {
+			alerts = b.ID
+		}
+	}
+	edit := Override{Changes: []Change{{ID: alerts, Settings: map[string]any{"format": "a"}}}}
+	d.Route = edit
+	check := func(path string) {
+		t.Helper()
+		_, err := Resolve(d, "mattermost")
+		var f *FieldError
+		if !errors.As(err, &f) || f.Pointer != path+"/changes/0/settings/format" || !strings.Contains(f.Detail, "Use D") {
+			t.Errorf("want edit in %s, got %v", path, err)
+		}
+	}
+	check("/route_override")
+	d.Route = Override{}
+	d.RouteChannels = map[string]Override{"telegram": edit}
+	check("/route_channels/telegram")
+	d.RouteChannels = nil
+	d.ProfileChannels = map[string]Override{"slack": edit}
+	check("/profile_channels/slack")
+}
+
+func TestDraftCanonicalRuleIDs(t *testing.T) {
+	for _, input := range []any{[]any{"kr0000000000aa"}, []string{"kr0000000000aa"}} {
+		d := profileDraft()
+		d.Document.Blocks[4].Settings = map[string]any{"rules": input}
+		got := resolveDraft(t, d)
+		ids, ok := stringList(got.Blocks[4].Settings["rules"])
+		original, _ := stringList(input)
+		if !ok || !slices.Equal(ids, []string{"KR0000000000AA"}) || original[0] != "kr0000000000aa" {
+			t.Errorf("ids %v, input %v", ids, original)
+		}
+	}
+}

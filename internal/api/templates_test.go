@@ -470,6 +470,8 @@ func TestPreviewProfilePermissions(t *testing.T) {
 		{`"alert_group_id":"AG0000000000AB"`, "alert-groups:read", []auth.Permission{"alerts:read"}},
 		{`"alert_group_id":"AG0000000000AB"`, "alerts:read", []auth.Permission{"alert-groups:read"}},
 		{`"stored_snapshot_id":"SS0000000000AB"`, "stored-snapshots:read", []auth.Permission{"alert-groups:read", "alerts:read"}},
+		{`"stored_snapshot_id":"SS0000000000AB"`, "alerts:read", []auth.Permission{"alert-groups:read", "stored-snapshots:read"}},
+		{`"stored_snapshot_id":"SS0000000000AB"`, "alert-groups:read", []auth.Permission{"alerts:read", "stored-snapshots:read"}},
 		{`"route_channels":{"bridge":{"blocks":[{"id":"MB0000000000AB","kind":"links","settings":{"rules":["KRAAAAAAAAAAAA"]}}]}}`, "link-rules:read", nil},
 	} {
 		for _, token := range []string{fullToken, serviceToken} {
@@ -508,13 +510,16 @@ func TestPreviewMessageProfileAPI(t *testing.T) {
 	a := post(`{"profile_id":"MP0000000000AA","route_id":"RTAAAAAAAAAAAA","channel":"telegram","language":"ru",
         "alert_group_id":"AG0000000000AA","destination_id":"DS0000000000AA","thread":{"limit":5},
         "profile_channels":{"telegram":{"changes":[{"id":"MB0000000000AB","settings":{"limit":5}}]}},
-        "route_override":{"blocks":[{"id":"MB0000000000AC","kind":"links","settings":{"rules":["KRAAAAAAAAAAAA"]}}],
+        "route_override":{"blocks":[{"id":"MB0000000000AC","kind":"links","settings":{"rules":["kraaaaaaaaaaaa"]}}],
             "changes":[{"id":"MB0000000000AB","settings":{"limit":20}}]},
         "route_channels":{"telegram":{"changes":[{"id":"MB0000000000AB","settings":{"limit":7},"reset":["limit"]}]}}}`)
 	if a.status != http.StatusOK || len(f.profiles) != 1 {
 		t.Fatalf("draft: %d %s", a.status, a.body)
 	}
 	res := a.json(t)
+	if rules := res["blocks"].([]any)[2].(map[string]any)["settings"].(map[string]any)["rules"].([]any); len(rules) != 1 || rules[0] != ruleID {
+		t.Fatalf("noncanonical Link rule IDs: %v", rules)
+	}
 	in := f.profiles[0]
 	if in.Format != messages.MarkupHTML || in.RouteID != routeID || in.AlertGroupID != "AG0000000000AA" || in.Buttons == nil ||
 		in.Language != "ru" || res["profile_etag"] != `"6"` || res["route_etag"] != `"3"` || len(res["sections"].([]any)) != 3 ||
@@ -552,5 +557,41 @@ func TestPreviewMessageProfileAPI(t *testing.T) {
 		if a = post(minimalDraft); a.status != status {
 			t.Errorf("%v: %d %s", err, a.status, a.body)
 		}
+	}
+}
+
+func TestPreviewSavedProfileFormatErrors(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "message-profiles:read"}
+	f := &fakeTemplates{}
+	profile := &fakeProfiles{profile: messageprofiles.Profile{Summary: messageprofiles.Summary{PublicID: compactID, Version: 1}}}
+	x.srv.messageProfiles, x.srv.templates, x.srv.organization = profile, f, newFakeOrganization()
+	post := func(fields, pointer string) {
+		t.Helper()
+		body := `{"channel":"bridge","profile_id":"` + compactID + `",` + fields + `}`
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusUnprocessableEntity {
+			t.Fatalf("want 422, got %d %s", a.status, a.body)
+		}
+		item := a.json(t)["errors"].([]any)[0].(map[string]any)
+		if item["pointer"] != pointer || !strings.Contains(item["detail"].(string), "Use D") {
+			t.Errorf("want %s and format D hint: %s", pointer, a.body)
+		}
+	}
+	profile.profile.Document.Blocks = []messageprofiles.Block{
+		{ID: "MB0000000000AA", Kind: "heading"},
+		{ID: "MB0000000000AB", Kind: "alerts", Settings: map[string]any{"format": "a", "labels": "distinguishing"}},
+	}
+	for key, value := range map[string]string{"labels": `["pod","node"]`, "annotations": `["region"]`, "template": `"one\ntwo"`} {
+		post(`"route_channels":{"telegram":{"thread":{"`+key+`":`+value+`}}}`, "/route_channels/telegram/thread/"+key)
+	}
+	profile.profile.Document.Blocks[1].Settings = map[string]any{"format": "d", "labels": "all_differences"}
+	profile.profile.Document.Blocks = append(profile.profile.Document.Blocks,
+		messageprofiles.Block{ID: "MB0000000000AC", Kind: "description", Settings: map[string]any{"differences": "per_alert"}})
+	const change = `{"changes":[{"id":"MB0000000000AB","settings":{"format":"a"}}]}`
+	post(`"route_override":`+change, "/route_override/changes/0/settings/format")
+	post(`"route_channels":{"telegram":`+change+`}`, "/route_channels/telegram/changes/0/settings/format")
+	if len(f.profiles) != 0 {
+		t.Error("rejected changes reached the renderer")
 	}
 }

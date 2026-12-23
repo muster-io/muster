@@ -172,6 +172,9 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 		if a.status != http.StatusUnprocessableEntity || got != pointer || code == "" {
 			t.Errorf("want 422 at %s, got %d %s", pointer, a.status, a.body)
 		}
+		if (strings.Contains(pointer, "/thread/") || strings.HasSuffix(pointer, "/settings/format")) && !strings.Contains(string(a.body), "Use D") {
+			t.Errorf("missing format D suggestion at %s: %s", pointer, a.body)
+		}
 	}
 	for _, tc := range []struct {
 		over    obj
@@ -187,11 +190,29 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 		invalid(draft, tc.pointer)
 	}
 	invalid(obj{"channel": "telegram", "profile_id": saved["id"], "stored_snapshot_id": snapshot, "alert_group_id": group}, "/stored_snapshot_id")
+	// Even an unselected channel must respect the inherited style. A patch
+	// against a saved parent has no /document to point at.
+	for key, value := range (obj{"labels": []string{"pod", "node"}, "annotations": []string{"region"}, "template": "one\ntwo"}) {
+		invalid(obj{"channel": "bridge", "profile_id": saved["id"],
+			"route_channels": obj{"telegram": obj{"thread": obj{key: value}}}}, "/route_channels/telegram/thread/"+key)
+	}
+	detailed := profiles["detailed"]
+	var alertBlockID string
+	for _, item := range detailed["document"].(obj)["blocks"].([]any) {
+		b := item.(obj)
+		if b["kind"] == "alerts" {
+			alertBlockID = b["id"].(string)
+		}
+	}
+	change := obj{"changes": []obj{{"id": alertBlockID, "settings": obj{"format": "a"}}}}
+	invalid(obj{"channel": "telegram", "profile_id": detailed["id"], "route_override": change},
+		"/route_override/changes/0/settings/format")
+	invalid(obj{"channel": "telegram", "profile_id": detailed["id"], "route_channels": obj{"telegram": change}},
+		"/route_channels/telegram/changes/0/settings/format")
 	for _, tc := range []struct {
 		body   obj
 		status int
 	}{
-		{obj{"channel": "telegram", "profile_id": "MP0000000000ZZ"}, 404},
 		{obj{"channel": "telegram", "profile_id": saved["id"], "profile_etag": "stale"}, 412},
 		{obj{"channel": "telegram", "profile_id": saved["id"], "route_id": route, "route_etag": "stale"}, 412},
 	} {
@@ -221,6 +242,8 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 		{"alert_group_id", group, "alerts:read", []string{"alert-groups:read"}},
 		{"alert_group_id", group, "alert-groups:read", []string{"alerts:read"}},
 		{"stored_snapshot_id", snapshot, "stored-snapshots:read", []string{"alert-groups:read", "alerts:read"}},
+		{"stored_snapshot_id", snapshot, "alerts:read", []string{"alert-groups:read", "stored-snapshots:read"}},
+		{"stored_snapshot_id", snapshot, "alert-groups:read", []string{"alerts:read", "stored-snapshots:read"}},
 	} {
 		client := previewOnly
 		if len(tc.extra) > 0 {
@@ -236,6 +259,7 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 	if a := viewer.do(http.MethodPost, profilePreviews, draftJSON(t, minimal)); a.status != http.StatusForbidden {
 		t.Errorf("Viewer Service account: %d", a.status)
 	}
+	checkForeignDraftParent(t, h, c.api)
 	if after, etag := rt.read(); etag != tag || !reflect.DeepEqual(after, initial) {
 		t.Error("a preview changed the Route or its ETag")
 	}
@@ -247,5 +271,39 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 	}
 	if h.count(t, countSQL) != count || h.count(t, versionSQL) != versions || h.count(t, updatesSQL) != updates {
 		t.Error("a preview changed deliveries, Desired states or the open Alert Group queue")
+	}
+}
+
+// No public operation creates a second Organization. Seed only this foreign
+// fixture directly and exercise both lookups through the actual preview API.
+func checkForeignDraftParent(t *testing.T, h *Harness, api patClient) {
+	t.Helper()
+	h.exec(t, `WITH other AS (
+        INSERT INTO organizations (public_id,name,time_zone,severity_label,severity_mapping,severity_styles,
+            critical_is_urgent,instance_labels,retention_stored_snapshots_days,retention_alert_details_days,
+            retention_alert_group_summaries_days,retention_audit_log_days,totp_required,oidc_token_grace_seconds,
+            created_at,updated_at)
+        SELECT 'RG0000000000BB','Foreign',time_zone,severity_label,severity_mapping,severity_styles,
+            critical_is_urgent,instance_labels,14,90,730,365,totp_required,oidc_token_grace_seconds,
+            created_at,updated_at FROM organizations RETURNING id,created_at,updated_at)
+        INSERT INTO message_profiles (org_id,public_id,name,managed_by,format_version,document,created_at,updated_at)
+        SELECT id,'MP0000000000BB','Foreign profile','terraform',1,
+            '{"blocks":[{"id":"MB0000000000BB","kind":"heading","settings":{}}]}',created_at,updated_at FROM other`)
+	foreign := h.text(t, `SELECT p.public_id FROM message_profiles p JOIN organizations o ON p.org_id=o.id
+        WHERE o.public_id='RG0000000000BB' AND p.name='Foreign profile'`)
+	var missing map[string]any
+	for _, id := range []string{"MP0000000000ZZ", foreign} {
+		a := api.do(http.MethodPost, profilePreviews, draftJSON(t, map[string]any{"channel": "telegram", "profile_id": id}))
+		var problem map[string]any
+		decode(t, a, &problem)
+		if a.status != http.StatusNotFound || a.header.Get("ETag") != "" || problem["detail"] != "No such Message profile." ||
+			len(problem) != 5 || problem["instance"] != profilePreviews || problem["type"] == nil || problem["title"] == nil ||
+			problem["status"] != float64(404) {
+			t.Fatalf("unexpected response to a missing or foreign parent: %d %s", a.status, a.body)
+		}
+		if missing != nil && !reflect.DeepEqual(missing, problem) {
+			t.Errorf("a foreign profile differed from a missing one: %v", problem)
+		}
+		missing = problem
 	}
 }
