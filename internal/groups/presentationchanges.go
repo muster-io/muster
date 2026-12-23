@@ -63,6 +63,8 @@ type presentationEdit struct {
 	fields           map[string]presentationField
 	edits            messageprofiles.LegacyEdits
 	groupKey, labels []string
+	renamed          bool
+	check            messageprofiles.PinnedTemplateCheck
 }
 
 func (e *presentationEdit) put(path string, value any, reset bool) {
@@ -70,7 +72,8 @@ func (e *presentationEdit) put(path string, value any, reset bool) {
 }
 
 func routeEdit(before, next routing.Route, changes messageprofiles.LegacyEdits) presentationEdit {
-	e := presentationEdit{fields: map[string]presentationField{}, edits: changes, groupKey: next.GroupKey, labels: next.MessageLabels}
+	e := presentationEdit{fields: map[string]presentationField{}, edits: changes,
+		groupKey: next.GroupKey, labels: next.MessageLabels, renamed: before.Name != next.Name}
 	// A new key changes the derived display list, never the key by which
 	// these Alerts were grouped. Explicit labels mask this until reset.
 	if !next.OwnMessageLabels && !slices.Equal(before.GroupKey, next.GroupKey) {
@@ -151,14 +154,12 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 		case "/instance_labels":
 			p.InstanceLabels = f.Value.([]string)
 		case "/group_key":
-			p.DisplayGroupKey = e.groupKey
-			if !p.OwnLabels {
-				p.Labels = e.labels
-			}
+			p.DisplayGroupKey, recompute = e.groupKey, true
 		case "/message_labels":
 			// Explicit channel choices stay in their own blocks. The
 			// fallback is the Route list, never another channel's choice.
 			p.OwnLabels, p.Labels, p.DisplayGroupKey = !f.Reset, e.labels, e.groupKey
+			recompute = recompute || f.Reset
 		default:
 			if strings.HasPrefix(path, "/message_layout/") {
 				p.OwnLayout = !f.Reset
@@ -179,7 +180,7 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 		if len(e.edits[ch]) == 0 {
 			continue
 		}
-		if err := c.ApplyPinned(e.edits[ch]); err != nil {
+		if err := c.ApplyPinned(e.edits[ch], e.check); err != nil {
 			return err
 		}
 		p.Channels[ch] = c
@@ -194,12 +195,13 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 
 // SaveRoutePresentation runs with the Route already locked. Profile and
 // assignment-only edits never enter the group walk.
-func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, before, next routing.Route) (bool, error) {
+func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, before, next routing.Route, check messageprofiles.PinnedTemplateCheck) (bool, error) {
 	changes, err := next.LegacyEdits()
 	if err != nil {
 		return false, err
 	}
 	edit := routeEdit(before, next, changes)
+	edit.check = check
 	if len(edit.fields) == 0 {
 		// A rename alone still uses the ordinary Route walk. When a
 		// change is captured, its recipients already see the new name.
@@ -207,7 +209,7 @@ func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, 
 	}
 	kind := KindRouteMessageSettings
 	_, key := edit.fields["/group_key"]
-	if _, labels := edit.fields["/message_labels"]; labels || key || before.Name != next.Name {
+	if _, labels := edit.fields["/message_labels"]; labels || key || edit.renamed {
 		kind = KindRouteMessageLabels
 	}
 	return s.captureEdit(ctx, dbgen.New(tx), before.ID, kind, edit)
@@ -233,6 +235,7 @@ type presentationSaves interface {
 	StartPresentation(context.Context, dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error)
 	LockPresentationWork(context.Context, int64) (int64, error)
 	PresentationRecipients(context.Context, dbgen.PresentationRecipientsParams) ([]dbgen.PresentationRecipientsRow, error)
+	RememberDisplayGroupKey(context.Context, dbgen.RememberDisplayGroupKeyParams) (int64, error)
 	SavePresentationChange(context.Context, dbgen.SavePresentationChangeParams) (int64, error)
 }
 
@@ -259,19 +262,42 @@ func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID 
 		if err != nil {
 			return false, err
 		}
+		labels := p.Labels
 		if err := edit.apply(p, row.GroupKeyLabels); err != nil {
 			return false, err
+		}
+		doc, err := json.Marshal(p)
+		if err != nil {
+			return false, err
+		}
+		// A newly included Severity label can be invisible under this
+		// recipient's own settings, yet matter after a later label change.
+		if _, key := edit.fields["/group_key"]; key && len(edit.fields) == 1 && !edit.renamed && slices.Equal(labels, p.Labels) {
+			n, err := q.RememberDisplayGroupKey(ctx, dbgen.RememberDisplayGroupKeyParams{OrgID: s.orgID, AlertGroupID: row.ID,
+				WorkRouteID: row.RouteID, Revision: row.Revision, Document: doc})
+			if err != nil {
+				return false, err
+			}
+			if n != 1 {
+				return false, errors.New("concurrent Alert Group display key update")
+			}
+			continue
 		}
 		revision := row.Revision + 1
 		for key, field := range edit.fields {
 			field.Revision = revision
+			if key == "/message_labels" && field.Reset {
+				// A recipient may have been closed during a Team or Severity
+				// label edit. Record exactly what its channels will display.
+				values := make(map[string][]string, len(p.Channels))
+				for name, channel := range p.Channels {
+					values[name] = channel.LegacyLabels(p.Labels)
+				}
+				field.Value = values
+			}
 			edit.fields[key] = field
 		}
 		fields, err := json.Marshal(edit.fields)
-		if err != nil {
-			return false, err
-		}
-		doc, err := json.Marshal(p)
 		if err != nil {
 			return false, err
 		}

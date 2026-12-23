@@ -1573,14 +1573,20 @@ effective document, the changed fields with their values, reset flags and revisi
 revision for each recipient. A later event reads this result immediately. Neither deletion of a
 profile nor a later change of parent is needed to interpret it. A Route reset stores each channel's
 resolved labels separately. The display key used for computed labels can follow a Route edit while
-the Alert Group keeps its original grouping labels, values and hash.
+the Alert Group keeps its original grouping labels, values and hash. The calculation uses the
+recipient's own Team and Severity label names. A key that leaves the list unchanged updates only this
+input. It preserves both revisions and the changed fields. With no earlier edits, both revisions
+are zero and the field map is empty. No work is requested.
 
 One marked `open_group_updates` row per Route wakes the existing worker. It reads only recorded IDs
 whose applied revision is behind, under the same ordering lock as the saves and moves. A move
 transfers pending work to the Default route. A batch renders the locked current state and acknowledges
 only that revision in the same transaction. For a pending Team label revision the batch also evaluates
 Teams before commit, including when the wake-up came from a Route change. Other recipients sharing
-that wake-up keep their own revisions. Older rows keep their original cursor and lease semantics.
+that wake-up keep their own revisions. Every marked batch takes the exclusive Team evaluation lock
+before the presentation work lock. A Snapshot can therefore finish its Route work before the batch
+lists recipients, even when the wake-up predated the Team label edit. Older rows keep their original
+cursor and lease semantics.
 Production and a mixed installation keep using the preceding path until activation.
 
 Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),

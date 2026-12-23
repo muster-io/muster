@@ -35,6 +35,7 @@ files_touched:
   - internal/messageprofiles/upgrade_test.go
   - internal/messageprofiles/impact_test.go
   - internal/messageprofiles/projection.go
+  - internal/messageprofiles/templates.go
   - internal/runtime/runtime.go
   - test/upgrade/migrations_test.go
   - test/upgrade/legacy_test.go
@@ -96,6 +97,9 @@ None.
   same result for ordinary events, retries and key rotation. Delivery's rerender.go covers only
   the last of those. No new API operation, permission or problem code is needed.
 
+- Reuse the profile sandbox and single-line checks when an old visibility edit
+  enables a private template on an existing recipient. A display key change
+  without a change to computed labels requires no delivery revision.
 - Extend the impact tests through binding the reset and calling updateRoute.
   A confirmed block deletion can leave a shorter order in the saved positions.
 - Exercise both the full C-38 representation and the narrower per-recipient

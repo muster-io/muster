@@ -7286,7 +7286,7 @@ type LockTeamEvaluationParams struct {
 // keyed by the Organization) exclusively, before a batch of team_evaluation, organization_message_settings, team_name,
 // organization_links, user_name, account_links or service_account_name lists its Alert Groups: it waits for every Snapshot in flight, which routing takes it shared
 // for before it reads the stamp of the classification, so that the batch lists the Alert Groups those Snapshots created
-// or changed.
+// or changed. Marked work can carry a Team label regardless of kind and takes it before LockPresentationWork.
 func (q *Queries) LockTeamEvaluation(ctx context.Context, arg LockTeamEvaluationParams) error {
 	_, err := q.db.Exec(ctx, lockTeamEvaluation, arg.LockClass, arg.OrgID)
 	return err
@@ -7905,6 +7905,39 @@ func (q *Queries) ReachPageUsers(ctx context.Context, arg ReachPageUsersParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const rememberDisplayGroupKey = `-- name: RememberDisplayGroupKey :execrows
+INSERT INTO alert_group_presentation_changes
+    (org_id, alert_group_id, work_route_id, desired_revision, fields, document)
+VALUES ($1, $2, $3, 0, '{}', $4::jsonb)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET document = excluded.document
+WHERE alert_group_presentation_changes.org_id = $1
+  AND alert_group_presentation_changes.desired_revision = $5::bigint
+`
+
+type RememberDisplayGroupKeyParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	WorkRouteID  int64
+	Document     []byte
+	Revision     int64
+}
+
+// The save holds the same locks as SavePresentationChange. Preserve all
+// pending fields and progress when only the display input has changed.
+func (q *Queries) RememberDisplayGroupKey(ctx context.Context, arg RememberDisplayGroupKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, rememberDisplayGroupKey,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.WorkRouteID,
+		arg.Document,
+		arg.Revision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const resolveMemberships = `-- name: ResolveMemberships :exec

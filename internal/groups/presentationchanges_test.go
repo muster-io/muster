@@ -67,7 +67,7 @@ func TestPresentationFieldChanges(t *testing.T) {
 	if len(routeEdit(b, b, nil).fields) != 0 || len(organizationEdit(o, o).fields) != 0 {
 		t.Fatal("unchanged inputs became edits")
 	}
-	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, b, b); err != nil || !ok {
+	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, b, b, nil); err != nil || !ok {
 		t.Fatalf("no-op %t %v", ok, err)
 	}
 	for _, bad := range []string{"{", "{}"} {
@@ -80,6 +80,7 @@ func TestPresentationFieldChanges(t *testing.T) {
 type changeQueries struct {
 	presentationDB
 	recipients []dbgen.PresentationRecipientsRow
+	keys       []dbgen.RememberDisplayGroupKeyParams
 	savedEdits []dbgen.SavePresentationChangeParams
 	wakes      []dbgen.WakePresentationRouteParams
 	limit      int32
@@ -95,6 +96,13 @@ func (q *changeQueries) PresentationRecipients(_ context.Context, p dbgen.Presen
 		return nil, errors.New("wrong scope")
 	}
 	return q.recipients, q.failure("list")
+}
+func (q *changeQueries) RememberDisplayGroupKey(_ context.Context, p dbgen.RememberDisplayGroupKeyParams) (int64, error) {
+	if q.fail == "stale" {
+		return 0, nil
+	}
+	q.keys = append(q.keys, p)
+	return 1, q.failure("remember")
 }
 func (q *changeQueries) SavePresentationChange(_ context.Context, p dbgen.SavePresentationChangeParams) (int64, error) {
 	if q.fail == "stale" {
@@ -286,7 +294,7 @@ func TestPresentationLabelResetAndKey(t *testing.T) {
 	if got := routeEdit(before, changed, nil); len(got.fields) != 0 {
 		t.Fatal("explicit selection changed with key")
 	}
-	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, next, routing.Route{GroupKey: next.GroupKey, Name: "renamed"}); err != nil || ok {
+	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, next, routing.Route{GroupKey: next.GroupKey, Name: "renamed"}, nil); err != nil || ok {
 		t.Fatalf("a rename alone needs its ordinary walk: %v %v", ok, err)
 	}
 }
@@ -313,5 +321,71 @@ func TestPresentationTeamLabelCoalesced(t *testing.T) {
 	r.got = nil
 	if out, err = run(); err != nil || !out.done || len(work.applied) != 2 || work.applied[1].AlertGroupID != other.ID || !slices.Equal(r.got, []string{fmt.Sprintf("%d:", other.ID)}) {
 		t.Fatalf("independent revision %+v %v %v", out, r.got, err)
+	}
+}
+
+func TestPresentationKeyWithoutVisibleChange(t *testing.T) {
+	h := newHarness(t)
+	h.svc.development = true
+	in := presentationInputs()
+	in.GroupKey = []string{"alertname", "system", "team"}
+	p, err := presentationOf(in, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := routing.Route{GroupKey: in.GroupKey, MessageLabels: p.Labels}
+	next := before
+	next.GroupKey = []string{"alertname", "system", "team", "severity"}
+	q := &changeQueries{recipients: []dbgen.PresentationRecipientsRow{
+		{ID: 1, RouteID: 2, Document: raw},
+		{ID: 2, RouteID: 2, Document: raw, Revision: 7},
+	}}
+	save := func() (bool, error) {
+		return h.svc.captureEdit(t.Context(), q, 0, KindRouteMessageLabels, routeEdit(before, next, nil))
+	}
+	for _, fail := range []string{"remember", "stale"} {
+		q.fail = fail
+		if ok, err := save(); ok || err == nil {
+			t.Fatalf("key failure %s: %t %v", fail, ok, err)
+		}
+	}
+	q.fail, q.keys = "", nil
+	if ok, err := save(); err != nil || !ok || len(q.keys) != 2 || len(q.wakes)+len(q.savedEdits) != 0 {
+		t.Fatalf("key triggered work: %v %v %+v", ok, err, q)
+	}
+	for i, k := range q.keys {
+		got, err := decodePresentation(k.Document)
+		if err != nil || k.Revision != q.recipients[i].Revision || !slices.Equal(got.DisplayGroupKey, next.GroupKey) || !slices.Equal(got.Labels, p.Labels) {
+			t.Fatalf("key %+v %v", got, err)
+		}
+		org := organizationEdit(organization.Organization{SeverityLabel: "severity"}, organization.Organization{SeverityLabel: "priority"})
+		if err := org.apply(got, in.GroupKey); err != nil || !slices.Equal(got.Labels, []string{"system", "team", "severity", "namespace"}) {
+			t.Fatalf("later recalculation: %+v %v", got, err)
+		}
+	}
+	// The second recipient missed a Team label change while closed. The
+	// current Route projects owner but only the first recipient uses it.
+	p.TeamLabel = "owner"
+	p.Labels = routing.MessageLabels(nil, p.DisplayGroupKey, p.SeverityLabel, p.TeamLabel)
+	raw, err = json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.recipients[0].Document = raw
+	q.keys = nil
+	next.GroupKey = []string{"alertname", "cluster"}
+	next.MessageLabels = []string{"cluster", "owner", "namespace"}
+	if ok, err := save(); err != nil || !ok || len(q.savedEdits) != 2 || len(q.wakes) != 1 {
+		t.Fatalf("changed key: %t %v", ok, err)
+	}
+	for i, v := range q.savedEdits {
+		got, err := decodePresentation(v.Document)
+		if err != nil || !slices.Equal(got.Labels, []string{"cluster", []string{"owner", "team"}[i], "namespace"}) {
+			t.Fatalf("wrong recipient: %v %v", got, err)
+		}
 	}
 }

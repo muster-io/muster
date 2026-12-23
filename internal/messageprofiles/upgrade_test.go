@@ -181,7 +181,7 @@ func TestPinnedLegacyFields(t *testing.T) {
 		if !slices.Equal(projected.Order, change.Order) || projected.Limit != 3 || !projected.Summary || projected.Description || !projected.Links || !projected.Alerts || !projected.ShowLabels || !slices.Equal(projected.Fields, change.Fields) {
 			t.Fatalf("projection: %+v", projected)
 		}
-		if err := c.ApplyPinned(edits[ch]); err != nil {
+		if err := c.ApplyPinned(edits[ch], nil); err != nil {
 			t.Fatal(err)
 		}
 		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == "summary" })
@@ -193,7 +193,7 @@ func TestPinnedLegacyFields(t *testing.T) {
 		}
 		newParent, _ := one(Resolved{Blocks: parent[ch].Blocks}, "alerts")
 		newParent.Settings["limit"] = 12
-		if err := c.ApplyPinned(resets[ch]); err != nil {
+		if err := c.ApplyPinned(resets[ch], nil); err != nil {
 			t.Fatal(err)
 		}
 		projected.ApplyValues(resets[ch])
@@ -228,14 +228,14 @@ func TestPinnedLegacyAmbiguity(t *testing.T) {
 		pinned["bridge"] = c
 		for _, change := range []LegacyChange{{Field: labelsField, Value: []string{}}, {Field: showLabelsField, Value: false}, {Field: orderField, Value: order}} {
 			_, err := ResolveLegacyEdits(pinned, []LegacyChange{change}, Legacy{Order: order}, nil)
-			for _, got := range []error{err, c.ApplyPinned([]LegacyChange{change})} {
+			for _, got := range []error{err, c.ApplyPinned([]LegacyChange{change}, nil)} {
 				f, ok := errors.AsType[*FieldError](got)
 				if !ok || f.Pointer != string(change.Field) || f.Code != "ambiguous_message_profile_field" {
 					t.Fatalf("duplicate=%v %s: %v", duplicate, change.Field, got)
 				}
 			}
 		}
-		if err := c.ApplyPinned([]LegacyChange{{Field: limitField, Value: 3}}); err != nil {
+		if err := c.ApplyPinned([]LegacyChange{{Field: limitField, Value: 3}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -260,17 +260,53 @@ func TestPinnedLegacyCombination(t *testing.T) {
 	}
 	for _, ch := range channels {
 		c := pinned[ch]
-		f, ok := errors.AsType[*FieldError](c.ApplyPinned(edits[ch]))
+		f, ok := errors.AsType[*FieldError](c.ApplyPinned(edits[ch], nil))
 		if !ok || f.Pointer != string(descriptionField) || f.Code != "invalid_format" || f.Detail != "The resulting presentation is invalid. Use the Message profile editor." {
 			t.Fatalf("%s: %v", ch, f)
 		}
 		// Disabling Alerts in the same request makes the final combination valid.
-		if err := c.ApplyPinned(append(edits[ch], LegacyChange{Field: alertsField, Value: false})); err != nil {
+		if err := c.ApplyPinned(append(edits[ch], LegacyChange{Field: alertsField, Value: false}), nil); err != nil {
 			t.Fatal(err)
 		}
-		f, ok = errors.AsType[*FieldError](c.ApplyPinned([]LegacyChange{{Field: alertsField, Value: true, Reset: true}}))
+		f, ok = errors.AsType[*FieldError](c.ApplyPinned([]LegacyChange{{Field: alertsField, Value: true, Reset: true}}, nil))
 		if !ok || f.Pointer != string(alertsField) {
 			t.Fatalf("reset %s: %v", ch, f)
+		}
+	}
+}
+
+func TestPinnedTemplatesOnEnable(t *testing.T) {
+	check := profileWriter(7, nil).PinnedTemplates()
+	for _, field := range []LegacyField{summaryField, descriptionField, alertsField} {
+		kind := slots[field].kind
+		for _, tc := range []struct {
+			src, format string
+			valid       bool
+		}{
+			{"{{ .AlertGroup.Title }}", "a", true},
+			{"{{ index .Alerts 99 }}", "a", false},
+			{"{{ .CommonLabels }}", "a", kind != "alerts"},
+			{"{{ .Labels.pod }}", "a", kind == "alerts"},
+			{`{{ printf "a\nb" }}`, "d", true},
+			{`{{ printf "a\nb" }}`, "b", kind != "alerts"},
+		} {
+			settings := map[string]any{"enabled": false, "template": tc.src}
+			if kind == "alerts" {
+				settings["format"] = tc.format
+			}
+			c := Channel{Blocks: []Block{{ID: "MB0000000000AA", Kind: kind, Settings: settings}}}
+			changes := []LegacyChange{{Field: field, Value: true, Reset: true}}
+			err := c.ApplyPinned(changes, check)
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("%s %q: %v", kind, tc.src, err)
+				}
+				continue
+			}
+			f, ok := errors.AsType[*FieldError](err)
+			if !ok || f.Pointer != string(field) || f.Code != "invalid_format" || f.Line != 0 || f.Column != 0 || f.Detail != "The resulting presentation is invalid. Use the Message profile editor." {
+				t.Fatalf("%s %q: private diagnostic or accepted invalid template: %v", kind, tc.src, err)
+			}
 		}
 	}
 }

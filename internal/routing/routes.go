@@ -655,7 +655,7 @@ type Service struct {
 	// templates are the template checks of messages; without them templates are saved without a dry run.
 	templates           TemplateHooks
 	profiles            *messageprofiles.Service
-	presentationChanged func(context.Context, dbgen.DBTX, Route, Route) (bool, error)
+	presentationChanged func(context.Context, dbgen.DBTX, Route, Route, messageprofiles.PinnedTemplateCheck) (bool, error)
 
 	// info holds the muster_route_info series this replica exports, by public_id to name.
 	infoMu sync.Mutex
@@ -734,7 +734,7 @@ func (s *Service) SetStormSummaries(h StormSummaries) {
 }
 
 // SetPresentationChanges saves the exact recipients in the Route transaction.
-func (s *Service) SetPresentationChanges(f func(context.Context, dbgen.DBTX, Route, Route) (bool, error)) {
+func (s *Service) SetPresentationChanges(f func(context.Context, dbgen.DBTX, Route, Route, messageprofiles.PinnedTemplateCheck) (bool, error)) {
 	s.presentationChanged = f
 }
 
@@ -1469,7 +1469,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		// locks. An immediate Publication in this transaction sees the edit.
 		captured := false
 		if s.presentationChanged != nil {
-			captured, err = s.presentationChanged(ctx, q.DB(), before, next)
+			captured, err = s.presentationChanged(ctx, q.DB(), before, next, s.profiles.PinnedTemplates())
 			if err != nil {
 				return err
 			}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups"
 )
 
@@ -403,6 +404,24 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 	END; $$;
 	CREATE TRIGGER hold_evaluation BEFORE INSERT ON open_group_updates
 	FOR EACH ROW WHEN (NEW.kind='team_evaluation') EXECUTE FUNCTION hold_evaluation()`)
+	// A Snapshot classified with the old stamp can still attach an Alert.
+	// Its shared barrier precedes both the save and the resumed batch.
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	snapshot, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holder int64
+	if err := snapshot.QueryRow(ctx, `SELECT pg_backend_pid() FROM alert_groups g,
+		LATERAL pg_advisory_xact_lock_shared($1::int,hashint8(g.org_id)) WHERE g.public_id=$2`,
+		db.TeamEvaluationLockClass, id).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
 	other := api
 	other.base = second.App
 	if a := putOrganization(other, func(m profileJSON) { m["team_label"] = "owner" }); a.status != http.StatusOK {
@@ -415,6 +434,23 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 		t.Fatal("lost the coalesced key or Team label")
 	}
 	resume()
+	eventually(t, "the marked batch waits for the in-flight Snapshot", func() bool {
+		return h.count(t, fmt.Sprintf(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+		AND wait_event_type='Lock' AND position('LockTeamEvaluation' IN query)>0
+		AND %d=ANY(pg_blocking_pids(pid))`, holder)) == 1
+	})
+	// A save that already holds the Route must not be blocked on work
+	// held by this waiting worker.
+	if _, err := snapshot.Exec(ctx, `SELECT org_id FROM message_profile_upgrade FOR NO KEY UPDATE NOWAIT`); err != nil {
+		t.Fatal(err)
+	}
+	if h.count(t, `SELECT count(*) FROM alert_group_presentation_changes WHERE desired_revision=3 AND applied_revision=0`) != 1 ||
+		c.edits(n)[n] != before {
+		t.Fatal("work committed before the Snapshot finished")
+	}
+	if err := snapshot.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "the coalesced Route edit without the Team walk", func() bool {
 		return h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) == 0 &&
 			h.count(t, `SELECT count(*) FROM deliveries WHERE state='pending'`) == 0
@@ -493,4 +529,130 @@ func TestLegacyPinnedCombinationRefused(t *testing.T) {
 		m["own_message_layout"] = true
 		m["message_layout"].(profileJSON)["show_description"] = true
 	})
+}
+
+func TestLegacyDisplayKey(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, _ := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	key := []string{"alertname", "system", "team"}
+	rt := impactRoute(t, h, api, c.routeOf("Display", "display", key, []string{}, ""))
+	setKey := func(names []string) {
+		t.Helper()
+		savedProfileRoute(rt, func(m profileJSON) { delete(m, "message_profile"); m["group_key"] = names })
+	}
+	labels := map[string]string{"category": "display", "system": "api", "severity": "warning", "pod": "one", "cluster": "west"}
+	id := c.fire("first", "DisplayFirst", nil, labels)
+	c.settled()
+	base := pinnedPresentation(t, h, id)
+	wait, resume := pausePresentationClaim(t, h)
+	key = append(key, "severity")
+	setKey(key)
+	noWork := effectivePresentation(t, h, id, 0, 5)
+	if !slices.Equal(noWork.DisplayGroupKey, key) || !slices.Equal(noWork.Labels, []string{"system", "team", "namespace"}) ||
+		h.count(t, `SELECT count(*) FROM alert_group_presentation_changes WHERE desired_revision=0 AND applied_revision=0 AND fields='{}'`) != 1 ||
+		h.count(t, `SELECT count(*) FROM open_group_updates`) != 0 {
+		t.Fatal("adding the Severity label requested a delivery revision")
+	}
+	if a := putOrganization(api, func(m profileJSON) { m["severity_label"] = "priority" }); a.status != http.StatusOK {
+		t.Fatalf("severity %d %s", a.status, a.body)
+	}
+	wait()
+	key = append(key, "priority")
+	setKey(key)
+	pending := effectivePresentation(t, h, id, 1, 5)
+	if !slices.Equal(pending.DisplayGroupKey, key) || !slices.Equal(pending.Labels, []string{"system", "team", "severity", "namespace"}) ||
+		h.count(t, `SELECT count(*) FROM alert_group_presentation_changes WHERE desired_revision=1 AND applied_revision=0 AND
+		fields->'/severity_label'->>'revision'='1' AND NOT (fields ? '/group_key')`) != 1 ||
+		h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) != 1 ||
+		pinnedPresentation(t, h, id) != base {
+		t.Fatal("a key-only update lost the pending field, changed its revision or replaced the base")
+	}
+	resume()
+	c.settled()
+	// This group misses a Team label change, then reopens on the same key.
+	second := c.fire("second", "DisplaySecond", nil, labels)
+	raw := draftJSON(t, labels)
+	c.alert("second", "second-0", raw, `,"status":"resolved"`)
+	c.notify("second", "resolved")
+	eventually(t, "the second recipient is closed", func() bool { return c.alertGroup(second)["status"] == "resolved" })
+	if a := putOrganization(api, func(m profileJSON) { m["team_label"] = "owner" }); a.status != http.StatusOK {
+		t.Fatalf("team %d %s", a.status, a.body)
+	}
+	c.settled()
+	c.alert("second", "second-0", raw, "")
+	c.notify("second", "firing again")
+	eventually(t, "the second recipient reopens", func() bool {
+		return h.count(t, fmt.Sprintf(`SELECT count(*) FROM alert_groups WHERE public_id='%s' AND reopen_count=1 AND status='firing'`, second)) == 1
+	})
+	setKey([]string{"alertname", "cluster"})
+	c.settled()
+	for _, tc := range []struct {
+		id    string
+		rev   int64
+		label string
+	}{{id, 3, "owner"}, {second, 1, "team"}} {
+		got := effectivePresentation(t, h, tc.id, tc.rev, 5)
+		if got.TeamLabel != tc.label || !slices.Equal(got.Labels, []string{"cluster", tc.label, "namespace"}) {
+			t.Fatalf("group %s leaked another recipient's label: %v", tc.id, got.Labels)
+		}
+	}
+}
+
+func TestLegacyPinnedTemplatesRefused(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	preset := readBuiltinProfiles(t, api)["compact"]
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Private templates", "source_id": preset["id"]}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	// Give the active Thread a separate valid line before disabling Alerts.
+	doc["thread"] = profileJSON{"template": "{{ .Labels.pod }}"}
+	kinds := []string{"summary", "description", "alerts"}
+	change := func(text string) {
+		t.Helper()
+		for _, kind := range kinds {
+			_, block := profileBlock(t, doc, kind)
+			settings := block["settings"].(profileJSON)
+			settings["enabled"], settings["template"] = false, text
+		}
+		p = api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", p["etag"].(string))
+	}
+	change("{{ index .Alerts 99 }}")
+	rt := impactRoute(t, h, api, c.routeOf("Template check", "templates", []string{"alertname"}, dests[:1], ""))
+	savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"profile_id": p["id"]} })
+	id := c.fire("templates", "PrivateTemplates", nil, map[string]string{"category": "templates", "pod": "one"})
+	c.root(c.number(id))
+	c.settled()
+	change("{{ .AlertGroup.Title }}")
+	admin := newAgentSignedIn(t, h.Replicas[0])
+	writer := patClient{t: t, base: h.Replicas[0].App, token: admin.json(http.MethodPost, "/api/v1/me/personal-access-tokens",
+		`{"name":"Legacy writer","permissions":["routes:write"]}`, http.StatusCreated)["value"].(string)}
+	fakes := &layoutPreview{compact: c, h: h}
+	before, sent := legacyEffects(t, h), fakes.sends()
+	_, tag := rt.read()
+	enable := func(m profileJSON, kinds ...string) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = true
+		for _, kind := range kinds {
+			m["message_layout"].(profileJSON)["show_"+kind] = true
+		}
+	}
+	for _, kind := range kinds {
+		bad := profileRoutePut(rt, writer, func(m profileJSON) { enable(m, kind) })
+		profileFieldError(t, bad, "/message_layout/show_"+kind)
+		_, block := profileBlock(t, doc, kind)
+		for _, secret := range []string{p["id"].(string), id, block["id"].(string), "index", ".Alerts", "/document", "Private templates", "template_execution", `"line":`, `"column":`} {
+			if strings.Contains(string(bad.body), secret) {
+				t.Fatalf("private diagnostic %s", bad.body)
+			}
+		}
+		if _, now := rt.read(); now != tag || legacyEffects(t, h) != before || fakes.sends() != sent {
+			t.Fatalf("refused %s changed the Route, audit, work or deliveries", kind)
+		}
+	}
+	c.alert("templates", "templates-0", `{"category":"templates","pod":"one"}`, `,"status":"resolved"`)
+	c.notify("templates", "resolved")
+	eventually(t, "old templates closed", func() bool { return c.alertGroup(id)["status"] == "resolved" })
+	savedProfileRoute(rt, func(m profileJSON) { enable(m, kinds...) })
 }

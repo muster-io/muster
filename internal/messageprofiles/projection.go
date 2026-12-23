@@ -837,7 +837,7 @@ func ProjectChannel(c Channel, ch string, previous Legacy, compact *Differences)
 
 // ApplyPinned binds against the private, already resolved channel of one
 // recipient, including hidden occurrences. No parent is consulted again.
-func (c *Channel) ApplyPinned(changes []LegacyChange) error {
+func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck) error {
 	r := Resolved{Blocks: c.Blocks}
 	for _, change := range changes {
 		if change.Field == orderField {
@@ -878,6 +878,15 @@ func (c *Channel) ApplyPinned(changes []LegacyChange) error {
 					b.Settings = make(map[string]any)
 					c.Blocks[i].Settings = b.Settings
 				}
+			}
+		}
+		if slot.setting == "enabled" && change.Value == true && b.Settings["enabled"] == false && b.Settings["template"] != nil {
+			// Use the recipient's private template and the same data shape
+			// as a profile write. Never return its text, path or position.
+			b.Settings["enabled"] = true
+			if check == nil || check(b.Settings, b.Kind == "alerts") != nil {
+				b.Settings["enabled"] = false
+				return invalid(string(change.Field), "The resulting presentation is invalid. Use the Message profile editor.")
 			}
 		}
 		b.Settings[slot.setting] = change.Value

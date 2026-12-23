@@ -1845,7 +1845,7 @@ LIMIT @lim;
 -- keyed by the Organization) exclusively, before a batch of team_evaluation, organization_message_settings, team_name,
 -- organization_links, user_name, account_links or service_account_name lists its Alert Groups: it waits for every Snapshot in flight, which routing takes it shared
 -- for before it reads the stamp of the classification, so that the batch lists the Alert Groups those Snapshots created
--- or changed.
+-- or changed. Marked work can carry a Team label regardless of kind and takes it before LockPresentationWork.
 -- name: LockTeamEvaluation :exec
 SELECT pg_advisory_xact_lock(@lock_class::int, hashint8(@org_id::bigint));
 
@@ -2541,6 +2541,16 @@ WHERE g.org_id = @org_id AND (@route_id::bigint = 0 OR g.route_id = @route_id)
   AND g.status <> 'resolved'
 ORDER BY coalesce(g.attached_to_id, g.id), g.attached_to_id IS NOT NULL, g.id
 FOR NO KEY UPDATE OF g;
+
+-- name: RememberDisplayGroupKey :execrows
+-- The save holds the same locks as SavePresentationChange. Preserve all
+-- pending fields and progress when only the display input has changed.
+INSERT INTO alert_group_presentation_changes
+    (org_id, alert_group_id, work_route_id, desired_revision, fields, document)
+VALUES (@org_id, @alert_group_id, @work_route_id, 0, '{}', @document::jsonb)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET document = excluded.document
+WHERE alert_group_presentation_changes.org_id = @org_id
+  AND alert_group_presentation_changes.desired_revision = @revision::bigint;
 
 -- name: SavePresentationChange :execrows
 INSERT INTO alert_group_presentation_changes

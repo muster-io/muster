@@ -480,7 +480,7 @@ func TestProfileImpactLegacyResetAfterDelete(t *testing.T) {
 			t.Fatalf("%s: reset order %v", ch, view.Order)
 		}
 		for _, c := range []Channel{current[ch], old[ch]} {
-			if err := c.ApplyPinned(edits[ch]); err != nil {
+			if err := c.ApplyPinned(edits[ch], nil); err != nil {
 				t.Fatalf("%s: %v", ch, err)
 			}
 		}

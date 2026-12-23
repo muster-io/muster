@@ -13,11 +13,15 @@ CREATE TABLE alert_group_presentation_changes (
     org_id bigint NOT NULL,
     alert_group_id bigint NOT NULL,
     work_route_id bigint NOT NULL,
-    desired_revision bigint NOT NULL CHECK (desired_revision > 0),
+    -- A changed display key can leave the computed labels unchanged. Keep
+    -- that input for future edits without creating a delivery revision.
+    desired_revision bigint NOT NULL CHECK (desired_revision >= 0),
     applied_revision bigint NOT NULL DEFAULT 0 CHECK (applied_revision BETWEEN 0 AND desired_revision),
-    fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object' AND fields <> '{}'),
+    fields jsonb NOT NULL CHECK (jsonb_typeof(fields) = 'object' AND (desired_revision = 0) = (fields = '{}')),
     document jsonb NOT NULL CHECK (jsonb_typeof(document) = 'object'
         AND document ? 'channels' AND document -> 'channels' ?& ARRAY['mattermost','telegram','slack','bridge']),
+    CHECK (desired_revision <> 0 OR (document ? 'display_group_key'
+        AND jsonb_typeof(document -> 'display_group_key') = 'array')),
     PRIMARY KEY (org_id, alert_group_id),
     FOREIGN KEY (org_id, alert_group_id)
         REFERENCES alert_group_presentations (org_id, alert_group_id) ON DELETE CASCADE
