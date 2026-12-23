@@ -7,6 +7,9 @@ layer: L2
 depends_on: [S-259, S-263, S-113, S-168]
 covers: [C-44.FR-11, C-44.FR-33, C-44.AC-11, C-12.FR-1]
 files_touched:
+  - go.mod
+  - go.sum
+  - internal/messages/graphemes.go
   - internal/messages/profileheading.go
   - internal/messages/profileheading_test.go
   - internal/messages/profileservice.go
@@ -85,7 +88,14 @@ and differing annotations, including two descriptions without an Annotations blo
 errors on save and preview. Compare a Destination's effective buttons before and after hiding the block.
 Use a real Escalation chain and a Maintenance window to verify protected content even with service
 information disabled or absent. Compare the persisted title and messenger traffic before and after
-preview. Run the legacy C-38 and profile draft preview tests alongside the new end-to-end test.
+preview. Delay a Resolve Thread reply with a Mattermost Retry-After and advance the development
+clock. Verify the reply was sent and wait for both deliveries and Thread replies before counting
+preview traffic. Run the legacy C-38 and profile draft preview tests alongside the new end-to-end test.
+
+For Gone, Stale and a deleted Integration use the stored reason and text produced by ingestion. Expect
+one localized reason in English and Russian. Preserve the person's text on manual resolution. Check
+that shared and per-Alert text limits keep composed emoji and combining accents intact, including at
+the per-value byte cap.
 
 **Failure check.** A custom title without a number leaves the API title unchanged. Hiding service detail or buttons cannot suppress required warnings, assigned people before acknowledgement or Unclaimed, or enable an unavailable action.
 
@@ -95,6 +105,12 @@ None.
 
 ## Notes
 
+- Summary and Description must retain whole graphemes before S-269 applies channel budgets. Both
+  use the same Unicode segmenter because slicing at rune boundaries can break a composed character.
+  The direct dependency [uax29/v2/graphemes](https://pkg.go.dev/github.com/clipperhouse/uax29/v2/graphemes)
+  implements UAX #29 for Unicode 17 and has no module dependencies. For ADR-0001 the
+  [license is MIT](https://github.com/clipperhouse/uax29/blob/v2.7.0/LICENSE), the latest release
+  was v2.7.0 on 2026-02-16, and the upstream repository remains open with its last update on that date.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): render the linked heading, independent text, time and service information`.
 

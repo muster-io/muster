@@ -109,6 +109,65 @@ func TestProfileIndependentText(t *testing.T) {
 	}
 }
 
+func TestProfileTextGraphemes(t *testing.T) {
+	// Both limits include the ellipsis. Leave only the complete clusters
+	// that fit before it, even when it is the only character left.
+	prefix := strings.Repeat("a", ValueCap-len(ellipsis)-4)
+	for _, tc := range []struct {
+		name, raw string
+		limit     int
+		want      string
+	}{
+		{"joined emoji", "👩‍💻X", 3, "…"},
+		{"combining accent", "Ae\u0301X", 3, "A…"},
+		{"exact prefix", "👩‍💻XY", 4, "👩‍💻…"},
+		{"byte cap", prefix + "👩‍💻", 0, prefix + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := source(ColourFiring, 2)
+			for i, suffix := range []string{"", "z"} {
+				g.Alerts[i].Annotations = map[string]string{"summary": tc.raw, "description": tc.raw + suffix}
+			}
+			settings := map[string]any{"differences": "per_alert"}
+			if tc.limit > 0 {
+				settings["limit"] = tc.limit
+			}
+			in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML},
+				Blocks: []messageprofiles.Block{{ID: "summary", Kind: "summary", Settings: settings},
+					{ID: "description", Kind: "description", Settings: settings}}}
+			p, err := withFake(t, &fakeQueries{group: g}).PreviewProfile(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared, perAlert := p.Sections[0], p.Sections[1]
+			if shared.Output != tc.want || len(shared.Block.BodyText.Values) != 1 || len(perAlert.Block.Rows) != 2 ||
+				perAlert.Output != tc.want+"\n<s>"+tc.want+"</s>" {
+				t.Errorf("shared %q, per Alert %q", shared.Output, perAlert.Output)
+			}
+		})
+	}
+}
+
+func TestFitGraphemes(t *testing.T) {
+	for _, tc := range []struct {
+		raw          string
+		runes, bytes int
+		want         string
+		whole        bool
+	}{
+		{"e\u0301", 2, 3, "e\u0301", true},
+		{"👩‍💻", 3, 0, "👩‍💻", true},
+		{"long", 1, 0, "…", false},
+		{"long", 0, 2, "", false},
+		{"a🇫🇷z", 0, 8, "a…", false},
+		{"Ae\u0301XY", 4, 7, "Ae\u0301…", false},
+	} {
+		if got, whole := fitGraphemes(tc.raw, tc.runes, tc.bytes); got != tc.want || whole != tc.whole {
+			t.Errorf("%q at %d runes, %d bytes: %q, whole %v", tc.raw, tc.runes, tc.bytes, got, whole)
+		}
+	}
+}
+
 func TestProfileFirstAvailableText(t *testing.T) {
 	g := source("firing", 3)
 	for i, v := range []string{"", "", "after limit"} {

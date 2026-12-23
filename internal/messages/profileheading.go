@@ -7,9 +7,9 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 // HeaderBlock keeps the plain composed title separate from both the status
@@ -81,10 +81,8 @@ type TextBlock struct {
 // Limit the source characters before escaping, so a cut can never separate
 // an @ from its neutralization or split a markup escape.
 func profileTextValue(raw string, limit int) (string, bool) {
-	if limit > 0 && utf8.RuneCountInString(raw) > limit {
-		return Value(string([]rune(raw)[:limit-1]) + ellipsis), false
-	}
-	return Value(raw), Cap(raw) == raw
+	text, whole := fitGraphemes(templates.StripTokens(raw), limit, ValueCap)
+	return Neutralize(text), whole
 }
 
 func (p profileAnnotations) textBlock(b messageprofiles.Block, block *ProfileBlock) {

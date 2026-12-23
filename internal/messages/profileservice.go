@@ -200,7 +200,8 @@ func profileService(src *Source, s map[string]any, enabled bool) *ServiceBlock {
 	case ColourResolved:
 		if show("resolution") {
 			line := footer(src, lang, named)
-			if src.ResolveReasonText != "" {
+			// The automatic footer already localizes the reason from ingestion.
+			if src.ResolvedByKind == "user" && src.ResolveReasonText != "" {
 				line += " · " + Value(src.ResolveReasonText)
 			}
 			add("resolution", line, false)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
 
@@ -74,6 +75,34 @@ func TestProfileInformationPriority(t *testing.T) {
 	if p, err = r.PreviewProfile(t.Context(), in); err != nil || !strings.Contains(p.Sections[0].Output, "severity: critical") ||
 		!strings.Contains(p.Sections[0].Output, "namespace: shop") {
 		t.Errorf("hidden fields: %q %v", p.Output, err)
+	}
+}
+
+func TestProfileAutomaticResolution(t *testing.T) {
+	g := source(ColourResolved, 1)
+	g.ResolvedByKind = "system"
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupPlain},
+		Blocks: []messageprofiles.Block{{ID: "service", Kind: "service"}}}
+	for _, tc := range []struct {
+		reason, stored, en, ru string
+	}{
+		{ingest.ResolveGone, ingest.GoneReasonText, "the alerts are gone from Alertmanager", "алерты пропали из Alertmanager"},
+		{ingest.ResolveStale, ingest.GoneReasonText, "the alerts are Stale", "алерты устарели (Stale)"},
+		{ingest.ResolveIntegrationDeleted, ingest.DeletedReasonText("lab"), "the Integration was deleted", "интеграция удалена"},
+	} {
+		g.ResolveReason, g.ResolveReasonText = tc.reason, tc.stored
+		for lang, want := range map[string]string{"en": "Resolved automatically: " + tc.en, "ru": "Закрыта автоматически: " + tc.ru} {
+			in.Language = lang
+			p, err := r.PreviewProfile(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := p.Sections[0].Block.Service.Items
+			if p.Output != want || len(items) != 1 || items[0].Field != "resolution" || items[0].Text != want {
+				t.Errorf("%s %s: %q, %+v", tc.reason, lang, p.Output, items)
+			}
+		}
 	}
 }
 

@@ -282,7 +282,8 @@ status emoji once outside the link and keep the status word for machine readers.
 heading never renames the Alert Group. An unavailable template renderer returns a diagnostic.
 
 Summary and Description each select an annotation with `source`, emphasis with `bold` and an
-optional positive character `limit`. Choose `differences` independently. The default `first` takes
+optional positive character `limit`. Count Unicode code points including the ellipsis before
+escaping. Shorten only at a grapheme boundary. Choose `differences` independently. The default `first` takes
 the first nonempty value in Alert order. A shared value appears once. For `per_alert` the rows
 carry identities and the corresponding values. Use `hide` to omit differences or `unique` for
 distinct values. Missing text produces no line.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -47,7 +48,6 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	notify("firing", "first notification")
 	group := c.groupOf("clock")
 	c.root(c.number(group))
-	c.settled()
 	traffic := &layoutPreview{compact: c, h: h}
 	title := c.alertGroup(group)["title"].(string)
 	post := func(draft profileJSON) profileJSON {
@@ -58,7 +58,16 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	check := func(status string, minutes int64) {
 		t.Helper()
 		eventually(t, "profile sample "+status, func() bool { return c.alertGroup(group)["status"] == status })
-		c.settled()
+		// The fake servers count both Root edits and Thread replies. Check all
+		// three queues in the same snapshot before taking the baseline.
+		eventually(t, "profile sample edits and Thread replies", func() bool {
+			return h.count(t, `SELECT (SELECT count(*) FROM open_group_updates)
+				+ (SELECT count(*) FROM deliveries WHERE state = 'pending')
+				+ (SELECT count(*) FROM thread_replies WHERE state IN ('collecting','pending'))`) == 0
+		})
+		if minutes == 40 && h.count(t, `SELECT count(*) FROM thread_replies WHERE event = 'resolved' AND state = 'sent'`) != 2 {
+			t.Fatal("the delayed Resolve reply must be sent before preview")
+		}
 		before := traffic.sends()
 		seconds := int64(0)
 		if minutes > 0 {
@@ -143,7 +152,16 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 		t.Fatal("not the original Alert Group after Reopen")
 	}
 	advance(t, r, 1200)
+	// Hold the second Resolve reply past the Root edit. Moving the clock
+	// after Resolve leaves the stored 40-minute duration unchanged.
+	c.fault(fakeserver.Fault{Path: "/api/v4/posts", BodyContains: `"root_id"`,
+		Status: http.StatusTooManyRequests, RetryAfterSeconds: 120, Times: 1})
 	notify("resolved", "resolved")
+	eventually(t, "delayed Resolve reply", func() bool {
+		return h.count(t, `SELECT count(*) FROM thread_replies
+			WHERE event = 'resolved' AND state = 'pending' AND last_error_class = 'retry_after'`) == 1
+	})
+	advance(t, r, 121)
 	check("resolved", 40)
 
 	// A separate sample exercises the state-dependent actions and the
