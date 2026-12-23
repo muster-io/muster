@@ -8,8 +8,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,14 +141,22 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 			t.Fatal("wrong legacy sample")
 		}
 		var got dbgen.GetProfileAlertsRow
-		read.measure(t, "GetProfileAlerts", func() error {
-			got, err = q.GetProfileAlerts(ctx, dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true, LabelLimit: 5})
-			return err
-		})
+		params := dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true,
+			LabelLimit: 5, AnnotationKeys: []string{"detail"}, UniqueAnnotationKeys: []string{}}
+		measureProfile := func(name string) {
+			t.Helper()
+			read.measure(t, name, func() error {
+				got, err = q.GetProfileAlerts(ctx, params)
+				return err
+			})
+			t.Logf("%s Pairs=%d bytes Alerts=%d bytes", name, len(got.Pairs), len(got.Alerts))
+		}
+		measureProfile("GetProfileAlerts")
 		var rows []messages.SourceAlert
 		var pairs []struct {
 			Key      string
-			Distinct int `json:"distinct_count"`
+			Distinct int     `json:"distinct_count"`
+			First    *string `json:"first_value"`
 			Samples  []string
 		}
 		if err := json.Unmarshal(got.Alerts, &rows); err != nil {
@@ -164,6 +174,48 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		}
 		if got.Firing != 1001 || len(rows) != 5 || distinct["node"] != 2 || distinct["detail"] != 2 || distinct["pod"] != 1001 {
 			t.Fatalf("wrong sample: %d firing, %d rows, distinct %v", got.Firing, len(rows), distinct)
+		}
+
+		// With a single selected key the unselected 8 KiB values must not
+		// become a second, unbounded copy of the memberships in Pairs.
+		if _, err := pool.Exec(ctx, `UPDATE alert_group_alerts
+			SET annotations = jsonb_build_object('reason','shared','large',lpad(alert_id::text,8192,'x'))
+			WHERE org_id=$1 AND alert_group_id=$2`, org.ID, groupID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "ANALYZE alert_group_alerts"); err != nil {
+			t.Fatal(err)
+		}
+		read.measure(t, "ListRenderAlerts/large", func() error {
+			old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts})
+			return err
+		})
+		for _, keys := range [][]string{{"reason"}, {}} {
+			params.AnnotationKeys, params.UniqueAnnotationKeys = keys, keys
+			measureProfile(fmt.Sprintf("GetProfileAlerts/unique%v", keys))
+			if len(got.Pairs) >= 8192 {
+				t.Fatalf("unselected text in %d bytes of aggregates", len(got.Pairs))
+			}
+			if err := json.Unmarshal(got.Pairs, &pairs); err != nil {
+				t.Fatal(err)
+			}
+			distinct = map[string]int{}
+			for _, p := range pairs {
+				distinct[p.Key] = p.Distinct
+				switch {
+				case p.Key == "reason" && len(keys) != 0:
+					if p.First == nil || *p.First != "shared" || !slices.Equal(p.Samples, []string{"shared"}) {
+						t.Fatalf("selected reason: %+v", p)
+					}
+				case p.Key == "reason" || p.Key == "large":
+					if p.First != nil || len(p.Samples) != 0 {
+						t.Fatalf("unselected text for %s", p.Key)
+					}
+				}
+			}
+			if got.Firing != 1001 || distinct["reason"] != 1 || distinct["large"] != 1001 {
+				t.Fatalf("wrong aggregate counts for %v: %d firing, %v", keys, got.Firing, distinct)
+			}
 		}
 	})
 }

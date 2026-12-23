@@ -529,7 +529,7 @@ func (fakeTimersStore) Next(_ context.Context, _ db.Lease, _ int64, _ []string, 
 func (f *fakeDB) DeliveryStore() *delivery.Store { return delivery.NewStore(noDB{}, noDB{}) }
 
 // MessagesDB has no database: every preview fails.
-func (f *fakeDB) MessagesDB() messages.DBTX { return noDB{} }
+func (f *fakeDB) MessagesDB() messages.Pool { return noDB{} }
 
 // AccountLinksDB has no database: every lookup fails.
 func (f *fakeDB) AccountLinksDB() accountlinks.Pool { return noDB{} }
@@ -648,6 +648,8 @@ var errNoDB = errors.New("no database in this test")
 type noDB struct{}
 
 func (noDB) Begin(context.Context) (pgx.Tx, error) { return nil, errNoDB }
+
+func (noDB) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) { return nil, errNoDB }
 
 func (noDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, errNoDB
@@ -2041,7 +2043,7 @@ func TestPGDatabaseStores(t *testing.T) {
 			t.Errorf("store %d is nil", i)
 		}
 	}
-	if d.MessagesDB() != messages.DBTX(d.Pool) || d.AccountLinksDB() != accountlinks.DBTX(d.Pool) ||
+	if d.MessagesDB() != messages.Pool(d.Pool) || d.AccountLinksDB() != accountlinks.DBTX(d.Pool) ||
 		d.Clock() != rowQuerier(d.Pool) {
 		t.Error("a direct read is not over the main pool")
 	}

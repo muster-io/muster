@@ -67,8 +67,17 @@ func profileNames(v any) []string {
 	return nil
 }
 
+// A nil slice selects every key in SQL. An explicit empty list adds none.
+func addAnnotationKeys(keys []string, names any) []string {
+	if keys == nil || names == nil {
+		return nil
+	}
+	return append(keys, profileNames(names)...)
+}
+
 func profileQuery(blocks []messageprofiles.Block) dbgen.GetProfileAlertsParams {
-	p := dbgen.GetProfileAlertsParams{ShowResolved: true, Lim: CompactAlertsListed}
+	p := dbgen.GetProfileAlertsParams{ShowResolved: true, Lim: CompactAlertsListed,
+		AnnotationKeys: []string{}, UniqueAnnotationKeys: []string{}}
 	for _, b := range blocks {
 		s := b.Settings
 		if b.Kind == "alerts" {
@@ -83,8 +92,11 @@ func profileQuery(blocks []messageprofiles.Block) dbgen.GetProfileAlertsParams {
 		switch {
 		case b.Kind == "labels" && s["source"] != "group" && s["source"] != "common" && s["distinct_values"] == "unique":
 			p.LabelLimit = max(p.LabelLimit, int64(profileNumber(s["distinct_limit"], 5)))
-		case b.Kind == "annotations" && s["differences"] == "unique":
-			p.UniqueAnnotations = true
+		case b.Kind == "annotations":
+			p.AnnotationKeys = addAnnotationKeys(p.AnnotationKeys, s["annotations"])
+			if s["differences"] == "unique" {
+				p.UniqueAnnotationKeys = addAnnotationKeys(p.UniqueAnnotationKeys, s["annotations"])
+			}
 		}
 	}
 	return p
@@ -137,13 +149,13 @@ func sampleProfileData(alerts []SourceAlert, p dbgen.GetProfileAlertsParams) pro
 		}
 		eligible = append(eligible, a)
 	}
-	d.labels = sampleAggregates(eligible, false)
-	d.annotations = sampleAggregates(eligible, true)
+	d.labels = sampleAggregates(eligible, false, nil, nil)
+	d.annotations = sampleAggregates(eligible, true, p.AnnotationKeys, p.UniqueAnnotationKeys)
 	d.rows = eligible[:min(len(eligible), int(p.Lim))]
 	return d
 }
 
-func sampleAggregates(alerts []SourceAlert, annotation bool) map[string]profileAggregate {
+func sampleAggregates(alerts []SourceAlert, annotation bool, keys, unique []string) map[string]profileAggregate {
 	out := make(map[string]profileAggregate)
 	seen := make(map[string]map[string]bool)
 	for _, alert := range alerts {
@@ -154,7 +166,10 @@ func sampleAggregates(alerts []SourceAlert, annotation bool) map[string]profileA
 		for key, value := range values {
 			a, ok := out[key]
 			if !ok {
-				a = profileAggregate{Key: key, Annotation: annotation, First: value}
+				a = profileAggregate{Key: key, Annotation: annotation}
+				if keys == nil || slices.Contains(keys, key) {
+					a.First = value
+				}
 				seen[key] = make(map[string]bool)
 			}
 			a.Present++
@@ -164,9 +179,11 @@ func sampleAggregates(alerts []SourceAlert, annotation bool) map[string]profileA
 	}
 	for key, a := range out {
 		a.Distinct = int64(len(seen[key]))
-		a.Samples = slices.SortedFunc(maps.Keys(seen[key]), func(x, y string) int {
-			return cmp.Or(naturalCompare(x, y), cmp.Compare(x, y))
-		})
+		if unique == nil || slices.Contains(unique, key) {
+			a.Samples = slices.SortedFunc(maps.Keys(seen[key]), func(x, y string) int {
+				return cmp.Or(naturalCompare(x, y), cmp.Compare(x, y))
+			})
+		}
 		out[key] = a
 	}
 	return out

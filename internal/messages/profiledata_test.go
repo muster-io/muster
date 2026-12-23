@@ -6,6 +6,7 @@ package messages
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
@@ -63,7 +64,8 @@ func TestProfileMembershipRead(t *testing.T) {
 		d.rows[1].IntegrationID != "NT0000000000AB" || d.rows[1].Fingerprint != d.rows[0].Fingerprint {
 		t.Fatalf("membership: %+v, %v", d, err)
 	}
-	if p := f.profileRead; p.OrgID != r.orgID || p.AlertGroupID != g.ID || p.Lim != 2 || p.LabelLimit != 7 || !p.UniqueAnnotations || !p.ShowResolved {
+	if p := f.profileRead; p.OrgID != r.orgID || p.AlertGroupID != g.ID || p.Lim != 2 || p.LabelLimit != 7 ||
+		p.UniqueAnnotationKeys != nil || p.AnnotationKeys != nil || !p.ShowResolved {
 		t.Errorf("query: %+v", p)
 	}
 	f.fail["GetProfileAlerts"] = errBoom
@@ -76,5 +78,42 @@ func TestProfileMembershipRead(t *testing.T) {
 		if _, err := r.loadProfileData(t.Context(), f, g, blocks); err == nil {
 			t.Error("ignored an invalid result")
 		}
+	}
+}
+
+func TestProfileUniqueAnnotationSelection(t *testing.T) {
+	alerts := []SourceAlert{
+		{Firing: true, Annotations: map[string]string{"reason": "same", "other": "one", "large": "a"}},
+		{Firing: true, Annotations: map[string]string{"reason": "same", "other": "two", "large": "b"}},
+	}
+	unique := func(names ...string) messageprofiles.Block {
+		s := map[string]any{"differences": "unique"}
+		if names != nil {
+			s["annotations"] = names
+		}
+		return messageprofiles.Block{Kind: "annotations", Settings: s}
+	}
+	hidden := unique()
+	hidden.Settings["enabled"] = false
+	empty := unique([]string{}...)
+	ordinary := messageprofiles.Block{Kind: "annotations", Settings: map[string]any{"annotations": []any{"other"}}}
+	p := profileQuery([]messageprofiles.Block{unique("reason"), ordinary, empty, hidden})
+	d := sampleProfileData(alerts, p)
+	if !slices.Equal(p.UniqueAnnotationKeys, []string{"reason"}) || !slices.Equal(p.AnnotationKeys, []string{"reason", "other"}) ||
+		!slices.Equal(d.annotations["reason"].Samples, []string{"same"}) || d.annotations["other"].First != "one" ||
+		d.annotations["other"].Samples != nil || d.annotations["large"].Distinct != 2 || d.annotations["large"].First != "" || d.annotations["large"].Samples != nil {
+		t.Fatalf("selection: %+v, %+v", p, d.annotations)
+	}
+	p = profileQuery([]messageprofiles.Block{empty, hidden})
+	if p.AnnotationKeys == nil || p.UniqueAnnotationKeys == nil || len(p.AnnotationKeys)+len(p.UniqueAnnotationKeys) != 0 {
+		t.Fatalf("empty selection read all values: %+v", p)
+	}
+	p = profileQuery([]messageprofiles.Block{unique("reason"), unique("other")})
+	if !slices.Equal(p.UniqueAnnotationKeys, []string{"reason", "other"}) {
+		t.Fatalf("repeated unique blocks: %+v", p)
+	}
+	p = profileQuery([]messageprofiles.Block{unique("reason"), unique(), empty})
+	if p.AnnotationKeys != nil || p.UniqueAnnotationKeys != nil {
+		t.Fatalf("unrestricted block lost keys: %+v", p)
 	}
 }

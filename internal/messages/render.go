@@ -36,7 +36,7 @@ import (
 // footer names (nil for none).
 type Config struct {
 	OrgID       int64
-	DB          DBTX
+	DB          Pool
 	PublicURL   string
 	Business    clock.Clock
 	Real        clock.Clock
@@ -67,7 +67,7 @@ type Names interface {
 type Renderer struct {
 	pinned    func(context.Context, DBTX, int64) (*Presentation, error)
 	orgID     int64
-	db        DBTX
+	db        Pool
 	publicURL string
 	business  clock.Clock
 	real      clock.Clock
@@ -132,6 +132,12 @@ func New(cfg Config) *Renderer {
 // DBTX is the pool, connection or transaction the Renderer reads and writes through.
 type DBTX = dbgen.DBTX
 
+// Pool also starts a consistent, read-only snapshot for a Message profile preview.
+type Pool interface {
+	DBTX
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
 // The samples and Routes a preview names that do not exist in the Organization, or a Stored Snapshot past
 // retention.stored_snapshots.
 var (
@@ -157,6 +163,7 @@ type Source struct {
 	PublicID          string
 	Number            int64
 	Title             string
+	TitleFromGroupKey bool
 	Summary           string
 	Description       string
 	Status            string
@@ -453,7 +460,8 @@ func (r *Renderer) groupSample(ctx context.Context, db DBTX, groupID int64) (*So
 	if err != nil {
 		return nil, fmt.Errorf("read alert group %d for its message: %w", groupID, err)
 	}
-	src := &Source{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title, Summary: g.Summary.String,
+	src := &Source{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title,
+		TitleFromGroupKey: g.TitleFromGroupKey, Summary: g.Summary.String,
 		Description: g.Description.String,
 		Status:      g.Status, SeverityLevel: g.SeverityLevel, Urgent: g.Urgent, KeyLabels: g.GroupKeyLabels,
 		KeyValues: jsonMap(g.GroupKeyValues), CommonLabels: jsonMap(g.CommonLabels),

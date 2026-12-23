@@ -154,3 +154,66 @@ func TestProfilePreviewDoesNotReportLinkFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestProfilePreviewSnapshot(t *testing.T) {
+	g := source("firing", 1)
+	f := &fakeQueries{group: g}
+	r := withFake(t, f)
+	var tx *previewTx
+	r.queries = func(db DBTX) queries {
+		got, ok := db.(*previewTx)
+		if !ok || tx != nil && tx != got {
+			t.Fatalf("read escaped the preview snapshot: %T", db)
+		}
+		tx = got
+		return f
+	}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, RouteID: g.Route.PublicID, Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{{ID: "a", Kind: "heading"}, {ID: "b", Kind: "alerts"}}}
+	if p, err := r.PreviewProfile(t.Context(), in); err != nil || tx == nil || p.Sections[1].Block.Firing != 1 {
+		t.Fatalf("preview: %+v, %v", p, err)
+	}
+	for _, failure := range []string{"BeginTx", "GetProfileAlerts", "Commit"} {
+		tx = nil
+		f.fail[failure] = errBoom
+		p, err := r.PreviewProfile(t.Context(), in)
+		if !errors.Is(err, errBoom) || p.Output != "" || len(p.Sections) != 0 {
+			t.Fatalf("%s returned partial preview: %+v, %v", failure, p, err)
+		}
+		delete(f.fail, failure)
+	}
+}
+
+// The switch in groups.TestTitleAndSummary is permanent. Use its recorded
+// origin even when a later Alert resolves, never parse the title as labels.
+func TestProfileHeadingFromGroupKey(t *testing.T) {
+	g := source("firing", 2)
+	g.KeyLabels, g.KeyValues = []string{"cluster"}, map[string]string{"cluster": "x"}
+	g.Title, g.TitleFromGroupKey = "cluster=x", true
+	for i, name := range []string{"LinkDown", "HighLatency"} {
+		g.Alerts[i].Labels = map[string]string{"alertname": name, "cluster": "x"}
+		g.Alerts[i].Firing = true
+	}
+	r := withFake(t, &fakeQueries{group: g})
+	head := map[string]any{}
+	group := map[string]any{"source": "group", "aliases": map[string]any{"cluster": "Region"}}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading", Settings: head},
+			{ID: "g", Kind: "labels", Settings: group},
+			{ID: "c", Kind: "labels", Settings: map[string]any{"source": "common"}},
+			{ID: "r", Kind: "alerts", Settings: map[string]any{"labels": []string{"cluster"}}},
+		}}
+	for _, tc := range []struct{ title, repeat, fromKey, visible bool }{
+		{true, false, true, false}, {true, true, true, true}, {false, false, true, true},
+		{true, false, false, true}, // an alertname that happens to look like the Group key
+	} {
+		head["show_title"], group["repeat"], g.TitleFromGroupKey = tc.title, tc.repeat, tc.fromKey
+		p, err := r.PreviewProfile(t.Context(), in)
+		if err != nil || strings.Contains(p.Sections[0].Output, "cluster=x") != tc.title ||
+			strings.Contains(p.Sections[1].Output, "Region: x") != tc.visible || p.Sections[2].Status != "empty" ||
+			len(p.Sections[3].Block.Rows[0].Labels) != 0 {
+			t.Fatalf("%+v: %+v, %v", tc, p.Sections, err)
+		}
+	}
+}

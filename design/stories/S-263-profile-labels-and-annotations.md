@@ -18,6 +18,8 @@ files_touched:
   - internal/messages/query.sql
   - internal/messages/render.go
   - internal/messages/render_test.go
+  - internal/runtime/runtime.go
+  - internal/runtime/runtime_test.go
   - internal/messages/preview.go
   - internal/messages/preview_test.go
   - internal/messages/profilepreview.go
@@ -85,11 +87,17 @@ that the earlier one does not reappear. With two firing Alerts and one differing
 With a difference only on Alert 1001, require exact Common Labels, annotations and distinct counts with
 five rows. Compare the SQL plans with `EXPLAIN (ANALYZE, BUFFERS)` and Go allocations with the old
 `ListRenderAlerts` at `ReadAlerts` on the same data. Keep the full comparison and bounded rows in one
-database snapshot. S-264 supplies the configurable row order before the limit.
+database snapshot with the Alert Group, its title source, status, Route and Organization settings.
+Commit a second alertname between reading the title and reading the memberships. The in-flight preview
+must show only the old version and the next preview must show the new one. When the heading switches
+to the Group key, verify alias, hidden title and explicit repetition against that key.
+S-264 supplies the configurable row order before the limit.
 
 Run `go test -tags integration -count=1 -v -run '^TestIntegrationProfileReadCost$' ./test/load` in the lab.
 The test creates the same 1001-Alert fixture on PostgreSQL 14 and 17, captures each sqlc statement and
-bindings, and logs its plan, buffers, time and client bytes and allocations per read. Keep those figures
+bindings, and logs its plan, buffers, time and client bytes and allocations per read. Repeat with
+a shared `reason` and 1001 different 8 KiB annotations outside the requested unique selection.
+Check the aggregate payload size, exact counts and explicit empty selection. Keep those figures
 separate from the whole-installation working set measured at S-276.
 
 Check hidden and repeated blocks, aliases, exclusions and a local exception in the example, Stored Snapshot

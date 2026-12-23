@@ -6,14 +6,23 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
+	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messages"
 )
 
 // Hold the fakes across a restart to detect even an unsolicited edit that
@@ -209,5 +218,77 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	if s[8]["firing_count"] != float64(1001) || len(s[8]["rows"].([]any)) != 5 || s[5]["output"] != "pod: 1001 values" ||
 		strings.Contains(s[2]["output"].(string), "node") || s[6]["status"] != "empty" {
 		t.Fatalf("comparison was limited: %v", s)
+	}
+}
+
+// Pause the renderer at a real SQL statement boundary. The webhook goes
+// through the running server and commits on a separate connection.
+type profileReadBarrier struct {
+	readGroup, readAlerts bool
+	join                  func()
+}
+
+func (b *profileReadBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(q.SQL, "-- name: GetRenderGroup "):
+		b.readGroup = true
+	case strings.Contains(q.SQL, "-- name: GetProfileAlerts ") && b.readGroup && !b.readAlerts:
+		b.readAlerts = true
+		b.join()
+	}
+	return ctx
+}
+
+func (*profileReadBarrier) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestProfilePreviewConcurrentTitleChange(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	c := &compact{mm: newMM(t, h, r)}
+	dest := c.destination("profile", c.connection(50), fakemattermost.ChannelAlerts, nil, 50)
+	route := c.routeOf("By cluster", "links", []string{"cluster"}, []string{dest}, "")
+	fire := func(name, iface string) string {
+		return c.fire(iface, name, map[string]string{"summary": iface},
+			map[string]string{"category": "links", "cluster": "x", "if": iface})
+	}
+	group := fire("LinkDown", "eth0")
+	barrier := &profileReadBarrier{join: func() {
+		if other := fire("HighLatency", "eth1"); other != group {
+			t.Fatalf("second Alert joined %s, expected %s", other, group)
+		}
+	}}
+	cfg, err := pgxpool.ParseConfig(h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.Tracer = barrier
+	db, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	renderer := messages.New(messages.Config{DB: db, OrgID: h.count(t, "SELECT id FROM organizations"),
+		Business: clock.NewManual(readClock(t, r).Now), Real: clock.Real{}, PublicURL: r.App,
+		Log: logging.New(io.Discard, logging.LevelInfo)})
+	blocks := []messageprofiles.Block{
+		{ID: "MB0000000000AA", Kind: "heading", Settings: profileJSON{}},
+		{ID: "MB0000000000AB", Kind: "labels", Settings: profileJSON{"source": "group", "aliases": profileJSON{"cluster": "Region"}}},
+		{ID: "MB0000000000AC", Kind: "alerts", Settings: profileJSON{}},
+	}
+	in := messages.ProfileRequest{PreviewRequest: messages.PreviewRequest{AlertGroupID: group, RouteID: route, Format: messages.MarkupHTML}, Blocks: blocks}
+	before, err := renderer.PreviewProfile(t.Context(), in)
+	if err != nil || !barrier.readAlerts || !strings.Contains(before.Sections[0].Output, "LinkDown") ||
+		!strings.Contains(before.Sections[1].Output, "Region: x") || before.Sections[2].Block.Firing != 1 {
+		t.Fatalf("mixed versions in preview: %+v, %v", before.Sections, err)
+	}
+	var document []profileJSON
+	for _, b := range blocks {
+		document = append(document, profileJSON{"id": b.ID, "kind": b.Kind, "settings": b.Settings})
+	}
+	draft := profileJSON{"document": profileJSON{"blocks": document}, "channel": "telegram", "route_id": route, "alert_group_id": group}
+	after := c.api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)["sections"].([]any)
+	if !strings.Contains(after[0].(profileJSON)["output"].(string), "cluster=x") || after[1].(profileJSON)["status"] != "empty" ||
+		after[2].(profileJSON)["firing_count"] != float64(2) {
+		t.Fatalf("new title, pair ownership or membership: %+v", after)
 	}
 }

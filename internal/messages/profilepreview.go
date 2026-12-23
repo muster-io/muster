@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
 
@@ -38,28 +40,41 @@ type ProfilePreview struct {
 // PreviewProfile uses the read-only C-38 source and the unsigned built-in renderer.
 // Do not reuse the saved Route layout, run a legacy template or send anything.
 func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (ProfilePreview, error) {
-	q := r.q(r.db)
-	set, err := r.settings(ctx, q, in.RouteID)
-	if err != nil {
-		return ProfilePreview{}, err
-	}
 	var src *Source
+	var set settings
+	var data profileData
 	res := ProfilePreview{Sample: SampleExample}
-	switch {
-	case in.AlertGroupID != "":
-		// Load only fields used by the available sections. Full delivery reads
-		// evaluate Link rules and report failures against the real Alert Group.
-		src, err = r.readGroupWith(ctx, r.db, in.AlertGroupID, true, r.groupSample)
-		if err == nil && in.RouteID != "" {
-			src.Route = set.route
+	// A concurrent Resolve or new Alert may change both the heading and
+	// membership. Pin all inputs together and release the pool before rendering.
+	content := in.Event == "" && slices.ContainsFunc(in.Blocks, needsProfileContent)
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, r.db, opts, func(tx pgx.Tx) error {
+		q := r.q(tx)
+		var err error
+		set, err = r.settings(ctx, q, in.RouteID)
+		if err != nil {
+			return err
 		}
-		res.Sample = SampleAlertGroup
-	case in.SnapshotID != "":
-		src, err = r.snapshotSample(ctx, q, in.SnapshotID, set)
-		res.Sample = SampleStoredSnapshot
-	default:
-		src = r.example(set)
-	}
+		switch {
+		case in.AlertGroupID != "":
+			// Full delivery reads evaluate Link rules and report failures
+			// against the real Alert Group. Keep previews read-only.
+			src, err = r.readGroupWith(ctx, tx, in.AlertGroupID, true, r.groupSample)
+			if err == nil && in.RouteID != "" {
+				src.Route = set.route
+			}
+			res.Sample = SampleAlertGroup
+		case in.SnapshotID != "":
+			src, err = r.snapshotSample(ctx, q, in.SnapshotID, set)
+			res.Sample = SampleStoredSnapshot
+		default:
+			src = r.example(set)
+		}
+		if err == nil && content {
+			data, err = r.loadProfileData(ctx, q, src, in.Blocks)
+		}
+		return err
+	})
 	if err != nil {
 		return ProfilePreview{}, err
 	}
@@ -81,11 +96,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	for _, b := range in.Blocks {
 		res.Sections = append(res.Sections, profileSection(b, m, in.Format, in.Event))
 	}
-	if in.Event == "" && !m.Attached && slices.ContainsFunc(in.Blocks, needsProfileContent) {
-		data, err := r.loadProfileData(ctx, q, src, in.Blocks)
-		if err != nil {
-			return ProfilePreview{}, err
-		}
+	if content && !m.Attached {
 		res.profileContent(src, in, data, set.exclusions)
 	}
 	var lines []string
@@ -115,7 +126,13 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		blocks[i] = ProfileBlock{ID: b.ID, Kind: b.Kind}
 		if b.Kind == "heading" && p.Sections[i].Status == "rendered" &&
 			b.Settings["show_title"] != false && b.Settings["template"] == nil && src.Title != "" && Cap(src.Title) == src.Title {
-			labels.shown[profilePair{"alertname", src.Title}] = true
+			if src.TitleFromGroupKey {
+				for _, key := range src.KeyLabels {
+					labels.shown[profilePair{key, src.KeyValues[key]}] = true
+				}
+			} else {
+				labels.shown[profilePair{"alertname", src.Title}] = true
+			}
 		}
 	}
 	labels.labelBlocks(in.Blocks, blocks)

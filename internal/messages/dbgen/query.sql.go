@@ -163,15 +163,19 @@ WITH latest AS (
     SELECT true AS annotation, n.key, n.value, e.pos
     FROM eligible e CROSS JOIN LATERAL jsonb_each_text(e.annotations) AS n(key, value)
 ), distinct_pairs AS (
-    SELECT annotation, key, value, count(*) AS occurrences, min(pos) AS first_pos
+    -- A NULL array selects all keys, an empty array selects none. Keep exact
+    -- counts for every key without collecting unrequested annotation text.
+    SELECT annotation, key, value, count(*) AS occurrences, min(pos) AS first_pos,
+           (annotation AND ($4::text[] IS NULL
+                         OR key = ANY($4::text[]))) AS collect_unique
     FROM pairs
     GROUP BY annotation, key, value
 ), ranked AS (
     -- Numeric runs compare by length and then digits, without a numeric cast
     -- or a locale-dependent collation. The raw value breaks ties such as 2/02.
-    SELECT d.annotation, d.key, d.value, d.occurrences, d.first_pos, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
+    SELECT d.annotation, d.key, d.value, d.occurrences, d.first_pos, d.collect_unique, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
            row_number() OVER (PARTITION BY d.annotation, d.key ORDER BY
-        CASE WHEN (NOT d.annotation AND $4::bigint > 0) OR (d.annotation AND $5::boolean)
+        CASE WHEN (NOT d.annotation AND $5::bigint > 0) OR d.collect_unique
          THEN (SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
                    THEN '0' || lpad(length(ltrim(part[1], '0'))::text, 10, '0') || ltrim(part[1], '0')
                    ELSE part[1] END, '' ORDER BY ord)
@@ -180,16 +184,17 @@ WITH latest AS (
     FROM distinct_pairs d
 ), aggregates AS (
     SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
-           max(value) FILTER (WHERE first_pos = earliest) AS first_value,
-           array_agg(value ORDER BY rank) FILTER (WHERE rank = 1 OR (annotation AND $5::boolean)
-              OR (NOT annotation AND rank <= $4::bigint)) AS samples
+           max(value) FILTER (WHERE first_pos = earliest AND (NOT annotation
+              OR $6::text[] IS NULL OR key = ANY($6::text[]))) AS first_value,
+           array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
+              OR (NOT annotation AND (rank = 1 OR rank <= $5::bigint))) AS samples
     FROM ranked
     GROUP BY annotation, key
 ), displayed AS (
     SELECT alert_id, integration_id, fingerprint, episode, labels, annotations, starts_at, ended_at, firing, pos
     FROM eligible
     ORDER BY pos
-    LIMIT $6
+    LIMIT $7
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
@@ -199,12 +204,13 @@ FROM eligible
 `
 
 type GetProfileAlertsParams struct {
-	OrgID             int64
-	AlertGroupID      int64
-	ShowResolved      bool
-	LabelLimit        int64
-	UniqueAnnotations bool
-	Lim               int32
+	OrgID                int64
+	AlertGroupID         int64
+	ShowResolved         bool
+	UniqueAnnotationKeys []string
+	LabelLimit           int64
+	AnnotationKeys       []string
+	Lim                  int32
 }
 
 type GetProfileAlertsRow struct {
@@ -222,8 +228,9 @@ func (q *Queries) GetProfileAlerts(ctx context.Context, arg GetProfileAlertsPara
 		arg.OrgID,
 		arg.AlertGroupID,
 		arg.ShowResolved,
+		arg.UniqueAnnotationKeys,
 		arg.LabelLimit,
-		arg.UniqueAnnotations,
+		arg.AnnotationKeys,
 		arg.Lim,
 	)
 	var i GetProfileAlertsRow
@@ -240,7 +247,7 @@ const getRenderGroup = `-- name: GetRenderGroup :one
 
 
 SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status, g.severity_level, g.urgent,
-       g.group_key_labels,
+       g.title_from_group_key, g.group_key_labels,
        g.group_key_values, g.common_labels, g.common_annotations, g.firing_alert_count, g.reopen_count,
        g.resolved_by_kind, g.resolve_reason, g.snooze_until, g.snooze_no_end, g.unclaimed, g.created_at,
        r.id AS route_id, r.public_id AS route_public_id, r.name AS route_name, r.language,
@@ -303,6 +310,7 @@ type GetRenderGroupRow struct {
 	Status                   string
 	SeverityLevel            string
 	Urgent                   bool
+	TitleFromGroupKey        bool
 	GroupKeyLabels           []string
 	GroupKeyValues           []byte
 	CommonLabels             []byte
@@ -376,6 +384,7 @@ func (q *Queries) GetRenderGroup(ctx context.Context, arg GetRenderGroupParams) 
 		&i.Status,
 		&i.SeverityLevel,
 		&i.Urgent,
+		&i.TitleFromGroupKey,
 		&i.GroupKeyLabels,
 		&i.GroupKeyValues,
 		&i.CommonLabels,

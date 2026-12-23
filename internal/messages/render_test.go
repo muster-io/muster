@@ -92,7 +92,7 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 		}
 		return pgtype.Text{String: *p, Valid: true}
 	}
-	row := dbgen.GetRenderGroupRow{ID: s.ID, PublicID: s.PublicID, Number: s.Number, Title: s.Title,
+	row := dbgen.GetRenderGroupRow{ID: s.ID, PublicID: s.PublicID, Number: s.Number, Title: s.Title, TitleFromGroupKey: s.TitleFromGroupKey,
 		Summary:     pgtype.Text{String: s.Summary, Valid: s.Summary != ""},
 		Description: pgtype.Text{String: s.Description, Valid: s.Description != ""}, Status: s.Status,
 		SeverityLevel: s.SeverityLevel, GroupKeyLabels: s.KeyLabels, GroupKeyValues: js(s.KeyValues),
@@ -296,10 +296,33 @@ func (*fakeQueries) ListPendingInternalRaises(context.Context, int64) ([][]byte,
 	return nil, nil
 }
 
+// Queries are supplied separately. Expose a transaction so a preview can
+// check that every read uses the same snapshot, including its settings.
+type previewPool struct {
+	DBTX
+	f *fakeQueries
+}
+
+func (p previewPool) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if opts.IsoLevel != pgx.RepeatableRead || opts.AccessMode != pgx.ReadOnly {
+		return nil, fmt.Errorf("unexpected preview transaction: %+v", opts)
+	}
+	return &previewTx{f: p.f}, p.f.err("BeginTx")
+}
+
+type previewTx struct {
+	pgx.Tx
+	f *fakeQueries
+}
+
+func (tx *previewTx) Commit(context.Context) error { return tx.f.err("Commit") }
+func (*previewTx) Rollback(context.Context) error  { return nil }
+
 // withFake is a Renderer over the fake queries.
 func withFake(t *testing.T, f *fakeQueries) *Renderer {
 	t.Helper()
 	r := newRenderer(t)
+	r.db = previewPool{f: f}
 	r.queries = func(DBTX) queries { return f }
 	if f.fail == nil {
 		f.fail = map[string]error{}
