@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -18,6 +19,7 @@ import (
 // MessageProfiles is the Organization's catalogue. A nil service keeps these
 // operations unavailable outside development mode until the transition.
 type MessageProfiles interface {
+	ChangeProfile(context.Context, messageprofiles.ImpactRequest) (messageprofiles.Impact, error)
 	Create(context.Context, messageprofiles.Requester, messageprofiles.Creation) (messageprofiles.Profile, error)
 	Update(context.Context, messageprofiles.Requester, string, *int64, messageprofiles.Input) (messageprofiles.Profile, error)
 	List(ctx context.Context, after int64, limit int) (messageprofiles.Page, error)
@@ -420,4 +422,86 @@ func profileSources(in map[string]messageprofiles.Layer) gen.ProfileSources {
 		result[k] = gen.ProfileLayer(v)
 	}
 	return result
+}
+
+// AnalyzeMessageProfileChange lists the actual choices before any write.
+func (s *Server) AnalyzeMessageProfileChange(ctx context.Context, req gen.AnalyzeMessageProfileChangeRequestObject) (gen.AnalyzeMessageProfileChangeResponseObject, error) {
+	if s.messageProfiles == nil {
+		return nil, errNotImplemented
+	}
+	if req.Body == nil {
+		return nil, errBodyMissing
+	}
+	v, err := optionalVersion(req.Params.IfMatch)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.profileChange(ctx, *req.Body, messageprofiles.ImpactRequest{Version: v})
+	if err != nil {
+		return nil, err
+	}
+	return gen.AnalyzeMessageProfileChange200JSONResponse(out), nil
+}
+
+// ApplyMessageProfileChange recomputes the analysis inside the write transaction.
+func (s *Server) ApplyMessageProfileChange(ctx context.Context, req gen.ApplyMessageProfileChangeRequestObject) (gen.ApplyMessageProfileChangeResponseObject, error) {
+	if s.messageProfiles == nil {
+		return nil, errNotImplemented
+	}
+	if req.Body == nil {
+		return nil, errBodyMissing
+	}
+	v, err := ifMatch(req.Params.IfMatch)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.profileChange(ctx, req.Body.Change, messageprofiles.ImpactRequest{Version: v, Apply: true, Confirmation: deref(req.Body.Confirmation)})
+	if err != nil {
+		return nil, err
+	}
+	return gen.ApplyMessageProfileChange200JSONResponse(out), nil
+}
+
+func (s *Server) profileChange(ctx context.Context, b gen.ProfileChange, in messageprofiles.ImpactRequest) (gen.ProfileImpact, error) {
+	var out gen.ProfileImpact
+	id, err := identity(ctx)
+	if err != nil {
+		return out, err
+	}
+	p := messageprofiles.Proposal{Action: string(b.Action), ProfileID: owningTeamOf(b.ProfileId), Owner: owningTeamOf(b.OwningTeamId),
+		RouteID: deref(b.RouteId), DefaultProfileID: deref(b.DefaultProfileId), BlockID: deref(b.BlockId),
+		ManagedBy: managedByIn(b.ManagedBy), ResetRouteIDs: draftValue(b.ResetRouteIds)}
+	if b.Replacements != nil {
+		p.Replacements = make([]messageprofiles.Replacement, len(*b.Replacements))
+		for i, r := range *b.Replacements {
+			p.Replacements[i] = messageprofiles.Replacement{RouteID: r.RouteId, ProfileID: deref(owningTeamOf(r.ProfileId))}
+		}
+	}
+	required := []string{string(gen.MessageProfilesRead), p.InitiatingRight()}
+	if p.RouteID != "" || len(p.Replacements)+len(p.ResetRouteIDs) > 0 {
+		required = append(required, string(gen.RoutesRead))
+	}
+	for _, right := range required {
+		if !id.Can(auth.Permission(right)) {
+			return out, forbidden(right)
+		}
+	}
+	in.Proposal = p
+	in.Requester = messageprofiles.Requester{Actor: id.Actor(), Transport: id.Transport, Address: clientAddress(ctx)}
+	in.SessionID = id.Session.ID
+	for _, right := range id.Permissions {
+		in.Permissions = append(in.Permissions, string(right))
+	}
+	result, err := s.messageProfiles.ChangeProfile(ctx, in)
+	if err != nil {
+		return out, err
+	}
+	// The same JSON that is bound into the confirmation carries the optional
+	// old layout, explicit null selections and sparse profile layers.
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return out, err
+	}
+	err = json.Unmarshal(raw, &out)
+	return out, err
 }

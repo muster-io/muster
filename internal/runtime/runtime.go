@@ -1295,7 +1295,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// Keep the candidate catalogue private to development until profile delivery is activated.
 	var profiles api.MessageProfiles
 	if p.opts.Development {
-		candidate := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox)
+		candidate := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
 		p.routes.SetMessageProfiles(candidate)
 		profiles = candidate
 	}

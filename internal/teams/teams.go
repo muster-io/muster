@@ -123,7 +123,8 @@ var (
 	// ErrVersionMismatch is an If-Match that names another version of the Team.
 	ErrVersionMismatch = errors.New("the team changed since it was read")
 	// ErrNotInTeam is a removal of a User who is not in the Team.
-	ErrNotInTeam = errors.New("the user is not in the team")
+	ErrNotInTeam    = errors.New("the user is not in the team")
+	ErrOwnsProfiles = errors.New("the Team owns Message profiles")
 	// ErrInUse is the deletion of a Team that has Schedules or owns Escalation chains (team_in_use, P-64);
 	// InUseError names them.
 	ErrInUse = errors.New("the team has schedules or escalation chains")
@@ -286,6 +287,7 @@ type Queries interface {
 	LockTeam(ctx context.Context, arg dbgen.LockTeamParams) (int64, error)
 	InsertTeam(ctx context.Context, arg dbgen.InsertTeamParams) (int64, error)
 	UpdateTeam(ctx context.Context, arg dbgen.UpdateTeamParams) error
+	HasTeamMessageProfiles(context.Context, dbgen.HasTeamMessageProfilesParams) (bool, error)
 	DeleteTeam(ctx context.Context, arg dbgen.DeleteTeamParams) error
 	DeleteTeamUsers(ctx context.Context, arg dbgen.DeleteTeamUsersParams) error
 	ListTeamSchedules(ctx context.Context, arg dbgen.ListTeamSchedulesParams) ([]dbgen.ListTeamSchedulesRow, error)
@@ -1123,6 +1125,13 @@ func (s *Service) delete(ctx context.Context, r Requester, publicID string, vers
 		}
 		if version != nil && *version != before.Version {
 			return ErrVersionMismatch
+		}
+		owns, err := q.HasTeamMessageProfiles(ctx, dbgen.HasTeamMessageProfilesParams{OrgID: s.orgID, TeamID: before.ID})
+		if err != nil {
+			return fmt.Errorf("check Team Message profiles: %w", err)
+		}
+		if owns {
+			return ErrOwnsProfiles
 		}
 		schedules, err := q.ListTeamSchedules(ctx, dbgen.ListTeamSchedulesParams{OrgID: s.orgID, TeamID: before.ID})
 		if err != nil {

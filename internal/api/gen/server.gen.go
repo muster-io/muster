@@ -1772,6 +1772,42 @@ func (e HintEventType) Valid() bool {
 	}
 }
 
+// Defines values for ImpactedRouteEffect.
+const (
+	ImpactedRouteEffectFollow           ImpactedRouteEffect = "follow"
+	ImpactedRouteEffectNeedsReplacement ImpactedRouteEffect = "needs_replacement"
+	ImpactedRouteEffectOwner            ImpactedRouteEffect = "owner"
+	ImpactedRouteEffectPin              ImpactedRouteEffect = "pin"
+	ImpactedRouteEffectRemoveBlock      ImpactedRouteEffect = "remove_block"
+	ImpactedRouteEffectReplace          ImpactedRouteEffect = "replace"
+	ImpactedRouteEffectReset            ImpactedRouteEffect = "reset"
+	ImpactedRouteEffectUnchanged        ImpactedRouteEffect = "unchanged"
+)
+
+// Valid indicates whether the value is a known member of the ImpactedRouteEffect enum.
+func (e ImpactedRouteEffect) Valid() bool {
+	switch e {
+	case ImpactedRouteEffectFollow:
+		return true
+	case ImpactedRouteEffectNeedsReplacement:
+		return true
+	case ImpactedRouteEffectOwner:
+		return true
+	case ImpactedRouteEffectPin:
+		return true
+	case ImpactedRouteEffectRemoveBlock:
+		return true
+	case ImpactedRouteEffectReplace:
+		return true
+	case ImpactedRouteEffectReset:
+		return true
+	case ImpactedRouteEffectUnchanged:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for InUseRefType.
 const (
 	InUseRefTypeEscalationChain InUseRefType = "escalation_chain"
@@ -3758,6 +3794,36 @@ func (e ProblemGatewayClass) Valid() bool {
 	case ProblemGatewayClassRateLimited:
 		return true
 	case ProblemGatewayClassTransient:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProfileChangeAction.
+const (
+	AssignRoute      ProfileChangeAction = "assign_route"
+	ChangeDefault    ProfileChangeAction = "change_default"
+	ChangeRouteOwner ProfileChangeAction = "change_route_owner"
+	DeleteBlock      ProfileChangeAction = "delete_block"
+	DeleteProfile    ProfileChangeAction = "delete_profile"
+	TransferProfile  ProfileChangeAction = "transfer_profile"
+)
+
+// Valid indicates whether the value is a known member of the ProfileChangeAction enum.
+func (e ProfileChangeAction) Valid() bool {
+	switch e {
+	case AssignRoute:
+		return true
+	case ChangeDefault:
+		return true
+	case ChangeRouteOwner:
+		return true
+	case DeleteBlock:
+		return true
+	case DeleteProfile:
+		return true
+	case TransferProfile:
 		return true
 	default:
 		return false
@@ -7205,6 +7271,25 @@ type CommandResult struct {
 	Outcome CommandOutcome `json:"outcome"`
 }
 
+// ConfirmedProfileChange defines model for ConfirmedProfileChange.
+type ConfirmedProfileChange struct {
+	// Change Choose exactly one action. change_default takes default_profile_id. assign_route takes route_id
+	// and profile_id (null restores inheritance). change_route_owner takes route_id and owning_team_id
+	// (null clears the owner). transfer_profile takes profile_id and owning_team_id (null returns the
+	// profile to the Organization). delete_profile takes profile_id. delete_block takes profile_id
+	// and block_id. The last three actions require a custom profile. Heading cannot be deleted.
+	// For a transfer or deletion affecting the Organization default, also choose a replacement
+	// default_profile_id. Resolve each incompatible Route with replacements. A clean inheritor follows
+	// the new default. A customized inheritor pins the old default when compatible unless its ID
+	// is in reset_route_ids. Explicit compatible choices and unrelated settings stay unchanged.
+	// A changed assignment clears local presentation differences, including legacy overrides. A block
+	// deletion only removes references to that block in the applicable layers, including saved positions.
+	Change ProfileChange `json:"change"`
+
+	// Confirmation Opaque proof of analysis for this Organization, actor, credential, change and dependencies.
+	Confirmation *string `json:"confirmation,omitempty"`
+}
+
 // Connection A Connection; `type` selects the variant.
 type Connection struct {
 	union json.RawMessage
@@ -8300,6 +8385,97 @@ type IcalFeedIssued struct {
 	// Url The link of the feed, `MUSTER_PUBLIC_URL/ical/{token}.ics`, whose token starts with `mstr_cal_`. Shown once.
 	Url string `json:"url"`
 }
+
+// ImpactRevision defines model for ImpactRevision.
+type ImpactRevision struct {
+	Etag string `json:"etag"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+}
+
+// ImpactRouteState Local Route choices and their effective parent. Absent message_labels or message_layout
+// means inheritance. The legacy map identifies the fields owned by the earlier writer.
+// The legacy_positions map holds order and anchors restored on reset, keyed by channel
+// or the empty key for the common layer. Other Route settings are never included.
+type ImpactRouteState struct {
+	// EffectiveProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	EffectiveProfileId PublicId                    `json:"effective_profile_id"`
+	Legacy             *map[string]bool            `json:"legacy,omitempty"`
+	LegacyPositions    *map[string]ProfileOverride `json:"legacy_positions,omitempty"`
+	MessageLabels      *[]string                   `json:"message_labels,omitempty"`
+
+	// MessageLayout The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable blocks between the title and the notices of a Root message, the fields of the Fields block, and whether the summary, the description, the key labels, the Alert list and the other links show. The title with the status, the notices, the people and the footer, the buttons and "Open in Muster" always show. Only the names of the blocks and of the fields of the catalogue are enums, which request validation refuses with `400` `invalid_format`; the label name of a field, the number of fields and the bounds of `alerts_listed` are checked by the domain with `422` at their pointers, so this schema has no `pattern`, `maxItems`, `minimum` or `maximum` for them (C-38.FR-4).
+	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
+
+	// OwningTeamId A `public_id` in the format of `PublicId`, or null.
+	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id"`
+
+	// ProfileId A `public_id` in the format of `PublicId`, or null.
+	ProfileId nullable.Nullable[NullablePublicId] `json:"profile_id"`
+
+	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	RouteChannels *ProfileChannels `json:"route_channels,omitempty"`
+
+	// RouteOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+	// local order. An inherited block absent from this list follows its nearest surviving predecessor
+	// in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+	// follow this merge. Omit order to keep the parent order. Heading stays first and service and
+	// buttons stay last. Thread settings use the same sparse precedence.
+	RouteOverride *ProfileOverride `json:"route_override,omitempty"`
+}
+
+// ImpactedProfile defines model for ImpactedProfile.
+type ImpactedProfile struct {
+	// After Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
+	After *MessageProfileDocument `json:"after,omitempty"`
+
+	// Before Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
+	Before          *MessageProfileDocument `json:"before,omitempty"`
+	ContentRevision int64                   `json:"content_revision"`
+	Deleted         bool                    `json:"deleted"`
+	Etag            string                  `json:"etag"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id PublicId `json:"id"`
+
+	// NewOwningTeamId A `public_id` in the format of `PublicId`, or null.
+	NewOwningTeamId nullable.Nullable[NullablePublicId] `json:"new_owning_team_id"`
+
+	// OwningTeamId A `public_id` in the format of `PublicId`, or null.
+	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id"`
+}
+
+// ImpactedRoute defines model for ImpactedRoute.
+type ImpactedRoute struct {
+	// After Omitted until the required replacement or default has been chosen.
+	After *ImpactRouteState `json:"after,omitempty"`
+
+	// Before Local Route choices and their effective parent. Absent message_labels or message_layout
+	// means inheritance. The legacy map identifies the fields owned by the earlier writer.
+	// The legacy_positions map holds order and anchors restored on reset, keyed by channel
+	// or the empty key for the common layer. Other Route settings are never included.
+	Before ImpactRouteState    `json:"before"`
+	Effect ImpactedRouteEffect `json:"effect"`
+	Etag   string              `json:"etag"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id           PublicId    `json:"id"`
+	LostBlockIds *[]PublicId `json:"lost_block_ids,omitempty"`
+}
+
+// ImpactedRouteEffect defines model for ImpactedRoute.Effect.
+type ImpactedRouteEffect string
 
 // InUseRef An object that holds the resource a deletion refuses.
 type InUseRef struct {
@@ -10452,7 +10628,7 @@ type Problem struct {
 	// GatewayClass Set on `gateway-refused`; how the Notification gateway refused the notification, as the Bridge protocol classifies it.
 	GatewayClass *ProblemGatewayClass `json:"gateway_class,omitempty"`
 
-	// InUseBy Set on `team_in_use`, `schedule_in_use` and `chain_in_use`; the objects that hold the resource, each with its kind, `public_id` and name.
+	// InUseBy Lists the objects that hold a resource on `team_in_use`, `schedule_in_use` and `chain_in_use`, each with its kind, `public_id` and name. Omitted when a Message profile prevents Team deletion to avoid exposing that profile.
 	InUseBy *[]InUseRef `json:"in_use_by,omitempty"`
 
 	// Instance Request path that produced the problem.
@@ -10510,8 +10686,78 @@ type ProblemError struct {
 	Reason *NotPageableReason `json:"reason,omitempty"`
 }
 
+// ProfileChange Choose exactly one action. change_default takes default_profile_id. assign_route takes route_id
+// and profile_id (null restores inheritance). change_route_owner takes route_id and owning_team_id
+// (null clears the owner). transfer_profile takes profile_id and owning_team_id (null returns the
+// profile to the Organization). delete_profile takes profile_id. delete_block takes profile_id
+// and block_id. The last three actions require a custom profile. Heading cannot be deleted.
+// For a transfer or deletion affecting the Organization default, also choose a replacement
+// default_profile_id. Resolve each incompatible Route with replacements. A clean inheritor follows
+// the new default. A customized inheritor pins the old default when compatible unless its ID
+// is in reset_route_ids. Explicit compatible choices and unrelated settings stay unchanged.
+// A changed assignment clears local presentation differences, including legacy overrides. A block
+// deletion only removes references to that block in the applicable layers, including saved positions.
+type ProfileChange struct {
+	Action ProfileChangeAction `json:"action"`
+
+	// BlockId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	BlockId *PublicId `json:"block_id,omitempty"`
+
+	// DefaultProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DefaultProfileId *PublicId `json:"default_profile_id,omitempty"`
+
+	// ManagedBy Mark on the initiating resource only. Omit to preserve it. Null clears it. Omit on delete_profile.
+	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
+
+	// OwningTeamId A `public_id` in the format of `PublicId`, or null.
+	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id,omitempty"`
+
+	// ProfileId A `public_id` in the format of `PublicId`, or null.
+	ProfileId     nullable.Nullable[NullablePublicId] `json:"profile_id,omitempty"`
+	Replacements  *[]ProfileReplacement               `json:"replacements,omitempty"`
+	ResetRouteIds *[]PublicId                         `json:"reset_route_ids,omitempty"`
+
+	// RouteId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	RouteId *PublicId `json:"route_id,omitempty"`
+}
+
+// ProfileChangeAction defines model for ProfileChange.Action.
+type ProfileChangeAction string
+
 // ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
 type ProfileChannels map[string]ProfileOverride
+
+// ProfileImpact defines model for ProfileImpact.
+type ProfileImpact struct {
+	Action  string `json:"action"`
+	Applied bool   `json:"applied"`
+
+	// Complete All required assignments have been supplied and validated.
+	Complete bool `json:"complete"`
+
+	// Confirmation Present only on a completed analysis. Discard when cancelling.
+	Confirmation *string `json:"confirmation,omitempty"`
+
+	// DefaultProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DefaultProfileId PublicId `json:"default_profile_id"`
+	DefaultRequired  bool     `json:"default_required"`
+
+	// Etag Quoted target ETag before application. Supply as If-Match to confirm.
+	Etag string `json:"etag"`
+
+	// NewDefaultProfileId A `public_id` in the format of `PublicId`, or null.
+	NewDefaultProfileId nullable.Nullable[NullablePublicId] `json:"new_default_profile_id"`
+	OrganizationEtag    string                              `json:"organization_etag"`
+
+	// OrganizationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	OrganizationId PublicId          `json:"organization_id"`
+	Profiles       []ImpactedProfile `json:"profiles"`
+	Routes         []ImpactedRoute   `json:"routes"`
+
+	// TargetId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	TargetId PublicId         `json:"target_id"`
+	Teams    []ImpactRevision `json:"teams"`
+}
 
 // ProfileLayer defines model for ProfileLayer.
 type ProfileLayer string
@@ -10541,6 +10787,15 @@ type ProfilePreviewSection struct {
 
 // ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
 type ProfilePreviewSectionStatus string
+
+// ProfileReplacement defines model for ProfileReplacement.
+type ProfileReplacement struct {
+	// ProfileId An available profile, or null for inheritance of the final Organization default.
+	ProfileId nullable.Nullable[NullablePublicId] `json:"profile_id"`
+
+	// RouteId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	RouteId PublicId `json:"route_id"`
+}
 
 // ProfileSources defines model for ProfileSources.
 type ProfileSources map[string]ProfileLayer
@@ -10991,6 +11246,8 @@ type Route struct {
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
 	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
 	// profile with local differences requires confirmation (409 profile_impact_required).
+	// A change of owner that makes the old choice incompatible requires the same confirmation,
+	// even if a replacement is supplied in this PUT.
 	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
 	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
 	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
@@ -11092,6 +11349,8 @@ type RouteInput struct {
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
 	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
 	// profile with local differences requires confirmation (409 profile_impact_required).
+	// A change of owner that makes the old choice incompatible requires the same confirmation,
+	// even if a replacement is supplied in this PUT.
 	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
 	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
 	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
@@ -11194,6 +11453,8 @@ type RouteMessageLayoutFieldName string
 // of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
 // update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
 // profile with local differences requires confirmation (409 profile_impact_required).
+// A change of owner that makes the old choice incompatible requires the same confirmation,
+// even if a replacement is supplied in this PUT.
 // Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
 // value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
 // identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
@@ -14634,6 +14895,18 @@ type CompleteOidcLinkParams struct {
 	Error *string `form:"error,omitempty" json:"error,omitempty"`
 }
 
+// ApplyMessageProfileChangeParams defines parameters for ApplyMessageProfileChange.
+type ApplyMessageProfileChangeParams struct {
+	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
+// AnalyzeMessageProfileChangeParams defines parameters for AnalyzeMessageProfileChange.
+type AnalyzeMessageProfileChangeParams struct {
+	// IfMatch Optional ETag; when present and stale, the request gets `412`.
+	IfMatch *IfMatchOptional `json:"If-Match,omitempty"`
+}
+
 // ListMessageProfilesParams defines parameters for ListMessageProfiles.
 type ListMessageProfilesParams struct {
 	// Cursor Opaque cursor from `next_cursor` of the previous page. Offsets are not supported.
@@ -15131,6 +15404,12 @@ type RegenerateTotpRecoveryCodesJSONRequestBody = TotpCode
 
 // RemoveTotpJSONRequestBody defines body for RemoveTotp for application/json ContentType.
 type RemoveTotpJSONRequestBody = TotpRemoval
+
+// ApplyMessageProfileChangeJSONRequestBody defines body for ApplyMessageProfileChange for application/json ContentType.
+type ApplyMessageProfileChangeJSONRequestBody = ConfirmedProfileChange
+
+// AnalyzeMessageProfileChangeJSONRequestBody defines body for AnalyzeMessageProfileChange for application/json ContentType.
+type AnalyzeMessageProfileChangeJSONRequestBody = ProfileChange
 
 // PreviewMessageProfileJSONRequestBody defines body for PreviewMessageProfile for application/json ContentType.
 type PreviewMessageProfileJSONRequestBody = MessageProfileDraft
@@ -17736,6 +18015,12 @@ type ServerInterface interface {
 	// RemoveTotp Remove own TOTP
 	// (POST /me/totp/removal)
 	RemoveTotp(w http.ResponseWriter, r *http.Request)
+	// ApplyMessageProfileChange Confirm a Message profile change
+	// (POST /message-profile-changes)
+	ApplyMessageProfileChange(w http.ResponseWriter, r *http.Request, params ApplyMessageProfileChangeParams)
+	// AnalyzeMessageProfileChange Analyze a Message profile change
+	// (POST /message-profile-changes/preview)
+	AnalyzeMessageProfileChange(w http.ResponseWriter, r *http.Request, params AnalyzeMessageProfileChangeParams)
 	// PreviewMessageProfile Resolve and preview a Message profile draft
 	// (POST /message-profile-previews)
 	PreviewMessageProfile(w http.ResponseWriter, r *http.Request)
@@ -23345,6 +23630,92 @@ func (siw *ServerInterfaceWrapper) RemoveTotp(w http.ResponseWriter, r *http.Req
 	handler.ServeHTTP(w, r)
 }
 
+// ApplyMessageProfileChange operation middleware
+func (siw *ServerInterfaceWrapper) ApplyMessageProfileChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ApplyMessageProfileChangeParams
+
+	headers := r.Header
+
+	// ------------- Required header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatch
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: true, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = IfMatch
+
+	} else {
+		err := fmt.Errorf("Header parameter If-Match is required, but not found")
+		siw.ErrorHandlerFunc(w, r, &RequiredHeaderError{ParamName: "If-Match", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ApplyMessageProfileChange(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// AnalyzeMessageProfileChange operation middleware
+func (siw *ServerInterfaceWrapper) AnalyzeMessageProfileChange(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params AnalyzeMessageProfileChangeParams
+
+	headers := r.Header
+
+	// ------------- Optional header parameter "If-Match" -------------
+	if valueList, found := headers[http.CanonicalHeaderKey("If-Match")]; found {
+		var IfMatch IfMatchOptional
+		n := len(valueList)
+		if n != 1 {
+			siw.ErrorHandlerFunc(w, r, &TooManyValuesForParamError{ParamName: "If-Match", Count: n})
+			return
+		}
+
+		err = runtime.BindStyledParameterWithOptions("simple", "If-Match", valueList[0], &IfMatch, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""})
+		if err != nil {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "If-Match", Err: err})
+			return
+		}
+
+		params.IfMatch = &IfMatch
+
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.AnalyzeMessageProfileChange(w, r, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PreviewMessageProfile operation middleware
 func (siw *ServerInterfaceWrapper) PreviewMessageProfile(w http.ResponseWriter, r *http.Request) {
 
@@ -26954,6 +27325,8 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profiles", wrapper.CreateMessageProfile)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-profiles/{profile_id}", wrapper.GetMessageProfile)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/message-profiles/{profile_id}", wrapper.UpdateMessageProfile)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes/preview", wrapper.AnalyzeMessageProfileChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes", wrapper.ApplyMessageProfileChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-previews", wrapper.PreviewMessageProfile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/template-previews", wrapper.PreviewTemplate)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/account-links", wrapper.ListMyAccountLinks)
@@ -41538,6 +41911,362 @@ func (response RemoveTotp429ApplicationProblemPlusJSONResponse) VisitRemoveTotpR
 	return err
 }
 
+type ApplyMessageProfileChangeRequestObject struct {
+	Params ApplyMessageProfileChangeParams
+	Body   *ApplyMessageProfileChangeJSONRequestBody
+}
+
+type ApplyMessageProfileChangeResponseObject interface {
+	VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error
+}
+
+type ApplyMessageProfileChange200JSONResponse ProfileImpact
+
+func (response ApplyMessageProfileChange200JSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange400ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange401ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange403ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange404ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange409ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange412ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange422ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange428ApplicationProblemPlusJSONResponse struct {
+	PreconditionRequiredApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange428ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(428)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange429ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ApplyMessageProfileChange501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response ApplyMessageProfileChange501ApplicationProblemPlusJSONResponse) VisitApplyMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChangeRequestObject struct {
+	Params AnalyzeMessageProfileChangeParams
+	Body   *AnalyzeMessageProfileChangeJSONRequestBody
+}
+
+type AnalyzeMessageProfileChangeResponseObject interface {
+	VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error
+}
+
+type AnalyzeMessageProfileChange200JSONResponse ProfileImpact
+
+func (response AnalyzeMessageProfileChange200JSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange400ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange401ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange403ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange404ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange409ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange412ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange422ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange429ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type AnalyzeMessageProfileChange501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response AnalyzeMessageProfileChange501ApplicationProblemPlusJSONResponse) VisitAnalyzeMessageProfileChangeResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type PreviewMessageProfileRequestObject struct {
 	Body *PreviewMessageProfileJSONRequestBody
 }
@@ -52117,6 +52846,12 @@ type StrictServerInterface interface {
 	// RemoveTotp Remove own TOTP
 	// (POST /me/totp/removal)
 	RemoveTotp(ctx context.Context, request RemoveTotpRequestObject) (RemoveTotpResponseObject, error)
+	// ApplyMessageProfileChange Confirm a Message profile change
+	// (POST /message-profile-changes)
+	ApplyMessageProfileChange(ctx context.Context, request ApplyMessageProfileChangeRequestObject) (ApplyMessageProfileChangeResponseObject, error)
+	// AnalyzeMessageProfileChange Analyze a Message profile change
+	// (POST /message-profile-changes/preview)
+	AnalyzeMessageProfileChange(ctx context.Context, request AnalyzeMessageProfileChangeRequestObject) (AnalyzeMessageProfileChangeResponseObject, error)
 	// PreviewMessageProfile Resolve and preview a Message profile draft
 	// (POST /message-profile-previews)
 	PreviewMessageProfile(ctx context.Context, request PreviewMessageProfileRequestObject) (PreviewMessageProfileResponseObject, error)
@@ -56199,6 +56934,72 @@ func (sh *strictHandler) RemoveTotp(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RemoveTotpResponseObject); ok {
 		if err := validResponse.VisitRemoveTotpResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ApplyMessageProfileChange operation middleware
+func (sh *strictHandler) ApplyMessageProfileChange(w http.ResponseWriter, r *http.Request, params ApplyMessageProfileChangeParams) {
+	var request ApplyMessageProfileChangeRequestObject
+
+	request.Params = params
+
+	var body ApplyMessageProfileChangeJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.ApplyMessageProfileChange(ctx, request.(ApplyMessageProfileChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ApplyMessageProfileChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ApplyMessageProfileChangeResponseObject); ok {
+		if err := validResponse.VisitApplyMessageProfileChangeResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// AnalyzeMessageProfileChange operation middleware
+func (sh *strictHandler) AnalyzeMessageProfileChange(w http.ResponseWriter, r *http.Request, params AnalyzeMessageProfileChangeParams) {
+	var request AnalyzeMessageProfileChangeRequestObject
+
+	request.Params = params
+
+	var body AnalyzeMessageProfileChangeJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.AnalyzeMessageProfileChange(ctx, request.(AnalyzeMessageProfileChangeRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "AnalyzeMessageProfileChange")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(AnalyzeMessageProfileChangeResponseObject); ok {
+		if err := validResponse.VisitAnalyzeMessageProfileChangeResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

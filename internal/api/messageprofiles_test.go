@@ -22,6 +22,7 @@ const (
 )
 
 type fakeProfiles struct {
+	change       *messageprofiles.ImpactRequest
 	created      []messageprofiles.Creation
 	updated      []messageprofiles.Input
 	version      *int64
@@ -252,5 +253,68 @@ func TestMessageProfileSavedChannelPreview(t *testing.T) {
 	a := x.as(t, fullToken, http.MethodPost, "/api/v1/message-profile-previews", `{"channel":"slack","profile_id":"`+compactID+`"}`)
 	if a.status != http.StatusForbidden || !strings.Contains(string(a.body), "link-rules:read") {
 		t.Fatalf("saved channel: %d %s", a.status, a.body)
+	}
+}
+
+func (f *fakeProfiles) ChangeProfile(_ context.Context, in messageprofiles.ImpactRequest) (messageprofiles.Impact, error) {
+	f.change = &in
+	return messageprofiles.Impact{Action: in.Proposal.Action, TargetID: compactID, Applied: in.Apply, Complete: true,
+		OrganizationID: "RG0000000000AA", DefaultProfileID: compactID, NewDefaultProfileID: new(compactID), ETag: `"3"`, OrganizationETag: `"1"`,
+		Profiles: []messageprofiles.ProfileEffect{{Revision: messageprofiles.Revision{ID: compactID, ETag: `"1"`}, ContentRevision: 1}},
+		Routes: []messageprofiles.RouteEffect{{Revision: messageprofiles.Revision{ID: "RT0000000000AA", ETag: `"3"`}, Effect: "replace",
+			Before: messageprofiles.RouteState{Effective: compactID, Labels: new([]string{})}}}, Teams: []messageprofiles.Revision{}}, f.writeErr
+}
+
+func TestMessageProfileChangePermissions(t *testing.T) {
+	const url = "/api/v1/message-profile-changes"
+	const body = `{"action":"change_route_owner","route_id":"RT0000000000AA","owning_team_id":null,"managed_by":null,"replacements":[{"route_id":"RT0000000000AA","profile_id":null}]}`
+	const apply = `{"change":` + body + `,"confirmation":"test-proof"}`
+	for _, token := range []string{fullToken, serviceToken} {
+		x, tokens, _, _ := newTokensAPI(t)
+		id := tokens.idents[token]
+		all := []auth.Permission{"message-profiles:read", "routes:read", "routes:write"}
+		id.Permissions = all
+		preview := func() answer { return x.as(t, token, http.MethodPost, url+"/preview", body) }
+		confirm := func() answer { return x.as(t, token, http.MethodPost, url, apply, "If-Match", `"3"`) }
+		if preview().status != 501 || confirm().status != 501 {
+			t.Fatal("active outside development")
+		}
+		f := &fakeProfiles{}
+		x.srv.messageProfiles = f
+		badMark := strings.Replace(body, `"managed_by":null`, `"managed_by":"Bad Mark"`, 1)
+		if a := x.as(t, token, http.MethodPost, url+"/preview", badMark); a.status != 422 || !strings.Contains(string(a.body), "/managed_by") || f.change != nil {
+			t.Fatalf("mark validation: %d %s", a.status, a.body)
+		}
+		for i, missing := range all {
+			id.Permissions = append(append([]auth.Permission{}, all[:i]...), all[i+1:]...)
+			if preview().status != 403 || confirm().status != 403 || f.change != nil {
+				t.Fatalf("missing %s reached service", missing)
+			}
+		}
+		id.Permissions = all
+		if a := x.as(t, token, http.MethodPost, url, apply); a.status != 428 {
+			t.Fatalf("without If-Match: %d %s", a.status, a.body)
+		}
+		if a := preview(); a.status != 200 || f.change.Apply || f.change.SessionID != id.Session.ID || f.change.Actor != id.Actor() {
+			t.Fatalf("preview %d %s", a.status, a.body)
+		}
+		if a := confirm(); a.status != 200 || !f.change.Apply || *f.change.Version != 3 ||
+			f.change.Confirmation != "test-proof" || *f.change.Proposal.Owner != "" || !f.change.Proposal.ManagedBy.Given ||
+			len(f.change.Proposal.Replacements) != 1 || f.change.Proposal.Replacements[0].ProfileID != "" {
+			t.Fatalf("apply %d %s", a.status, a.body)
+		}
+		for _, tc := range []struct {
+			err    error
+			status int
+		}{
+			{messageprofiles.Denied("organization:write"), 403},
+			{organization.ErrProfileImpactRequired, 409},
+			{messageprofiles.ErrVersionMismatch, 412},
+		} {
+			f.writeErr = tc.err
+			if a := confirm(); a.status != tc.status || strings.Contains(string(a.body), "test-proof") {
+				t.Fatalf("confirmation error %d %s", a.status, a.body)
+			}
+		}
 	}
 }

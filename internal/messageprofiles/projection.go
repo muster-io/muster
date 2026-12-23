@@ -433,6 +433,24 @@ func (d Draft) common() (Resolved, error) {
 	return resolveChannel(d, "")
 }
 
+// A missing part can be removed from an old order by ID. Multiple
+// occurrences of the same part still make a legacy edit ambiguous.
+func noRepeatedParts(next map[string]Resolved) bool {
+	for _, ch := range channels {
+		seen := map[string]bool{}
+		for _, b := range next[ch].Blocks {
+			switch b.Kind {
+			case "summary", "description", "information", "labels", "alerts":
+				if seen[b.Kind] {
+					return false
+				}
+				seen[b.Kind] = true
+			}
+		}
+	}
+	return true
+}
+
 func (d *Differences) editOrder(doc Document, change LegacyChange, previous Differences, next map[string]Resolved) error {
 	order, _ := change.Value.([]string)
 	if change.Reset {
@@ -448,6 +466,17 @@ func (d *Differences) editOrder(doc Document, change LegacyChange, previous Diff
 		var ok bool
 		ids[ch], ok = layoutIDs(next[ch], order)
 		if !ok {
+			// A confirmed deletion can leave fewer than five represented
+			// parts. A reset still has the exact former order and moves,
+			// already pruned of references to the deleted occurrence.
+			if change.Reset && len(d.LegacyPositions) != 0 && noRepeatedParts(next) {
+				for _, key := range append([]string{""}, channels...) {
+					if err := d.orderLayer(doc, key, nil, next[key], previous.layer(key), true, false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			return ambiguous(orderField)
 		}
 	}

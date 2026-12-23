@@ -23,6 +23,7 @@ import type {
 
 import type {
   BadRequestResponse,
+  ConfirmedProfileChange,
   ConflictResponse,
   CreateMessageProfileInput,
   ForbiddenResponse,
@@ -35,6 +36,8 @@ import type {
   NotImplementedResponse,
   PreconditionFailedResponse,
   PreconditionRequiredResponse,
+  ProfileChange,
+  ProfileImpact,
   TooManyRequestsResponse,
   UnauthorizedResponse,
   UnprocessableResponse,
@@ -463,6 +466,197 @@ export const useUpdateMessageProfile = <TError = BadRequestResponse | Unauthoriz
         TContext
       > => {
       return useMutation(getUpdateMessageProfileMutationOptions(options), queryClient);
+    }
+    export const getAnalyzeMessageProfileChangeUrl = () => {
+
+
+
+
+  return `/api/v1/message-profile-changes/preview`
+}
+
+/**
+ * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * write permission and the write permission of each affected resource that would change. Reading
+ * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
+ * default changes organization:write, profile transfers and deletions message-profiles:write.
+ * Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
+ * the target before the proposed change. An incomplete impact lists required replacements and
+ * has no confirmation. Analyze the completed proposal again before applying it. A supplied
+ * If-Match is checked against the target, with 412 on mismatch.
+ * @summary Analyze a Message profile change
+ */
+export const analyzeMessageProfileChange = async (profileChange: ProfileChange, options?: Parameters<typeof apiFetch>[1]): Promise<ProfileImpact> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<ProfileImpact>(getAnalyzeMessageProfileChangeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(profileChange)
+  }
+);}
+
+
+
+
+
+export const getAnalyzeMessageProfileChangeMutationKey = () => ['analyzeMessageProfileChange'] as const;
+
+export const getAnalyzeMessageProfileChangeMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof analyzeMessageProfileChange>>, TError,AnalyzeMessageProfileChangeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof analyzeMessageProfileChange>>, TError,AnalyzeMessageProfileChangeMutationVariables, TContext> => {
+
+const mutationKey = getAnalyzeMessageProfileChangeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof analyzeMessageProfileChange>>, AnalyzeMessageProfileChangeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  analyzeMessageProfileChange(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AnalyzeMessageProfileChangeMutationResult = NonNullable<Awaited<ReturnType<typeof analyzeMessageProfileChange>>>
+    export type AnalyzeMessageProfileChangeMutationBody = ProfileChange
+    export type AnalyzeMessageProfileChangeMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type AnalyzeMessageProfileChangeMutationVariables = {data: ProfileChange}
+
+    /**
+ * @summary Analyze a Message profile change
+ */
+export const useAnalyzeMessageProfileChange = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof analyzeMessageProfileChange>>, TError,AnalyzeMessageProfileChangeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof analyzeMessageProfileChange>>,
+        TError,
+        AnalyzeMessageProfileChangeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getAnalyzeMessageProfileChangeMutationOptions(options), queryClient);
+    }
+    export const getApplyMessageProfileChangeUrl = () => {
+
+
+
+
+  return `/api/v1/message-profile-changes`
+}
+
+/**
+ * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * write permission and the write permission of each affected resource that would change. Reading
+ * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
+ * default changes organization:write, profile transfers and deletions message-profiles:write.
+ * Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
+ * its target. The server locks and rechecks current rights, dependencies and revisions before
+ * applying all assignments and Audit log entries together. A stale target ETag returns 412.
+ * Missing, altered, incomplete or outdated confirmation returns 409 profile_impact_required.
+ * Analyze again after any conflict. No-op writes keep resource revisions and management marks.
+ * @summary Confirm a Message profile change
+ */
+export const applyMessageProfileChange = async (confirmedProfileChange: ConfirmedProfileChange, options?: Parameters<typeof apiFetch>[1]): Promise<ProfileImpact> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<ProfileImpact>(getApplyMessageProfileChangeUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(confirmedProfileChange)
+  }
+);}
+
+
+
+
+
+export const getApplyMessageProfileChangeMutationKey = () => ['applyMessageProfileChange'] as const;
+
+export const getApplyMessageProfileChangeMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof applyMessageProfileChange>>, TError,ApplyMessageProfileChangeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof applyMessageProfileChange>>, TError,ApplyMessageProfileChangeMutationVariables, TContext> => {
+
+const mutationKey = getApplyMessageProfileChangeMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof applyMessageProfileChange>>, ApplyMessageProfileChangeMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  applyMessageProfileChange(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ApplyMessageProfileChangeMutationResult = NonNullable<Awaited<ReturnType<typeof applyMessageProfileChange>>>
+    export type ApplyMessageProfileChangeMutationBody = ConfirmedProfileChange
+    export type ApplyMessageProfileChangeMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type ApplyMessageProfileChangeMutationVariables = {data: ConfirmedProfileChange}
+
+    /**
+ * @summary Confirm a Message profile change
+ */
+export const useApplyMessageProfileChange = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof applyMessageProfileChange>>, TError,ApplyMessageProfileChangeMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof applyMessageProfileChange>>,
+        TError,
+        ApplyMessageProfileChangeMutationVariables,
+        TContext
+      > => {
+      return useMutation(getApplyMessageProfileChangeMutationOptions(options), queryClient);
     }
     export const getPreviewMessageProfileUrl = () => {
 

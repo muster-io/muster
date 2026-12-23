@@ -99,6 +99,18 @@ func TestSubKeysAreSeparate(t *testing.T) {
 	if err != nil || id != kk.id {
 		t.Fatalf("Sign = %v, %s", err, id)
 	}
+	impact, _, err := k.Sign(PurposeMessageProfileChange, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, purpose := range purposes {
+		if purpose == PurposeEncryption {
+			continue
+		}
+		if ok, err := k.Verify(purpose, id, msg, impact); err != nil || ok != (purpose == PurposeMessageProfileChange) {
+			t.Fatalf("confirmation verified under %s = %v, %v", purpose, ok, err)
+		}
+	}
 	c, _, _ := k.Sign(PurposeCSRF, msg)
 	if bytes.Equal(b, c) {
 		t.Error("a button signature equals a CSRF signature of the same message")

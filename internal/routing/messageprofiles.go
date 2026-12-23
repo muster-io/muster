@@ -195,6 +195,13 @@ func (s *Service) savePresentation(ctx context.Context, q Queries, before Route,
 	if before.MessageProfile != nil {
 		previous = *before.MessageProfile
 	}
+	// Replacing an incompatible Team profile in the same request must not
+	// bypass the impact preview, even on a Route without differences.
+	if previous.ProfileID != "" && p.ProfileID != previous.ProfileID && ownerID(before.OwningTeam) != ownerID(next.OwningTeam) {
+		if _, err := s.profiles.RouteParent(ctx, q.DB(), previous.ProfileID, ownerID(next.OwningTeam).Int64, true); err != nil {
+			return err
+		}
+	}
 	parent, err := s.profiles.RouteParent(ctx, q.DB(), p.ProfileID, ownerID(next.OwningTeam).Int64,
 		before.ID != 0 && previous.ProfileID == p.ProfileID)
 	if err != nil {

@@ -12,6 +12,110 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const applyProfileChange = `-- name: ApplyProfileChange :execrows
+UPDATE message_profiles
+SET owning_team_id = $1::bigint, managed_by = $2::text,
+    content_revision = content_revision + CASE WHEN document IS DISTINCT FROM $3::jsonb THEN 1 ELSE 0 END,
+    document = $3::jsonb, version = version + 1, updated_at = $4
+WHERE org_id = $5 AND public_id = $6 AND version = $7 AND system_key IS NULL
+`
+
+type ApplyProfileChangeParams struct {
+	OwningTeamID pgtype.Int8
+	ManagedBy    pgtype.Text
+	Document     []byte
+	Now          time.Time
+	OrgID        int64
+	PublicID     string
+	Expected     int64
+}
+
+func (q *Queries) ApplyProfileChange(ctx context.Context, arg ApplyProfileChangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyProfileChange,
+		arg.OwningTeamID,
+		arg.ManagedBy,
+		arg.Document,
+		arg.Now,
+		arg.OrgID,
+		arg.PublicID,
+		arg.Expected,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const applyProfileDefault = `-- name: ApplyProfileDefault :execrows
+UPDATE organizations
+SET default_message_profile_id = $1::bigint, managed_by = $2::text,
+    version = version + 1, updated_at = $3
+WHERE id = $4 AND version = $5
+`
+
+type ApplyProfileDefaultParams struct {
+	ProfileID int64
+	ManagedBy pgtype.Text
+	Now       time.Time
+	OrgID     int64
+	Expected  int64
+}
+
+func (q *Queries) ApplyProfileDefault(ctx context.Context, arg ApplyProfileDefaultParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyProfileDefault,
+		arg.ProfileID,
+		arg.ManagedBy,
+		arg.Now,
+		arg.OrgID,
+		arg.Expected,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const applyRouteChoice = `-- name: ApplyRouteChoice :execrows
+UPDATE routes
+SET owning_team_id = $1::bigint, message_profile_id = $2::bigint,
+    message_labels = $3::text[], message_layout = $4::jsonb,
+    message_overrides = $5::jsonb, managed_by = $6::text,
+    version = version + 1, updated_at = $7
+WHERE org_id = $8 AND public_id = $9 AND version = $10 AND deleted_at IS NULL
+`
+
+type ApplyRouteChoiceParams struct {
+	OwningTeamID     pgtype.Int8
+	MessageProfileID pgtype.Int8
+	MessageLabels    []string
+	MessageLayout    []byte
+	MessageOverrides []byte
+	ManagedBy        pgtype.Text
+	Now              time.Time
+	OrgID            int64
+	PublicID         string
+	Expected         int64
+}
+
+func (q *Queries) ApplyRouteChoice(ctx context.Context, arg ApplyRouteChoiceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, applyRouteChoice,
+		arg.OwningTeamID,
+		arg.MessageProfileID,
+		arg.MessageLabels,
+		arg.MessageLayout,
+		arg.MessageOverrides,
+		arg.ManagedBy,
+		arg.Now,
+		arg.OrgID,
+		arg.PublicID,
+		arg.Expected,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const dependentRouteOverrides = `-- name: DependentRouteOverrides :many
 SELECT r.message_overrides
 FROM routes r
@@ -138,6 +242,258 @@ func (q *Queries) GetProfile(ctx context.Context, arg GetProfileParams) (GetProf
 		&i.Document,
 	)
 	return i, err
+}
+
+const impactOrganization = `-- name: ImpactOrganization :one
+SELECT o.public_id, o.name, o.version, o.managed_by, p.public_id AS default_profile
+FROM organizations o
+JOIN message_profiles p ON p.org_id = $1 AND p.id = o.default_message_profile_id
+WHERE o.id = $1
+`
+
+type ImpactOrganizationRow struct {
+	PublicID       string
+	Name           string
+	Version        int64
+	ManagedBy      pgtype.Text
+	DefaultProfile string
+}
+
+// LockOrganization is taken first, as in ordinary Route, Team and profile writes.
+func (q *Queries) ImpactOrganization(ctx context.Context, orgID int64) (ImpactOrganizationRow, error) {
+	row := q.db.QueryRow(ctx, impactOrganization, orgID)
+	var i ImpactOrganizationRow
+	err := row.Scan(
+		&i.PublicID,
+		&i.Name,
+		&i.Version,
+		&i.ManagedBy,
+		&i.DefaultProfile,
+	)
+	return i, err
+}
+
+const impactPermissions = `-- name: ImpactPermissions :many
+WITH session_user_role AS (
+    SELECT u.role
+    FROM users u
+    JOIN sessions s ON s.org_id = $1 AND s.user_id = u.id
+    WHERE u.org_id = $1 AND u.id = $2 AND u.public_id = $3 AND u.status = 'active'
+      AND s.id = $4 AND s.state = 'active' AND s.ended_at IS NULL
+      AND s.idle_expires_at > $5 AND s.expires_at > $5
+    FOR SHARE OF u, s
+), token_owner AS (
+    SELECT t.id, t.user_id, t.service_account_id
+    FROM api_tokens t
+    WHERE t.org_id = $1 AND t.id = $6 AND t.revoked_at IS NULL
+      AND (t.expires_at IS NULL OR t.expires_at > $5)
+    FOR SHARE
+), personal AS (
+    SELECT u.role FROM users u
+    JOIN token_owner t ON u.id = t.user_id
+    JOIN organizations o ON o.id = u.org_id
+    WHERE u.org_id = $1 AND u.id = $2 AND u.public_id = $3 AND u.status = 'active'
+      AND (u.oidc_subject IS NULL OR
+           (u.oidc_refused_at IS NULL AND (u.oidc_offline_token_ciphertext IS NOT NULL OR
+            u.oidc_last_contact_at + o.oidc_token_grace_seconds * interval '1 second' >= $5::timestamptz)))
+    FOR SHARE OF u
+), account AS (
+    SELECT a.role FROM service_accounts a
+    JOIN token_owner t ON a.id = t.service_account_id
+    WHERE a.org_id = $1 AND a.id = $2 AND a.public_id = $3 AND a.status = 'active'
+    FOR SHARE OF a
+), scopes AS (
+    SELECT permission FROM api_token_permissions
+    WHERE org_id = $1 AND api_token_id = $6
+    FOR SHARE
+)
+SELECT rp.permission FROM role_permissions rp
+WHERE rp.role IN (SELECT role FROM session_user_role UNION ALL SELECT role FROM account)
+   OR (rp.role IN (SELECT role FROM personal) AND rp.permission IN (SELECT permission FROM scopes))
+ORDER BY rp.permission
+FOR SHARE OF rp
+`
+
+type ImpactPermissionsParams struct {
+	OrgID         int64
+	ActorID       int64
+	ActorPublicID string
+	SessionID     int64
+	Now           time.Time
+	TokenID       int64
+}
+
+// Authentication precedes acquiring the Organization lock. Recheck the active
+// credential, principal and current Role under share locks inside the transaction.
+func (q *Queries) ImpactPermissions(ctx context.Context, arg ImpactPermissionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, impactPermissions,
+		arg.OrgID,
+		arg.ActorID,
+		arg.ActorPublicID,
+		arg.SessionID,
+		arg.Now,
+		arg.TokenID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var permission string
+		if err := rows.Scan(&permission); err != nil {
+			return nil, err
+		}
+		items = append(items, permission)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const impactProfiles = `-- name: ImpactProfiles :many
+SELECT p.id, p.public_id, p.system_key, p.version, p.content_revision, t.public_id AS team_id
+FROM message_profiles p
+LEFT JOIN teams t ON t.org_id = $1 AND t.id = p.owning_team_id
+WHERE p.org_id = $1
+ORDER BY p.id FOR NO KEY UPDATE OF p
+`
+
+type ImpactProfilesRow struct {
+	ID              int64
+	PublicID        string
+	SystemKey       pgtype.Text
+	Version         int64
+	ContentRevision int64
+	TeamID          pgtype.Text
+}
+
+func (q *Queries) ImpactProfiles(ctx context.Context, orgID int64) ([]ImpactProfilesRow, error) {
+	rows, err := q.db.Query(ctx, impactProfiles, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImpactProfilesRow{}
+	for rows.Next() {
+		var i ImpactProfilesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.SystemKey,
+			&i.Version,
+			&i.ContentRevision,
+			&i.TeamID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const impactRoutes = `-- name: ImpactRoutes :many
+SELECT r.public_id, r.name, r.version, r.managed_by, r.message_labels, r.message_layout, r.message_overrides,
+       t.public_id AS team_id, p.public_id AS profile_id
+FROM routes r
+LEFT JOIN teams t ON t.org_id = $1 AND t.id = r.owning_team_id
+LEFT JOIN message_profiles p ON p.org_id = $1 AND p.id = r.message_profile_id
+WHERE r.org_id = $1 AND r.deleted_at IS NULL
+  AND ($2::boolean OR r.public_id = $3::text
+       OR ($4::text <> '' AND coalesce(p.public_id, $5::text) = $4::text))
+ORDER BY r.id FOR NO KEY UPDATE OF r
+`
+
+type ImpactRoutesParams struct {
+	OrgID     int64
+	AllRoutes bool
+	RouteID   string
+	ProfileID string
+	Inherited string
+}
+
+type ImpactRoutesRow struct {
+	PublicID         string
+	Name             string
+	Version          int64
+	ManagedBy        pgtype.Text
+	MessageLabels    []string
+	MessageLayout    []byte
+	MessageOverrides []byte
+	TeamID           pgtype.Text
+	ProfileID        pgtype.Text
+}
+
+func (q *Queries) ImpactRoutes(ctx context.Context, arg ImpactRoutesParams) ([]ImpactRoutesRow, error) {
+	rows, err := q.db.Query(ctx, impactRoutes,
+		arg.OrgID,
+		arg.AllRoutes,
+		arg.RouteID,
+		arg.ProfileID,
+		arg.Inherited,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImpactRoutesRow{}
+	for rows.Next() {
+		var i ImpactRoutesRow
+		if err := rows.Scan(
+			&i.PublicID,
+			&i.Name,
+			&i.Version,
+			&i.ManagedBy,
+			&i.MessageLabels,
+			&i.MessageLayout,
+			&i.MessageOverrides,
+			&i.TeamID,
+			&i.ProfileID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const impactTeams = `-- name: ImpactTeams :many
+SELECT id, public_id, version FROM teams
+WHERE org_id = $1 AND deleted_at IS NULL
+ORDER BY id FOR SHARE
+`
+
+type ImpactTeamsRow struct {
+	ID       int64
+	PublicID string
+	Version  int64
+}
+
+func (q *Queries) ImpactTeams(ctx context.Context, orgID int64) ([]ImpactTeamsRow, error) {
+	rows, err := q.db.Query(ctx, impactTeams, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ImpactTeamsRow{}
+	for rows.Next() {
+		var i ImpactTeamsRow
+		if err := rows.Scan(&i.ID, &i.PublicID, &i.Version); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const insertProfile = `-- name: InsertProfile :exec
@@ -303,6 +659,41 @@ func (q *Queries) LockProfileTeam(ctx context.Context, arg LockProfileTeamParams
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const releaseDeletedRoutes = `-- name: ReleaseDeletedRoutes :exec
+UPDATE routes SET message_profile_id = NULL
+WHERE org_id = $1 AND message_profile_id = $2::bigint AND deleted_at IS NOT NULL
+`
+
+type ReleaseDeletedRoutesParams struct {
+	OrgID     int64
+	ProfileID int64
+}
+
+// A soft-deleted Route cannot be selected, but still holds its foreign key.
+func (q *Queries) ReleaseDeletedRoutes(ctx context.Context, arg ReleaseDeletedRoutesParams) error {
+	_, err := q.db.Exec(ctx, releaseDeletedRoutes, arg.OrgID, arg.ProfileID)
+	return err
+}
+
+const removeProfile = `-- name: RemoveProfile :execrows
+DELETE FROM message_profiles
+WHERE org_id = $1 AND id = $2 AND version = $3 AND system_key IS NULL
+`
+
+type RemoveProfileParams struct {
+	OrgID    int64
+	ID       int64
+	Expected int64
+}
+
+func (q *Queries) RemoveProfile(ctx context.Context, arg RemoveProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeProfile, arg.OrgID, arg.ID, arg.Expected)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const routeProfile = `-- name: RouteProfile :one

@@ -186,6 +186,19 @@ A missing or repeated target returns `422 ambiguous_message_profile_field` at th
 Edit by block ID in `message_profile` or use the editor. Contradictory changes through the two views
 also fail atomically. Neither failure advances the Route ETag, records a success or queues delivery.
 
+### Confirming a Message profile change
+
+In `muster dev`, POST a [ProfileChange](openapi.yaml) to `/message-profile-changes/preview`. Check
+the before and after choices, losses and revisions, including every channel. When `complete` is false,
+supply the requested default or Route replacements and analyze again. Discard the result to cancel.
+To confirm, POST `{"change": <the same proposal>, "confirmation": <the returned proof>}` to
+`/message-profile-changes` with the quoted `etag` as `If-Match`. Missing or stale confirmation gives
+`409 profile_impact_required`. A stale target gives `412`. Analyze again in either case.
+
+Both calls check `message-profiles:read`, the initiating write permission and the write permissions for
+all changes. Seeing Route details requires `routes:read`. Use the same credential for both calls.
+A confirmed switch preserves unrelated configuration, management marks and existing Alert Groups.
+
 ### Preview a draft
 
 In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every

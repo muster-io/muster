@@ -37,10 +37,12 @@ const (
 	PurposeMattermostCallback Purpose = "mattermost-callback"
 	// PurposeGatewayContactCode signs the confirmation codes of gateway contacts as they are stored.
 	PurposeGatewayContactCode Purpose = "gateway-contact-code"
+	// PurposeMessageProfileChange binds a confirmed plan to a single acting credential.
+	PurposeMessageProfileChange Purpose = "message-profile-change"
 )
 
 var purposes = []Purpose{PurposeEncryption, PurposeButtonSignature, PurposeCSRF, PurposeMattermostCallback,
-	PurposeGatewayContactCode}
+	PurposeGatewayContactCode, PurposeMessageProfileChange}
 
 const (
 	keyIDPrefix = "k-"

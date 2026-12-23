@@ -509,6 +509,25 @@ func (q *Queries) GetTeamUser(ctx context.Context, arg GetTeamUserParams) (GetTe
 	return i, err
 }
 
+const hasTeamMessageProfiles = `-- name: HasTeamMessageProfiles :one
+SELECT EXISTS (
+    SELECT 1 FROM message_profiles
+    WHERE org_id = $1 AND owning_team_id = $2::bigint
+)::boolean
+`
+
+type HasTeamMessageProfilesParams struct {
+	OrgID  int64
+	TeamID int64
+}
+
+func (q *Queries) HasTeamMessageProfiles(ctx context.Context, arg HasTeamMessageProfilesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasTeamMessageProfiles, arg.OrgID, arg.TeamID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertTeam = `-- name: InsertTeam :one
 INSERT INTO teams (
     org_id, public_id, name, slug, description, own_working_hours, working_days, working_start, working_end,

@@ -13,10 +13,13 @@ import type {
 import type {
   MessageProfile,
   MessageProfileList,
-  MessageProfilePreview
+  MessageProfilePreview,
+  ProfileImpact
 } from '../../model';
 
 import {
+  getAnalyzeMessageProfileChangeResponseMock,
+  getApplyMessageProfileChangeResponseMock,
   getCreateMessageProfileResponseMock,
   getGetMessageProfileResponseMock,
   getListMessageProfilesResponseMock,
@@ -24,7 +27,7 @@ import {
   getUpdateMessageProfileResponseMock
 } from './message-profiles.faker';
 
-export { getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
+export { getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getAnalyzeMessageProfileChangeResponseMock, getApplyMessageProfileChangeResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
 
 
 export const getListMessageProfilesMockHandler = (overrideResponse?: MessageProfileList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<MessageProfileList> | MessageProfileList), options?: RequestHandlerOptions) => {
@@ -75,6 +78,30 @@ export const getUpdateMessageProfileMockHandler = (overrideResponse?: MessagePro
   }, options)
 }
 
+export const getAnalyzeMessageProfileChangeMockHandler = (overrideResponse?: ProfileImpact | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<ProfileImpact> | ProfileImpact), options?: RequestHandlerOptions) => {
+  return http.post('*/message-profile-changes/preview', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getAnalyzeMessageProfileChangeResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
+export const getApplyMessageProfileChangeMockHandler = (overrideResponse?: ProfileImpact | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<ProfileImpact> | ProfileImpact), options?: RequestHandlerOptions) => {
+  return http.post('*/message-profile-changes', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getApplyMessageProfileChangeResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
 export const getPreviewMessageProfileMockHandler = (overrideResponse?: MessageProfilePreview | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<MessageProfilePreview> | MessageProfilePreview), options?: RequestHandlerOptions) => {
   return http.post('*/message-profile-previews', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
 
@@ -91,5 +118,7 @@ export const getMessageProfilesMock = () => [
   getCreateMessageProfileMockHandler(),
   getGetMessageProfileMockHandler(),
   getUpdateMessageProfileMockHandler(),
+  getAnalyzeMessageProfileChangeMockHandler(),
+  getApplyMessageProfileChangeMockHandler(),
   getPreviewMessageProfileMockHandler()
 ]

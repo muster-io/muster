@@ -30,12 +30,13 @@ var markQueries = map[string][]string{
 	"integrations": {"ListIntegrations", "GetIntegration", "InsertIntegration", "UpdateIntegration"},
 	"links": {"ListLookupTables", "GetLookupTable", "InsertLookupTable", "UpdateLookupTable", "ListLinkRules",
 		"GetLinkRule", "InsertLinkRule", "UpdateLinkRule"},
-	"messageprofiles": {"ListProfiles", "GetProfile", "InsertProfile", "UpdateProfile"},
-	"oidc":            {"GetSettings", "InsertSettings", "UpdateSettings"},
-	"organization":    {"GetOutboundPolicySettings", "UpdateOutboundPolicy", "GetSettings", "UpdateSettings"},
-	"routing":         {"ListRoutes", "GetRoute", "InsertRoute", "UpdateRoute"},
-	"schedules":       {"ListSchedules", "GetSchedule", "InsertSchedule", "UpdateSchedule"},
-	"teams":           {"ListTeams", "GetTeam", "InsertTeam", "UpdateTeam"},
+	"messageprofiles": {"ListProfiles", "GetProfile", "InsertProfile", "UpdateProfile",
+		"ImpactOrganization", "ImpactRoutes", "ApplyRouteChoice", "ApplyProfileDefault", "ApplyProfileChange"},
+	"oidc":         {"GetSettings", "InsertSettings", "UpdateSettings"},
+	"organization": {"GetOutboundPolicySettings", "UpdateOutboundPolicy", "GetSettings", "UpdateSettings"},
+	"routing":      {"ListRoutes", "GetRoute", "InsertRoute", "UpdateRoute"},
+	"schedules":    {"ListSchedules", "GetSchedule", "InsertSchedule", "UpdateSchedule"},
+	"teams":        {"ListTeams", "GetTeam", "InsertTeam", "UpdateTeam"},
 }
 
 // queryName is the line that names a query of sqlc.

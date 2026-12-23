@@ -14,6 +14,8 @@ import type { PublicId } from './publicId';
  * of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
  * update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
  * profile with local differences requires confirmation (409 profile_impact_required).
+ * A change of owner that makes the old choice incompatible requires the same confirmation,
+ * even if a replacement is supplied in this PUT.
  * Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
  * value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
  * identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
