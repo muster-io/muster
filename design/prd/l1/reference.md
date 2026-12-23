@@ -420,7 +420,9 @@ by everyone who can read Destinations because they contain only references (`{{ 
 
 The capabilities of L2 add Permissions with the same rules. Each joins the table above, the `Permission` schema and
 the allocation that the migrations seed in the story that implements it; until then this section holds them, in prose,
-since the checks read every table with the columns above. None is held here now: `escalation-chains:read` and
+since the checks read every table with the columns above. C-44 adds `message-profiles:read` for Admin, Responder and Viewer and `message-profiles:write` for Admin.
+S-257 moves them to the checked table on implementation. Require every applicable right from the
+[access table](../l2/C-44-message-profiles.md#access), including token scopes. Previously, `escalation-chains:read` and
 `escalation-chains:write` joined the table above with the story of the Escalation chains (S-154), `maintenance:read`
 and `maintenance:write` with the story of the Maintenance windows (S-190), and `alert-groups:attach` with the story of
 the Commands Attach and Detach (S-202). Naming an Escalation chain on a Route needs `routes:write`, and on a

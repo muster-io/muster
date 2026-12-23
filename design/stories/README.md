@@ -13,7 +13,7 @@ the review checks the code against.
 Stories implement the [L1 capabilities](../prd/L1.md#13-capability-map) `C-01`…`C-24` and the [core of
 L2](../prd/L2.md#14-capability-map), `C-25`…`C-32`, with the statistics by people and by Team that L2 adds to
 `C-09`, and the capabilities of L2 specified after its core, from `C-33`, among them those of the 0.2.x patch
-releases: `C-34`, `C-36`, `C-37`, `C-38`, `C-39`, `C-40`, `C-41`, `C-42` and `C-43`. Every functional requirement (`C-NN.FR-n`)
+releases: `C-34`, `C-36`, `C-37`, `C-38`, `C-39`, `C-40`, `C-41`, `C-42` `C-43`, `C-44`, `C-45` and `C-46`. Every functional requirement (`C-NN.FR-n`)
 and acceptance statement (`C-NN.AC-n`) of a capability is covered by its stories; the [coverage table](coverage.md)
 shows which story covers which ID. Terms follow [`CONTEXT.md`](../../CONTEXT.md); the reasons behind technical choices
 are in the [ADRs](../adr/README.md).
@@ -109,7 +109,7 @@ The bridge libraries for Go and Python and the example bridge are not in this re
 build them name their repository in `repository` (S-083, S-084, S-085) and describe its layout in their contracts;
 the generated files there — each library's models and lock file — are never listed either. Nor is the Terraform
 provider, which lives in `muster-io/terraform-provider-muster` under MIT without a CLA (ADR-0001, C-33); its stories
-(S-182 to S-188, S-240 and S-244) name that repository, and its generated client, its `docs/` and its lock file are
+(S-182 to S-188, S-240, S-244, S-282 and S-298) name that repository, and its generated client, its `docs/` and its lock file are
 never listed.
 
 **Generated files are never listed** and are checked in: `internal/*/dbgen/` (sqlc), `internal/api/gen/` (the
@@ -286,7 +286,8 @@ deployment, `docs` documentation. A story for another repository names it after 
 | **L2 core** | 8 | | **68** |
 | L2 Terraform provider | C-33 | S-179 – S-189 | 11 |
 | L2 0.2.x | C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, C-43, S-240 and S-244 of C-33 | S-190 – S-256 | 67 |
-| **L2** | 18 | | **146** |
+| L2 Message profiles | C-44, C-45, C-46 | S-257 – S-302 | 46 |
+| **L2** | 21 | | **192** |
 
 ### Foundation
 
@@ -992,3 +993,114 @@ The backend stories of a stage follow the dependencies between capabilities in t
 lifecycle, the lifecycle before commands, commands before the delivery engine, the delivery engine and messages before
 the messengers, the messengers before timers and Account links. Every frontend story depends on the application shell
 (S-014, through S-015 or S-017) and on the backend story of its capability.
+
+### Message profile delivery plan
+
+These are draft 0.2.x contracts based on 0.2.5. Read the rows in dependency order. IDs remain stable. S-300 supplies
+the two-binary upgrade check, S-301 the transactional compatibility update and S-302 manual cleanup. S-295 is the
+server prerequisite of the C-46 frontend, including S-292. No product release or issue creation is part of the plan.
+
+#### C-44 · [Message profiles](../prd/l2/C-44-message-profiles.md)
+
+| ID | Capability | Title | Kind | Depends on |
+|---|---|---|---|---|
+| [S-257](S-257-built-in-message-profiles.md) | C-44 | Read the built-in Message profiles and their status styles (BE) | be | S-055, S-115, S-210, S-215, S-245 |
+| [S-258](S-258-preview-message-profile-drafts.md) | C-44 | Resolve four layers and preview an unsaved Message profile (BE) | be | S-257, S-036, S-215 |
+| [S-259](S-259-manage-message-profiles.md) | C-44 | Create independent profiles and choose the Organization defaults (BE) | be | S-258, S-055 |
+| [S-260](S-260-route-message-profile-compatibility.md) | C-44 | Assign a Message profile to a Route and preserve the old REST view (BE) | be | S-259, S-210 |
+| [S-261](S-261-message-profile-impact.md) | C-44 | Confirm profile changes and bulk replacements atomically (BE) | be | S-260, S-115 |
+| [S-300](S-300-mixed-version-upgrade-check.md) | C-44 | Exercise a rolling update with two different Muster binaries | infra | S-261, S-004, S-006 |
+| [S-262](S-262-pin-alert-group-presentation.md) | C-44 | Pin complete presentation at Alert Group creation (BE) | be | S-300, S-208, S-245 |
+| [S-301](S-301-apply-legacy-message-changes.md) | C-44 | Preserve the recipients and order of legacy edits (BE) | be | S-262, S-211 |
+| [S-263](S-263-profile-labels-and-annotations.md) | C-44 | Compute Group Labels, Common Labels and annotations across the whole Alert Group (BE) | be | S-258, S-125 |
+| [S-264](S-264-profile-alert-lists.md) | C-44 | Order and format the Alerts inside a message (BE) | be | S-263 |
+| [S-265](S-265-message-profile-heading-and-notices.md) | C-44 | Render the linked heading, independent text, time and service information (BE) | be | S-259, S-263, S-113, S-168 |
+| [S-266](S-266-message-profile-template-recovery.md) | C-44 | Render existing templates and track independent failures (BE) | be | S-262, S-264, S-265, S-301, S-036 |
+| [S-267](S-267-profile-link-rules.md) | C-44 | Bind Link rules to displayed values and Alerts (BE) | be | S-262, S-264, S-265, S-125 |
+| [S-268](S-268-profile-thread-events.md) | C-44 | Render Thread replies from the correct Alert episode (BE) | be | S-266, S-267, S-168 |
+| [S-269](S-269-message-profile-size-budgets.md) | C-44 | Keep a protected minimum when blocks fail or a message is too long (BE) | be | S-268, S-211 |
+| [S-270](S-270-mattermost-profile-test.md) | C-44 | Send a C-38 test of a Message profile to Mattermost (BE) | be | S-269, S-216, S-249 |
+| [S-271](S-271-telegram-message-profiles.md) | C-44 | Render Telegram profiles and address channel comments (BE) | be | S-270, S-232, S-248 |
+| [S-272](S-272-slack-message-profiles.md) | C-44 | Render Slack profile blocks and notification text (BE) | be | S-270, S-232, S-249 |
+| [S-273](S-273-bridge-structured-message-blocks.md) | C-44 | Negotiate structured Bridge blocks and independent Thread editing (BE) | be | S-270, S-233, S-250 |
+| [S-274](S-274-go-bridge-profile-blocks.md) | C-44 | Support structured messages and optional Thread editing in the Go SDK (BE) — in `muster-io/muster-bridge-go` | be | S-273, S-251 |
+| [S-275](S-275-python-bridge-profile-blocks.md) | C-44 | Support structured messages and optional Thread editing in the Python SDK (BE) — in `muster-io/muster-bridge-python` | be | S-273, S-252 |
+| [S-276](S-276-activate-message-profile-delivery.md) | C-44 | Activate profiles and reconcile existing Root messages (BE) | be | S-301, S-270, S-271, S-272, S-273, S-256, S-239 |
+| [S-277](S-277-message-profile-catalogue.md) | C-44 | Open the Message profile catalogue and select an Organization default (FE) | fe | S-276, S-056, S-218 |
+| [S-278](S-278-visual-message-profile-editor.md) | C-44 | Edit structure beside a live Message profile preview (FE) | fe | S-276, S-277, S-218 |
+| [S-279](S-279-message-block-properties.md) | C-44 | Configure block content, order, visibility and shortening (FE) | fe | S-278 |
+| [S-280](S-280-profile-channel-and-route-overrides.md) | C-44 | Override channel and Route structure and transfer templates (FE) | fe | S-278 |
+| [S-281](S-281-profile-assignment-dialogs.md) | C-44 | Confirm assignment changes and incompatible Team ownership (FE) | fe | S-279, S-280, S-119, S-123 |
+| [S-282](S-282-terraform-message-profiles.md) | C-44 | Manage Message profiles and explicit assignments in Terraform and OpenTofu (BE) — in `muster-io/terraform-provider-muster` | be | S-276, S-182, S-183, S-187 |
+| [S-283](S-283-message-profile-upgrade-guide.md) | C-44 | Document and verify the change from legacy layouts to Message profiles | docs | S-274, S-275, S-276, S-281, S-282, S-219 |
+
+#### C-45 · [Message previews and editor tests](../prd/l2/C-45-message-previews-and-editor-tests.md)
+
+| ID | Capability | Title | Kind | Depends on |
+|---|---|---|---|---|
+| [S-284](S-284-simulate-message-previews.md) | C-45 | Preview examples, real Alert Groups and Alertmanager JSON (BE) | be | S-283, S-215 |
+| [S-285](S-285-interactive-message-preview.md) | C-45 | Control the preview source, mode and selected event (FE) | fe | S-284, S-218 |
+| [S-286](S-286-inspect-message-payloads.md) | C-45 | Inspect Bridge blocks and export sanitized payloads (FE) | fe | S-285 |
+| [S-287](S-287-mark-test-destinations.md) | C-45 | Mark test Destinations and bind confirmation to the actual target (BE) | be | S-283, S-231 |
+| [S-288](S-288-editor-test-root-sessions.md) | C-45 | Send and update a marked test Root message in an editor session (BE) | be | S-284, S-287, S-234 |
+| [S-289](S-289-editor-test-thread-replies.md) | C-45 | Keep one editable test reply per root and event (BE) | be | S-288, S-233 |
+| [S-302](S-302-remove-editor-test-messages.md) | C-45 | Manually remove known test posts of the active editor session (BE) | be | S-289, S-234 |
+| [S-290](S-290-editor-test-controls.md) | C-45 | Manage editor tests and resume a restored tab (FE) | fe | S-286, S-302, S-237 |
+| [S-291](S-291-message-preview-and-test-guide.md) | C-45 | Document preview, test recovery and cleanup | docs | S-290, S-239 |
+
+#### C-46 · [Message drafts and profile history](../prd/l2/C-46-message-drafts-and-profile-history.md)
+
+| ID | Capability | Title | Kind | Depends on |
+|---|---|---|---|---|
+| [S-295](S-295-retain-message-profile-versions.md) | C-46 | Retain versioned Message profile content on save (BE) | be | S-291 |
+| [S-292](S-292-local-message-drafts.md) | C-46 | Recover separate browser drafts for concurrent editors (FE) | fe | S-295 |
+| [S-293](S-293-merge-message-draft-conflicts.md) | C-46 | Compare and merge conflicting profile and Route edits (FE) | fe | S-292 |
+| [S-294](S-294-undo-message-profile-edits.md) | C-46 | Undo and redo the last hundred editor actions (FE) | fe | S-293 |
+| [S-296](S-296-browse-message-profile-history.md) | C-46 | Inspect saved versions and confirm irreversible history deletion (FE) | fe | S-293, S-295 |
+| [S-297](S-297-restore-message-profile-content.md) | C-46 | Restore historical content through a reviewable draft (FE) | fe | S-294, S-296 |
+| [S-298](S-298-terraform-message-test-and-history-settings.md) | C-46 | Manage test markers and profile history limits in both Terraform tools (BE) — in `muster-io/terraform-provider-muster` | be | S-282, S-287, S-295, S-183, S-185 |
+| [S-299](S-299-message-draft-recovery-guide.md) | C-46 | Document recovery, retention and the limits of restoration | docs | S-297, S-298 |
+
+#### Readiness and migration order
+
+The proposed migrations 0088–0096 are contiguous at this baseline. Check the actual tip before the first merge
+and renumber pending migration pairs together if the tip changes. Never replace an applied migration. S-266 explicitly follows S-301 to preserve migration order. The
+[activation protocol](../prd/l2/C-44-message-profiles.md#activation-protocol) applies to every transition.
+
+| Order | Owner | Boundary |
+|---|---|---|
+| `0088_message_profiles` | S-257 | Read the built-in Message profiles and their status styles |
+| `0089_route_message_profiles` | S-260 | Assign a Message profile to a Route and preserve the old REST view |
+| `0090_group_presentations` | S-262 | Pin complete presentation at Alert Group creation |
+| `0091_presentation_changes` | S-301 | Preserve the recipients and order of legacy edits |
+| `0092_profile_template_failures` | S-266 | Render existing templates and track independent failures |
+| `0093_thread_presentation_data` | S-268 | Render Thread replies from the correct Alert episode |
+| `0094_test_destinations` | S-287 | Mark test Destinations and bind confirmation to the actual target |
+| `0095_message_test_sessions` | S-288 | Send and update a marked test Root message in an editor session |
+| `0096_profile_history` | S-295 | Retain versioned Message profile content on save |
+
+S-258 supplies the basic draft contract in an isolated dev installation. S-263 to S-269 supply content.
+S-270 adds the C-38 test input and each channel is proved on its fake before S-276 enables production delivery.
+S-283 checks the integrated C-44 evidence independently of any later simulation. S-287 establishes target support.
+S-302 enables editor session operations together. S-295 checks the transition to history before opening its UI.
+Use the external repository and server pins from [C-44](../prd/l2/C-44-message-profiles.md#terraform-and-opentofu).
+A prior proposal to handle only the four legacy layout blocks in S-240 cannot overwrite the profile representation.
+Maintenance windows and the independent settings of S-244 keep their own scope.
+
+#### Cross-story verification
+
+The owner supplies the first working check. Dependent stories extend that check at the boundary they introduce.
+Keep the input and expected result with the contract, the run evidence with its exact implementation revision.
+
+| Case | Surface and failure | Check and invariant | Owners |
+|---|---|---|---|
+| G1 | Mixed binaries, old registration gone, stale transaction, crash in a batch, pending delivery | Force both commit orders on PostgreSQL 14 and 17. No late unguarded writer, missing presentation, duplicate send or replayed backfill. Retain Root IDs and current state through Reopen and a new Destination. | S-300, S-262, S-301, S-276 |
+| G2 | Old API and automation, two saves while paused, ambiguous historical slots, stale impact | Assert target IDs and independent fields before and after a repeated claim. A 422 changes nothing. Both CLIs preserve omitted singleton fields and plan a confirmed reset explicitly. | S-260, S-301, S-276, S-282 |
+| G3 | Same fingerprint across Integrations, refire, moved episode, last differing Alert outside 1000 | Compare labels and annotations before limiting. Check both source IDs in bodies, counters, replies and the event-time fallback. | S-263, S-264, S-268 |
+| G4 | Template errors on two blocks and two channels, oversized title and labels | Keep individual causes until real recovery. At each shortening boundary compare protected minimum, strikes and links to the resulting payload. | S-265 to S-272, S-276 |
+| G5 | Changed Bridge capability, unknown middle kind, damaged final kind, old SDK or old server | Run the same roots, replies, edits and Pages through CLI, fake, Go and Python. Preserve one complete representation. No implicit edit. | S-273 to S-275, S-283 |
+| G6 | Two editors changing owner, scope or assignment, lost permission and reordered anchors | Recheck all scopes and dependencies. Reject stale confirmation atomically. Show retained and reset differences, keyboard selection and both locales at 360 px. | S-258, S-261, S-277 to S-281 |
+| G7 | Different draft data source, late response, wrong rights or invalid JSON | Compare exported preview to controlled requests for all four channels, including an absent Bridge layout. No sensitive data or side effect. | S-284 to S-286 |
+| G8 | Lost answer or result commit, changed bot or chat, duplicate local IDs, uncertain delete | Test a second replica and lost Bridge keys for both slots. Exactly one initial create before confirmation. No fabricated ID, automatic duplicate, cross-session action or timer-driven removal. | S-287 to S-290, S-302 |
+| G9 | Late C-45 change, full history, second save during deletion, missing rule on restore | Verify a single initial version and rejection of a changed head at counts 1 and 50. Restore content only. Reopen survives replacement and deletion. | S-295 to S-297 |
+| G10 | Two tabs of one user, quota refusal, 101 actions, another server revision and provider drift | Keep the last good copy and independent unsaved input. Re-merge on conflict. Prove no network action is undone. Check Terraform and OpenTofu against one server revision. | S-292 to S-294, S-298, S-299 |

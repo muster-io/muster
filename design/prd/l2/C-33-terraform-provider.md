@@ -11,6 +11,11 @@ manages, shows the mark and warns before a change in the web UI, and never refus
 a repository of its own and is published in the Terraform Registry and the OpenTofu Registry (ADR-0001, journal D492,
 D506, D757). Alert Groups, Overrides and everything personal stay out of it: they are operations, not configuration.
 
+**Profile resources in 0.2.x.** [C-44](C-44-message-profiles.md#terraform-and-opentofu) and
+[C-46](C-46-message-drafts-and-profile-history.md#api-surface) extend the resource set. Preserve FR-13 and FR-14
+for managed objects and the Default route. Use the exact compatible development revision for pre-release
+acceptance and then synchronize to the released tag. This supersedes a tag-only prerequisite for that check.
+
 ## Scenarios
 
 1. The Admin creates the Service account "terraform" with the Admin Role and a token (C-04), and the pipeline of the

@@ -5,14 +5,14 @@
 
 Which story covers each functional requirement (`C-NN.FR-n`) and acceptance statement (`C-NN.AC-n`) of
 [L1](../prd/L1.md), of the core of [L2](../prd/L2.md) and of the capabilities of L2 specified after it, from C-33
-(C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42 and C-43 of the 0.2.x patch releases among them). A capability is done when
+(C-34, C-36, C-37, C-38, C-39, C-40, C-41, C-42, C-43, C-44, C-45 and C-46 of the 0.2.x patch releases among them). A capability is done when
 its stories together cover every ID of its file ([conventions](README.md#3-sizing-and-slicing)). The table of each
 story file says whether it covers an ID fully or in part; this page joins them.
 
 - **Covered by** lists the written stories that cover the ID, with `(part)` where a story covers only part of it.
 - **Status**: `complete` — the listed stories cover the ID together; `open: S-NNN` — a planned story completes it.
   Every ID of L1, of the core of L2, of C-33, of C-34, of C-36, of C-37, of C-38, of C-39, of C-40, of C-41, of C-42
-  and of C-43 is complete. The sections of L2 follow the non-functional requirements of L1, and the requirements of L1
+  and of C-43 through C-46 is complete. The sections of L2 follow the non-functional requirements of L1, and the requirements of L1
   that L2 revises have a section of their own at the end.
   [L2 §7](../prd/L2.md#7-retired-and-moved-ids) retires and moves no ID, so every ID of the capability files of L2 that
   have stories has a row here.
@@ -25,7 +25,7 @@ Contents: [C-01](#c-01) · [C-02](#c-02) · [C-03](#c-03) · [C-04](#c-04) · [C
 [C-22](#c-22) · [C-23](#c-23) · [C-24](#c-24) · [NFR](#non-functional-requirements) · [C-25](#c-25) · [C-26](#c-26) ·
 [C-27](#c-27) · [C-28](#c-28) · [C-29](#c-29) · [C-30](#c-30) · [C-31](#c-31) · [C-32](#c-32) · [C-33](#c-33) ·
 [C-34](#c-34) · [C-36](#c-36) · [C-37](#c-37) · [C-38](#c-38) · [C-39](#c-39) · [C-40](#c-40) · [C-41](#c-41) ·
-[C-42](#c-42) · [C-43](#c-43) · [L1 requirements revised for L2](#l1-requirements-revised-for-l2)
+[C-42](#c-42) · [C-43](#c-43) · [C-44](#c-44) · [C-45](#c-45) · [C-46](#c-46) · [L1 requirements revised for L2](#l1-requirements-revised-for-l2)
 
 ## Summary
 
@@ -1566,6 +1566,129 @@ repositories, S-244 in the Terraform provider's.
 | C-43.AC-16 | S-246 | complete |  |
 | C-43.AC-17 | S-253 (part), S-255 (part) | complete | the API (S-253); the Schedule page (S-255) |
 
+## C-44
+
+[Message profiles](../prd/l2/C-44-message-profiles.md) · L2 0.2.x · 29 proposed stories. Complete here describes coverage by contracts.
+
+| ID | Covered by | Status | Note |
+|---|---|---|---|
+| C-44.FR-1 | S-257 | complete | Read the built-in Message profiles and their status styles |
+| C-44.FR-2 | S-258 | complete | Resolve four layers and preview an unsaved Message profile |
+| C-44.FR-3 | S-259 | complete | Create independent profiles and choose the Organization defaults |
+| C-44.FR-4 | S-260 | complete | Assign a Message profile to a Route and preserve the old REST view |
+| C-44.FR-5 | S-261 | complete | Confirm profile changes and bulk replacements atomically |
+| C-44.FR-6 | S-300 | complete | Exercise a rolling update with two different Muster binaries |
+| C-44.FR-7 | S-262 | complete | Pin complete presentation at Alert Group creation |
+| C-44.FR-8 | S-301 | complete | Preserve the recipients and order of legacy edits |
+| C-44.FR-9 | S-263 | complete | Compute Group Labels, Common Labels and annotations across the whole Alert Group |
+| C-44.FR-10 | S-264 | complete | Order and format the Alerts inside a message |
+| C-44.FR-11 | S-265 | complete | Render the linked heading, independent text, time and service information |
+| C-44.FR-12 | S-266 | complete | Render existing templates and track independent failures |
+| C-44.FR-13 | S-267 | complete | Bind Link rules to displayed values and Alerts |
+| C-44.FR-14 | S-268 | complete | Render Thread replies from the correct Alert episode |
+| C-44.FR-15 | S-269 | complete | Keep a protected minimum when blocks fail or a message is too long |
+| C-44.FR-16 | S-270 | complete | Send a C-38 test of a Message profile to Mattermost |
+| C-44.FR-17 | S-271 | complete | Render Telegram profiles and address channel comments |
+| C-44.FR-18 | S-272 | complete | Render Slack profile blocks and notification text |
+| C-44.FR-19 | S-273 | complete | Negotiate structured Bridge blocks and independent Thread editing |
+| C-44.FR-20 | S-274 | complete | Support structured messages and optional Thread editing in the Go SDK |
+| C-44.FR-21 | S-275 | complete | Support structured messages and optional Thread editing in the Python SDK |
+| C-44.FR-22 | S-276 | complete | Activate profiles and reconcile existing Root messages |
+| C-44.FR-23 | S-277 | complete | Open the Message profile catalogue and select an Organization default |
+| C-44.FR-24 | S-278 | complete | Edit structure beside a live Message profile preview |
+| C-44.FR-25 | S-279 | complete | Configure block content, order, visibility and shortening |
+| C-44.FR-26 | S-280 | complete | Override channel and Route structure and transfer templates |
+| C-44.FR-27 | S-281 | complete | Confirm assignment changes and incompatible Team ownership |
+| C-44.FR-28 | S-282 | complete | Manage Message profiles and explicit assignments in Terraform and OpenTofu |
+| C-44.FR-29 | S-283 | complete | Document and verify the change from legacy layouts to Message profiles |
+| C-44.FR-30 | S-257 (part), S-258 (part), S-259 (part), S-260 (part), S-261 (part), S-270 (part), S-271 (part), S-272 (part), S-273 (part), S-277 (part), S-278 (part), S-281 (part) | complete | Shared checks across 12 stories |
+| C-44.FR-31 | S-260 (part), S-262 (part), S-301 (part), S-276 (part) | complete | Shared checks across 4 stories |
+| C-44.FR-32 | S-300 (part), S-262 (part), S-301 (part), S-268 (part), S-276 (part) | complete | Shared checks across 5 stories |
+| C-44.FR-33 | S-263 (part), S-264 (part), S-265 (part), S-266 (part), S-267 (part), S-268 (part), S-269 (part), S-279 (part) | complete | Shared checks across 8 stories |
+| C-44.FR-34 | S-270 (part), S-271 (part), S-272 (part), S-273 (part), S-274 (part), S-275 (part), S-276 (part), S-278 (part) | complete | Shared checks across 8 stories |
+| C-44.FR-35 | S-259 (part), S-261 (part), S-277 (part), S-280 (part), S-281 (part), S-282 (part) | complete | Shared checks across 6 stories |
+| C-44.AC-1 | S-257 | complete | Read the built-in Message profiles and their status styles |
+| C-44.AC-2 | S-258 | complete | Resolve four layers and preview an unsaved Message profile |
+| C-44.AC-3 | S-259 | complete | Create independent profiles and choose the Organization defaults |
+| C-44.AC-4 | S-260 | complete | Assign a Message profile to a Route and preserve the old REST view |
+| C-44.AC-5 | S-261 | complete | Confirm profile changes and bulk replacements atomically |
+| C-44.AC-6 | S-300 | complete | Exercise a rolling update with two different Muster binaries |
+| C-44.AC-7 | S-262 | complete | Pin complete presentation at Alert Group creation |
+| C-44.AC-8 | S-301 | complete | Preserve the recipients and order of legacy edits |
+| C-44.AC-9 | S-263 | complete | Compute Group Labels, Common Labels and annotations across the whole Alert Group |
+| C-44.AC-10 | S-264 | complete | Order and format the Alerts inside a message |
+| C-44.AC-11 | S-265 | complete | Render the linked heading, independent text, time and service information |
+| C-44.AC-12 | S-266 | complete | Render existing templates and track independent failures |
+| C-44.AC-13 | S-267 | complete | Bind Link rules to displayed values and Alerts |
+| C-44.AC-14 | S-268 | complete | Render Thread replies from the correct Alert episode |
+| C-44.AC-15 | S-269 | complete | Keep a protected minimum when blocks fail or a message is too long |
+| C-44.AC-16 | S-270 | complete | Send a C-38 test of a Message profile to Mattermost |
+| C-44.AC-17 | S-271 | complete | Render Telegram profiles and address channel comments |
+| C-44.AC-18 | S-272 | complete | Render Slack profile blocks and notification text |
+| C-44.AC-19 | S-273 | complete | Negotiate structured Bridge blocks and independent Thread editing |
+| C-44.AC-20 | S-274 | complete | Support structured messages and optional Thread editing in the Go SDK |
+| C-44.AC-21 | S-275 | complete | Support structured messages and optional Thread editing in the Python SDK |
+| C-44.AC-22 | S-276 | complete | Activate profiles and reconcile existing Root messages |
+| C-44.AC-23 | S-277 | complete | Open the Message profile catalogue and select an Organization default |
+| C-44.AC-24 | S-278 | complete | Edit structure beside a live Message profile preview |
+| C-44.AC-25 | S-279 | complete | Configure block content, order, visibility and shortening |
+| C-44.AC-26 | S-280 | complete | Override channel and Route structure and transfer templates |
+| C-44.AC-27 | S-281 | complete | Confirm assignment changes and incompatible Team ownership |
+| C-44.AC-28 | S-282 | complete | Manage Message profiles and explicit assignments in Terraform and OpenTofu |
+| C-44.AC-29 | S-283 | complete | Document and verify the change from legacy layouts to Message profiles |
+
+## C-45
+
+[Message previews and editor tests](../prd/l2/C-45-message-previews-and-editor-tests.md) · L2 0.2.x · 9 proposed stories. Complete here describes coverage by contracts.
+
+| ID | Covered by | Status | Note |
+|---|---|---|---|
+| C-45.FR-1 | S-284 | complete | Preview examples, real Alert Groups and Alertmanager JSON |
+| C-45.FR-2 | S-285 | complete | Control the preview source, mode and selected event |
+| C-45.FR-3 | S-286 | complete | Inspect Bridge blocks and export sanitized payloads |
+| C-45.FR-4 | S-287 | complete | Mark test Destinations and bind confirmation to the actual target |
+| C-45.FR-5 | S-288 | complete | Send and update a marked test Root message in an editor session |
+| C-45.FR-6 | S-289 | complete | Keep one editable test reply per root and event |
+| C-45.FR-7 | S-302 | complete | Manually remove known test posts of the active editor session |
+| C-45.FR-8 | S-290 | complete | Manage editor tests and resume a restored tab |
+| C-45.FR-9 | S-291 | complete | Document preview, test recovery and cleanup |
+| C-45.FR-10 | S-284 (part), S-285 (part), S-286 (part), S-288 (part), S-289 (part), S-290 (part) | complete | Shared checks across 6 stories |
+| C-45.FR-11 | S-287 (part), S-288 (part), S-289 (part), S-302 (part), S-290 (part) | complete | Shared checks across 5 stories |
+| C-45.AC-1 | S-284 | complete | Preview examples, real Alert Groups and Alertmanager JSON |
+| C-45.AC-2 | S-285 | complete | Control the preview source, mode and selected event |
+| C-45.AC-3 | S-286 | complete | Inspect Bridge blocks and export sanitized payloads |
+| C-45.AC-4 | S-287 | complete | Check target analysis and closed session operations before activation |
+| C-45.AC-5 | S-288 | complete | Send and update a marked test Root message in an editor session |
+| C-45.AC-6 | S-289 | complete | Keep one editable test reply per root and event |
+| C-45.AC-7 | S-302 | complete | Check manual cleanup and exclusion of old workers from real editor operations |
+| C-45.AC-8 | S-290 | complete | Manage editor tests and resume a restored tab |
+| C-45.AC-9 | S-291 | complete | Document preview, test recovery and cleanup |
+
+## C-46
+
+[Message drafts and profile history](../prd/l2/C-46-message-drafts-and-profile-history.md) · L2 0.2.x · 8 proposed stories. Complete here describes coverage by contracts.
+
+| ID | Covered by | Status | Note |
+|---|---|---|---|
+| C-46.FR-1 | S-295 | complete | Retain versioned Message profile content on save |
+| C-46.FR-2 | S-292 | complete | Recover separate browser drafts for concurrent editors |
+| C-46.FR-3 | S-293 | complete | Compare and merge conflicting profile and Route edits |
+| C-46.FR-4 | S-294 | complete | Undo and redo the last hundred editor actions |
+| C-46.FR-5 | S-296 | complete | Inspect saved versions and confirm irreversible history deletion |
+| C-46.FR-6 | S-297 | complete | Restore historical content through a reviewable draft |
+| C-46.FR-7 | S-298 | complete | Manage test markers and profile history limits in both Terraform tools |
+| C-46.FR-8 | S-299 | complete | Document recovery, retention and the limits of restoration |
+| C-46.FR-9 | S-295 (part), S-296 (part), S-297 (part), S-298 (part) | complete | Shared checks across 4 stories |
+| C-46.FR-10 | S-292 (part), S-293 (part), S-294 (part), S-296 (part), S-297 (part) | complete | Shared checks across 5 stories |
+| C-46.AC-1 | S-295 | complete | Retain versioned Message profile content on save |
+| C-46.AC-2 | S-292 | complete | Recover separate browser drafts for concurrent editors |
+| C-46.AC-3 | S-293 | complete | Compare and merge conflicting profile and Route edits |
+| C-46.AC-4 | S-294 | complete | Undo and redo the last hundred editor actions |
+| C-46.AC-5 | S-296 | complete | Inspect saved versions and confirm irreversible history deletion |
+| C-46.AC-6 | S-297 | complete | Restore historical content through a reviewable draft |
+| C-46.AC-7 | S-298 | complete | Manage test markers and profile history limits in both Terraform tools |
+| C-46.AC-8 | S-299 | complete | Document recovery, retention and the limits of restoration |
+
 ## L1 requirements revised for L2
 
 The requirements of L1 that [L2 §6](../prd/L2.md#6-revisions-to-l1) revises, and those it adds to L1 files, with the
@@ -1623,18 +1746,19 @@ C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C
 | C-10.FR-14 | S-206 | complete | the bulk Attach, and the bulk refusal of an attached Alert Group |
 | C-10.FR-16 | S-202 | complete | `attach` and `detach` in `allowed_commands` |
 | C-10.AC-23 | S-162 (part), S-113 (part) | complete |  |
-| C-11.FR-2 | S-148 (part), S-155 (part), S-247 (part), S-248 (part) | complete | calls have a sender of their own (S-148); Pages are Thread replies of delivery (S-155); the delivery worker sends the direct messages of Pages (S-247) and edits each once (S-248) |
+| C-11.FR-2 | S-148 (part), S-155 (part), S-247 (part), S-248 (part), S-288 (part), S-289 (part), S-302 (part) | complete | calls have a sender of their own (S-148); Pages are Thread replies of delivery (S-155); the delivery worker sends the direct messages of Pages (S-247) and edits each once (S-248) Editor tests through delivery. |
 | C-11.FR-3 | S-111, S-247 (part), S-248 (part) | complete | the rank of direct-message sends after the Root-message work of Urgent Alert Groups (S-247), and their edits with the Thread replies (S-248) |
 | C-11.FR-6 | S-121 (part), S-140 (part), S-169 (part), S-192 (part), S-243 (part) | complete | Storms with Team Destinations (S-121); `storm_started` (S-140); the chains of an Alert Group that a summary stood for start at its own Publication (S-169); a kept-back Alert Group counts toward no Storm (S-192), and the end of a window starts none (S-243) |
 | C-11.FR-14 | S-170 | complete |  |
 | C-11.FR-20 | S-118 (part), S-121 (part), S-140 (part), S-155 (part), S-168 (part) | complete | the L2 lifecycle events of C-25 and C-26 (S-118, S-121); the Mentions of the entries (S-140); `paged` as Thread replies (S-155) and `assignees_changed` as a Root message update (S-168) |
 | C-11.FR-21 | S-165 | complete | the delivery event "Mention not delivered" |
-| C-12.FR-1 | S-125 (part), S-126 (part) | complete |  |
-| C-12.FR-2 | S-125 | complete |  |
+| C-12.FR-1 | S-125 (part), S-126 (part), S-262 (part), S-265 (part), S-276 (part) | complete | Profile presentation. |
+| C-12.FR-2 | S-125, S-266 (part), S-280 (part) | complete | Profile presentation. |
 | C-12.FR-3 | S-125 (part), S-143 (part), S-148 (part), S-173 (part), S-155 (part), S-168 (part) | complete | the layout (S-125), undelivered Mentions (S-143), calls (S-148), their answers (S-173), Pages (S-155), Assignees (S-168) |
 | C-12.FR-5 | S-215 | complete | revised for L2: a preview of a Root message takes an unsaved message layout and a Destination and returns the messenger payload, the number of Slack blocks and the blocks shortening cut |
 | C-12.FR-8 | S-140 (part), S-143 (part) | complete | the Mention entries in delivery and on the form |
-| C-12.FR-11 | S-125, S-171 (part) | complete | the shortening of the compact layout (S-125); the Mention line of a Bridge message within half of the body limit (S-171) |
+| C-12.FR-11 | S-125, S-171 (part), S-269 (part) | complete | the shortening of the compact layout (S-125); the Mention line of a Bridge message within half of the body limit (S-171) Profile presentation. |
+| C-12.FR-6 | S-266 (part), S-269 (part), S-276 (part) | complete | Scoped failures and protected fallback. |
 | C-12.FR-12 | S-140 (part), S-165 (part), S-168 (part) | complete | an unlinked person left out and recorded (S-140, S-165); the Assignees named like the footer's people (S-168) |
 | C-12 UI | S-129 | complete | "Labels in the message" and the preview of the layout |
 | C-13.FR-3 | S-125 | complete |  |
@@ -1645,8 +1769,8 @@ C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C
 | C-14.FR-16 | S-125 | complete |  |
 | C-15.FR-2 | S-118 (part), S-121 (part), S-148 (part), S-169 (part), S-155 (part), S-177 (part), S-168 (part), S-156 (part), S-198 (part), S-206 (part) | complete | the L2 events in events mode (S-118, S-121, S-148, S-169, S-155), the people of `paged` (S-177), the `webhook_events` CHECK extended by S-118, S-121 and S-148; the Assignees in `alert_group` (S-168); `escalation_webhook` only to its own Destination (S-156); `notify` from the loudness a Route gives the event (S-198); the five events of Attach and Detach and `attached_to` in `alert_group` (S-206); events mode not kept back, with `kept_back` in `alert_group` (S-192) |
 | C-15.FR-11 | S-140 (part), S-177 | complete | Teams and the On-call as targets (S-140); the people that `paged` names (S-177) |
-| C-16.FR-1 | S-216 (part), S-218 (part) | complete | revised for L2: a test message with an unsaved message layout, built from any Alert Group the preview shows (S-216), sent from the editor (S-218) |
-| C-16.FR-4 | S-113 (part), S-125 (part) | complete |  |
+| C-16.FR-1 | S-216 (part), S-218 (part), S-270 (part), S-271 (part), S-272 (part), S-273 (part), S-288 (part) | complete | revised for L2: a test message with an unsaved message layout, built from any Alert Group the preview shows (S-216), sent from the editor (S-218) Profile input and independent editor operations. |
+| C-16.FR-4 | S-113 (part), S-125 (part), S-258 (part), S-284 (part) | complete | Profile input and independent editor operations. |
 | C-17.FR-1 | S-169, S-199 (part), S-204 (part), S-192 (part), S-193 (part) | complete | the first chain stops the ack timeout (S-169); the ack timeout and chains start over when new Alerts remove an acknowledgement (S-199); they stop on Attach and start over on Detach (S-204); a `created` event of a kept-back Alert Group is not its Publication (S-192); the ack timeout stops while kept back and starts at the end of the window (S-193) |
 | C-17.FR-2 | S-140, S-198 (part) | complete | the Mentions of the entries for `ack_timeout` (S-140); the notice Quiet where the Route does not list `ack_timeout` (S-198) |
 | C-17.FR-3 | S-169 | complete | Unclaimed once every chain ran out |
@@ -1659,12 +1783,13 @@ C-14.FR-7, C-18.FR-4, C-18.FR-6, C-18.FR-10, C-20.FR-1, C-22.FR-8, C-22.FR-12, C
 | C-20.FR-9 | S-115 (part), S-119 (part) | complete |  |
 | C-22.FR-2 | S-139 (part), S-145 (part) | complete | group mentions and mentions of everyone in `info` (S-139); the roles (S-145) |
 | C-22.FR-3 | S-140 (part), S-145 (part) | complete | the Mention entries of a Bridge Destination (S-140); no Destination for a gateway-only Connection (S-145) |
-| C-22.FR-4 | S-126 | complete |  |
+| C-22.FR-4 | S-126, S-273 (part) | complete | Optional blocks and reply editing. |
 | C-22.FR-8 | S-250 (part), S-256 (part) | complete | the response mapping of a direct message (S-250), the marker (S-256) |
 | C-22.FR-11 | S-145 (part), S-173 (part) | complete | the event `notification_acknowledged` read (S-145) and handled once per id (S-173) |
 | C-22.FR-12 | S-250 (part), S-256 (part) | complete | a press bound to a direct message (S-250), the marker (S-256) |
 | C-22.FR-16 | S-171 (part), S-165 (part) | complete | group and everyone entries in `mentions` (S-171); the record of a linked person named by the plain name (S-165) |
-| C-22.FR-21 | S-126 (part), S-145 (part), S-250 (part), S-256 (part) | complete | the check accepts `layout` (S-126) and checks the role `gateway` (S-145) and the Page support of direct messages (S-250), the marker (S-256) |
+| C-22.FR-20 | S-273 | complete | Both capability schemas, open structured block kind. |
+| C-22.FR-21 | S-126 (part), S-145 (part), S-250 (part), S-256 (part), S-273 (part), S-274 (part), S-275 (part) | complete | the check accepts `layout` (S-126) and checks the role `gateway` (S-145) and the Page support of direct messages (S-250), the marker (S-256) Optional blocks and reply editing. |
 | C-23.FR-3 | S-167, S-247 (part), S-249 (part), S-250 (part), S-256 (part) | complete | the Request log masks gateway contacts, and the person's id in direct messages: Telegram (S-247), Mattermost and Slack (S-249), Bridges (S-250), the marker (S-256) |
 | C-24.FR-1 | S-139 | complete | the optional scope `usergroups:read` |
 | C-24.FR-2 | S-139 | complete | the step `scopes` reports it and the Connection keeps it |
