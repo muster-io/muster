@@ -95,6 +95,19 @@ func Start(t *testing.T, mode Mode) *Harness {
 	return h
 }
 
+// StartUpgrade keeps the fake servers across process replacements. The caller
+// owns an empty disposable database. Neither the candidate nor the E2E
+// template may migrate it before the previous release starts.
+func StartUpgrade(t *testing.T, databaseURL string) *Harness {
+	t.Helper()
+	if databaseURL == "" {
+		t.Fatal("an upgrade requires its own database")
+	}
+	h := &Harness{t: t, DatabaseURL: databaseURL}
+	h.startFakesInProcess()
+	return h
+}
+
 func (h *Harness) startDevProcess(replicas int) {
 	h.t.Helper()
 	a := devmode.FakeAddresses()
@@ -151,6 +164,8 @@ func (h *Harness) startFakesInProcess() {
 // ReplicaOptions configure a replica in the mode FakesInProcess. The listen addresses default to those of
 // `muster dev --replica`; Env is added to the test process's environment.
 type ReplicaOptions struct {
+	// Binary selects one executable per process in StartUpgrade.
+	Binary                                  string
 	Env                                     map[string]string
 	ListenApp, ListenIngest, ListenInternal string
 }
@@ -172,6 +187,12 @@ func (h *Harness) StartReplica(t testing.TB, opts ReplicaOptions) *Replica {
 	}
 	env = append(env, "MUSTER_LISTEN_APP="+app, "MUSTER_LISTEN_INGEST="+ingest, "MUSTER_LISTEN_INTERNAL="+internal)
 	r := h.newReplica([]string{"dev", "--replica"}, env, app, ingest, internal, devmode.ReplicaLine)
+	if h.binary == "" {
+		if opts.Binary == "" {
+			t.Fatal("missing upgrade executable")
+		}
+		r.binary, r.isolated = opts.Binary, true
+	}
 	r.Start(t)
 	h.Replicas = append(h.Replicas, r)
 	return r
@@ -188,6 +209,7 @@ type Replica struct {
 	args      []string
 	env       []string
 	readyLine string
+	isolated  bool
 
 	cmd     *exec.Cmd
 	out     *syncBuffer
@@ -230,7 +252,12 @@ func (r *Replica) Start(t testing.TB) {
 	// stops it after the cleanups registered later, which may still talk to it and to its fake servers.
 	//nolint:gosec // G204: the binary under test, from MUSTER_E2E_BINARY
 	cmd := exec.CommandContext(context.WithoutCancel(r.owner.Context()), r.binary, r.args...)
-	cmd.Env = append(os.Environ(), r.env...)
+	// A mixed-version run must never pick up a local session database,
+	// a master key, or another product setting from the developer's shell.
+	cmd.Env = r.env
+	if !r.isolated {
+		cmd.Env = append(os.Environ(), r.env...)
+	}
 	r.out = &syncBuffer{}
 	cmd.Stdout, cmd.Stderr = r.out, r.out
 	// Wait stops copying the output this long after the process exited.
@@ -247,6 +274,43 @@ func (r *Replica) Start(t testing.TB) {
 	r.waitFor(t, "Muster to be ready at "+r.Internal+"/health/ready", func() bool {
 		return answers(r.owner.Context(), r.Internal+"/health/ready")
 	})
+}
+
+// Interrupt starts graceful shutdown without waiting for the HTTP
+// drain. An outstanding request can still be stopped on a database lock.
+func (r *Replica) Interrupt(t testing.TB) {
+	t.Helper()
+	if !r.Running() {
+		t.Fatal("replica exited before its interrupt")
+	}
+	if err := r.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// WaitExit checks that an interrupted process completed its drain.
+func (r *Replica) WaitExit(t testing.TB) {
+	t.Helper()
+	select {
+	case <-r.exited:
+		if r.waitErr != nil {
+			t.Fatalf("replica exit: %v", r.waitErr)
+		}
+	case <-time.After(stopTimeout):
+		t.Fatal("replica failed to drain")
+	}
+}
+
+// Crash kills the process without draining work and waits for its exit.
+func (r *Replica) Crash(t testing.TB) {
+	t.Helper()
+	if !r.Running() {
+		t.Fatal("replica exited before the crash")
+	}
+	if err := r.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-r.exited
 }
 
 // Stop interrupts the process and waits for it to exit; after stopTimeout it kills it.

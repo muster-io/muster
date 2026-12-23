@@ -168,7 +168,7 @@ MUSTER_IMAGE ?=
 QUICKSTART_REF ?=
 
 .PHONY: help fmt lint lint-arch test test-race test-web test-integration generate generate-check build licenses \
-	vulncheck mutation helm-check rules-test compose-check quickstart-check dev-db dev e2e e2e-go e2e-web load-test ci clean \
+	vulncheck mutation helm-check rules-test compose-check quickstart-check dev-db dev e2e e2e-go e2e-web upgrade-check load-test ci clean \
 	web-browsers docs docs-serve docs-check docs-api docs-vendor demo docs-screenshots docs-screenshots-environment
 
 help: ## List the targets
@@ -602,6 +602,14 @@ e2e-go: dev-db build ## Run the Go end-to-end suite; E2E_REPLICAS=2 with two rep
 
 e2e-web: dev-db build web-browsers ## Run the Playwright specs of the SPA (web/e2e); E2E_WEB_SHARD=i/n shard i of n
 	$(E2E_WEB)$(if $(E2E_WEB_SHARD), --shard=$(E2E_WEB_SHARD))
+
+# Deliberately no build, dev-db, template, or shard. The binaries are inputs and
+# the first replica expands an empty database only as far as its own release.
+upgrade-check: ## Exercise PREVIOUS_MUSTER and CANDIDATE_MUSTER on disposable PostgreSQL 14 and 17 (needs Docker)
+	@: "$${PREVIOUS_MUSTER:?supply the path to the v0.2.5 executable}" "$${CANDIDATE_MUSTER:?supply the candidate executable}"; \
+	case "$$PREVIOUS_MUSTER" in /*) ;; *) export PREVIOUS_MUSTER="$$PWD/$$PREVIOUS_MUSTER";; esac; \
+	case "$$CANDIDATE_MUSTER" in /*) ;; *) export CANDIDATE_MUSTER="$$PWD/$$CANDIDATE_MUSTER";; esac; \
+	$(GO) test -tags e2e,integration -count=1 -timeout 15m -v ./test/upgrade
 
 load-test: ## Run the load test against a running muster dev
 	$(GO) run ./test/load $(LOAD_TEST_FLAGS)

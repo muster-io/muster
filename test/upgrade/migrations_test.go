@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+//go:build integration && e2e
+
+package upgrade
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/muster-io/muster/internal/config"
+	"github.com/muster-io/muster/internal/db"
+	"github.com/muster-io/muster/internal/db/dbtest"
+	"github.com/muster-io/muster/internal/logging"
+)
+
+// Inspect both executables before dbtest starts even its first container.
+// Report bad input as a failed test, including when selecting a single case.
+var previous, candidate artifact
+var inputError error
+
+func TestMain(m *testing.M) {
+	ctx := context.Background()
+	previous, candidate, inputError = inputs(ctx)
+	if inputError != nil {
+		os.Exit(m.Run())
+	}
+	os.Exit(dbtest.Main(ctx, m))
+}
+
+func forEachServer(t *testing.T, run func(*testing.T, dbtest.Server)) {
+	t.Helper()
+	if previous.digest != "" && candidate.digest != "" {
+		t.Logf("previous=%s candidate=%s", previous, candidate)
+	}
+	if inputError != nil {
+		t.Fatalf("refused before PostgreSQL startup: %v", inputError)
+	}
+	dbtest.ForEach(t, run)
+}
+
+func migrate(t *testing.T, exe artifact, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	//nolint:gosec // G204: the executable passed the upgrade preflight in TestMain.
+	cmd := exec.CommandContext(ctx, exe.path, "dev", "migrate")
+	cmd.Env = []string{"MUSTER_DATABASE_URL=" + url}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("migrate with %s: %v", exe.revision, err)
+	}
+}
+
+// TestUpgradeMigrations never reverses the shared running installation.
+func TestUpgradeMigrations(t *testing.T) {
+	forEachServer(t, func(t *testing.T, server dbtest.Server) {
+		url := server.NewDatabase(t)
+		cfg := config.Database{URL: logging.Secret(url), SSLMode: "disable"}
+		d, err := db.Open(t.Context(), cfg, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		tip := schemaTip(t)
+		check := func(want uint) {
+			t.Helper()
+			checkSchema(t, d.Pool, want)
+			var profiles, choices bool
+			var validated uint
+			err := d.Pool.QueryRow(t.Context(), `SELECT to_regclass('message_profiles') IS NOT NULL,
+                EXISTS(SELECT FROM pg_attribute WHERE attrelid='routes'::regclass AND attname='message_overrides' AND NOT attisdropped),
+                (SELECT count(*) FROM pg_constraint WHERE convalidated AND conname IN
+                  ('organizations_message_profile_fk','organizations_message_styles_check',
+                   'routes_message_profile_fk','routes_message_overrides_check'))`).Scan(&profiles, &choices, &validated)
+			expected := 2 * (min(want, 89) - baselineSchema)
+			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {
+				t.Fatalf("schema %d: profiles=%t route columns=%t validated=%d: %v", want, profiles, choices, validated, err)
+			}
+		}
+		migrate(t, previous, url)
+		check(baselineSchema)
+		migrate(t, candidate, url)
+		check(tip)
+		for step := tip; step > baselineSchema; step-- {
+			if err := d.ReverseExpansion(t.Context(), step-1); err != nil {
+				t.Fatalf("down from %d: %v", step, err)
+			}
+			check(step - 1)
+		}
+		migrate(t, candidate, url)
+		check(tip)
+	})
+}
