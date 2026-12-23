@@ -283,3 +283,26 @@ func TestProfileStoredSnapshotHeadingSource(t *testing.T) {
 		t.Fatalf("common alertname: %s, %v", p.Output, err)
 	}
 }
+
+func TestProfileStoredSnapshotTies(t *testing.T) {
+	f := &fakeQueries{snapshots: [][]byte{[]byte(`{"status":"firing","groupLabels":{"alertname":"Pods"},"alerts":[
+		{"status":"firing","fingerprint":"first","startsAt":"2026-01-01T02:00:00Z","labels":{"rack":"x","pod":"p1"},"annotations":{"note":"one"}},
+		{"status":"firing","fingerprint":"second","startsAt":"2026-01-01T03:00:00Z","labels":{"rack":"x","pod":"p2"},"annotations":{"note":"two"}}]}`)}}
+	r := withFake(t, f)
+	const id = "SS000000000000"
+	in := ProfileRequest{PreviewRequest: PreviewRequest{SnapshotID: id, Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{
+			{ID: "notes", Kind: "annotations", Settings: map[string]any{"differences": "first", "annotations": []string{"note"}}},
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"order": "label", "order_label": "rack", "labels": []string{"pod"}, "limit": 1}},
+		}}
+	got, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || got.Sample != SampleStoredSnapshot || got.Sections[0].Output != "note: one" ||
+		len(got.Sections[1].Block.Rows) != 1 || got.Sections[1].Block.Rows[0].Fingerprint != "first" {
+		t.Errorf("profile order: %+v, %v", got, err)
+	}
+	old, err := r.Preview(t.Context(), PreviewRequest{Kind: TemplateRootMessage, SnapshotID: id, Format: MarkupPlain,
+		Template: `{{ range .Alerts }}[{{ .Fingerprint }}]{{ end }}`})
+	if err != nil || !old.Valid || !strings.Contains(old.Output, "[second][first]") {
+		t.Errorf("legacy order: %+v, %v", old, err)
+	}
+}

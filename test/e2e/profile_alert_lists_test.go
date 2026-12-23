@@ -57,6 +57,9 @@ func TestProfileAlertLists(t *testing.T) {
 	var mixed, ten []profileJSON
 	for i, pod := range []string{"pod-10", "pod-2", "pod-11", "pod-3", "pod-1", "pod-5"} {
 		mixed = append(mixed, makeAlert("Mixed", i, pod))
+		if i > 0 {
+			mixed[i]["labels"].(profileJSON)["site"] = "east"
+		}
 	}
 	group := send("Mixed", mixed)
 	snapshot := h.text(t, `SELECT public_id FROM stored_snapshots WHERE source='webhook' AND state='processed' ORDER BY id DESC LIMIT 1`)
@@ -74,7 +77,14 @@ func TestProfileAlertLists(t *testing.T) {
 	}
 	many := send("Ten", ten)
 	one := send("Single", []profileJSON{makeAlert("Single", 0, "")})
-	for _, id := range []string{group, many, one} {
+	// A legal empty label name sorts before node. The two keys imply
+	// opposite orders. Both the database and the webhook must pick "".
+	unnamed := []profileJSON{makeAlert("Unnamed", 0, ""), makeAlert("Unnamed", 1, "")}
+	unnamed[0]["labels"].(profileJSON)[""] = "host-10"
+	unnamed[1]["labels"].(profileJSON)[""] = "host-2"
+	unnamedGroup := send("Unnamed", unnamed)
+	unnamedSnapshot := h.text(t, `SELECT public_id FROM stored_snapshots WHERE source='webhook' AND state='processed' ORDER BY id DESC LIMIT 1`)
+	for _, id := range []string{group, many, one, unnamedGroup} {
 		c.root(c.number(id))
 	}
 	c.settled()
@@ -112,7 +122,22 @@ func TestProfileAlertLists(t *testing.T) {
 		!strings.Contains(part["output"].(string), "pod-1") {
 		t.Fatalf("original Snapshot: %v", part)
 	}
+	if part := preview(profileJSON{"order": "label", "order_label": "category", "limit": 1}); part["rows"].([]any)[0].(profileJSON)["fingerprint"] != "Mixed-0" {
+		t.Fatalf("equal sort values changed webhook order: %v", part)
+	}
 	delete(draft, "stored_snapshot_id")
+	for field, id := range map[string]string{"stored_snapshot_id": unnamedSnapshot, "alert_group_id": unnamedGroup} {
+		draft[field] = id
+		for range 3 {
+			part := preview(profileJSON{"limit": 1})
+			row := part["rows"].([]any)[0].(profileJSON)
+			if row["fingerprint"] != "Unnamed-1" || !slices.Equal(strs(row["labels"], "key"), []string{""}) ||
+				!strings.Contains(part["output"].(string), "host-2") {
+				t.Fatalf("unstable identifier at %s: %v", field, part)
+			}
+		}
+		delete(draft, field)
+	}
 	draft["alert_group_id"] = group
 	for _, tc := range []struct {
 		labels any
@@ -179,6 +204,17 @@ func TestProfileAlertLists(t *testing.T) {
 		}
 	}
 	draft["language"] = "en"
+	for _, tc := range []struct {
+		show     bool
+		resolved float64
+	}{{true, 4}, {false, 0}} {
+		empty := preview(profileJSON{"limit": 1, "order": "oldest", "labels": []string{"site"}, "show_resolved": tc.show})
+		more := empty["alerts"].(profileJSON)
+		if len(more["rows"].([]any)) != 0 || more["more_firing"] != float64(2) || more["more_resolved"] != tc.resolved ||
+			!strings.HasPrefix(empty["output"].(string), "<a href=") || strings.Count(empty["output"].(string), "</a>") != 1 {
+			t.Fatalf("empty first row: %v", empty)
+		}
+	}
 	s["show_resolved"] = false
 	part = preview(s)
 	if part["resolved_count"] != float64(0) || part["alerts"].(profileJSON)["more_resolved"] != float64(0) ||

@@ -46,7 +46,7 @@ func TestProfileComparisonBeforeLimit(t *testing.T) {
 func TestProfileMembershipRead(t *testing.T) {
 	g := source("firing", 2)
 	input := dbgen.GetProfileAlertsRow{Firing: 2, Resolved: 1,
-		Pairs: []byte(`[{"key":"node","annotation":false,"present":3,"distinct_count":2,"first_value":"A","samples":["A","B"]},
+		Pairs: []byte(`[{"key":"node","annotation":false,"present":3,"distinct_count":2,"first_value":null,"samples":["A","B"]},
 			{"key":"reason","annotation":true,"present":3,"distinct_count":1,"first_value":"ok","samples":["ok"]}]`),
 		Alerts: []byte(`[{"alert_id":31,"integration_id":"NT0000000000AA","fingerprint":"same","episode":2,"firing":true,"labels":{"node":"A"}},
 			{"alert_id":32,"integration_id":"NT0000000000AB","fingerprint":"same","episode":1,"firing":true,"labels":{"node":"A"}}]`)}
@@ -61,7 +61,8 @@ func TestProfileMembershipRead(t *testing.T) {
 	}
 	d, err := r.loadProfileData(t.Context(), f, g, blocks, []string{"rack"})
 	if err != nil || d.common(d.labels["node"]) || !d.common(d.annotations["reason"]) ||
-		d.labels["node"].First != "A" || len(d.rows) != 2 || d.rows[0].AlertID != 31 || d.rows[0].Episode != 2 ||
+		!slices.Equal(d.labels["node"].Samples, []string{"A", "B"}) || d.annotations["reason"].First != "ok" ||
+		len(d.rows) != 2 || d.rows[0].AlertID != 31 || d.rows[0].Episode != 2 ||
 		d.rows[1].IntegrationID != "NT0000000000AB" || d.rows[1].Fingerprint != d.rows[0].Fingerprint {
 		t.Fatalf("membership: %+v, %v", d, err)
 	}

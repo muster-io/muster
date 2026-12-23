@@ -17,6 +17,7 @@ files_touched:
   - internal/messages/profilelabels_test.go
   - internal/messages/profileannotations.go
   - internal/messages/profileannotations_test.go
+  - internal/messages/preview.go
   - internal/messages/profilepreview.go
   - internal/messages/profilepreview_test.go
   - internal/messageprofiles/validate.go
@@ -84,6 +85,13 @@ and Russian, per-Alert annotations and resolved multiline entries on each channe
 refire, moved and 1001-Alert cases. In the lab run
 `go test -tags integration -count=1 -v -run '^TestIntegrationProfileReadCost$' ./test/load` on PostgreSQL
 14 and 17 for plans, client allocations and bounded reads with the first rows outside the old limit.
+
+For a Stored Snapshot with equal sort values and ascending start times, verify that the new list
+and its first annotation keep webhook order while the C-38 preview keeps newest first. Compare
+repeated real and sample previews with a differing empty label name. Check a present empty value
+in the single Alert's all-label view. With a limit of one and an empty first row, verify one link
+for every omitted eligible Alert, including the hidden-resolved variant. Exercise Unicode line
+breaks in label names, values and annotations on all four channels.
 
 **Failure check.** Reject incompatible compact choices before saving. Natural pod-2 precedes pod-10. A hidden resolved Alert contributes neither a row nor an overflow count, while an eligible clipped one contributes to the count.
 

@@ -185,7 +185,7 @@ func sampleProfileData(alerts []SourceAlert, p dbgen.GetProfileAlertsParams) pro
 
 // Match the SQL ordering for samples already in memory. In the absence
 // of membership IDs the stable sort keeps equal values in source order.
-func compareProfileAlerts(a, b SourceAlert, order, key, identifier string) int {
+func compareProfileAlerts(a, b SourceAlert, order, key string, identifier *string) int {
 	switch order {
 	case "oldest":
 		return a.StartsAt.Compare(b.StartsAt)
@@ -202,7 +202,10 @@ func compareProfileAlerts(a, b SourceAlert, order, key, identifier string) int {
 		}
 		return 0
 	case "identifier":
-		key = identifier
+		if identifier == nil {
+			return 0
+		}
+		key = *identifier
 	}
 	x, xOK := a.Labels[key]
 	y, yOK := b.Labels[key]
@@ -227,7 +230,7 @@ func sampleAggregates(alerts []SourceAlert, annotation bool, keys, unique []stri
 			a, ok := out[key]
 			if !ok {
 				a = profileAggregate{Key: key, Annotation: annotation}
-				if keys == nil || slices.Contains(keys, key) {
+				if annotation && (keys == nil || slices.Contains(keys, key)) {
 					a.First = value
 				}
 				seen[key] = make(map[string]bool)

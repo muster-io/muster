@@ -270,3 +270,88 @@ func TestProfileAlertLineBreaks(t *testing.T) {
 		t.Errorf("separate lines: %q", row)
 	}
 }
+
+func TestProfileAlertRemainderWithoutVisibleRows(t *testing.T) {
+	g := source("firing", 3)
+	delete(g.Alerts[2].Labels, "pod") // Oldest firing Alert, ahead of both usable rows.
+	s := map[string]any{"labels": []string{"pod"}, "order": "oldest", "limit": 1}
+	for _, tc := range []struct {
+		show     bool
+		resolved int64
+		text     string
+	}{{true, 1, "2 more firing and 1 resolved"}, {false, 0, "2 more firing"}} {
+		s["show_resolved"] = tc.show
+		part := previewAlertList(t, g, s, "en", MarkupHTML)
+		if len(part.Block.Rows) != 1 || part.Block.Rows[0].Fingerprint != "fp3" || len(part.Alerts.Rows) != 0 ||
+			part.Alerts.MoreFiring != 2 || part.Alerts.MoreResolved != tc.resolved ||
+			part.Output != link(MarkupHTML, tc.text, part.Alerts.MoreURL) || strings.Count(part.Output, "</a>") != 1 {
+			t.Errorf("show resolved %v: %+v, %+v", tc.show, part, part.Alerts)
+		}
+	}
+	g.Alerts = g.Alerts[1:]
+	if part := previewAlertList(t, g, s, "en", MarkupHTML); part.Output != "" || part.Alerts.MoreFiring != 0 || part.Alerts.MoreResolved != 0 || part.Alerts.MoreURL != "" {
+		t.Errorf("only one eligible: %+v", part)
+	}
+}
+
+func TestProfileSingleEmptyValue(t *testing.T) {
+	g := source("firing", 1)
+	g.Alerts[0].Labels = map[string]string{"pod": "", "zone": ""}
+	s := map[string]any{"labels": []string{"zone"}, "single": "instance"}
+	if part := previewAlertList(t, g, s, "en", MarkupPlain); part.Output != "" {
+		t.Errorf("empty instance: %q", part.Output)
+	}
+	s["single"] = "all"
+	if part := previewAlertList(t, g, s, "en", MarkupPlain); part.Output != `• zone: "", pod: ""` {
+		t.Errorf("all: %q", part.Output)
+	}
+}
+
+func TestProfileAlertUnicodeLineBreaks(t *testing.T) {
+	for _, br := range []string{"\u0085", "\u2028", "\u2029"} {
+		key := "pod" + br + "name"
+		g := source("firing", 2)
+		for i := range g.Alerts {
+			g.Alerts[i].Labels = map[string]string{key: "foo" + br + "bar"}
+			g.Alerts[i].Annotations = map[string]string{"reason": "one" + br + "two"}
+		}
+		for _, markup := range []Markup{MarkupHTML, MarkupMarkdown, MarkupMrkdwn, MarkupCommonMark} {
+			s := map[string]any{"labels": []string{key}, "format": "a"}
+			part := previewAlertList(t, g, s, "en", markup)
+			if part.Output != "pod name: foo bar, "+struck(markup, "foo bar") {
+				t.Errorf("%q %s A: %q", br, markup, part.Output)
+			}
+			s["annotations"] = []string{"reason"}
+			s["format"] = "b"
+			part = previewAlertList(t, g, s, "en", markup)
+			if row := part.Alerts.Rows[1].Output; row != struck(markup, "• pod name: foo bar, reason: one two") {
+				t.Errorf("%q %s B: %q", br, markup, row)
+			}
+			s["format"] = "d"
+			part = previewAlertList(t, g, s, "en", markup)
+			want := struck(markup, "• pod name: foo bar") + "\n" + struck(markup, "reason: one") + "\n" + struck(markup, "two")
+			if row := part.Alerts.Rows[1].Output; row != want {
+				t.Errorf("%q %s D: %q", br, markup, row)
+			}
+		}
+	}
+}
+
+func TestProfileAlertEmptyIdentifier(t *testing.T) {
+	g := source("firing", 2)
+	g.Alerts[1].Firing = true
+	g.Alerts[0].Labels = map[string]string{"": "host-10", "node": "A"}
+	g.Alerts[1].Labels = map[string]string{"": "host-2", "node": "B"}
+	s := map[string]any{"limit": 1}
+	for range 16 {
+		part := previewAlertList(t, g, s, "en", MarkupHTML)
+		row := part.Block.Rows[0]
+		if row.Fingerprint != "fp2" || len(row.Labels) != 1 || row.Labels[0].Key != "" || row.Labels[0].Values[0] != "host-2" {
+			t.Fatalf("empty name is the first differing key: %+v", row)
+		}
+	}
+	s["exclude"] = []string{"*"}
+	if part := previewAlertList(t, g, s, "en", MarkupHTML); part.Block.Rows[0].Fingerprint != "fp1" {
+		t.Error("no allowed identifier must not use the value at an empty key")
+	}
+}

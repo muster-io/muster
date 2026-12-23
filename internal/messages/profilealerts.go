@@ -31,20 +31,21 @@ func profileString(v any) string {
 
 // identifier uses the full comparison set, including missing vs empty.
 // Its precedence also appears in the identifier CTE of GetProfileAlerts.
-func (d profileData) identifier(instance []string, allowed func(string) bool) string {
+// A nil result differs from a present label whose name is empty.
+func (d profileData) identifier(instance []string, allowed func(string) bool) *string {
 	differs := func(key string) bool {
 		a, present := d.labels[key]
 		return present && !d.common(a) && allowed(key)
 	}
 	for _, key := range instance {
 		if differs(key) {
-			return key
+			return &key
 		}
 	}
-	var first string
+	var first *string
 	for key := range d.labels {
-		if (first == "" || key < first) && differs(key) {
-			first = key
+		if (first == nil || key < *first) && differs(key) {
+			first = &key
 		}
 	}
 	return first
@@ -65,7 +66,7 @@ func (p profileLabels) alertRows(s map[string]any, block *ProfileBlock, annotati
 		mode = "distinguishing"
 	}
 	single := block.Firing+block.Resolved == 1
-	identifier := ""
+	var identifier *string
 	if !single && mode == "distinguishing" {
 		identifier = p.data.identifier(p.src.InstanceLabels, func(key string) bool { return p.allowed(s, key) })
 	}
@@ -85,16 +86,17 @@ func (p profileLabels) alertRows(s map[string]any, block *ProfileBlock, annotati
 	}
 }
 
-func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode, identifier string, selected []string, single, inline bool) []ProfileValue {
+func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode string, identifier *string, selected []string, single, inline bool) []ProfileValue {
 	var labels []ProfileValue
 	seen := make(map[string]bool)
+	instance := single && s["single"] != "all"
 	add := func(names []string) {
 		for _, key := range names {
 			if inline && len(labels) > 0 {
 				return
 			}
 			raw, ok := alert.Labels[key]
-			if !ok || seen[key] || single && raw == "" || !p.allowed(s, key) || p.shown[profilePair{key, raw}] {
+			if !ok || seen[key] || instance && raw == "" || !p.allowed(s, key) || p.shown[profilePair{key, raw}] {
 				continue
 			}
 			seen[key] = true
@@ -102,7 +104,7 @@ func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode, id
 		}
 	}
 	switch {
-	case single && s["single"] != "all":
+	case instance:
 		add(p.src.InstanceLabels)
 		if len(labels) == 0 {
 			add(selected)
@@ -117,8 +119,8 @@ func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode, id
 			}
 		}
 	case mode == "distinguishing":
-		if identifier != "" {
-			add([]string{identifier})
+		if identifier != nil {
+			add([]string{*identifier})
 		}
 	default:
 		add(selected)
@@ -126,10 +128,13 @@ func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode, id
 	return labels
 }
 
+// Match the line boundaries used by the Message profile template validator.
+var profileLineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
 // Apply resolution after escaping. A strike cannot cross a line break.
 // Plain text and explicitly selected emoji use one prefix per entry.
 func profileResolved(text, style, emoji string, format Markup) string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text = profileLineBreaks.Replace(text)
 	if style == "emoji" || format == MarkupPlain {
 		return Escaper(format)(emoji) + " " + text
 	}
@@ -169,7 +174,9 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 		list.Rows = append(list.Rows, AlertDisplayRow{RowIndex: i, Output: text})
 		parts = append(parts, text)
 	}
-	if len(parts) == 0 {
+	// A singleton without useful data has no list. In a larger group even
+	// an entirely empty first page must account for the eligible Alerts.
+	if len(parts) == 0 && b.Firing+b.Resolved <= 1 {
 		return list, ""
 	}
 	sep := "\n"
@@ -185,17 +192,20 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 	if list.MoreFiring+list.MoreResolved > 0 {
 		list.MoreURL = SafeURL(b.GroupURL)
 		more := profileRemainder(lang, list.MoreFiring, list.MoreResolved)
-		body += "\n" + link(format, more, list.MoreURL)
+		if body != "" {
+			body += "\n"
+		}
+		body += link(format, more, list.MoreURL)
 	}
 	return list, body
 }
 
 // A webhook can include line breaks even in label names.
 func profileSingleLine(value string) string {
-	if !strings.ContainsAny(value, "\r\n") {
+	if !strings.ContainsAny(value, "\r\n\u0085\u2028\u2029") {
 		return value
 	}
-	return strings.Join(strings.FieldsFunc(value, func(r rune) bool { return r == '\r' || r == '\n' }), " ")
+	return strings.Join(strings.FieldsFunc(profileLineBreaks.Replace(value), func(r rune) bool { return r == '\n' }), " ")
 }
 
 func profileRowText(row ProfileRow, layout string, format Markup) string {
@@ -204,6 +214,8 @@ func profileRowText(row ProfileRow, layout string, format Markup) string {
 		raw := v.Values[0]
 		if !multiline {
 			raw = profileSingleLine(raw)
+		} else {
+			raw = profileLineBreaks.Replace(raw)
 		}
 		if raw == "" {
 			raw = `""`

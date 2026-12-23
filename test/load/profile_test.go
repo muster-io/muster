@@ -169,8 +169,11 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		distinct := map[string]int{}
 		for _, p := range pairs {
 			distinct[p.Key] = p.Distinct
-			if p.Key == "pod" && strings.Join(p.Samples, ",") != "pod-1,pod-2,pod-3,pod-4,pod-5" {
-				t.Fatalf("samples: %v", p.Samples)
+			if p.Key == "pod" && (p.First != nil || strings.Join(p.Samples, ",") != "pod-1,pod-2,pod-3,pod-4,pod-5") {
+				t.Fatalf("label samples: %+v", p)
+			}
+			if p.Key == "detail" && (p.First == nil || *p.First != "same") {
+				t.Fatalf("first annotation: %+v", p)
 			}
 		}
 		if got.Firing != 1001 || len(rows) != 5 || distinct["node"] != 2 || distinct["detail"] != 2 || distinct["pod"] != 1001 {

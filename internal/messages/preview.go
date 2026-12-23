@@ -201,7 +201,7 @@ func (r *Renderer) Preview(ctx context.Context, req PreviewRequest) (PreviewResu
 		if err != nil {
 			return PreviewResult{}, err
 		}
-		samples, res.Sample = []*Source{s}, SampleStoredSnapshot
+		samples, res.Sample = []*Source{legacySnapshotOrder(s)}, SampleStoredSnapshot
 	default:
 		if samples, err = r.routeSamples(ctx, q, set); err != nil {
 			return PreviewResult{}, err
@@ -569,7 +569,7 @@ func (r *Renderer) routeSamples(ctx context.Context, q queries, set settings) ([
 	var out []*Source
 	for _, row := range rows {
 		if d, err := templates.FromWebhook(row.Body); err == nil && len(d.Alerts) > 0 {
-			out = append(out, r.sampleSource(d, set))
+			out = append(out, legacySnapshotOrder(r.sampleSource(d, set)))
 		}
 	}
 	return out, nil
@@ -613,6 +613,12 @@ func (r *Renderer) sampleSource(d templates.Data, set settings) *Source {
 		}
 		src.Alerts = append(src.Alerts, sa)
 	}
+	return src
+}
+
+// Keep the original webhook order until the consumer chooses its ordering.
+// A profile uses it for ties. C-38 sorts active Alerts first, newest first.
+func legacySnapshotOrder(src *Source) *Source {
 	slices.SortStableFunc(src.Alerts, func(a, b SourceAlert) int {
 		if a.Firing != b.Firing {
 			if a.Firing {
