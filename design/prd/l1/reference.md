@@ -396,6 +396,8 @@ with the C-03 sign-in story (P-42).
 | `escalation-chains:write` | Create, edit and delete Escalation chains; naming one on a Route needs `routes:write`, and on a Team `teams:write` (from 0.2.0, C-32) | ✓ | — | — |
 | `maintenance:read` | Read Maintenance windows, also the active ones on the read of an Integration, a Route or a Team (from 0.2.x, C-34); whether an Alert Group is kept back is part of its read, under `alert-groups:read` | ✓ | ✓ | ✓ |
 | `maintenance:write` | Open, plan, change, close and delete Maintenance windows of any Integration, Route or Team, whether or not the caller is in the Team (from 0.2.x, C-34) | ✓ | ✓ | — |
+| `message-profiles:read` | List and read Message profiles and the Organization's presentation defaults (C-44) | ✓ | ✓ | ✓ |
+| `message-profiles:write` | Create, edit, transfer and delete custom Message profiles (C-44) | ✓ | — | — |
 | `organization:read` | Read the outbound address policy, the Keyring status and the severity values seen | ✓ | — | — |
 | `organization:write` | Change Organization settings, the outbound address policy and the outgoing heartbeat | ✓ | — | — |
 | `audit-log:read`, `system-status:read` | Read the Audit log and the System status | ✓ | — | — |
@@ -420,8 +422,7 @@ by everyone who can read Destinations because they contain only references (`{{ 
 
 The capabilities of L2 add Permissions with the same rules. Each joins the table above, the `Permission` schema and
 the allocation that the migrations seed in the story that implements it; until then this section holds them, in prose,
-since the checks read every table with the columns above. C-44 adds `message-profiles:read` for Admin, Responder and Viewer and `message-profiles:write` for Admin.
-S-257 moves them to the checked table on implementation. Require every applicable right from the
+since the checks read every table with the columns above. For Message profiles (S-257), require every applicable right from the
 [access table](../l2/C-44-message-profiles.md#access), including token scopes. Previously, `escalation-chains:read` and
 `escalation-chains:write` joined the table above with the story of the Escalation chains (S-154), `maintenance:read`
 and `maintenance:write` with the story of the Maintenance windows (S-190), and `alert-groups:attach` with the story of

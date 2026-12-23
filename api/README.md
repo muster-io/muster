@@ -16,7 +16,7 @@ server that implements it stays AGPL-3.0-only (ADR-0001).
 
 - **One file.** `paths` are grouped by tag, one tag per capability area: Sessions, Profile, Users, OIDC, Audit log, API
   tokens, Organization, Integrations, Ingest, Messenger callbacks, Routes, Teams, Schedules, Alert groups, Live
-  updates, Connections, Destinations, Links, Templates, Account links, Request log, System, Health and metrics, Outgoing
+  updates, Connections, Destinations, Links, Message profiles, Templates, Account links, Request log, System, Health and metrics, Outgoing
   webhooks.
 - **Servers and listeners.** The default server is the app listener, `{public_url}/api/v1`. Operations on the other
   listeners carry their own `servers` entry: ingestion, Heartbeat and messenger callbacks use `{ingest_url}/api/v1`; health
@@ -99,6 +99,8 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 | `ER` | Run of an Escalation chain on an Alert Group (from S-169) | `escalation_runs` |
 | `GC` | Contact at a Notification gateway (from S-167) | `gateway_contacts` |
 | `KR` | Link rule | `link_rules` |
+| `MB` | Message block | `message_profiles.document` |
+| `MP` | Message profile | `message_profiles` |
 | `MW` | Maintenance window (from S-190) | `maintenance_windows` |
 | `NE` | Note (also the id of its Timeline entry) | `notes` |
 | `NK` | Integration token | `integration_tokens` |
@@ -118,6 +120,15 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 | `TE` | Timeline entry (lifecycle and system entries) | `timeline_entries` |
 | `TM` | Team (from S-115) | `teams` |
 | `VR` | Override (from S-131) | `schedule_overrides` |
+
+## Message profiles
+
+During the C-44 transition these reads are available in `muster dev`. Both require `message-profiles:read`.
+`GET /message-profiles` includes only the Organization's presentation defaults alongside the page of summaries.
+Use the stable `system_key` (`compact` or `detailed`) to identify a built-in, then follow its `id` with
+`GET /message-profiles/{profile_id}` for the document. Each Message block keeps its own ID, including repeated
+kinds such as the two Labels blocks in Detailed. The profile ETag covers the profile independently of the
+Organization's defaults. Profile writes require `message-profiles:write` and cannot change a built-in.
 
 ## Security
 

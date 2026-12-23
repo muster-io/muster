@@ -59,6 +59,8 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	profilesdb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/oidc"
@@ -99,12 +101,13 @@ type fakeDB struct {
 	partitionErr error
 	ddl          int
 	// admin answers the administration of users and totp the TOTP of users; nil without a test that needs them.
-	admin users.AdminStore
-	totp  totp.Store
-	oidc  fakeOIDCStore
-	integ fakeIntegrationsStore
-	conns fakeConnectionsStore
-	route fakeRoutingStore
+	admin    users.AdminStore
+	totp     totp.Store
+	oidc     fakeOIDCStore
+	integ    fakeIntegrationsStore
+	conns    fakeConnectionsStore
+	profiles fakeMessageProfilesStore
+	route    fakeRoutingStore
 	// devOffset is the offset of the development clock in runtime_state; nil has no row. devErr fails its read.
 	devOffset *int64
 	devErr    error
@@ -279,10 +282,14 @@ func (f *fakeDB) PartitionSession(context.Context) (partitions.Session, error) {
 	return fakeSession{f}, nil
 }
 
-// LeaderStore reads a runtime state without notices; the replica never leads, so nothing else is asked of it.
+// LeaderStore lists the Organizations at startup and reads a runtime state without notices.
 func (f *fakeDB) LeaderStore() leader.Store { return fakeLeaderStore{} }
 
 type fakeLeaderStore struct{ leader.Store }
+
+func (fakeLeaderStore) ListOrganizationIDs(context.Context) ([]int64, error) {
+	return []int64{1, 2}, nil
+}
 
 func (fakeLeaderStore) GetRuntimeState(context.Context) (ldb.GetRuntimeStateRow, error) {
 	return ldb.GetRuntimeStateRow{AliveAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}}, nil
@@ -522,6 +529,30 @@ func (f *fakeDB) MessagesDB() messages.DBTX { return noDB{} }
 
 // AccountLinksDB has no database: every lookup fails.
 func (f *fakeDB) AccountLinksDB() accountlinks.Pool { return noDB{} }
+
+func (f *fakeDB) MessageProfilesStore() messageprofiles.Store { return &f.profiles }
+
+type fakeMessageProfilesStore struct {
+	messageprofiles.Store
+	orgs []int64
+}
+
+func (s *fakeMessageProfilesStore) InTx(_ context.Context, fn func(messageprofiles.Queries) error) error {
+	return fn(s)
+}
+
+func (*fakeMessageProfilesStore) LockOrganization(_ context.Context, id int64) (int64, error) {
+	return id, nil
+}
+
+func (*fakeMessageProfilesStore) EnsureBuiltin(context.Context, profilesdb.EnsureBuiltinParams) error {
+	return nil
+}
+
+func (s *fakeMessageProfilesStore) EnsureSettings(_ context.Context, p profilesdb.EnsureSettingsParams) error {
+	s.orgs = append(s.orgs, p.OrgID)
+	return nil
+}
 
 // LinksStore has the built-in Link rule only; nothing else reads it in these tests.
 func (f *fakeDB) LinksStore() links.Store { return fakeLinksStore{} }
@@ -1328,6 +1359,9 @@ func TestStartupCreatesRuntimeRows(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+	if !slices.Equal(fake.profiles.orgs, []int64{1, 2, 1, 2}) {
+		t.Errorf("Message profile bootstrap across two starts for Organizations %v", fake.profiles.orgs)
+	}
 	if !sameState(*fake.keys.state, state) || fake.org.org.PublicID != org.PublicID {
 		t.Errorf("a second start changed the rows")
 	}
@@ -1994,7 +2028,7 @@ func TestPGDatabaseStores(t *testing.T) {
 	stores := []any{d.KeyringStore(), d.OrganizationStore(), d.UsersStore(), d.AdminStore(), d.AuditReader(),
 		d.AuthStore(), d.TOTPStore(), d.SettingsStore(), d.OIDCStore(), d.TokensStore(), d.IntegrationsStore(),
 		d.RoutingStore(), d.HeartbeatStore(), d.IngestStore(), d.ProcessStore(), d.ReplayStore(), d.ClockStore(),
-		d.GroupsStore(), d.TimersStore(), d.DeliveryStore(), d.LinksStore(), d.DestinationsStore(),
+		d.GroupsStore(), d.TimersStore(), d.DeliveryStore(), d.LinksStore(), d.MessageProfilesStore(), d.DestinationsStore(),
 		d.DestinationsWriter(), d.ConnectionsStore(), d.LeaderStore(), d.ReplicaPruner(), d.AuthPruner(),
 		d.UsersPruner(), d.OIDCPruner(), d.OIDCClaimer(db.Lease{}), d.OIDCExpiryStore(), d.OutgoingHeartbeatStore(),
 		d.SystemStatusQueries()}

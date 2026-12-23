@@ -68,6 +68,8 @@ tags:
   description: Destinations of all types, their checks, tests, previews, Secrets and Signing secret.
 - name: Links
   description: Lookup tables and Link rules.
+- name: Message profiles
+  description: Presentation of Root messages and Thread replies. The catalogue is available in development mode during the transition.
 - name: Templates
   description: Template preview and dry run.
 - name: Account links
@@ -7632,6 +7634,75 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /message-profiles:
+    get:
+      operationId: listMessageProfiles
+      tags:
+      - Message profiles
+      summary: List Message profiles
+      description: Profiles in creation order, with the Organization's presentation defaults. Does not grant access to
+        the outbound address policy, Keyring or any Secrets.
+      x-permission: message-profiles:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of Message profiles.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfileList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /message-profiles/{profile_id}:
+    get:
+      operationId: getMessageProfile
+      tags:
+      - Message profiles
+      summary: Read a Message profile
+      description: Returns the saved document. The ETag covers the profile's content, name and ownership.
+      x-permission: message-profiles:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageProfileId'
+      responses:
+        '200':
+          description: The Message profile.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /template-previews:
     post:
       operationId: previewTemplate
@@ -10473,6 +10544,13 @@ components:
       description: Lookup table `public_id`.
       schema:
         $ref: '#/components/schemas/PublicId'
+    MessageProfileId:
+      name: profile_id
+      in: path
+      required: true
+      description: Message profile `public_id`.
+      schema:
+        $ref: '#/components/schemas/PublicId'
     LinkRuleId:
       name: link_rule_id
       in: path
@@ -11500,6 +11578,8 @@ components:
         | `escalation-chains:write` (Escalation chains with their steps; naming a chain on a Route needs `routes:write`, on a Team `teams:write`) | yes | no | no |
         | `maintenance:read` (Maintenance windows, also those of an Integration, a Route or a Team on its read) | yes | yes | yes |
         | `maintenance:write` (Maintenance windows of any Integration, Route or Team) | yes | yes | no |
+        | `message-profiles:read` (catalogue, content and presentation defaults) | yes | yes | yes |
+        | `message-profiles:write` (custom Message profiles) | yes | no | no |
         | `stored-snapshots:read` | yes | no | no |
         | `users:read`, `users:write`, `oidc:read`, `oidc:write`, `service-accounts:read`, `service-accounts:write`, `organization:read`, `organization:write` | yes | no | no |
         | `audit-log:read`, `system-status:read` | yes | no | no |
@@ -11549,6 +11629,8 @@ components:
       - escalation-chains:write
       - maintenance:read
       - maintenance:write
+      - message-profiles:read
+      - message-profiles:write
     Transport:
       type: string
       description: How a Command or change reached Muster. `bridge` marks presses and Text commands through a Bridge
@@ -15411,7 +15493,7 @@ components:
         `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE`
         Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN`
         Connection, `CR` check run, `DE` delivery
-        event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
+        event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal
         access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service
         account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup
         table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses
@@ -22533,6 +22615,112 @@ components:
           type:
           - string
           - 'null'
+    StatusStyle:
+      type: object
+      required: [emoji, color]
+      properties:
+        emoji:
+          type: string
+          minLength: 1
+          maxLength: 8
+        color:
+          type: string
+          pattern: '^#[0-9a-fA-F]{6}$'
+    MessageStatusStyles:
+      type: object
+      required: [firing, acknowledged, snoozed, resolved, storm]
+      properties:
+        firing:
+          $ref: '#/components/schemas/StatusStyle'
+        acknowledged:
+          $ref: '#/components/schemas/StatusStyle'
+        snoozed:
+          $ref: '#/components/schemas/StatusStyle'
+        resolved:
+          $ref: '#/components/schemas/StatusStyle'
+        storm:
+          $ref: '#/components/schemas/StatusStyle'
+    MessageProfileSummary:
+      type: object
+      required: [id, name, system_key, owning_team_id, managed_by, created_at, etag]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        name:
+          type: string
+        system_key:
+          type: [string, 'null']
+          description: Stable key of an immutable built-in profile (`compact` or `detailed`), null for custom profiles.
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        managed_by:
+          type: [string, 'null']
+          description: The tool that keeps a custom profile as code, or null.
+        created_at:
+          type: string
+          format: date-time
+        etag:
+          type: string
+          readOnly: true
+          description: The same value as the ETag header on the individual profile.
+    MessageProfileList:
+      type: object
+      required: [items, next_cursor, default_message_profile_id, message_status_styles, message_label_exclusions]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageProfileSummary'
+        next_cursor:
+          type: [string, 'null']
+        default_message_profile_id:
+          $ref: '#/components/schemas/PublicId'
+        message_status_styles:
+          $ref: '#/components/schemas/MessageStatusStyles'
+        message_label_exclusions:
+          type: array
+          items:
+            type: string
+    MessageBlock:
+      type: object
+      required: [id, kind, settings]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        kind:
+          type: string
+          description: The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs.
+        settings:
+          type: object
+          description: Values for this block kind in the document's format version.
+          additionalProperties: true
+    MessageProfileDocument:
+      type: object
+      required: [blocks]
+      properties:
+        blocks:
+          type: array
+          description: Common Message blocks in display order.
+          items:
+            $ref: '#/components/schemas/MessageBlock'
+    MessageProfile:
+      allOf:
+      - $ref: '#/components/schemas/MessageProfileSummary'
+      - type: object
+        required: [format_version, content_revision, document]
+        properties:
+          format_version:
+            type: integer
+            format: int64
+            minimum: 1
+            description: Version of the document format.
+          content_revision:
+            type: integer
+            format: int64
+            minimum: 1
+            description: Revision of the saved content, independent of the name and owner.
+          document:
+            $ref: '#/components/schemas/MessageProfileDocument'
     TemplateKind:
       type: string
       enum:

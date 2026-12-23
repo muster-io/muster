@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (87)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (88)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":87`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":88`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":87`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":88`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (87)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (88)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":87`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":88`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7839,4 +7839,60 @@ WHERE org_id = $9 AND id = $10 AND lease_owner = $11::text AND lease_until > $12
 			}
 		})
 	}
+}
+
+// TestIntegrationMessageProfilesMigration exercises the expansion over an existing
+// Organization, including the writes of a replica with no knowledge of the new columns.
+func TestIntegrationMessageProfilesMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 88))
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM message_profiles`) != 0 ||
+			e.count(t, `SELECT count(*) FROM organizations WHERE name = 'Muster' AND version = 1
+				AND default_message_profile_id IS NULL AND message_status_styles IS NULL
+				AND cardinality(message_label_exclusions) = 0`) != 1 {
+			t.Fatal("migration changed the Organization or seeded profiles before startup")
+		}
+		e.exec(t, `INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
+			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+			oidc_token_grace_seconds, created_at, updated_at)
+			SELECT 'RG0000000000BB', 'Other', time_zone, severity_label, severity_mapping, severity_styles,
+				critical_is_urgent, instance_labels, 14, 90, 730, 365, totp_required, oidc_token_grace_seconds,
+				created_at, updated_at FROM organizations`)
+		e.exec(t, `INSERT INTO message_profiles (org_id, public_id, system_key, name, format_version, document,
+			created_at, updated_at) SELECT id, 'MP0000000000AA', 'compact', 'Compact', 1, '{"blocks":[]}', created_at,
+			updated_at FROM organizations WHERE name = 'Muster'`)
+		if _, err := e.d.Pool.Exec(t.Context(), `UPDATE organizations SET default_message_profile_id =
+			(SELECT id FROM message_profiles) WHERE name = 'Other'`); err == nil {
+			t.Fatal("a foreign Message profile became the Organization default")
+		} else {
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.ConstraintName != "organizations_message_profile_fk" {
+				t.Fatal(err)
+			}
+		}
+		e.exec(t, `UPDATE organizations SET default_message_profile_id = (SELECT id FROM message_profiles)
+			WHERE name = 'Muster'`)
+		e.exec(t, `UPDATE organizations SET name = 'Renamed', version = version + 1 WHERE name = 'Muster'`)
+		e.exec(t, `INSERT INTO users (org_id, public_id, login, name, role, source, status, created_at, updated_at)
+			SELECT id, 'SR0000000000MP', 'petr', 'Petr', 'admin', 'local', 'active', created_at, updated_at
+			FROM organizations WHERE name = 'Renamed'`)
+		e.exec(t, `INSERT INTO api_tokens (org_id, public_id, kind, user_id, name, token_hash, created_at)
+			SELECT org_id, 'PT0000000000MP', 'personal', id, 'test', sha256('test'), created_at FROM users`)
+		e.exec(t, `INSERT INTO api_token_permissions (api_token_id, org_id, permission)
+			SELECT id, org_id, p FROM api_tokens, unnest(ARRAY['message-profiles:read', 'message-profiles:write',
+				'routes:read']) AS p`)
+		e.step(t, -1)
+		if e.count(t, `SELECT count(*) FROM organizations WHERE name = 'Renamed' AND version = 2`) != 1 ||
+			e.count(t, `SELECT count(*) FROM api_token_permissions WHERE permission = 'routes:read'`) != 1 ||
+			e.count(t, `SELECT count(*) FROM permissions WHERE name LIKE 'message-profiles:%'`) != 0 {
+			t.Fatal("down lost existing configuration or left profile permissions behind")
+		}
+		e.step(t, 1)
+		if e.count(t, `SELECT count(*) FROM organizations WHERE default_message_profile_id IS NULL`) != 2 ||
+			e.count(t, `SELECT count(*) FROM role_permissions WHERE permission LIKE 'message-profiles:%'`) != 4 {
+			t.Fatal("up again did not restore the pre-bootstrap state")
+		}
+	})
 }

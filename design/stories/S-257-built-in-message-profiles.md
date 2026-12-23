@@ -13,9 +13,11 @@ files_touched:
   - internal/api/server_test.go
   - design/db/schema.md
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
   - internal/db/migrations/0088_message_profiles.up.sql
   - internal/db/migrations/0088_message_profiles.down.sql
   - internal/runtime/runtime.go
+  - internal/runtime/runtime_test.go
   - internal/api/server.go
   - internal/api/messageprofiles.go
   - internal/api/messageprofiles_test.go
@@ -26,6 +28,7 @@ files_touched:
   - internal/messageprofiles/profiles_integration_test.go
   - internal/auth/permissions.go
   - internal/auth/permissions_test.go
+  - internal/auth/auth_integration_test.go
   - internal/publicid/publicid.go
   - internal/publicid/publicid_test.go
   - internal/runtime/bootstrap.go

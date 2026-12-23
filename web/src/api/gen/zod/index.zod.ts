@@ -11,6 +11,7 @@ export * from './integrations/integrations.zod';
 export * from './links/links.zod';
 export * from './live-updates/live-updates.zod';
 export * from './maintenance-windows/maintenance-windows.zod';
+export * from './message-profiles/message-profiles.zod';
 export * from './messenger-callbacks/messenger-callbacks.zod';
 export * from './notification-gateways/notification-gateways.zod';
 export * from './notification-rules/notification-rules.zod';

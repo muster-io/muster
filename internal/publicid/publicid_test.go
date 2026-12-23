@@ -15,7 +15,7 @@ var allPrefixes = []Prefix{
 	Destination,
 	DestinationTestRun, LinkRule, Note, IntegrationToken, Integration, PersonalToken, Organization, RequestRecord,
 	Route, ServiceAccount, Session, User, StoredSnapshot, ServiceToken, LookupTable, TimelineEntry, Team, Schedule,
-	RotationLayer, ScheduleOverride, MaintenanceWindow,
+	RotationLayer, ScheduleOverride, MaintenanceWindow, MessageBlock, MessageProfile,
 }
 
 // The pattern of the PublicId schema and of the CHECK constraints, for one prefix.
