@@ -29,7 +29,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-17] A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 1000
 ---
 
 # S-271. Render Telegram profiles and address channel comments (BE)

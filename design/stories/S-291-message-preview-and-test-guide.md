@@ -24,7 +24,7 @@ acceptance:
   - "[C-45.AC-9] The instructions distinguish C-38, C-42 and editor effects on Broken, timeouts and cleanup. They never imply that an unknown post can be located or removed."
 verify: "make ci docs-check"
 operator_attention: false
-issue: null
+issue: 1020
 ---
 
 # S-291. Document preview, test recovery and cleanup

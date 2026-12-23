@@ -36,7 +36,7 @@ acceptance:
   - "[C-44.FR-32, C-44.FR-33, C-44.AC-14] An old queued body remains usable. If only an ambiguous fingerprint survives and there is no body, deliver the safe event text without guessing a source or dropping the reply."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 997
 ---
 
 # S-268. Render Thread replies from the correct Alert episode (BE)

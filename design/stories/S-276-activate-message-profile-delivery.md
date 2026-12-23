@@ -50,7 +50,7 @@ acceptance:
   - "[C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22] An old write after the boundary cannot bypass the fence. A saved profile never bulk-edits previous messages. Old jobs, delayed success, unavailable edit windows, Attach, Detach, Reopen and later Destinations obey their original delivery rules."
 verify: "make ci test-integration e2e upgrade-check"
 operator_attention: false
-issue: null
+issue: 1005
 ---
 
 # S-276. Activate profiles and reconcile existing Root messages (BE)

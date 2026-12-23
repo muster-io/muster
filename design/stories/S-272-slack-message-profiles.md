@@ -27,7 +27,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-18] Text resembling a mention stays literal, a resolved multiline Alert retains each strike, and hidden controls cannot be reintroduced by shortening or fallback."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 1001
 ---
 
 # S-272. Render Slack profile blocks and notification text (BE)

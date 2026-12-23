@@ -26,7 +26,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-11] A custom title without a number leaves the API title unchanged. Hiding service detail or buttons cannot suppress required warnings, assigned people before acknowledgement or Unclaimed, or enable an unavailable action."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 994
 ---
 
 # S-265. Render the linked heading, independent text, time and service information (BE)

@@ -25,7 +25,7 @@ acceptance:
   - "[C-46.AC-8] The guide identifies what F5, closing a tab, loss of storage, pruning and deletion remove. It never promises exported drafts, restoration of deleted assignments or undoing a messenger action."
 verify: "make ci docs-check"
 operator_attention: false
-issue: null
+issue: 1028
 ---
 
 # S-299. Document recovery, retention and the limits of restoration

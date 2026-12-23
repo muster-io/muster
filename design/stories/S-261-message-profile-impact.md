@@ -38,7 +38,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-35, C-44.AC-5] A new dependent Route, revoked permission or changed owner invalidates the analysis. An unused Team profile also blocks deletion of its Team. No partial reassignment or success audit survives a failed confirmation."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 990
 ---
 
 # S-261. Confirm profile changes and bulk replacements atomically (BE)

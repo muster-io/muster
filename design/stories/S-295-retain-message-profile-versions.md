@@ -44,7 +44,7 @@ acceptance:
   - "[C-46.FR-9, C-46.AC-1] Only semantic document changes advance history. A no-op, rename or transfer alone creates no content version. A failed save creates none. Lowering the limit cannot remove current content or reuse a number. A current impact handle alone does not confirm version loss. Decline a deletion lacking separate explicit acknowledgement, including requests from earlier clients."
 verify: "make ci test-integration e2e-go upgrade-check"
 operator_attention: false
-issue: null
+issue: 1024
 ---
 
 # S-295. Retain versioned Message profile content on save (BE)

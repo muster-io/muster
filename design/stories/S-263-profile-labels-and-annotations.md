@@ -30,7 +30,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-9] An excluded key does not leak through another alias. A block may opt back in without changing a sibling. A removed block or a count alone never consumes a detailed value."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 992
 ---
 
 # S-263. Compute Group Labels, Common Labels and annotations across the whole Alert Group (BE)

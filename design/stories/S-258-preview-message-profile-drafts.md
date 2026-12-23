@@ -27,7 +27,7 @@ acceptance:
   - "[C-44.FR-30, C-44.AC-2] Reject duplicate IDs, a second Summary, cycles and invalid placement with a field path. Moving neighbours around an inserted block preserves previous relative order. A preview creates no deliveries."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 987
 ---
 
 # S-258. Resolve four layers and preview an unsaved Message profile (BE)

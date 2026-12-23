@@ -23,7 +23,7 @@ acceptance:
   - "[C-46.FR-10, C-46.AC-4] A successful save and page reload start a fresh stack. A failed save preserves it. Neither command can repeat a send, revoke a server save, remove a post or change a live assignment."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1023
 ---
 
 # S-294. Undo and redo the last hundred editor actions (FE)

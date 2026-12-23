@@ -30,7 +30,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-24] A slow response for an older draft never replaces a later preview. If-Match failure retains input. Viewing a draft never sends or saves it. A test requires the appropriate permissions."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1007
 ---
 
 # S-278. Edit structure beside a live Message profile preview (FE)

@@ -37,7 +37,7 @@ acceptance:
   - "[C-46.FR-9, C-46.AC-7] Limits below 1 or above 100 fail before mutation. A stale destructive change requires a fresh plan. Destroying the Organization resource leaves settings in Muster. Neither tool controls the session timeout. Neither an implicit destroy nor a stale acknowledgement can remove profile versions."
 verify: "make ci testacc"
 operator_attention: true
-issue: null
+issue: 1027
 ---
 
 # S-298. Manage test markers and profile history limits in both Terraform tools (BE)

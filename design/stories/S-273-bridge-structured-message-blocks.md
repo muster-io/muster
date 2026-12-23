@@ -43,7 +43,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-19] Neither a missing edit capability nor a lost one issues editThreadReply. A legacy layout that would restore hidden content is omitted. A resolved row inside an active Alert Group uses its own pinned emoji."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 1002
 ---
 
 # S-273. Negotiate structured Bridge blocks and independent Thread editing (BE)

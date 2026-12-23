@@ -29,7 +29,7 @@ acceptance:
   - "[C-44.FR-34, C-44.AC-21] An unknown middle kind with fallback keeps the surrounding blocks. Damage to the final block discards the entire optional layout before model validation. Invalid required fields remain errors."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 1004
 ---
 
 # S-275. Support structured messages and optional Thread editing in the Python SDK (BE)

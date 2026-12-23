@@ -29,7 +29,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-35, C-44.AC-27] Cancelling keeps every previous value. A concurrent assignment invalidates the old confirmation and displays a new analysis. Team deletion remains blocked until even unused profiles have been moved or deleted."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1010
 ---
 
 # S-281. Confirm assignment changes and incompatible Team ownership (FE)

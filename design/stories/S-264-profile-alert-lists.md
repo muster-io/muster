@@ -25,7 +25,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-10] Reject incompatible compact choices before saving. Natural pod-2 precedes pod-10. A hidden resolved Alert contributes neither a row nor an overflow count, while an eligible clipped one contributes to the count."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 993
 ---
 
 # S-264. Order and format the Alerts inside a message (BE)

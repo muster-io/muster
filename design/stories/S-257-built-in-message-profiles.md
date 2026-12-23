@@ -40,7 +40,7 @@ acceptance:
   - "[C-44.FR-30, C-44.AC-1] A token without profile read access cannot list profiles. A foreign ID exposes neither content nor ownership. A catalogue read cannot grant access to Organization secrets."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 986
 ---
 
 # S-257. Read the built-in Message profiles and their status styles (BE)

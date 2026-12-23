@@ -52,7 +52,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-12] A preview failure is local to the editor. A stale successful render cannot clear a newer error. A broken root never calls itself recursively or publishes all excluded labels."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 995
 ---
 
 # S-266. Render existing templates and track independent failures (BE)

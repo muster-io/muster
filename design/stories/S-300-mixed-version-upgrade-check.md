@@ -18,7 +18,7 @@ acceptance:
   - "[C-44.FR-32, C-44.AC-6] The check refuses identical binary revisions. It can interrupt and resume a batch without recreating the database. A separate disposable database completes up, down and up of the new migrations."
 verify: "make ci upgrade-check"
 operator_attention: false
-issue: null
+issue: 1029
 ---
 
 # S-300. Exercise a rolling update with two different Muster binaries

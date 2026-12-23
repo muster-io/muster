@@ -29,7 +29,7 @@ acceptance:
   - "[C-44.FR-34, C-44.AC-20] Before strict decoding isolate an invalid optional layout for post, edit, reply and reply edit. A malformed required envelope still fails. The unknown-block and no-fallback cases match the shared corpus."
 verify: "make ci conformance"
 operator_attention: true
-issue: null
+issue: 1003
 ---
 
 # S-274. Support structured messages and optional Thread editing in the Go SDK (BE)

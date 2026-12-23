@@ -41,7 +41,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-16] Reject missing combined permissions before sending. Never commit the draft. A successful C-38 send clears Broken as before, a failure does not. Neither changes the Alert Group."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 999
 ---
 
 # S-270. Send a C-38 test of a Message profile to Mattermost (BE)

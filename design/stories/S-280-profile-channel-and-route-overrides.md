@@ -27,7 +27,7 @@ acceptance:
   - "[C-44.FR-35, C-44.AC-26] Cancelling a transfer leaves old templates active. Local changes on deleted blocks require impact confirmation. A conflicting save retains the open draft."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1009
 ---
 
 # S-280. Override channel and Route structure and transfer templates (FE)

@@ -30,7 +30,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-15] No split grapheme, open markup, broken link, accidental mention or partial strike survives. Never restore hidden buttons, disclose excluded labels or emit a second message to fit content."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 998
 ---
 
 # S-269. Keep a protected minimum when blocks fail or a message is too long (BE)

@@ -52,7 +52,7 @@ acceptance:
   - "[C-45.FR-10, C-45.FR-11, C-45.AC-6] A reply without a root prompts for one. Losing an answer or the Bridge replay store leaves the outcome unknown. No implicit retry creates a second reply. A different discussion chat cannot inherit an old ID."
 verify: "make ci test-integration e2e-go E2E_REPLICAS=2"
 operator_attention: false
-issue: null
+issue: 1018
 ---
 
 # S-289. Keep one editable test reply per root and event (BE)

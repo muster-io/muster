@@ -27,7 +27,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-13] When two URLs match one displayed value, the first links the value and the other remains named beside it. Removing the label or shortening its row never moves either URL to a different Alert."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 996
 ---
 
 # S-267. Bind Link rules to displayed values and Alerts (BE)
