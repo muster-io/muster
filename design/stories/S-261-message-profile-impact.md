@@ -9,6 +9,8 @@ covers: [C-44.FR-5, C-44.FR-30, C-44.FR-35, C-44.AC-5]
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - internal/audit/audit.go
+  - internal/audit/audit_test.go
   - internal/api/problem.go
   - internal/api/server_test.go
   - internal/api/routes.go
@@ -88,6 +90,8 @@ None.
 
 ## Notes
 
+- Defer the logging copy of an impact batch until its transaction has committed. Reuse the same Audit
+  log checks and redaction for these entries. Existing single-entry writers keep immediate logging.
 - Propose adding `message-profile-change` to the purposes in ADR-0011 for maintainer review.
   Confirmation uses a separate Keyring sub-key on every replica. The key isolation test covers that purpose.
 - Check the old assignment in the Route compatibility writer when one PUT changes both owner and

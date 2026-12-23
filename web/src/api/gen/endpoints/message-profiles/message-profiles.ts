@@ -480,6 +480,9 @@ export const useUpdateMessageProfile = <TError = BadRequestResponse | Unauthoriz
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
+ * Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+ * rewritten profile or Route differences. A deletion that would make a stored order impossible
+ * to restore cannot be confirmed.
  * Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
  * the target before the proposed change. An incomplete impact lists required replacements and
  * has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -575,6 +578,9 @@ export const useAnalyzeMessageProfileChange = <TError = BadRequestResponse | Una
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
+ * Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+ * rewritten profile or Route differences. A deletion that would make a stored order impossible
+ * to restore cannot be confirmed.
  * Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
  * its target. The server locks and rechecks current rights, dependencies and revisions before
  * applying all assignments and Audit log entries together. A stale target ETag returns 412.

@@ -75,27 +75,48 @@ func profileKeys(t *testing.T, held string) *keyring.Keyring {
 
 type impactStore struct {
 	*writeStore
-	org     dbgen.ImpactOrganizationRow
-	teams   []dbgen.ImpactTeamsRow
-	choices []dbgen.ImpactProfilesRow
-	routes  []dbgen.ImpactRoutesRow
-	rights  []string
-	writes  []dbgen.ApplyRouteChoiceParams
-	notes   []db.Hint
-	profile dbgen.ApplyProfileChangeParams
-	def     dbgen.ApplyProfileDefaultParams
-	deleted int64
+	org          dbgen.ImpactOrganizationRow
+	teams        []dbgen.ImpactTeamsRow
+	choices      []dbgen.ImpactProfilesRow
+	routes       []dbgen.ImpactRoutesRow
+	rights       []string
+	writes       []dbgen.ApplyRouteChoiceParams
+	notes        []db.Hint
+	profile      dbgen.ApplyProfileChangeParams
+	def          dbgen.ApplyProfileDefaultParams
+	deleted      int64
+	missingRule  bool
+	checkedRules []string
+	beforeCommit func()
 }
 
 func (f *impactStore) InTx(_ context.Context, fn func(Queries) error) error {
 	initial := *f
 	audits := f.audits
-	if err := fn(f); err != nil {
+	err := fn(f)
+	if err == nil && f.beforeCommit != nil {
+		f.beforeCommit()
+	}
+	if err == nil && f.broken == "commit" {
+		err = errWrite
+	}
+	if err != nil {
 		*f = initial
 		f.audits = audits
 		return err
 	}
 	return nil
+}
+
+func (f *impactStore) LockProfileRules(_ context.Context, p dbgen.LockProfileRulesParams) ([]string, error) {
+	if p.OrgID != 7 || f.locked != 7 {
+		return nil, errWrite
+	}
+	f.checkedRules = slices.Clone(p.Ids)
+	if f.missingRule {
+		return nil, nil
+	}
+	return f.checkedRules, nil
 }
 
 func (f *impactStore) ImpactPermissions(_ context.Context, p dbgen.ImpactPermissionsParams) ([]string, error) {
@@ -487,5 +508,142 @@ func TestProfileImpactRefusals(t *testing.T) {
 	commitImpact(t, s, confirm)
 	if len(f.writes) != 1 || f.writes[0].MessageProfileID.Int64 != 2 || f.writes[0].ManagedBy.String != "agent" {
 		t.Fatal("explicit assignment missing")
+	}
+}
+
+func TestProfileImpactRetainedRules(t *testing.T) {
+	const rule = "KR0000000000AA"
+	for _, layer := range []string{"profile", "profile_channel", "route_channel"} {
+		t.Run(layer, func(t *testing.T) {
+			s, f, in := newImpact(t)
+			doc := builtin(Compact)
+			removed, links := doc.Blocks[5].ID, doc.Blocks[7].ID
+			settings := map[string]any{"rules": []string{rule}}
+			switch layer {
+			case "profile":
+				doc.Blocks[7].Settings = settings
+			case "profile_channel":
+				doc.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: links, Settings: settings}}}}
+			case "route_channel":
+				d := Differences{Channels: map[string]Override{"bridge": {Changes: []Change{{ID: links, Settings: settings}, {ID: removed, Settings: map[string]any{"enabled": true}}}}}}
+				f.routes[0].MessageOverrides = encoded(t, d)
+			}
+			row := f.profiles[impactA]
+			row.Document = encoded(t, doc)
+			f.profiles[impactA] = row
+			in.Proposal = Proposal{Action: deleteBlock, ProfileID: new(impactA), BlockID: removed}
+			f.rights = append(f.rights, "link-rules:read")
+			if _, err := s.ChangeProfile(t.Context(), in); !errors.Is(err, ErrRuleRead) || f.checkedRules != nil {
+				t.Fatalf("narrowed token received a preview or resolved Link rules: %v", err)
+			}
+			in.Permissions = slices.Clone(f.rights)
+			_, apply := previewImpact(t, s, in)
+			if !slices.Equal(f.checkedRules, []string{rule}) {
+				t.Fatal("preview did not lock the retained rule")
+			}
+			f.rights = f.rights[:len(f.rights)-1]
+			if _, err := s.ChangeProfile(t.Context(), apply); !errors.Is(err, ErrRuleRead) {
+				t.Fatalf("revoked Link rule access: %v", err)
+			}
+			f.rights = in.Permissions
+			f.missingRule = true
+			if _, err := s.ChangeProfile(t.Context(), apply); !errors.Is(err, organization.ErrProfileImpactRequired) {
+				t.Fatalf("stale rule: %v", err)
+			}
+			f.clean(t)
+		})
+	}
+	s, f, in := newImpact(t)
+	doc := builtin(Compact)
+	doc.Blocks[7].Settings["rules"] = []string{rule}
+	row := f.profiles[impactA]
+	row.Document = encoded(t, doc)
+	f.profiles[impactA] = row
+	in.Proposal = Proposal{Action: deleteBlock, ProfileID: new(impactA), BlockID: doc.Blocks[7].ID}
+	_, apply := previewImpact(t, s, in)
+	commitImpact(t, s, apply)
+	if f.checkedRules != nil || bytes.Contains(f.profile.Document, []byte(rule)) {
+		t.Fatal("deleting the only reference needed the removed rule")
+	}
+}
+
+func TestProfileImpactResetCycle(t *testing.T) {
+	for _, ch := range []string{"", "telegram"} {
+		s, f, in := newImpact(t)
+		doc := builtin(Compact)
+		gone, info, labels := doc.Blocks[5].ID, doc.Blocks[3].ID, doc.Blocks[4].ID
+		row := f.profiles[impactA]
+		row.Document = encoded(t, doc)
+		f.profiles[impactA] = row
+		moves := Override{Changes: []Change{{ID: info, After: gone, Before: labels}, {ID: labels, After: info}}}
+		original := Differences{Route: moves}
+		if ch != "" {
+			original = Differences{Channels: map[string]Override{ch: moves}}
+		}
+		d, err := ApplyLegacy(doc, original, original, []LegacyChange{{Field: orderField, Value: []string{"fields", "text", "labels", "alerts"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := d.Encode()
+		if err != nil || !bytes.Contains(raw, []byte("legacy_positions")) {
+			t.Fatalf("no saved positions: %v %s", err, raw)
+		}
+		f.routes[0].MessageOverrides = raw
+		f.routes[0].MessageLayout = []byte(`{"order":["fields","text","labels","alerts"]}`)
+		in.Proposal = Proposal{Action: deleteBlock, ProfileID: new(impactA), BlockID: gone}
+		plan, err := s.ChangeProfile(t.Context(), in)
+		if field, ok := errors.AsType[*FieldError](err); !ok || field.Pointer != "/block_id" || plan.Confirmation != "" {
+			t.Fatalf("channel %q: confirmed a deletion that would make reset cyclic: %v", ch, err)
+		}
+		f.clean(t)
+	}
+}
+
+func TestProfileImpactKeepsUnrelatedReset(t *testing.T) {
+	s, f, in := newImpact(t)
+	doc := builtin(Compact)
+	reset := Change{ID: doc.Blocks[4].ID, Reset: []string{"enabled"}}
+	doc.ProfileChannels = map[string]Override{"slack": {Changes: []Change{reset, {ID: doc.Blocks[3].ID}}}}
+	row := f.profiles[impactA]
+	row.Document = encoded(t, doc)
+	f.profiles[impactA] = row
+	in.Proposal = Proposal{Action: deleteBlock, ProfileID: new(impactA), BlockID: doc.Blocks[5].ID}
+	p, apply := previewImpact(t, s, in)
+	if !sameValue(p.Profiles[0].After.ProfileChannels, doc.ProfileChannels) {
+		t.Fatal("preview dropped reset")
+	}
+	commitImpact(t, s, apply)
+	var saved Document
+	if err := json.Unmarshal(f.profile.Document, &saved); err != nil || !sameValue(saved.ProfileChannels, doc.ProfileChannels) {
+		t.Fatalf("saved reset: %v %v", saved.ProfileChannels, err)
+	}
+}
+
+func TestProfileImpactAuditAfterCommit(t *testing.T) {
+	s, f, in := newImpact(t)
+	var lines bytes.Buffer
+	s.audit = audit.NewWriter(logging.New(&lines, logging.LevelInfo), s.business)
+	_, apply := previewImpact(t, s, in)
+	f.beforeCommit = func() {
+		if len(f.audits) != 2 || lines.Len() != 0 {
+			t.Fatal("audit rows must precede commit, external events must follow it")
+		}
+	}
+	for _, fail := range []string{"audit", "commit"} {
+		f.broken = fail
+		if _, err := s.ChangeProfile(t.Context(), apply); !errors.Is(err, errWrite) || lines.Len() != 0 {
+			t.Fatalf("%s failure left a success event: %v", fail, err)
+		}
+		f.clean(t)
+	}
+	f.broken = ""
+	commitImpact(t, s, apply)
+	if len(f.audits) != 2 || strings.Count(lines.String(), `"event":"audit_entry"`) != 2 || strings.Contains(lines.String(), apply.Confirmation) {
+		t.Fatal("missing, duplicate or unsafe audit events")
+	}
+	for _, entry := range f.audits {
+		if !strings.Contains(lines.String(), entry.PublicID) {
+			t.Fatal("logged entry differs from stored audit")
+		}
 	}
 }

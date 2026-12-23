@@ -197,6 +197,8 @@ To confirm, POST `{"change": <the same proposal>, "confirmation": <the returned 
 
 Both calls check `message-profiles:read`, the initiating write permission and the write permissions for
 all changes. Seeing Route details requires `routes:read`. Use the same credential for both calls.
+Deleting a block checks the saved order after a layout reset in every channel. It also checks
+`link-rules:read` and the existence of explicit Link rules retained in each rewritten document.
 A confirmed switch preserves unrelated configuration, management marks and existing Alert Groups.
 
 ### Preview a draft

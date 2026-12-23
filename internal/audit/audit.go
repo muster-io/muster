@@ -193,8 +193,36 @@ func NewWriter(log *logging.Logger, business clock.Clock) *Writer {
 // Record appends e through s and logs it as audit_entry; an entry that breaks the rules of the table is an error
 // before anything is written.
 func (w *Writer) Record(ctx context.Context, s Store, e Entry) error {
-	if err := e.check(); err != nil {
+	fields, err := w.insert(ctx, s, e)
+	if err != nil {
 		return err
+	}
+	w.log.Log(ctx, logging.AuditEntry, fields...)
+	return nil
+}
+
+// RecordBatch inserts the entries in the caller's transaction. Call the
+// returned function once after commit, or discard it on rollback. Only
+// this batch's redacted logging fields live until the transaction returns.
+func (w *Writer) RecordBatch(ctx context.Context, s Store, entries []Entry) (afterCommit func(), err error) {
+	pending := make([][]logging.Field, 0, len(entries))
+	for _, e := range entries {
+		fields, err := w.insert(ctx, s, e)
+		if err != nil {
+			return nil, err
+		}
+		pending = append(pending, fields)
+	}
+	return func() {
+		for _, fields := range pending {
+			w.log.Log(ctx, logging.AuditEntry, fields...)
+		}
+	}, nil
+}
+
+func (w *Writer) insert(ctx context.Context, s Store, e Entry) ([]logging.Field, error) {
+	if err := e.check(); err != nil {
+		return nil, err
 	}
 	diff := e.Diff
 	if diff == nil {
@@ -206,11 +234,11 @@ func (w *Writer) Record(ctx context.Context, s Store, e Entry) error {
 	}
 	diffJSON, err := json.Marshal(diff)
 	if err != nil {
-		return fmt.Errorf("audit %s: encode the diff: %w", e.Action, err)
+		return nil, fmt.Errorf("audit %s: encode the diff: %w", e.Action, err)
 	}
 	detailsJSON, err := json.Marshal(details)
 	if err != nil {
-		return fmt.Errorf("audit %s: encode the details: %w", e.Action, err)
+		return nil, fmt.Errorf("audit %s: encode the details: %w", e.Action, err)
 	}
 	id := publicid.New(publicid.AuditLogEntry)
 	at := w.clock.Now().UTC()
@@ -232,10 +260,9 @@ func (w *Writer) Record(ctx context.Context, s Store, e Entry) error {
 		p.SourceAddress = &addr
 	}
 	if err := s.InsertAuditEntry(ctx, p); err != nil {
-		return fmt.Errorf("audit %s: %w", e.Action, err)
+		return nil, fmt.Errorf("audit %s: %w", e.Action, err)
 	}
-	w.log.Log(ctx, logging.AuditEntry, e.fields(id, at, diff, details)...)
-	return nil
+	return e.fields(id, at, diff, details), nil
 }
 
 func (e Entry) check() error {

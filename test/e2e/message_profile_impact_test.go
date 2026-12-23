@@ -336,6 +336,8 @@ func TestMessageProfileImpactBlock(t *testing.T) {
 	_, notes := profileBlock(t, doc, "annotations")
 	_, info := profileBlock(t, doc, "information")
 	_, labels := profileBlock(t, doc, "labels")
+	doc["profile_channels"] = profileJSON{"slack": profileJSON{"changes": []profileJSON{{"id": labels["id"], "reset": []string{"enabled"}}}}}
+	p = api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", p["etag"].(string))
 	id := notes["id"].(string)
 	move := profileJSON{"changes": []profileJSON{{"id": info["id"], "after": id}}}
 	keep := profileJSON{"id": labels["id"], "settings": profileJSON{"enabled": false}}
@@ -364,14 +366,108 @@ func TestMessageProfileImpactBlock(t *testing.T) {
 		t.Fatal("preview wrote configuration")
 	}
 	applyImpact(api, change, preview)
-	updated := readProfile(api, p)
-	if updated["content_revision"] != float64(2) || strings.Contains(draftJSON(t, updated["document"]), id) ||
+	replica := rt
+	if len(h.Replicas) > 1 {
+		replica.api.base = h.Replicas[1].App
+	}
+	updated := readProfile(replica.api, p)
+	channels := updated["document"].(profileJSON)["profile_channels"]
+	if !reflect.DeepEqual(channels, p["document"].(profileJSON)["profile_channels"]) ||
+		!strings.Contains(draftJSON(t, channels), `"reset":["enabled"]`) {
+		t.Fatal("unrelated Slack reset did not survive block deletion")
+	}
+	if updated["content_revision"] != p["content_revision"].(float64)+1 || strings.Contains(draftJSON(t, updated["document"]), id) ||
 		strings.Contains(h.text(t, "SELECT message_overrides::text FROM routes WHERE is_default"), id) {
 		t.Fatal("retained the deleted occurrence")
 	}
-	restored := savedProfileRoute(rt, func(m profileJSON) { m["own_message_layout"] = false })
+	first, tag := rt.read()
+	second, otherTag := replica.read()
+	if tag != otherTag || !reflect.DeepEqual(first["message_profile"], second["message_profile"]) ||
+		!reflect.DeepEqual(first["message_layout"], second["message_layout"]) {
+		t.Fatal("Route reload differed across replicas after deletion")
+	}
+	restored := savedProfileRoute(replica, func(m profileJSON) { m["own_message_layout"] = false })
 	layers := restored["message_profile"].(profileJSON)
 	if strings.Contains(draftJSON(t, layers), id) || !strings.Contains(draftJSON(t, layers["route_channels"]), labels["id"].(string)) {
 		t.Fatal("legacy reset lost an unrelated setting or restored a deleted position")
+	}
+}
+
+func TestMessageProfileImpactRules(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	api := adminAPI(t, r.App)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	rule := api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Dashboard","matchers":[],"scope":{"type":"alert_group"},
+		"url_template":"https://x.example.org/dashboard"}`, http.StatusCreated)
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "With Link rule", "source_id": compact["id"]}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	_, notes := profileBlock(t, doc, "annotations")
+	_, links := profileBlock(t, doc, "links")
+	id := rule["id"].(string)
+	links["settings"].(profileJSON)["rules"] = []string{id}
+	p = api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", p["etag"].(string))
+
+	token := newAgentSignedIn(t, r).json(http.MethodPost, "/api/v1/me/personal-access-tokens",
+		`{"name":"without-rules","permissions":["message-profiles:read","message-profiles:write"]}`, http.StatusCreated)
+	limited := patClient{t: t, base: r.App, token: token["value"].(string)}
+	change := profileJSON{"action": "delete_block", "profile_id": p["id"], "block_id": notes["id"]}
+	before := impactSnapshot(t, h)
+	proof := analyzeImpact(api, change)
+	for _, a := range []answer{limited.do(http.MethodPost, impactURL+"/preview", draftJSON(t, change)), confirmImpact(limited, change, proof)} {
+		if a.status != http.StatusForbidden || !strings.Contains(string(a.body), "link-rules:read") || strings.Contains(string(a.body), id) {
+			t.Fatalf("Link rule permission: %d %s", a.status, a.body)
+		}
+	}
+	if before != impactSnapshot(t, h) {
+		t.Fatal("denied block deletion wrote changes")
+	}
+	if a := api.do(http.MethodDelete, "/api/v1/link-rules/"+id, "", "If-Match", "*"); a.status != http.StatusNoContent {
+		t.Fatalf("delete Link rule: %d %s", a.status, a.body)
+	}
+	before = impactSnapshot(t, h)
+	profileConflict(t, confirmImpact(api, change, proof), "profile_impact_required")
+	profileFieldError(t, api.do(http.MethodPost, impactURL+"/preview", draftJSON(t, change)), "/block_id")
+	if before != impactSnapshot(t, h) {
+		t.Fatal("missing Link rule left a partial profile change or success audit")
+	}
+
+	// Removing the last reference itself still works with only profile rights.
+	change["block_id"] = links["id"]
+	applyImpact(limited, change, analyzeImpact(limited, change))
+}
+
+func TestMessageProfileImpactSavedCycle(t *testing.T) {
+	h := Start(t, DevProcess)
+	api := adminAPI(t, h.Replicas[0].App)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": compact["id"], "name": "Saved order"}), http.StatusCreated)
+	doc := p["document"].(profileJSON)
+	_, notes := profileBlock(t, doc, "annotations")
+	_, info := profileBlock(t, doc, "information")
+	_, labels := profileBlock(t, doc, "labels")
+	rt := impactRoute(t, h, api, h.text(t, "SELECT public_id FROM routes WHERE is_default"))
+	savedProfileRoute(rt, func(m profileJSON) {
+		m["message_profile"] = profileJSON{"profile_id": p["id"], "route_override": profileJSON{"changes": []profileJSON{
+			{"id": info["id"], "after": notes["id"], "before": labels["id"]}, {"id": labels["id"], "after": info["id"]},
+		}}}
+	})
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["order"] = []string{"fields", "text", "labels", "alerts"}
+	})
+	if !strings.Contains(h.text(t, "SELECT (message_overrides->'legacy_positions')::text FROM routes WHERE is_default"), notes["id"].(string)) {
+		t.Fatal("missing fallback in saved positions")
+	}
+	change := profileJSON{"action": "delete_block", "profile_id": p["id"], "block_id": notes["id"]}
+	before := impactSnapshot(t, h)
+	profileFieldError(t, api.do(http.MethodPost, impactURL+"/preview", draftJSON(t, change)), "/block_id")
+	if before != impactSnapshot(t, h) {
+		t.Fatal("refused a cyclic reset after writing changes")
+	}
+	restored := savedProfileRoute(rt, func(m profileJSON) { m["own_message_layout"] = false })
+	if restored["own_message_layout"] != false {
+		t.Fatal("refusal left the original layout impossible to reset")
 	}
 }

@@ -6,6 +6,7 @@
 package messageprofiles
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -281,6 +282,8 @@ func TestIntegrationMessageProfileImpact(t *testing.T) {
                 VALUES ($1,$2,$2,1,false,'{alertname}',0,0,true,'{}',0,10,'en',false,60,false,60,60,false,$3,$3,'{}')`, orgID, id, t0)
 		}
 		svc := profileWriter(orgID, store).WithImpact(profileKeys(t, "a"))
+		var events bytes.Buffer
+		svc.audit = audit.NewWriter(logging.New(&events, logging.LevelInfo), svc.business)
 		list, err := svc.List(ctx, 0, 10)
 		if err != nil || len(list.Items) != 2 {
 			t.Fatal(err)
@@ -322,9 +325,26 @@ func TestIntegrationMessageProfileImpact(t *testing.T) {
 			t.Fatalf("second pin: %v", err)
 		}
 		check(0, 0, list.DefaultID)
+		// Fail during COMMIT after both Route updates and all Audit log
+		// inserts succeeded. The external copies must wait for commit too.
+		exec(`DROP TRIGGER reject_pin ON routes;
+            CREATE CONSTRAINT TRIGGER reject_pin AFTER UPDATE ON routes DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION reject_second_pin()`)
+		if _, err := svc.ChangeProfile(ctx, confirmation); err == nil || !strings.Contains(err.Error(), "after the first Route") {
+			t.Fatalf("deferred failure: %v", err)
+		}
+		check(0, 0, list.DefaultID)
+		if events.Len() != 0 {
+			t.Fatal("logged a successful change before commit")
+		}
 		exec(`DROP TRIGGER reject_pin ON routes`)
-		commitImpact(t, profileWriter(orgID, store).WithImpact(profileKeys(t, "ba")), confirmation)
+		replica := profileWriter(orgID, store).WithImpact(profileKeys(t, "ba"))
+		replica.audit = svc.audit
+		commitImpact(t, replica, confirmation)
 		check(2, 3, list.Items[1].PublicID)
+		if strings.Count(events.String(), `"event":"audit_entry"`) != 3 || strings.Contains(events.String(), confirmation.Confirmation) {
+			t.Fatal("each committed Audit log entry must be logged once without the confirmation")
+		}
 		if _, err := svc.ChangeProfile(ctx, confirmation); !errors.Is(err, organization.ErrProfileImpactRequired) {
 			t.Fatalf("replay: %v", err)
 		}

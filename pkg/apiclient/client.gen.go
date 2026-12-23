@@ -19134,6 +19134,9 @@ type ClientInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 	// its target. The server locks and rechecks current rights, dependencies and revisions before
 	// applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -19151,6 +19154,9 @@ type ClientInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 	// its target. The server locks and rechecks current rights, dependencies and revisions before
 	// applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -19168,6 +19174,9 @@ type ClientInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 	// the target before the proposed change. An incomplete impact lists required replacements and
 	// has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -19184,6 +19193,9 @@ type ClientInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 	// the target before the proposed change. An incomplete impact lists required replacements and
 	// has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -23445,6 +23457,9 @@ func (c *Client) RemoveTotp(ctx context.Context, body RemoveTotpJSONRequestBody,
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 // its target. The server locks and rechecks current rights, dependencies and revisions before
 // applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -23472,6 +23487,9 @@ func (c *Client) ApplyMessageProfileChangeWithBody(ctx context.Context, params *
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 // its target. The server locks and rechecks current rights, dependencies and revisions before
 // applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -23499,6 +23517,9 @@ func (c *Client) ApplyMessageProfileChange(ctx context.Context, params *ApplyMes
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 // the target before the proposed change. An incomplete impact lists required replacements and
 // has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -23525,6 +23546,9 @@ func (c *Client) AnalyzeMessageProfileChangeWithBody(ctx context.Context, params
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 // the target before the proposed change. An incomplete impact lists required replacements and
 // has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -39089,6 +39113,9 @@ type ClientWithResponsesInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 	// its target. The server locks and rechecks current rights, dependencies and revisions before
 	// applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -39106,6 +39133,9 @@ type ClientWithResponsesInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 	// its target. The server locks and rechecks current rights, dependencies and revisions before
 	// applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -39123,6 +39153,9 @@ type ClientWithResponsesInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 	// the target before the proposed change. An incomplete impact lists required replacements and
 	// has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -39139,6 +39172,9 @@ type ClientWithResponsesInterface interface {
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
+	// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+	// rewritten profile or Route differences. A deletion that would make a stored order impossible
+	// to restore cannot be confirmed.
 	// Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 	// the target before the proposed change. An incomplete impact lists required replacements and
 	// has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -62291,6 +62327,9 @@ func (c *ClientWithResponses) RemoveTotpWithResponse(ctx context.Context, body R
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 // its target. The server locks and rechecks current rights, dependencies and revisions before
 // applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -62314,6 +62353,9 @@ func (c *ClientWithResponses) ApplyMessageProfileChangeWithBodyWithResponse(ctx 
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
 // its target. The server locks and rechecks current rights, dependencies and revisions before
 // applying all assignments and Audit log entries together. A stale target ETag returns 412.
@@ -62337,6 +62379,9 @@ func (c *ClientWithResponses) ApplyMessageProfileChangeWithResponse(ctx context.
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 // the target before the proposed change. An incomplete impact lists required replacements and
 // has no confirmation. Analyze the completed proposal again before applying it. A supplied
@@ -62359,6 +62404,9 @@ func (c *ClientWithResponses) AnalyzeMessageProfileChangeWithBodyWithResponse(ct
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
+// Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+// rewritten profile or Route differences. A deletion that would make a stored order impossible
+// to restore cannot be confirmed.
 // Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
 // the target before the proposed change. An incomplete impact lists required replacements and
 // has no confirmation. Analyze the completed proposal again before applying it. A supplied

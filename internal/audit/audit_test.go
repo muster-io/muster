@@ -476,3 +476,23 @@ func TestMaskContact(t *testing.T) {
 		t.Errorf("an active user's contact = %s", b)
 	}
 }
+
+func TestRecordBatchDefersRedactedLog(t *testing.T) {
+	w, log := newWriter()
+	store := &fakeStore{}
+	e := Entry{OrgID: 7, Actor: Bootstrap, Transport: TransportSystem, Action: "route.updated",
+		Diff: Changed("/contact", "previous", "new-value"), Personal: []string{"/contact"}}
+	publish, err := w.RecordBatch(t.Context(), store, []Entry{e})
+	if err != nil || len(store.rows) != 1 || !bytes.Contains(store.rows[0].Diff, []byte("new-value")) || log.Len() != 0 {
+		t.Fatalf("stored batch: %v", err)
+	}
+	publish()
+	if !strings.Contains(log.String(), store.rows[0].PublicID) || !strings.Contains(log.String(), personalRedacted) ||
+		strings.Contains(log.String(), "new-value") || strings.Contains(log.String(), "previous") {
+		t.Fatal("missing or unredacted audit copy")
+	}
+	log.Reset()
+	if publish, err := w.RecordBatch(t.Context(), store, []Entry{e, {}}); err == nil || publish != nil || log.Len() != 0 {
+		t.Fatal("failed batch produced log copies")
+	}
+}

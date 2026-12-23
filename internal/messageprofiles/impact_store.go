@@ -60,6 +60,7 @@ type ImpactRequest struct {
 // nor an incomplete proposal reaches the writer.
 func (s *Service) ChangeProfile(ctx context.Context, in ImpactRequest) (Impact, error) {
 	var out Impact
+	var afterCommit func()
 	err := s.store.InTx(ctx, func(q Queries) error {
 		if _, err := q.LockOrganization(ctx, s.orgID); err != nil {
 			return fmt.Errorf("lock the Organization for analysis: %w", err)
@@ -101,7 +102,7 @@ func (s *Service) ChangeProfile(ctx context.Context, in ImpactRequest) (Impact, 
 		if !s.confirmed(in.Confirmation, payload) {
 			return organization.ErrProfileImpactRequired
 		}
-		if err := s.apply(ctx, q, p, in.Requester); err != nil {
+		if afterCommit, err = s.apply(ctx, q, p, in.Requester); err != nil {
 			return err
 		}
 		out = p.Impact
@@ -110,6 +111,9 @@ func (s *Service) ChangeProfile(ctx context.Context, in ImpactRequest) (Impact, 
 	})
 	if err != nil {
 		return Impact{}, err
+	}
+	if afterCommit != nil {
+		afterCommit()
 	}
 	return out, nil
 }
@@ -154,7 +158,44 @@ func (s *Service) analyze(ctx context.Context, q Queries, in ImpactRequest) (*pl
 	if err != nil {
 		return nil, err
 	}
-	return s.planChange(g, in.Proposal, in.Version, rights)
+	p, err := s.planChange(g, in.Proposal, in.Version, rights)
+	if err != nil {
+		return nil, err
+	}
+	if p.Action == deleteBlock {
+		if err := s.lockRetainedRules(ctx, q, p, slices.Contains(rights, "link-rules:read")); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
+}
+
+// A block deletion rewrites the profile and only the Route layers it
+// affects. Check the references that survive, including hidden channels,
+// under the same share locks as an ordinary document write.
+func (s *Service) lockRetainedRules(ctx context.Context, q Queries, p *plan, canRead bool) error {
+	ids := Draft{Document: p.nextDoc}.RuleIDs()
+	for _, e := range p.Routes {
+		if e.Effect == "remove_block" {
+			ids = append(ids, e.After.draft(Document{}).RuleIDs()...)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if !canRead {
+		return ErrRuleRead
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	found, err := q.LockProfileRules(ctx, dbgen.LockProfileRulesParams{OrgID: s.orgID, Ids: ids})
+	if err != nil {
+		return fmt.Errorf("check retained Link rules: %w", err)
+	}
+	if len(found) != len(ids) {
+		return fieldError("/block_id", "unknown_id", "Remove missing Link rule references before deleting the block.")
+	}
+	return nil
 }
 
 func (s *Service) loadGraph(ctx context.Context, q Queries, in Proposal) (*graph, error) {
@@ -192,7 +233,7 @@ func (s *Service) loadGraph(ctx context.Context, q Queries, in Proposal) (*graph
 
 // Persist the final choices before making the old profile unavailable. No
 // Alert Group, delivery or independent template is part of these updates.
-func (s *Service) apply(ctx context.Context, q Queries, p *plan, by Requester) error {
+func (s *Service) apply(ctx context.Context, q Queries, p *plan, by Requester) (func(), error) {
 	now := s.business.Now().UTC()
 	var entries []audit.Entry
 	for i, r := range p.graph.routes {
@@ -202,7 +243,7 @@ func (s *Service) apply(ctx context.Context, q Queries, p *plan, by Requester) e
 		}
 		entry, err := s.applyRoute(ctx, q, p, r, e, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(entry.Diff) > 0 {
 			entries = append(entries, entry)
@@ -211,7 +252,7 @@ func (s *Service) apply(ctx context.Context, q Queries, p *plan, by Requester) e
 	if p.Action == changeDefault || p.DefaultProfileID != value(p.NewDefaultProfileID) {
 		entry, err := s.applyDefault(ctx, q, p, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(entry.Diff) > 0 {
 			entries = append(entries, entry)
@@ -220,19 +261,17 @@ func (s *Service) apply(ctx context.Context, q Queries, p *plan, by Requester) e
 	if p.graph.subject.PublicID != "" {
 		entry, err := s.applySubject(ctx, q, p, now)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(entry.Diff) > 0 {
 			entries = append(entries, entry)
 		}
 	}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		e.OrgID, e.Actor, e.Transport, e.SourceAddress = s.orgID, by.Actor, by.Transport, by.Address
-		if err := s.audit.Record(ctx, q, e); err != nil {
-			return err
-		}
 	}
-	return nil
+	return s.audit.RecordBatch(ctx, q, entries)
 }
 
 func (p *plan) mark(id string, previous *string) *string {

@@ -255,7 +255,7 @@ func (s *Service) planChange(g *graph, in Proposal, version *int64, rights []str
 		} else {
 			p.used[e.After.Effective] = true
 			if in.Action == deleteBlock && !sameValue(e.After.Differences, Differences{}) {
-				if err := s.validateDocument(e.After.draft(p.nextDoc)); err != nil {
+				if err := s.checkAfterRemoval(p.nextDoc, e.After.Differences); err != nil {
 					return nil, err
 				}
 			}
@@ -273,6 +273,24 @@ func (s *Service) planChange(g *graph, in Proposal, version *int64, rights []str
 	}
 	p.revisions()
 	return p, nil
+}
+
+// A fallback anchor can become active only on reset of the old layout.
+// Exercise that exact edit, then check the restored order in every channel
+// before offering a confirmation.
+func (s *Service) checkAfterRemoval(doc Document, d Differences) error {
+	if err := s.validateDocument(d.draft(doc)); err != nil {
+		return err
+	}
+	if len(d.LegacyPositions) == 0 {
+		return nil
+	}
+	changes := Legacy{}.Changes(Legacy{OwnLayout: true}, false, d.Legacy)
+	restored, err := ApplyLegacy(doc, d, d, changes)
+	if err != nil || len(restored.LegacyPositions) != 0 || s.validateDocument(restored.draft(doc)) != nil {
+		return invalid("/block_id", "Reset or edit the affected Route layout before deleting this block. Its saved order would become invalid.")
+	}
+	return nil
 }
 
 func (p *plan) chooseDefault(rights []string) error {
@@ -539,6 +557,7 @@ func prunePositions(order []string, changes []Change, id string, saved bool) ([]
 		if c.ID == id {
 			continue
 		}
+		removedAnchor := c.After == id || c.Before == id
 		if c.After == id {
 			c.After = ""
 		}
@@ -546,7 +565,7 @@ func prunePositions(order []string, changes []Change, id string, saved bool) ([]
 			c.Before = ""
 		}
 		// Saved positions also remember the original sequence of IDs.
-		if saved || c.After != "" || c.Before != "" || len(c.Settings) > 0 {
+		if !removedAnchor || saved || c.After != "" || c.Before != "" || len(c.Settings)+len(c.Reset) > 0 {
 			kept = append(kept, c)
 		}
 	}
