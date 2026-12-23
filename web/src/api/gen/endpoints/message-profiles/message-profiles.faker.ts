@@ -15,9 +15,12 @@ import type {
   MessageProfile,
   MessageProfileList,
   MessageProfilePreview,
+  MessageProfileUpgradeStatus,
   ProfileImpact
 } from '../../model';
 
+
+export const getGetMessageProfileUpgradeStatusResponseMock = (overrideResponse: Partial<Extract<MessageProfileUpgradeStatus, object>> = {}): MessageProfileUpgradeStatus => ({phase: faker.helpers.arrayElement(['backfill','active'] as const), alert_groups: faker.number.int({min: 0}), missing_presentations: faker.number.int({min: 0}), dirty_sources: faker.number.int({min: 0}), legacy_replicas: faker.number.int({min: 0}), draining: faker.number.int({min: 0, max: 1}), legacy_leases: faker.number.int({min: 0}), ...overrideResponse})
 
 export const getListMessageProfilesResponseMock = (overrideResponse: Partial<Extract<MessageProfileList, object>> = {}): MessageProfileList => ({items: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => ({id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), name: faker.string.alpha({length: {min: 10, max: 20}}), system_key: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), owning_team_id: faker.helpers.arrayElement([faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), null]), managed_by: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), created_at: faker.date.past().toISOString().slice(0, 19) + 'Z', etag: faker.string.alpha({length: {min: 10, max: 20}})})), next_cursor: faker.helpers.arrayElement([faker.string.alpha({length: {min: 10, max: 20}}), null]), default_message_profile_id: faker.helpers.fromRegExp("^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$"), message_status_styles: {firing: {emoji: faker.string.alpha({length: {min: 1, max: 8}}), color: faker.helpers.fromRegExp("^#[0-9a-fA-F]{6}$")}, acknowledged: {emoji: faker.string.alpha({length: {min: 1, max: 8}}), color: faker.helpers.fromRegExp("^#[0-9a-fA-F]{6}$")}, snoozed: {emoji: faker.string.alpha({length: {min: 1, max: 8}}), color: faker.helpers.fromRegExp("^#[0-9a-fA-F]{6}$")}, resolved: {emoji: faker.string.alpha({length: {min: 1, max: 8}}), color: faker.helpers.fromRegExp("^#[0-9a-fA-F]{6}$")}, storm: {emoji: faker.string.alpha({length: {min: 1, max: 8}}), color: faker.helpers.fromRegExp("^#[0-9a-fA-F]{6}$")}}, message_label_exclusions: Array.from({ length: faker.number.int({min: 1, max: 10}) }, (_, i) => i + 1).map(() => (faker.string.alpha({length: {min: 10, max: 20}}))), ...overrideResponse})
 

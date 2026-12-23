@@ -457,6 +457,40 @@ func (q *Queries) AttachmentUpgradeInProgress(ctx context.Context, liveSince tim
 	return column_1, err
 }
 
+const checkpointPresentation = `-- name: CheckpointPresentation :exec
+WITH completed AS (
+    DELETE FROM message_profile_dirty
+    WHERE org_id = $2 AND source = $3 AND source_id = $4 AND revision = $5
+      AND $6::boolean
+)
+UPDATE message_profile_dirty d SET after_group_id = $1
+WHERE d.org_id = $2 AND d.source = $3 AND d.source_id = $4 AND d.revision = $5
+  AND NOT $6::boolean
+`
+
+type CheckpointPresentationParams struct {
+	AfterGroupID int64
+	OrgID        int64
+	Source       string
+	SourceID     int64
+	Revision     int64
+	Finished     bool
+}
+
+// Never acknowledge a change committed during the batch. Its new revision
+// restarts the sweep, including rows already copied under the earlier revision.
+func (q *Queries) CheckpointPresentation(ctx context.Context, arg CheckpointPresentationParams) error {
+	_, err := q.db.Exec(ctx, checkpointPresentation,
+		arg.AfterGroupID,
+		arg.OrgID,
+		arg.Source,
+		arg.SourceID,
+		arg.Revision,
+		arg.Finished,
+	)
+	return err
+}
+
 const claimOpenGroupUpdate = `-- name: ClaimOpenGroupUpdate :many
 
 WITH due AS MATERIALIZED (
@@ -7007,6 +7041,23 @@ func (q *Queries) LockPage(ctx context.Context, arg LockPageParams) (LockPageRow
 	return i, err
 }
 
+const lockPresentationBatch = `-- name: LockPresentationBatch :one
+SELECT u.org_id FROM message_profile_upgrade u
+CROSS JOIN (SELECT set_config('muster.message_profile_writer', '1', true)) writer
+WHERE u.org_id = $1 AND u.phase = 'backfill'
+  AND EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = $1)
+FOR NO KEY UPDATE OF u SKIP LOCKED
+`
+
+// One batch per Organization on any replica. The lock is compatible with source
+// writers' KEY SHARE locks. A crash releases it with the uncommitted checkpoint.
+func (q *Queries) LockPresentationBatch(ctx context.Context, orgID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockPresentationBatch, orgID)
+	var org_id int64
+	err := row.Scan(&org_id)
+	return org_id, err
+}
+
 const lockRouteForMove = `-- name: LockRouteForMove :one
 SELECT id, public_id, name, is_default
 FROM routes
@@ -7289,6 +7340,31 @@ func (q *Queries) NextOpenGroupUpdate(ctx context.Context, arg NextOpenGroupUpda
 	return next, err
 }
 
+const nextPresentationSource = `-- name: NextPresentationSource :one
+SELECT source, source_id, revision, after_group_id
+FROM message_profile_dirty WHERE org_id = $1
+ORDER BY source, source_id LIMIT 1
+`
+
+type NextPresentationSourceRow struct {
+	Source       string
+	SourceID     int64
+	Revision     int64
+	AfterGroupID int64
+}
+
+func (q *Queries) NextPresentationSource(ctx context.Context, orgID int64) (NextPresentationSourceRow, error) {
+	row := q.db.QueryRow(ctx, nextPresentationSource, orgID)
+	var i NextPresentationSourceRow
+	err := row.Scan(
+		&i.Source,
+		&i.SourceID,
+		&i.Revision,
+		&i.AfterGroupID,
+	)
+	return i, err
+}
+
 const notifyTimers = `-- name: NotifyTimers :exec
 SELECT pg_notify($1::text, '')
 `
@@ -7463,6 +7539,145 @@ func (q *Queries) PeekGroup(ctx context.Context, arg PeekGroupParams) (PeekGroup
 	row := q.db.QueryRow(ctx, peekGroup, arg.OrgID, arg.ID)
 	var i PeekGroupRow
 	err := row.Scan(&i.RouteID, &i.GraceDeadline)
+	return i, err
+}
+
+const presentationGroups = `-- name: PresentationGroups :many
+SELECT g.id FROM alert_groups g
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id
+WHERE g.org_id = $1 AND g.id > $2 AND (p.legacy OR p.alert_group_id IS NULL)
+  AND ($3::text = 'organization' OR ($3::text = 'route' AND g.route_id = $4)
+       OR ($3::text = 'group' AND g.id = $4))
+ORDER BY g.id
+LIMIT $5
+FOR KEY SHARE OF g
+`
+
+type PresentationGroupsParams struct {
+	OrgID        int64
+	AfterGroupID int64
+	Source       string
+	SourceID     int64
+	BatchSize    int32
+}
+
+// The retention worker may delete a summary. Protect only the ids in this batch.
+func (q *Queries) PresentationGroups(ctx context.Context, arg PresentationGroupsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, presentationGroups,
+		arg.OrgID,
+		arg.AfterGroupID,
+		arg.Source,
+		arg.SourceID,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const presentationInputs = `-- name: PresentationInputs :one
+SELECT r.id AS route_id, r.public_id AS route_public_id, r.version AS route_revision,
+       r.language, r.snooze_durations_seconds, r.template_root_message, r.template_line, r.template_ack_timeout_notice,
+       r.message_layout, r.message_labels, r.group_key, r.message_overrides,
+       o.version AS organization_revision, o.time_zone, o.workday_start, o.week_start, o.severity_label,
+       o.team_label, o.instance_labels, o.message_status_styles, o.message_label_exclusions,
+       p.public_id AS profile_id, p.version AS profile_revision, p.content_revision, p.format_version, p.document,
+       p.system_key,
+       ARRAY(SELECT l.public_id FROM link_rules l WHERE l.org_id = $1 ORDER BY l.id)::text[] AS rule_ids
+FROM alert_groups g
+JOIN routes r ON r.org_id = $1 AND r.id = g.route_id
+JOIN organizations o ON o.id = $1
+JOIN message_profiles p ON p.org_id = $1 AND
+    CASE WHEN $2::boolean THEN p.system_key = 'compact'
+    ELSE p.id = coalesce(r.message_profile_id, o.default_message_profile_id) END
+WHERE g.org_id = $1 AND g.id = $3
+`
+
+type PresentationInputsParams struct {
+	OrgID        int64
+	Legacy       bool
+	AlertGroupID int64
+}
+
+type PresentationInputsRow struct {
+	RouteID                  int64
+	RoutePublicID            string
+	RouteRevision            int64
+	Language                 string
+	SnoozeDurationsSeconds   []int64
+	TemplateRootMessage      pgtype.Text
+	TemplateLine             pgtype.Text
+	TemplateAckTimeoutNotice pgtype.Text
+	MessageLayout            []byte
+	MessageLabels            []string
+	GroupKey                 []string
+	MessageOverrides         []byte
+	OrganizationRevision     int64
+	TimeZone                 string
+	WorkdayStart             string
+	WeekStart                string
+	SeverityLabel            string
+	TeamLabel                string
+	InstanceLabels           []string
+	MessageStatusStyles      []byte
+	MessageLabelExclusions   []string
+	ProfileID                string
+	ProfileRevision          int64
+	ContentRevision          int64
+	FormatVersion            int64
+	Document                 []byte
+	SystemKey                pgtype.Text
+	RuleIds                  []string
+}
+
+// One MVCC snapshot supplies all channels, including future Destinations.
+// Both the document and its revisions come from these very same tuples.
+func (q *Queries) PresentationInputs(ctx context.Context, arg PresentationInputsParams) (PresentationInputsRow, error) {
+	row := q.db.QueryRow(ctx, presentationInputs, arg.OrgID, arg.Legacy, arg.AlertGroupID)
+	var i PresentationInputsRow
+	err := row.Scan(
+		&i.RouteID,
+		&i.RoutePublicID,
+		&i.RouteRevision,
+		&i.Language,
+		&i.SnoozeDurationsSeconds,
+		&i.TemplateRootMessage,
+		&i.TemplateLine,
+		&i.TemplateAckTimeoutNotice,
+		&i.MessageLayout,
+		&i.MessageLabels,
+		&i.GroupKey,
+		&i.MessageOverrides,
+		&i.OrganizationRevision,
+		&i.TimeZone,
+		&i.WorkdayStart,
+		&i.WeekStart,
+		&i.SeverityLabel,
+		&i.TeamLabel,
+		&i.InstanceLabels,
+		&i.MessageStatusStyles,
+		&i.MessageLabelExclusions,
+		&i.ProfileID,
+		&i.ProfileRevision,
+		&i.ContentRevision,
+		&i.FormatVersion,
+		&i.Document,
+		&i.SystemKey,
+		&i.RuleIds,
+	)
 	return i, err
 }
 
@@ -7824,6 +8039,54 @@ func (q *Queries) SaveGroup(ctx context.Context, arg SaveGroupParams) error {
 	return err
 }
 
+const savePresentation = `-- name: SavePresentation :exec
+INSERT INTO alert_group_presentations
+    (org_id, alert_group_id, legacy, route_id, route_revision, organization_revision,
+     profile_id, profile_revision, content_revision, format_version, document)
+VALUES ($1, $2, $3, $4, $5, $6,
+        $7, $8, $9, $10, $11)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET
+    route_id = excluded.route_id, route_revision = excluded.route_revision,
+    organization_revision = excluded.organization_revision, profile_id = excluded.profile_id,
+    profile_revision = excluded.profile_revision, content_revision = excluded.content_revision,
+    format_version = excluded.format_version, document = excluded.document
+WHERE alert_group_presentations.org_id = $1 AND alert_group_presentations.legacy AND excluded.legacy
+  AND (alert_group_presentations.route_id, alert_group_presentations.route_revision,
+       alert_group_presentations.organization_revision, alert_group_presentations.document)
+      IS DISTINCT FROM (excluded.route_id, excluded.route_revision, excluded.organization_revision, excluded.document)
+`
+
+type SavePresentationParams struct {
+	OrgID                int64
+	AlertGroupID         int64
+	Legacy               bool
+	RouteID              int64
+	RouteRevision        int64
+	OrganizationRevision int64
+	ProfileID            string
+	ProfileRevision      int64
+	ContentRevision      int64
+	FormatVersion        int64
+	Document             []byte
+}
+
+func (q *Queries) SavePresentation(ctx context.Context, arg SavePresentationParams) error {
+	_, err := q.db.Exec(ctx, savePresentation,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Legacy,
+		arg.RouteID,
+		arg.RouteRevision,
+		arg.OrganizationRevision,
+		arg.ProfileID,
+		arg.ProfileRevision,
+		arg.ContentRevision,
+		arg.FormatVersion,
+		arg.Document,
+	)
+	return err
+}
+
 const savepointGrouping = `-- name: SavepointGrouping :exec
 SAVEPOINT grouping
 `
@@ -8029,6 +8292,36 @@ func (q *Queries) ShareUser(ctx context.Context, arg ShareUserParams) ([]int64, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const startPresentation = `-- name: StartPresentation :one
+SELECT set_config('muster.message_profile_writer', '1', true)::text AS writer,
+       (NOT $1::boolean OR
+        EXISTS (SELECT FROM replicas WHERE message_profile_phase = 0 AND refreshed_at > $2::timestamptz) OR
+        NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= $2::timestamptz))::boolean AS legacy
+FROM message_profile_upgrade
+WHERE org_id = $3 AND phase = 'backfill'
+FOR KEY SHARE
+`
+
+type StartPresentationParams struct {
+	Development bool
+	LiveSince   time.Time
+	OrgID       int64
+}
+
+type StartPresentationRow struct {
+	Writer string
+	Legacy bool
+}
+
+// Every creation runs this in the same transaction as InsertGroup. A missing
+// registration is never evidence that an old writer has finished draining.
+func (q *Queries) StartPresentation(ctx context.Context, arg StartPresentationParams) (StartPresentationRow, error) {
+	row := q.db.QueryRow(ctx, startPresentation, arg.Development, arg.LiveSince, arg.OrgID)
+	var i StartPresentationRow
+	err := row.Scan(&i.Writer, &i.Legacy)
+	return i, err
 }
 
 const teamStatistics = `-- name: TeamStatistics :many

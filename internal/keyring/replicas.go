@@ -20,6 +20,9 @@ import (
 )
 
 const (
+	// MessageProfilePhase advertises backfill support, independently of the displayed build version.
+	MessageProfilePhase = 1
+
 	// KeyRecordRefresh is replica.key_record_refresh: how often a replica refreshes its record.
 	KeyRecordRefresh = 30 * time.Second
 	// LiveExpiry is replica.live_expiry: a replica is live while its record is younger.
@@ -36,12 +39,13 @@ const (
 
 // Replica is the record of a running replica: the ids of the keys it holds.
 type Replica struct {
-	ID          string
-	Hostname    string
-	Version     string
-	KeyIDs      []string
-	StartedAt   time.Time
-	RefreshedAt time.Time
+	ID                  string
+	Hostname            string
+	Version             string
+	KeyIDs              []string
+	StartedAt           time.Time
+	RefreshedAt         time.Time
+	MessageProfilePhase int32
 }
 
 // LiveReplicas are the replicas whose record is younger than LiveExpiry at now, on the real clock.
@@ -53,7 +57,7 @@ func LiveReplicas(ctx context.Context, s Store, now time.Time) ([]Replica, error
 	out := make([]Replica, len(rows))
 	for i, r := range rows {
 		out[i] = Replica{ID: r.ReplicaID, Hostname: r.Hostname.String, Version: r.Version, KeyIDs: r.KeyIds,
-			StartedAt: r.StartedAt, RefreshedAt: r.RefreshedAt}
+			StartedAt: r.StartedAt, RefreshedAt: r.RefreshedAt, MessageProfilePhase: r.MessageProfilePhase}
 	}
 	return out, nil
 }
@@ -126,7 +130,7 @@ func (r *Recorder) record(ctx context.Context, now time.Time) error {
 		Version:     r.version,
 		KeyIds:      r.keyring.KeyIDs(),
 		StartedAt:   started,
-		RefreshedAt: now,
+		RefreshedAt: now, MessageProfilePhase: MessageProfilePhase,
 	})
 	if err != nil {
 		return fmt.Errorf("record the keys of replica %s: %w", r.id, err)

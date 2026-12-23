@@ -76,6 +76,16 @@ func TestUpgradeMigrations(t *testing.T) {
                 (SELECT count(*) FROM pg_constraint WHERE convalidated AND conname IN
                   ('organizations_message_profile_fk','organizations_message_styles_check',
                    'routes_message_profile_fk','routes_message_overrides_check'))`).Scan(&profiles, &choices, &validated)
+			var guards, metadata int
+			if err := d.Pool.QueryRow(t.Context(), `SELECT
+                (SELECT count(*) FROM pg_trigger WHERE tgname='message_profile_guard' AND tgenabled='O'),
+                (SELECT count(*) FROM pg_class WHERE relname IN ('message_profile_upgrade','message_profile_dirty',
+                    'message_profile_drain','alert_group_presentations'))`).Scan(&guards, &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if want >= 90 && (guards != 11 || metadata != 4) || want < 90 && (guards != 0 || metadata != 0) {
+				t.Fatalf("schema %d guards=%d metadata=%d", want, guards, metadata)
+			}
 			expected := 2 * (min(want, 89) - baselineSchema)
 			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {
 				t.Fatalf("schema %d: profiles=%t route columns=%t validated=%d: %v", want, profiles, choices, validated, err)

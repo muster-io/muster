@@ -1042,6 +1042,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.chains = escalation.New(escalation.Config{OrgID: orgID, Store: escalation.NewStore(p.db.AccountLinksDB()),
 		Audit: w, Business: p.clocks.Business})
 	p.groups = groups.New(groups.Config{OrgID: orgID, Store: p.db.GroupsStore(), Audit: w,
+		CapturePresentations: true, Development: p.opts.Development,
 		Business: p.clocks.Business, Real: p.clocks.Real, Log: p.log,
 		Restamp: func(ctx context.Context, tx groups.DBTX, alertIDs []int64, routeID int64) error {
 			return routing.RestampAlerts(ctx, tx, orgID, alertIDs, routeID)
@@ -1294,8 +1295,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		WithLog(p.log).WithOutboundPolicyChanged(p.policies.Invalidate)
 	// Keep the candidate catalogue private to development until profile delivery is activated.
 	var profiles api.MessageProfiles
+	status := messageprofiles.New(orgID, p.db.MessageProfilesStore())
 	if p.opts.Development {
-		candidate := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
+		candidate := status.WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
 		p.routes.SetMessageProfiles(candidate)
 		profiles = candidate
 	}
@@ -1326,6 +1328,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Templates:       p.renderer,
 		Links:           linkService,
 		MessageProfiles: profiles,
+		ProfileUpgrade:  status,
 		AccountLinks:    p.links,
 		GatewayContacts: p.gatewayContacts,
 		// The Notification rules are kept in the main pool, as the contacts they call are (C-31).
@@ -1675,6 +1678,11 @@ func (p *process) startWork(ctx context.Context) func(context.Context) {
 	wg.Go(func() { p.worker.Run(ctx) })
 	wg.Go(func() { p.timers.Run(ctx) })
 	wg.Go(func() { p.openUpdates.Run(ctx) })
+	presentationTicks, stopPresentationTicks := every(time.Second)
+	wg.Go(func() {
+		defer stopPresentationTicks()
+		p.groups.RunPresentationBackfill(ctx, presentationTicks)
+	})
 	wg.Go(func() { p.deliverer.Run(ctx) })
 	wg.Go(func() { p.gatewaySender.Run(ctx) })
 	wg.Go(func() { p.rechecker().Run(ctx) })

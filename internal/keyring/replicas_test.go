@@ -167,3 +167,65 @@ func TestIntegrationReplicaRecords(t *testing.T) {
 		}
 	})
 }
+
+// TestIntegrationProfileRegistration uses equal display labels and distinct
+// registrations. Recovery after a record is lost must advertise support again.
+func TestIntegrationProfileRegistration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		d := openMigrated(t, s)
+		k := newKeyring(t, 'a')
+		store := NewStore(d.Pool)
+		realClock := clock.NewManual(time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))
+		state, err := k.Establish(ctx, store, realClock.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := k.Open(ctx, logging.New(&bytes.Buffer{}, logging.LevelInfo), state); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(stmt string, args ...any) {
+			t.Helper()
+			if _, err := d.Pool.Exec(ctx, stmt, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at)
+            VALUES ('legacy','dev','{}',$1,$1)`, realClock.Now())
+		oldRefresh := realClock.Now()
+		r := NewRecorder(k, store, realClock, logging.New(&bytes.Buffer{}, logging.LevelInfo), "new", "same", "dev")
+		if err := r.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		check := func() {
+			t.Helper()
+			rows, err := LiveReplicas(ctx, store, realClock.Now())
+			if err != nil || len(rows) != 2 || rows[0].Version != rows[1].Version || rows[0].MessageProfilePhase != 0 ||
+				rows[1].MessageProfilePhase != MessageProfilePhase || !rows[1].RefreshedAt.Equal(realClock.Now()) {
+				t.Fatalf("live %+v, %v", rows, err)
+			}
+		}
+		check()
+		for _, stmt := range []string{"UPDATE replicas SET message_profile_phase=0 WHERE replica_id='new'", "DELETE FROM replicas WHERE replica_id='new'"} {
+			exec(stmt)
+			realClock.Advance(KeyRecordRefresh)
+			if err := r.Refresh(ctx); err != nil {
+				t.Fatal(err)
+			}
+			check()
+		}
+		exec("DELETE FROM replicas WHERE replica_id='legacy'")
+		var remembered time.Time
+		if err := d.Pool.QueryRow(ctx, `SELECT refreshed_at FROM message_profile_drain WHERE registered`).Scan(&remembered); err != nil || !remembered.Equal(oldRefresh) {
+			t.Fatalf("last refresh = %v, %v", remembered, err)
+		}
+		realClock.Advance(ReregisterAfter + time.Second)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := LiveReplicas(ctx, store, realClock.Now())
+		if err != nil || len(rows) != 1 || !rows[0].StartedAt.Equal(realClock.Now()) || rows[0].MessageProfilePhase != MessageProfilePhase {
+			t.Fatalf("registration after outage %+v: %v", rows, err)
+		}
+	})
+}

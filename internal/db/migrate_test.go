@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (89)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (90)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":89`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":90`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":89`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":90`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (89)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (90)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":89`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":90`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7958,6 +7958,55 @@ func TestIntegrationRouteMessageProfilesMigration(t *testing.T) {
 		}
 		if e.count(t, empty) != 1 {
 			t.Fatal("up again did not restore inheritance")
+		}
+	})
+}
+
+// TestIntegrationGroupPresentationsMigration expands a populated installation.
+// No default profile, document, queued work or replica support is fabricated.
+func TestIntegrationGroupPresentationsMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 90))
+		e.exec(t, `INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at)
+            VALUES ('old','dev','{}','2026-10-01','2026-10-02')`)
+		const controls = `SELECT count(*) FROM pg_class WHERE relname IN
+            ('alert_group_presentations','message_profile_upgrade','message_profile_dirty','message_profile_drain')`
+		const guards = `SELECT count(*) FROM pg_trigger WHERE tgname='message_profile_guard' AND tgenabled='O'`
+		for pass := range 2 {
+			if e.count(t, controls) != 0 || e.count(t, guards) != 0 || e.count(t, `SELECT count(*) FROM information_schema.columns
+                WHERE table_name='replicas' AND column_name='message_profile_phase'`) != 0 {
+				t.Fatal("left expansion objects")
+			}
+			e.step(t, 1)
+			if e.count(t, controls) != 4 || e.count(t, guards) != 11 ||
+				e.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='backfill' AND preexisting`) != 1 ||
+				e.count(t, `SELECT count(*) FROM replicas WHERE replica_id='old' AND message_profile_phase=0`) != 1 ||
+				e.count(t, `SELECT count(*) FROM alert_group_presentations`) != 0 ||
+				e.count(t, `SELECT count(*) FROM message_profiles`) != 0 {
+				t.Fatal("expansion changed data or left an unprotected writer")
+			}
+			e.exec(t, `UPDATE organizations SET time_zone='Europe/Berlin',version=version+1`)
+			if e.count(t, `SELECT count(*) FROM message_profile_dirty WHERE source='organization' AND revision=2 AND after_group_id=0`) != 1 {
+				t.Fatal("legacy common update was lost")
+			}
+			if pass == 0 {
+				e.step(t, -1)
+			}
+		}
+		e.exec(t, `DELETE FROM replicas WHERE replica_id='old'`)
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE refreshed_at='2026-10-02' AND NOT registered`) != 1 {
+			t.Fatal("lost last refresh before registration")
+		}
+		// There are no summaries yet. An old request can still be creating
+		// the first group on this already-populated Organization.
+		now := time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
+		if err := keyringdb.New(e.d.Pool).RecordReplica(t.Context(), keyringdb.RecordReplicaParams{
+			ReplicaID: "current", Version: "dev", MessageProfilePhase: 1, KeyIds: []string{"key"}, StartedAt: now, RefreshedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE registered AND refreshed_at='2026-10-03 00:00:00+00'`) != 1 {
+			t.Fatal("no initial drain for an Organization without Alert Groups")
 		}
 	})
 }

@@ -326,6 +326,12 @@ func TestRollingUpgrade(t *testing.T) {
 		advanced := a.route(t, "advanced")
 		batch := a.route(t, "resume")
 		before := f.seed(a, old, oldID)
+		f.notify("BeforeGuard", "late", 1)
+		f.notify("AfterGuard", "advanced", 1)
+		f.until("groups of the two retiring Route writers", func() bool {
+			return scalar[int](f, `SELECT count(*) FROM alert_groups g JOIN routes r ON r.org_id=$1 AND r.id=g.route_id
+                WHERE g.org_id=$1 AND r.public_id IN ($2,$3)`, f.org, late, advanced) == 2
+		})
 		f.until("old configuration work to settle", func() bool { return f.updates() == 0 })
 
 		// Holding a Route here would block the expand DDL itself. This Team
@@ -342,6 +348,8 @@ func TestRollingUpgrade(t *testing.T) {
 		}
 		next := a
 		next.base = current.App
+		f.waitForPresentations(next)
+		pause := f.hold("SELECT org_id FROM message_profile_upgrade WHERE org_id=$1 FOR NO KEY UPDATE", f.org)
 		f.waitingFor(w1, first, "LockOwningTeam")
 		f.exec(`CREATE FUNCTION pause_old_route() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
@@ -372,9 +380,21 @@ func TestRollingUpgrade(t *testing.T) {
 		if f.observe("old registration gone, both PUTs blocked", 1, 201, 429) != before {
 			t.Fatal("shutdown changed delivery state")
 		}
+		status := f.profileStatus(next)
+		if status["legacy_replicas"] != float64(0) || status["draining"] != float64(1) {
+			t.Fatalf("lost retiring replica: %v", status)
+		}
 		f.finish(next, w2, second)
 		f.waitingFor(w1, first, "LockOwningTeam")
 		f.finish(next, w1, first)
+		if scalar[int](f, `SELECT count(*) FROM message_profile_dirty d JOIN routes r ON r.org_id=$1 AND r.id=d.source_id
+            WHERE d.org_id=$1 AND d.source='route' AND r.public_id IN ($2,$3)`, f.org, late, advanced) != 2 {
+			t.Fatal("a late commit bypassed reconciliation")
+		}
+		pause.release()
+		f.waitForPresentations(next)
+		f.assertLegacy("late", 1)
+		f.assertLegacy("advanced", 1)
 		old.WaitExit(t)
 		if _, _, ok := old.LogLine("shutdown_grace_exceeded"); ok {
 			t.Fatal("graceful drain failed")
@@ -399,7 +419,7 @@ func TestRollingUpgrade(t *testing.T) {
 	})
 }
 
-// Exercise a real resumable batch before profile backfill exists. Team
+// Also exercise a real resumable batch of open Alert Group updates. Team
 // evaluation walks open groups by ID and commits its cursor with each
 // batch. Neither the HTTP fixture nor the test copies any group rows.
 func (f *fixture) interruptBatch(r *e2e.Replica, worker string, a api, batch string) {

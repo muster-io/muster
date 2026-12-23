@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package groups
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/ingest"
+	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/routing"
+)
+
+func presentationInputs() dbgen.PresentationInputsRow {
+	return dbgen.PresentationInputsRow{
+		RouteID: 2, RoutePublicID: "RTDBAAAAAAAAAA", RouteRevision: 11, OrganizationRevision: 23,
+		ProfileID: "MP0000000000AA", ContentRevision: 2, ProfileRevision: 3, FormatVersion: 1,
+		SystemKey: pgtype.Text{String: "compact", Valid: true}, Language: "ru", TeamLabel: "team", SeverityLabel: "severity",
+		TimeZone: "UTC", InstanceLabels: []string{"pod"}, GroupKey: []string{"alertname", "cluster"},
+		MessageStatusStyles:    []byte(`{"firing":{"emoji":"🔥","color":"#ff0000"}}`),
+		MessageLabelExclusions: []string{"skip*"}, RuleIds: []string{"KR0000000000AA"},
+		TemplateRootMessage: pgtype.Text{String: "body", Valid: true}, TemplateLine: pgtype.Text{String: "line", Valid: true},
+		TemplateAckTimeoutNotice: pgtype.Text{String: "notice", Valid: true},
+		Document: []byte(`{"blocks":[
+            {"id":"MB0000000000AA","kind":"heading"},
+            {"id":"MB0000000000AB","kind":"summary"},
+            {"id":"MB0000000000AC","kind":"description"},
+            {"id":"MB0000000000AD","kind":"information"},
+            {"id":"MB0000000000AE","kind":"labels"},
+            {"id":"MB0000000000AF","kind":"alerts","settings":{"limit":5}},
+            {"id":"MB0000000000AG","kind":"links","settings":{"rules":"all"}},
+            {"id":"MB0000000000AH","kind":"service"},
+            {"id":"MB0000000000AJ","kind":"buttons"}]}`),
+	}
+}
+
+func TestPresentationLegacyAndProfile(t *testing.T) {
+	row := presentationInputs()
+	p, err := presentationOf(row, true)
+	if err != nil || p.OwnLabels || p.OwnLayout || !slices.Equal(p.Labels, []string{"cluster", "team", "namespace"}) ||
+		p.Styles != messageprofiles.PreviousStyles() || len(p.Exclusions) > 0 || p.Line != "line" || p.Root != "body" || p.AckTimeout != "notice" {
+		t.Fatalf("previous: %+v %v", p, err)
+	}
+	layout := routing.DefaultMessageLayout()
+	layout.Order = []string{"alerts", "text", "labels", "fields"}
+	layout.AlertsListed = 3
+	row.MessageLayout, _ = json.Marshal(layout)
+	row.MessageLabels = []string{}
+	for _, old := range []bool{true, false} {
+		got, err := presentationOf(row, old)
+		if err != nil || !got.OwnLayout || !got.OwnLabels || got.Labels == nil || len(got.Labels) != 0 || len(got.Channels) != 4 {
+			t.Fatalf("explicit legacy fields: %+v %v", got, err)
+		}
+		for ch, c := range got.Channels {
+			if c.Blocks[1].Kind != "alerts" || c.Blocks[1].Settings["limit"] != 3 || c.Thread["limit"] != 3 {
+				t.Errorf("%s: %+v", ch, c)
+			}
+		}
+	}
+	row.MessageOverrides = []byte(`{"route_channels":{"bridge":{"thread":{"limit":4}}}}`)
+	p, err = presentationOf(row, false)
+	if err != nil || p.Styles.Firing.Emoji != "🔥" || !slices.Equal(p.Exclusions, []string{"skip*"}) || p.Channels["bridge"].Thread["limit"] != float64(4) {
+		t.Fatalf("profile: %+v %v", p, err)
+	}
+	for _, change := range []func(*dbgen.PresentationInputsRow){
+		func(r *dbgen.PresentationInputsRow) { r.Document = []byte("{") },
+		func(r *dbgen.PresentationInputsRow) { r.MessageStatusStyles = []byte("{") },
+		func(r *dbgen.PresentationInputsRow) { r.MessageOverrides = []byte("{") },
+	} {
+		bad := row
+		change(&bad)
+		if _, err := presentationOf(bad, false); err == nil {
+			t.Fatal("accepted malformed row")
+		}
+	}
+}
+
+type presentationDB struct {
+	start  dbgen.StartPresentationParams
+	groups []int64
+	saved  []dbgen.SavePresentationParams
+	cursor dbgen.CheckpointPresentationParams
+	fail   string
+	stop   context.CancelFunc
+}
+
+var errPin = errors.New("presentation write failed")
+
+func (d *presentationDB) failure(step string) error {
+	if d.fail == step {
+		return errPin
+	}
+	return nil
+}
+func (d *presentationDB) StartPresentation(_ context.Context, p dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error) {
+	d.start = p
+	return dbgen.StartPresentationRow{Legacy: !p.Development}, d.failure("start")
+}
+func (d *presentationDB) LockPresentationBatch(context.Context, int64) (int64, error) {
+	if d.fail == "busy" {
+		return 0, pgx.ErrNoRows
+	}
+	return orgID, d.failure("lock")
+}
+func (d *presentationDB) NextPresentationSource(context.Context, int64) (dbgen.NextPresentationSourceRow, error) {
+	if d.fail == "idle" {
+		return dbgen.NextPresentationSourceRow{}, pgx.ErrNoRows
+	}
+	return dbgen.NextPresentationSourceRow{Source: "route", SourceID: 2, Revision: 6, AfterGroupID: 4}, d.failure("source")
+}
+func (d *presentationDB) PresentationGroups(_ context.Context, p dbgen.PresentationGroupsParams) ([]int64, error) {
+	if p.OrgID != orgID || p.Source != "route" || p.SourceID != 2 || p.AfterGroupID != 4 || p.BatchSize != PresentationBatch {
+		return nil, errors.New("wrong scope")
+	}
+	return d.groups, d.failure("groups")
+}
+func (d *presentationDB) PresentationInputs(context.Context, dbgen.PresentationInputsParams) (dbgen.PresentationInputsRow, error) {
+	row := presentationInputs()
+	if d.fail == "resolve" {
+		row.Document = nil
+	}
+	return row, d.failure("inputs")
+}
+func (d *presentationDB) SavePresentation(_ context.Context, p dbgen.SavePresentationParams) error {
+	d.saved = append(d.saved, p)
+	return d.failure("save")
+}
+func (d *presentationDB) CheckpointPresentation(_ context.Context, p dbgen.CheckpointPresentationParams) error {
+	d.cursor = p
+	if d.stop != nil {
+		d.stop()
+	}
+	return d.failure("checkpoint")
+}
+
+func TestPresentationAtCreation(t *testing.T) {
+	for _, fail := range []string{"", "start", "inputs", "save"} {
+		h := newHarness(t)
+		d := &presentationDB{fail: fail}
+		h.db.presentationQueries = d
+		h.svc.capturePresentations, h.svc.development = true, true
+		h.clock.Advance(24 * time.Hour)
+		a := h.alert(2, "warning", map[string]string{"alertname": "Probe"})
+		_, err := h.apply(ingest.ChangeFired, a)
+		if fail != "" {
+			if !errors.Is(err, errPin) {
+				t.Fatalf("%s: %v", fail, err)
+			}
+			continue
+		}
+		if err != nil || d.start.OrgID != orgID || !d.start.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) || len(d.saved) != 1 {
+			t.Fatalf("start %+v %v", d, err)
+		}
+		r := d.saved[0]
+		if r.Legacy || r.AlertGroupID != h.groupOf(t, a).ID || r.RouteRevision != 11 || r.ProfileRevision != 3 || r.ContentRevision != 2 || r.OrganizationRevision != 23 {
+			t.Fatalf("saved %+v", r)
+		}
+		h.resolve(t, a)
+		if len(d.saved) != 1 {
+			t.Fatal("resolution rewrote presentation")
+		}
+	}
+}
+
+func TestPresentationCheckpoint(t *testing.T) {
+	h := newHarness(t)
+	d := &presentationDB{groups: []int64{5, 6}}
+	h.db.presentationQueries = d
+	for _, step := range []string{"busy", "idle", "lock", "source", "groups", "inputs", "resolve", "save", "checkpoint", ""} {
+		d.fail, d.saved = step, nil
+		work, err := h.svc.BackfillPresentations(t.Context())
+		if work != (step == "") || (err == nil) != (step == "" || step == "busy" || step == "idle") {
+			t.Fatalf("%s: work=%t %v", step, work, err)
+		}
+	}
+	if len(d.saved) != 2 || !d.saved[0].Legacy || d.cursor.Revision != 6 || d.cursor.AfterGroupID != 6 || !d.cursor.Finished {
+		t.Fatalf("checkpoint %+v", d.cursor)
+	}
+	d.groups = slices.Repeat([]int64{7}, PresentationBatch)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d.stop = cancel
+	h.svc.RunPresentationBackfill(ctx, nil)
+	if d.cursor.Finished || d.cursor.AfterGroupID != 7 {
+		t.Fatal(d.cursor)
+	}
+
+}

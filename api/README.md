@@ -123,6 +123,11 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 
 ## Message profiles
 
+`GET /message-profile-upgrade` takes `system-status:read`. It exposes only the persisted phase and
+counts, including the Organization's missing presentations and dirty sources. Replica liveness,
+the initial and last-refresh drain and unexpired legacy claims use real time. The endpoint is
+read-only. Empty queues do not switch delivery or prove the absence of in-flight transactions.
+
 During the C-44 transition these reads are available in `muster dev`. Both require `message-profiles:read`.
 `GET /message-profiles` includes only the Organization's presentation defaults alongside the page of summaries.
 Use the stable `system_key` (`compact` or `detailed`) to identify a built-in, then follow its `id` with

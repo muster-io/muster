@@ -2429,3 +2429,86 @@ WHERE org_id = @org_id AND id = ANY(@ids::bigint[]);
 UPDATE pages SET state = 'not_delivered', ended_at = @at::timestamptz
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND id = ANY(@ids::bigint[])
   AND kind = 'direct_message' AND state = 'pending';
+
+-- Every creation runs this in the same transaction as InsertGroup. A missing
+-- registration is never evidence that an old writer has finished draining.
+-- name: StartPresentation :one
+SELECT set_config('muster.message_profile_writer', '1', true)::text AS writer,
+       (NOT @development::boolean OR
+        EXISTS (SELECT FROM replicas WHERE message_profile_phase = 0 AND refreshed_at > @live_since::timestamptz) OR
+        NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= @live_since::timestamptz))::boolean AS legacy
+FROM message_profile_upgrade
+WHERE org_id = @org_id AND phase = 'backfill'
+FOR KEY SHARE;
+
+-- name: LockPresentationBatch :one
+-- One batch per Organization on any replica. The lock is compatible with source
+-- writers' KEY SHARE locks. A crash releases it with the uncommitted checkpoint.
+SELECT u.org_id FROM message_profile_upgrade u
+CROSS JOIN (SELECT set_config('muster.message_profile_writer', '1', true)) writer
+WHERE u.org_id = @org_id AND u.phase = 'backfill'
+  AND EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = @org_id)
+FOR NO KEY UPDATE OF u SKIP LOCKED;
+
+-- name: NextPresentationSource :one
+SELECT source, source_id, revision, after_group_id
+FROM message_profile_dirty WHERE org_id = @org_id
+ORDER BY source, source_id LIMIT 1;
+
+-- name: PresentationGroups :many
+-- The retention worker may delete a summary. Protect only the ids in this batch.
+SELECT g.id FROM alert_groups g
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id
+WHERE g.org_id = @org_id AND g.id > @after_group_id AND (p.legacy OR p.alert_group_id IS NULL)
+  AND (@source::text = 'organization' OR (@source::text = 'route' AND g.route_id = @source_id)
+       OR (@source::text = 'group' AND g.id = @source_id))
+ORDER BY g.id
+LIMIT @batch_size
+FOR KEY SHARE OF g;
+
+-- name: PresentationInputs :one
+-- One MVCC snapshot supplies all channels, including future Destinations.
+-- Both the document and its revisions come from these very same tuples.
+SELECT r.id AS route_id, r.public_id AS route_public_id, r.version AS route_revision,
+       r.language, r.snooze_durations_seconds, r.template_root_message, r.template_line, r.template_ack_timeout_notice,
+       r.message_layout, r.message_labels, r.group_key, r.message_overrides,
+       o.version AS organization_revision, o.time_zone, o.workday_start, o.week_start, o.severity_label,
+       o.team_label, o.instance_labels, o.message_status_styles, o.message_label_exclusions,
+       p.public_id AS profile_id, p.version AS profile_revision, p.content_revision, p.format_version, p.document,
+       p.system_key,
+       ARRAY(SELECT l.public_id FROM link_rules l WHERE l.org_id = @org_id ORDER BY l.id)::text[] AS rule_ids
+FROM alert_groups g
+JOIN routes r ON r.org_id = @org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = @org_id
+JOIN message_profiles p ON p.org_id = @org_id AND
+    CASE WHEN @legacy::boolean THEN p.system_key = 'compact'
+    ELSE p.id = coalesce(r.message_profile_id, o.default_message_profile_id) END
+WHERE g.org_id = @org_id AND g.id = @alert_group_id;
+
+-- name: SavePresentation :exec
+INSERT INTO alert_group_presentations
+    (org_id, alert_group_id, legacy, route_id, route_revision, organization_revision,
+     profile_id, profile_revision, content_revision, format_version, document)
+VALUES (@org_id, @alert_group_id, @legacy, @route_id, @route_revision, @organization_revision,
+        @profile_id, @profile_revision, @content_revision, @format_version, @document)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET
+    route_id = excluded.route_id, route_revision = excluded.route_revision,
+    organization_revision = excluded.organization_revision, profile_id = excluded.profile_id,
+    profile_revision = excluded.profile_revision, content_revision = excluded.content_revision,
+    format_version = excluded.format_version, document = excluded.document
+WHERE alert_group_presentations.org_id = @org_id AND alert_group_presentations.legacy AND excluded.legacy
+  AND (alert_group_presentations.route_id, alert_group_presentations.route_revision,
+       alert_group_presentations.organization_revision, alert_group_presentations.document)
+      IS DISTINCT FROM (excluded.route_id, excluded.route_revision, excluded.organization_revision, excluded.document);
+
+-- name: CheckpointPresentation :exec
+-- Never acknowledge a change committed during the batch. Its new revision
+-- restarts the sweep, including rows already copied under the earlier revision.
+WITH completed AS (
+    DELETE FROM message_profile_dirty
+    WHERE org_id = @org_id AND source = @source AND source_id = @source_id AND revision = @revision
+      AND @finished::boolean
+)
+UPDATE message_profile_dirty d SET after_group_id = @after_group_id
+WHERE d.org_id = @org_id AND d.source = @source AND d.source_id = @source_id AND d.revision = @revision
+  AND NOT @finished::boolean;

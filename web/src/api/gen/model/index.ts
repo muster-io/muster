@@ -443,6 +443,8 @@ export * from './messageProfilePreviewFormat';
 export * from './messageProfilePreviewSample';
 export * from './messageProfilePreviewThread';
 export * from './messageProfileSummary';
+export * from './messageProfileUpgradeStatus';
+export * from './messageProfileUpgradeStatusPhase';
 export * from './messageStatusStyles';
 export * from './messageStatusStylesInput';
 export * from './messenger';

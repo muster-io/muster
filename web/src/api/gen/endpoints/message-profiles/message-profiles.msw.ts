@@ -14,6 +14,7 @@ import type {
   MessageProfile,
   MessageProfileList,
   MessageProfilePreview,
+  MessageProfileUpgradeStatus,
   ProfileImpact
 } from '../../model';
 
@@ -22,13 +23,26 @@ import {
   getApplyMessageProfileChangeResponseMock,
   getCreateMessageProfileResponseMock,
   getGetMessageProfileResponseMock,
+  getGetMessageProfileUpgradeStatusResponseMock,
   getListMessageProfilesResponseMock,
   getPreviewMessageProfileResponseMock,
   getUpdateMessageProfileResponseMock
 } from './message-profiles.faker';
 
-export { getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getAnalyzeMessageProfileChangeResponseMock, getApplyMessageProfileChangeResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
+export { getGetMessageProfileUpgradeStatusResponseMock, getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getAnalyzeMessageProfileChangeResponseMock, getApplyMessageProfileChangeResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
 
+
+export const getGetMessageProfileUpgradeStatusMockHandler = (overrideResponse?: MessageProfileUpgradeStatus | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<MessageProfileUpgradeStatus> | MessageProfileUpgradeStatus), options?: RequestHandlerOptions) => {
+  return http.get('*/message-profile-upgrade', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getGetMessageProfileUpgradeStatusResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
 
 export const getListMessageProfilesMockHandler = (overrideResponse?: MessageProfileList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<MessageProfileList> | MessageProfileList), options?: RequestHandlerOptions) => {
   return http.get('*/message-profiles', async (info: Parameters<Parameters<typeof http.get>[1]>[0]) => {
@@ -114,6 +128,7 @@ export const getPreviewMessageProfileMockHandler = (overrideResponse?: MessagePr
   }, options)
 }
 export const getMessageProfilesMock = () => [
+  getGetMessageProfileUpgradeStatusMockHandler(),
   getListMessageProfilesMockHandler(),
   getCreateMessageProfileMockHandler(),
   getGetMessageProfileMockHandler(),

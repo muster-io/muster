@@ -18,4 +18,5 @@ type Replica struct {
 	StartedAt           time.Time
 	RefreshedAt         time.Time
 	SupportsAttachments bool
+	MessageProfilePhase int32
 }

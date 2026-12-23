@@ -31,19 +31,30 @@ WITH initial_drain AS (
     ON CONFLICT (singleton) DO UPDATE
     SET registered = true, refreshed_at = greatest(attachment_drain.refreshed_at, excluded.refreshed_at)
     WHERE NOT attachment_drain.registered
+), initial_profile_drain AS (
+    INSERT INTO message_profile_drain (refreshed_at, registered)
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM organizations o
+        WHERE EXISTS (SELECT 1 FROM message_profile_upgrade u WHERE u.org_id = o.id AND u.preexisting)
+           OR EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
+    ) THEN @refreshed_at::timestamptz ELSE '-infinity'::timestamptz END, true
+    WHERE NOT EXISTS (SELECT 1 FROM message_profile_drain WHERE registered)
+    ON CONFLICT (singleton) DO UPDATE
+    SET registered = true, refreshed_at = greatest(message_profile_drain.refreshed_at, excluded.refreshed_at)
+    WHERE NOT message_profile_drain.registered
 )
-INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
-VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at, true)
+INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments, message_profile_phase)
+VALUES (@replica_id, @hostname, @version, @key_ids, @started_at, @refreshed_at, true, @message_profile_phase)
 ON CONFLICT (replica_id) DO UPDATE
 SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at,
-    supports_attachments = EXCLUDED.supports_attachments;
+    supports_attachments = EXCLUDED.supports_attachments, message_profile_phase = EXCLUDED.message_profile_phase;
 
 -- name: DeleteReplica :exec
 DELETE FROM replicas
 WHERE replica_id = @replica_id;
 
 -- name: ListLiveReplicas :many
-SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments
+SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments, message_profile_phase
 FROM replicas
 WHERE refreshed_at > @live_since
 ORDER BY replica_id;

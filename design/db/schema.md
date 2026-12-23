@@ -239,9 +239,11 @@
   [`0087_account_links_direct_unreachable`](../../internal/db/migrations/0087_account_links_direct_unreachable.up.sql)
   (Account links unreachable by direct message, C-43.FR-19),
   [`0088_message_profiles`](../../internal/db/migrations/0088_message_profiles.up.sql)
-  (Message profiles, the Organization default and status styles, C-44.FR-1), and
+  (Message profiles, the Organization default and status styles, C-44.FR-1),
   [`0089_route_message_profiles`](../../internal/db/migrations/0089_route_message_profiles.up.sql)
-  (the Message profile selection and differences on a Route, C-44.FR-4), in
+  (the Message profile selection and differences on a Route, C-44.FR-4), and
+  [`0090_group_presentations`](../../internal/db/migrations/0090_group_presentations.up.sql)
+  (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -365,6 +367,8 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Platform state | `keyring_state`, `replicas`, `runtime_state`, `downtime_periods` | runtime, Leader, CLI | stale replicas pruned |
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
 | Message profiles | `message_profiles` | messageprofiles | Built-ins are permanent |
+| Alert Group presentations | `alert_group_presentations` | groups | with the Alert Group summary |
+| Message profile upgrade | `message_profile_upgrade`, `message_profile_dirty`, `message_profile_drain` | groups, keyring, database triggers | a completed sweep clears its checkpoint |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
 | Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `destination_test_presses`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination; `destination_test_presses` destinations, called by the interactive path of each messenger | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row; `destination_test_presses` with their run |
@@ -1521,6 +1525,41 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   C-38.FR-14); a save that stores the same layout inserts none.
 
 ### 4.9 Alert Groups, Alerts inside them and the Timeline
+
+Migration 0090 prepares the transition to Message profiles without switching delivery. The creation
+transaction in `groups` writes one `alert_group_presentations` row per Alert Group before dispatch.
+It reads the Route, Organization, selected profile, all Link rule IDs and their applicable revisions
+in one statement. The JSON holds four complete ordered documents with resolved Thread settings,
+all status styles, exclusions, labels, language, Snooze durations, template slots and display inputs.
+An explicit empty selection stays empty. The saved profile identity and revisions are provenance.
+There is no foreign key to a profile or its history. The guard checks the Organization of the Alert
+Group. Removing its summary cascades to its presentation. A later Destination and Reopen reuse the row.
+
+During `backfill`, an existing Alert Group has a provisional `legacy` document with the computed or
+explicit 0.2.5 layout, both independent flags and the old palette and heading semantics. Only these
+provisional rows are reconciled. An isolated development installation can already pin its new profiles.
+The previous production reader, delivery queue, leases and operation keys remain unchanged.
+
+- Each source write, Alert Group transition and relevant queue mutation takes a transaction-scoped
+  key-share lock on the Organization's `message_profile_upgrade` row. The unique key includes
+  `phase` so publishing a new phase conflicts with those locks. During preparation a groups writer
+  sets the transaction-local `muster.message_profile_writer` to 1. Both generations record new groups
+  so a concurrent sweep cannot miss an uncommitted provisional creation.
+  A future `active` phase requires writer 2 and replica support 2. No worker publishes it
+  during preparation.
+- A trigger creates a `message_profile_dirty` sweep for a changed Organization, Route or Alert Group.
+  Profile and Link rule mutations, including deletion, invalidate common inputs. A moved group gets
+  its own sweep. The first sweep covers the existing Organization. Each replica can take a batch
+  by locking the phase row for no-key update with skip locked. It saves documents and advances
+  `after_group_id` or deletes the completed sweep in the same transaction. A concurrent invalidation
+  increments the sweep revision and resets its cursor. The earlier checkpoint cannot consume it.
+- `replicas.message_profile_phase` defaults to 0 for the preceding binary. Registration, refresh and
+  re-registration write 1 for preparation, independently of the displayed version. The singleton
+  `message_profile_drain` retains the greatest earlier refresh, including a deletion before initial
+  registration. The first registration with a pre-existing Organization or Alert Groups also
+  starts a safety interval, even when a retiring replica has yet to commit its first Alert Group.
+  These intervals and claim expiry use the real clock. An unexpired claim with no live supporting
+  owner counts as legacy. Neither deleting a replica record nor observing zero counts activates delivery.
 
 Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 [ADR-0016](../adr/0016-flat-domain-packages-command-layer-and-architecture-lints.md). Written only by `groups`, through

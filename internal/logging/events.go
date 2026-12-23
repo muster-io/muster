@@ -460,6 +460,10 @@ var TimerFired = newEvent("timer_fired", LevelInfo, "C-17",
 		"how many overdue ones collapsed into one notices_missed, 0 when none did.",
 	"kind", "group", "notice", "missed")
 
+// PresentationBackfillFailed carries no source data or template text.
+var PresentationBackfillFailed = newEvent("presentation_backfill_failed", LevelWarn, "C-44",
+	"An Alert Group presentation batch failed. A replica retries from the last committed checkpoint.")
+
 // OpenGroupUpdateDone is logged when a change of configuration reached every open Alert Group of its scope
 // (C-26.FR-9).
 var OpenGroupUpdateDone = newEvent("open_group_update_done", LevelInfo, "C-26",

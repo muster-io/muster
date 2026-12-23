@@ -72,6 +72,7 @@ var (
 
 // Queries are the queries of the package, with the insert of the Audit log.
 type Queries interface {
+	presentationQueries
 	GetGroupingSettings(ctx context.Context, orgID int64) ([]string, error)
 	ListChangedAlerts(ctx context.Context, arg dbgen.ListChangedAlertsParams) ([]dbgen.ListChangedAlertsRow, error)
 	ListFiringMemberships(ctx context.Context, arg dbgen.ListFiringMembershipsParams) (

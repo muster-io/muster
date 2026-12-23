@@ -426,6 +426,7 @@ func (s *fakeStore) RecordReplica(_ context.Context, arg dbgen.RecordReplicaPara
 			StartedAt: arg.StartedAt}
 	}
 	r.KeyIds, r.StartedAt, r.RefreshedAt = arg.KeyIds, arg.StartedAt, arg.RefreshedAt
+	r.MessageProfilePhase = arg.MessageProfilePhase
 	s.replicas[arg.ReplicaID] = r
 	return nil
 }
@@ -596,8 +597,9 @@ func TestRecorder(t *testing.T) {
 		t.Fatalf("LiveReplicas = %v, %v", live, err)
 	}
 	want := Replica{ID: "muster-0-abcdefgh", Hostname: "muster-0", Version: "1.2.3", KeyIDs: k.KeyIDs(),
-		StartedAt: realClock.Now(), RefreshedAt: realClock.Now()}
+		StartedAt: realClock.Now(), RefreshedAt: realClock.Now(), MessageProfilePhase: MessageProfilePhase}
 	if got := live[0]; got.ID != want.ID || got.Hostname != want.Hostname || got.Version != want.Version ||
+		got.MessageProfilePhase != want.MessageProfilePhase ||
 		!slices.Equal(got.KeyIDs, want.KeyIDs) || !got.StartedAt.Equal(want.StartedAt) {
 		t.Errorf("replica %+v, want %+v", got, want)
 	}
@@ -611,7 +613,7 @@ func TestRecorder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if live, _ := LiveReplicas(ctx, s, realClock.Now()); len(live) != 1 || !live[0].StartedAt.Equal(want.StartedAt) ||
-		!live[0].RefreshedAt.Equal(realClock.Now()) {
+		!live[0].RefreshedAt.Equal(realClock.Now()) || live[0].MessageProfilePhase != MessageProfilePhase {
 		t.Errorf("after a refresh: %v", live)
 	}
 
@@ -794,6 +796,9 @@ func TestRecorderReregistersAfterLosingTheDatabase(t *testing.T) {
 	startedAt := func() time.Time {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.replicas["r-1"].MessageProfilePhase != MessageProfilePhase {
+			t.Fatal("lost Message profile support")
+		}
 		return s.replicas["r-1"].StartedAt
 	}
 

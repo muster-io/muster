@@ -2749,6 +2749,24 @@ func (e MessageProfilePreviewSample) Valid() bool {
 	}
 }
 
+// Defines values for MessageProfileUpgradeStatusPhase.
+const (
+	MessageProfileUpgradeStatusPhaseActive   MessageProfileUpgradeStatusPhase = "active"
+	MessageProfileUpgradeStatusPhaseBackfill MessageProfileUpgradeStatusPhase = "backfill"
+)
+
+// Valid indicates whether the value is a known member of the MessageProfileUpgradeStatusPhase enum.
+func (e MessageProfileUpgradeStatusPhase) Valid() bool {
+	switch e {
+	case MessageProfileUpgradeStatusPhaseActive:
+		return true
+	case MessageProfileUpgradeStatusPhaseBackfill:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Messenger.
 const (
 	MessengerBridge     Messenger = "bridge"
@@ -9739,6 +9757,30 @@ type MessageProfileSummary struct {
 	// SystemKey Stable key of an immutable built-in profile (`compact` or `detailed`), null for custom profiles.
 	SystemKey nullable.Nullable[string] `json:"system_key"`
 }
+
+// MessageProfileUpgradeStatus defines model for MessageProfileUpgradeStatus.
+type MessageProfileUpgradeStatus struct {
+	AlertGroups int64 `json:"alert_groups"`
+
+	// DirtySources Sources with unfinished batches or intervening changes.
+	DirtySources int64 `json:"dirty_sources"`
+
+	// Draining One during the initial or last removed replica's safety interval.
+	Draining int64 `json:"draining"`
+
+	// LegacyLeases Unexpired claims whose owner has no live supporting registration.
+	LegacyLeases int64 `json:"legacy_leases"`
+
+	// LegacyReplicas Live replicas without support for this transition.
+	LegacyReplicas       int64 `json:"legacy_replicas"`
+	MissingPresentations int64 `json:"missing_presentations"`
+
+	// Phase Backfill also covers reconciliation and waiting for activation.
+	Phase MessageProfileUpgradeStatusPhase `json:"phase"`
+}
+
+// MessageProfileUpgradeStatusPhase Backfill also covers reconciliation and waiting for activation.
+type MessageProfileUpgradeStatusPhase string
 
 // MessageStatusStyles defines model for MessageStatusStyles.
 type MessageStatusStyles struct {
@@ -19238,6 +19280,13 @@ type ClientInterface interface {
 	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
 	PreviewMessageProfile(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetMessageProfileUpgradeStatus Read Message profile upgrade progress
+	//
+	// Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+	//
+	// Corresponds with GET /message-profile-upgrade (the `GetMessageProfileUpgradeStatus` operationId).
+	GetMessageProfileUpgradeStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListMessageProfiles List Message profiles
 	//
 	// Profiles in creation order, with the Organization's presentation defaults. Does not grant access to the outbound address policy, Keyring or any Secrets.
@@ -23611,6 +23660,23 @@ func (c *Client) PreviewMessageProfileWithBody(ctx context.Context, contentType 
 // Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
 func (c *Client) PreviewMessageProfile(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewPreviewMessageProfileRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// GetMessageProfileUpgradeStatus Read Message profile upgrade progress
+//
+// Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+//
+// Corresponds with GET /message-profile-upgrade (the `GetMessageProfileUpgradeStatus` operationId).
+func (c *Client) GetMessageProfileUpgradeStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetMessageProfileUpgradeStatusRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -33036,6 +33102,33 @@ func NewPreviewMessageProfileRequestWithBody(server string, contentType string, 
 	return req, nil
 }
 
+// NewGetMessageProfileUpgradeStatusRequest constructs an http.Request for the GetMessageProfileUpgradeStatus method
+func NewGetMessageProfileUpgradeStatusRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-profile-upgrade")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewListMessageProfilesRequest constructs an http.Request for the ListMessageProfiles method
 func NewListMessageProfilesRequest(server string, params *ListMessageProfilesParams) (*http.Request, error) {
 	var err error
@@ -39216,6 +39309,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
 	PreviewMessageProfileWithResponse(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewMessageProfileResponse, error)
+
+	// GetMessageProfileUpgradeStatusWithResponse Read Message profile upgrade progress
+	//
+	// Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /message-profile-upgrade (the `GetMessageProfileUpgradeStatus` operationId).
+	GetMessageProfileUpgradeStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetMessageProfileUpgradeStatusResponse, error)
 
 	// ListMessageProfilesWithResponse List Message profiles
 	//
@@ -51802,6 +51904,75 @@ func (r PreviewMessageProfileResponse) ContentType() string {
 	return ""
 }
 
+// GetMessageProfileUpgradeStatusResponse429Headers the declared response headers of an HTTP 429 response for GetMessageProfileUpgradeStatus
+type GetMessageProfileUpgradeStatusResponse429Headers struct {
+	RetryAfter *int
+}
+
+type GetMessageProfileUpgradeStatusResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageProfileUpgradeStatus
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *GetMessageProfileUpgradeStatusResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r GetMessageProfileUpgradeStatusResponse) GetJSON200() *MessageProfileUpgradeStatus {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r GetMessageProfileUpgradeStatusResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r GetMessageProfileUpgradeStatusResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r GetMessageProfileUpgradeStatusResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r GetMessageProfileUpgradeStatusResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r GetMessageProfileUpgradeStatusResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetMessageProfileUpgradeStatusResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetMessageProfileUpgradeStatusResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListMessageProfilesResponse429Headers the declared response headers of an HTTP 429 response for ListMessageProfiles
 type ListMessageProfilesResponse429Headers struct {
 	RetryAfter *int
@@ -62465,6 +62636,21 @@ func (c *ClientWithResponses) PreviewMessageProfileWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParsePreviewMessageProfileResponse(rsp)
+}
+
+// GetMessageProfileUpgradeStatusWithResponse Read Message profile upgrade progress
+//
+// Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /message-profile-upgrade (the `GetMessageProfileUpgradeStatus` operationId).
+func (c *ClientWithResponses) GetMessageProfileUpgradeStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetMessageProfileUpgradeStatusResponse, error) {
+	rsp, err := c.GetMessageProfileUpgradeStatus(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetMessageProfileUpgradeStatusResponse(rsp)
 }
 
 // ListMessageProfilesWithResponse List Message profiles
@@ -74732,6 +74918,66 @@ func ParsePreviewMessageProfileResponse(rsp *http.Response) (*PreviewMessageProf
 	switch {
 	case rsp.StatusCode == 429:
 		var headers PreviewMessageProfileResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseGetMessageProfileUpgradeStatusResponse parses an HTTP response from a GetMessageProfileUpgradeStatusWithResponse call
+func ParseGetMessageProfileUpgradeStatusResponse(rsp *http.Response) (*GetMessageProfileUpgradeStatusResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetMessageProfileUpgradeStatusResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageProfileUpgradeStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers GetMessageProfileUpgradeStatusResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

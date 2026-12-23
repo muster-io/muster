@@ -7654,6 +7654,34 @@ paths:
           $ref: '#/components/responses/PreconditionFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+  /message-profile-upgrade:
+    get:
+      operationId: getMessageProfileUpgradeStatus
+      tags:
+      - Message profiles
+      summary: Read Message profile upgrade progress
+      description: >-
+        Organization counts and installation-wide replica readiness from a single read.
+        A drained replica can still have a request in progress. Zero counters never authorize
+        a switch. No profile, Route, Alert Group or replica identifiers are returned.
+      x-permission: system-status:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+      - apiToken: []
+      responses:
+        '200':
+          description: The current phase and counts.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfileUpgradeStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /message-profiles:
     get:
       operationId: listMessageProfiles
@@ -23023,6 +23051,44 @@ components:
           $ref: '#/components/schemas/StatusStyleInput'
         storm:
           $ref: '#/components/schemas/StatusStyleInput'
+    MessageProfileUpgradeStatus:
+      type: object
+      additionalProperties: false
+      required: [phase, alert_groups, missing_presentations, dirty_sources, legacy_replicas, draining, legacy_leases]
+      properties:
+        phase:
+          type: string
+          description: Backfill also covers reconciliation and waiting for activation.
+          enum: [backfill, active]
+        alert_groups:
+          type: integer
+          format: int64
+          minimum: 0
+        missing_presentations:
+          type: integer
+          format: int64
+          minimum: 0
+        dirty_sources:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Sources with unfinished batches or intervening changes.
+        legacy_replicas:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Live replicas without support for this transition.
+        draining:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 1
+          description: One during the initial or last removed replica's safety interval.
+        legacy_leases:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Unexpired claims whose owner has no live supporting registration.
     MessageProfileSummary:
       type: object
       required: [id, name, system_key, owning_team_id, managed_by, created_at, etag]
