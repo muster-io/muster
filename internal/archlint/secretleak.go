@@ -5661,6 +5661,8 @@ func (s *probeOrgSettings) InTx(_ context.Context, f func(organization.SettingsQ
 	return f(s)
 }
 
+func (*probeOrgSettings) DB() orgdb.DBTX { return nil }
+
 func (s *probeOrgSettings) GetSettings(context.Context, int64) (orgdb.GetSettingsRow, error) {
 	d := organization.Defaults()
 	styles, err := json.Marshal(d.SeverityStyles)

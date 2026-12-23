@@ -505,7 +505,7 @@ WITH due AS MATERIALIZED (
 UPDATE open_group_updates u
 SET leased_by = $1::text, lease_until = $2::timestamptz
 WHERE u.org_id = $3 AND u.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
+RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id, u.presentation_work,
           coalesce((SELECT r.public_id
                     FROM routes r
                     WHERE r.org_id = $3 AND r.id = u.route_id), '')::text AS route_public_id,
@@ -544,6 +544,7 @@ type ClaimOpenGroupUpdateRow struct {
 	RouteID                   pgtype.Int8
 	RequestedAt               time.Time
 	AfterAlertGroupID         int64
+	PresentationWork          bool
 	RoutePublicID             string
 	DestinationID             pgtype.Int8
 	TeamID                    pgtype.Int8
@@ -586,6 +587,7 @@ func (q *Queries) ClaimOpenGroupUpdate(ctx context.Context, arg ClaimOpenGroupUp
 			&i.RouteID,
 			&i.RequestedAt,
 			&i.AfterAlertGroupID,
+			&i.PresentationWork,
 			&i.RoutePublicID,
 			&i.DestinationID,
 			&i.TeamID,
@@ -1070,6 +1072,30 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 	return err
 }
 
+const effectivePresentation = `-- name: EffectivePresentation :one
+SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision
+FROM alert_group_presentations p
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
+WHERE p.org_id = $1 AND p.alert_group_id = $2 AND NOT p.legacy
+`
+
+type EffectivePresentationParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+type EffectivePresentationRow struct {
+	Document []byte
+	Revision int64
+}
+
+func (q *Queries) EffectivePresentation(ctx context.Context, arg EffectivePresentationParams) (EffectivePresentationRow, error) {
+	row := q.db.QueryRow(ctx, effectivePresentation, arg.OrgID, arg.AlertGroupID)
+	var i EffectivePresentationRow
+	err := row.Scan(&i.Document, &i.Revision)
+	return i, err
+}
+
 const endDroppedDirectPages = `-- name: EndDroppedDirectPages :execrows
 UPDATE pages SET state = 'not_delivered', ended_at = $1::timestamptz
 WHERE org_id = $2 AND alert_group_id = $3 AND id = ANY($4::bigint[])
@@ -1185,6 +1211,32 @@ func (q *Queries) FindReopenableGroup(ctx context.Context, arg FindReopenableGro
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const finishPresentationChange = `-- name: FinishPresentationChange :execrows
+UPDATE alert_group_presentation_changes SET applied_revision = $1::bigint
+WHERE org_id = $2 AND alert_group_id = $3 AND work_route_id = $4
+  AND desired_revision = $1 AND applied_revision < $1
+`
+
+type FinishPresentationChangeParams struct {
+	Revision     int64
+	OrgID        int64
+	AlertGroupID int64
+	RouteID      int64
+}
+
+func (q *Queries) FinishPresentationChange(ctx context.Context, arg FinishPresentationChangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishPresentationChange,
+		arg.Revision,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.RouteID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const firstRecordedPage = `-- name: FirstRecordedPage :one
@@ -6901,7 +6953,7 @@ func (q *Queries) LockGroups(ctx context.Context, arg LockGroupsParams) ([]LockG
 
 const lockOpenGroupUpdate = `-- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked
+       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked, presentation_work
 FROM open_group_updates
 WHERE org_id = $1 AND id = $2 AND leased_by = $3::text AND lease_until > $4::timestamptz
 FOR NO KEY UPDATE
@@ -6928,6 +6980,7 @@ type LockOpenGroupUpdateRow struct {
 	AffectedCount       int32
 	RequestedAt         time.Time
 	WebhookReachChecked bool
+	PresentationWork    bool
 }
 
 // LockOpenGroupUpdate locks a claimed row in the transaction of a batch while its lease is still this replica's at
@@ -6955,6 +7008,7 @@ func (q *Queries) LockOpenGroupUpdate(ctx context.Context, arg LockOpenGroupUpda
 		&i.AffectedCount,
 		&i.RequestedAt,
 		&i.WebhookReachChecked,
+		&i.PresentationWork,
 	)
 	return i, err
 }
@@ -7053,6 +7107,36 @@ FOR NO KEY UPDATE OF u SKIP LOCKED
 // writers' KEY SHARE locks. A crash releases it with the uncommitted checkpoint.
 func (q *Queries) LockPresentationBatch(ctx context.Context, orgID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockPresentationBatch, orgID)
+	var org_id int64
+	err := row.Scan(&org_id)
+	return org_id, err
+}
+
+const lockPresentationRoutes = `-- name: LockPresentationRoutes :exec
+SELECT id FROM routes
+WHERE org_id = $1 AND deleted_at IS NULL
+ORDER BY id FOR NO KEY UPDATE
+`
+
+// The Route lock taken by a save or a move precedes this lock. An Organization
+// save takes all the Route locks in ID order. Grouping and Unresolve hold a
+// shared lock on the Route before they open or reopen a group.
+func (q *Queries) LockPresentationRoutes(ctx context.Context, orgID int64) error {
+	_, err := q.db.Exec(ctx, lockPresentationRoutes, orgID)
+	return err
+}
+
+const lockPresentationWork = `-- name: LockPresentationWork :one
+SELECT org_id FROM message_profile_upgrade
+WHERE org_id = $1
+FOR NO KEY UPDATE
+`
+
+// Serialize saves, transfers and claims before locking group or queue rows.
+// KEY SHARE by ordinary writers remains compatible. A pending upgrade or a
+// mixed installation still runs the preceding walk.
+func (q *Queries) LockPresentationWork(ctx context.Context, orgID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockPresentationWork, orgID)
 	var org_id int64
 	err := row.Scan(&org_id)
 	return org_id, err
@@ -7365,6 +7449,15 @@ func (q *Queries) NextPresentationSource(ctx context.Context, orgID int64) (Next
 	return i, err
 }
 
+const notifyPresentationWork = `-- name: NotifyPresentationWork :exec
+SELECT pg_notify('muster_open_group_updates', '')
+`
+
+func (q *Queries) NotifyPresentationWork(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, notifyPresentationWork)
+	return err
+}
+
 const notifyTimers = `-- name: NotifyTimers :exec
 SELECT pg_notify($1::text, '')
 `
@@ -7542,6 +7635,48 @@ func (q *Queries) PeekGroup(ctx context.Context, arg PeekGroupParams) (PeekGroup
 	return i, err
 }
 
+const pendingPresentationChanges = `-- name: PendingPresentationChanges :many
+SELECT c.alert_group_id, c.desired_revision
+FROM alert_group_presentation_changes c
+JOIN alert_groups g ON g.org_id = $1 AND g.id = c.alert_group_id
+WHERE c.org_id = $1 AND c.work_route_id = $2 AND g.route_id = $2
+  AND c.applied_revision < c.desired_revision
+ORDER BY c.alert_group_id LIMIT $3
+`
+
+type PendingPresentationChangesParams struct {
+	OrgID   int64
+	RouteID int64
+	Lim     int32
+}
+
+type PendingPresentationChangesRow struct {
+	AlertGroupID    int64
+	DesiredRevision int64
+}
+
+// LockPresentationWork excludes moves and new saves. The dispatcher then
+// takes the Alert Group locks, including attached groups, in its own order.
+func (q *Queries) PendingPresentationChanges(ctx context.Context, arg PendingPresentationChangesParams) ([]PendingPresentationChangesRow, error) {
+	rows, err := q.db.Query(ctx, pendingPresentationChanges, arg.OrgID, arg.RouteID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PendingPresentationChangesRow{}
+	for rows.Next() {
+		var i PendingPresentationChangesRow
+		if err := rows.Scan(&i.AlertGroupID, &i.DesiredRevision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const presentationGroups = `-- name: PresentationGroups :many
 SELECT g.id FROM alert_groups g
 LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id
@@ -7679,6 +7814,61 @@ func (q *Queries) PresentationInputs(ctx context.Context, arg PresentationInputs
 		&i.RuleIds,
 	)
 	return i, err
+}
+
+const presentationRecipients = `-- name: PresentationRecipients :many
+SELECT g.id, g.route_id, g.group_key_labels, coalesce(p.legacy, true)::boolean AS legacy,
+       coalesce(c.desired_revision, 0)::bigint AS revision, coalesce(c.document, p.document)::jsonb AS document
+FROM alert_groups g
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = g.id
+WHERE g.org_id = $1 AND ($2::bigint = 0 OR g.route_id = $2)
+  AND g.status <> 'resolved'
+ORDER BY coalesce(g.attached_to_id, g.id), g.attached_to_id IS NOT NULL, g.id
+FOR NO KEY UPDATE OF g
+`
+
+type PresentationRecipientsParams struct {
+	OrgID   int64
+	RouteID int64
+}
+
+type PresentationRecipientsRow struct {
+	ID             int64
+	RouteID        int64
+	GroupKeyLabels []string
+	Legacy         bool
+	Revision       int64
+	Document       []byte
+}
+
+// Use the dispatcher's main-before-attached order. A resolution while
+// waiting for a lock rechecks the open predicate under READ COMMITTED.
+func (q *Queries) PresentationRecipients(ctx context.Context, arg PresentationRecipientsParams) ([]PresentationRecipientsRow, error) {
+	rows, err := q.db.Query(ctx, presentationRecipients, arg.OrgID, arg.RouteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PresentationRecipientsRow{}
+	for rows.Next() {
+		var i PresentationRecipientsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RouteID,
+			&i.GroupKeyLabels,
+			&i.Legacy,
+			&i.Revision,
+			&i.Document,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const reachPageUsers = `-- name: ReachPageUsers :many
@@ -8085,6 +8275,41 @@ func (q *Queries) SavePresentation(ctx context.Context, arg SavePresentationPara
 		arg.Document,
 	)
 	return err
+}
+
+const savePresentationChange = `-- name: SavePresentationChange :execrows
+INSERT INTO alert_group_presentation_changes
+    (org_id, alert_group_id, work_route_id, desired_revision, fields, document)
+VALUES ($1, $2, $3, $4::bigint, $5::jsonb, $6::jsonb)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET
+    work_route_id = excluded.work_route_id, desired_revision = excluded.desired_revision,
+    fields = alert_group_presentation_changes.fields || excluded.fields, document = excluded.document
+WHERE alert_group_presentation_changes.org_id = $1
+  AND alert_group_presentation_changes.desired_revision + 1 = excluded.desired_revision
+`
+
+type SavePresentationChangeParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	WorkRouteID  int64
+	Revision     int64
+	Fields       []byte
+	Document     []byte
+}
+
+func (q *Queries) SavePresentationChange(ctx context.Context, arg SavePresentationChangeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, savePresentationChange,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.WorkRouteID,
+		arg.Revision,
+		arg.Fields,
+		arg.Document,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const savepointGrouping = `-- name: SavepointGrouping :exec
@@ -8552,6 +8777,29 @@ func (q *Queries) TitleStatistics(ctx context.Context, arg TitleStatisticsParams
 	return items, nil
 }
 
+const transferPresentationWork = `-- name: TransferPresentationWork :execrows
+UPDATE alert_group_presentation_changes c SET work_route_id = $1::bigint
+FROM alert_groups g
+WHERE c.org_id = $2 AND c.work_route_id = $3
+  AND g.org_id = $2 AND g.id = c.alert_group_id
+  AND g.moved_from_route_id = $3 AND g.route_id = $1
+  AND c.applied_revision < c.desired_revision
+`
+
+type TransferPresentationWorkParams struct {
+	ToRouteID   int64
+	OrgID       int64
+	FromRouteID int64
+}
+
+func (q *Queries) TransferPresentationWork(ctx context.Context, arg TransferPresentationWorkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, transferPresentationWork, arg.ToRouteID, arg.OrgID, arg.FromRouteID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateMemberships = `-- name: UpdateMemberships :exec
 UPDATE alert_group_alerts m
 SET starts_at = r.starts_at, annotations = r.annotations
@@ -8641,6 +8889,32 @@ func (q *Queries) UpsertTimer(ctx context.Context, arg UpsertTimerParams) error 
 		arg.Deadline,
 		arg.NoticeNumber,
 		arg.Now,
+	)
+	return err
+}
+
+const wakePresentationRoute = `-- name: WakePresentationRoute :exec
+INSERT INTO open_group_updates (org_id, kind, route_id, requested_at, presentation_work)
+SELECT $1, $2::text, $3::bigint, $4::timestamptz, true
+WHERE NOT EXISTS (SELECT FROM open_group_updates u
+    WHERE u.org_id = $1 AND u.route_id = $3 AND u.presentation_work)
+`
+
+type WakePresentationRouteParams struct {
+	OrgID       int64
+	Kind        string
+	RouteID     int64
+	RequestedAt time.Time
+}
+
+// LockPresentationWork serializes this insert with the last batch, even
+// when the existing row has already been leased. Never invalidate its lease.
+func (q *Queries) WakePresentationRoute(ctx context.Context, arg WakePresentationRouteParams) error {
+	_, err := q.db.Exec(ctx, wakePresentationRoute,
+		arg.OrgID,
+		arg.Kind,
+		arg.RouteID,
+		arg.RequestedAt,
 	)
 	return err
 }

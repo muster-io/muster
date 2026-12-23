@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/muster-io/muster/internal/keyring"
@@ -37,6 +38,7 @@ func (s *Service) UpgradeStatus(ctx context.Context, realNow time.Time) (Upgrade
 type Channel struct {
 	Blocks           []Block        `json:"blocks"`
 	Thread           map[string]any `json:"thread"`
+	ThreadLimitSet   bool           `json:"thread_limit_set,omitempty"`
 	AckTimeoutNotice *string        `json:"ack_timeout_notice,omitempty"`
 }
 
@@ -51,7 +53,7 @@ func Freeze(doc Document, d Differences, rules []string) (map[string]Channel, er
 				b.Settings["rules"] = append([]string{}, rules...)
 			}
 		}
-		out[ch] = Channel{Blocks: r.Blocks, Thread: r.Thread, AckTimeoutNotice: doc.AckTimeoutNotice}
+		out[ch] = Channel{Blocks: r.Blocks, Thread: r.Thread, ThreadLimitSet: strings.HasSuffix(r.threadPaths["limit"], "/thread/limit"), AckTimeoutNotice: doc.AckTimeoutNotice}
 		return nil
 	})
 	if err != nil {

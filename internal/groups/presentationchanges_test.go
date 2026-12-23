@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package groups
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
+	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/organization"
+	"github.com/muster-io/muster/internal/routing"
+)
+
+func TestPresentationFieldChanges(t *testing.T) {
+	row := presentationInputs()
+	p, err := presentationOf(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := routing.Route{}, routing.Route{}
+	a.Policy.Templates.RootMessage = &p.Root
+	b.Policy.Language = "en"
+	b.Policy.SnoozeDurationsSeconds = []int64{900}
+	line := "pod"
+	b.Policy.Templates.Line = &line
+	changes, err := messageprofiles.ResolveLegacyEdits(p.Channels, []messageprofiles.LegacyChange{
+		{Field: "/message_layout/alerts_listed", Value: 3},
+		{Field: "/message_labels", Value: []string{}},
+	}, messageprofiles.Legacy{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := routeEdit(a, b, changes)
+	if err := edit.apply(&p, row.GroupKey); err != nil {
+		t.Fatal(err)
+	}
+	if !edit.fields["/policy/templates/root_message"].Reset || !p.OwnLabels || p.Labels == nil || len(p.Labels) != 0 || !p.OwnLayout ||
+		p.Language != "en" || p.Root != "" || p.Line != line || !slices.Equal(p.SnoozeDurations, []int64{900}) || p.AckTimeout != "notice" || len(edit.fields) != 6 {
+		t.Fatalf("%+v %+v", p, edit)
+	}
+	for name, c := range p.Channels {
+		if c.Thread["limit"] != 3 || p.Layouts[name].AlertsListed != 3 {
+			t.Fatalf("%s %+v", name, c)
+		}
+	}
+	o := organization.Organization{SeverityLabel: "level", TeamLabel: "unit", TimeZone: "Europe/Paris", WorkdayStart: "09:00", WeekStart: "sunday", InstanceLabels: []string{"host"}}
+	org := organizationEdit(organization.Organization{}, o)
+	if err := org.apply(&p, row.GroupKey); err != nil {
+		t.Fatal(err)
+	}
+	if len(org.fields) != 6 || p.SeverityLabel != "level" || p.TeamLabel != "unit" || p.TimeZone != o.TimeZone || p.WorkdayStart != o.WorkdayStart ||
+		p.WeekStart != o.WeekStart || !slices.Equal(p.InstanceLabels, o.InstanceLabels) || len(p.Labels) != 0 || p.Layouts["slack"].AlertsListed != 3 || p.Styles.Firing.Emoji != "🔥" {
+		t.Fatalf("%+v", p)
+	}
+	p.OwnLabels = false
+	if err := org.apply(&p, row.GroupKey); err != nil || !slices.Equal(p.Labels, routing.MessageLabels(nil, row.GroupKey, o.SeverityLabel, o.TeamLabel)) {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if len(routeEdit(b, b, nil).fields) != 0 || len(organizationEdit(o, o).fields) != 0 {
+		t.Fatal("unchanged inputs became edits")
+	}
+	if ok, err := newHarness(t).svc.SaveRoutePresentation(t.Context(), nil, b, b); err != nil || !ok {
+		t.Fatalf("no-op %t %v", ok, err)
+	}
+	for _, bad := range []string{"{", "{}"} {
+		if _, err := decodePresentation([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+type changeQueries struct {
+	presentationDB
+	recipients []dbgen.PresentationRecipientsRow
+	savedEdits []dbgen.SavePresentationChangeParams
+	wakes      []dbgen.WakePresentationRouteParams
+	pending    []dbgen.PendingPresentationChangesRow
+	applied    []dbgen.FinishPresentationChangeParams
+}
+
+func (q *changeQueries) LockPresentationWork(context.Context, int64) (int64, error) {
+	return orgID, q.failure("lock")
+}
+func (q *changeQueries) PresentationRecipients(_ context.Context, p dbgen.PresentationRecipientsParams) ([]dbgen.PresentationRecipientsRow, error) {
+	if p.OrgID != orgID || p.RouteID != 0 {
+		return nil, errors.New("wrong scope")
+	}
+	return q.recipients, q.failure("list")
+}
+func (q *changeQueries) SavePresentationChange(_ context.Context, p dbgen.SavePresentationChangeParams) (int64, error) {
+	if q.fail == "stale" {
+		return 0, nil
+	}
+	q.savedEdits = append(q.savedEdits, p)
+	return 1, q.failure("save")
+}
+func (q *changeQueries) WakePresentationRoute(_ context.Context, p dbgen.WakePresentationRouteParams) error {
+	q.wakes = append(q.wakes, p)
+	return q.failure("wake")
+}
+func (q *changeQueries) NotifyPresentationWork(context.Context) error { return q.failure("notify") }
+func (q *changeQueries) PendingPresentationChanges(_ context.Context, p dbgen.PendingPresentationChangesParams) ([]dbgen.PendingPresentationChangesRow, error) {
+	if p.OrgID != orgID || p.RouteID != 2 || p.Lim != 1 {
+		return nil, errors.New("wrong claim")
+	}
+	return q.pending, q.failure("pending")
+}
+func (q *changeQueries) FinishPresentationChange(_ context.Context, p dbgen.FinishPresentationChangeParams) (int64, error) {
+	if q.fail == "stale" {
+		return 0, nil
+	}
+	q.applied = append(q.applied, p)
+	return 1, q.failure("finish")
+}
+
+func TestPresentationRecipients(t *testing.T) {
+	h := newHarness(t)
+	ctx, s := t.Context(), h.svc
+	doc, err := presentationOf(presentationInputs(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &changeQueries{recipients: []dbgen.PresentationRecipientsRow{
+		{ID: 4, RouteID: 2, Document: raw, Revision: 7},
+		{ID: 5, RouteID: 2, Document: raw},
+		{ID: 6, RouteID: 3, Document: raw, Revision: 1},
+	}}
+	edit := organizationEdit(organization.Organization{}, organization.Organization{TimeZone: "Asia/Tokyo"})
+	capture := func() (bool, error) { return s.captureEdit(ctx, q, 0, KindRouteMessageSettings, edit) }
+	if got, err := capture(); err != nil || got || len(q.wakes) > 0 {
+		t.Fatalf("legacy %v %v", got, err)
+	}
+	s.development = true
+	for _, fail := range []string{"start", "lock", "list", "save", "stale", "wake", "notify"} {
+		q.fail = fail
+		if got, err := capture(); err == nil || got {
+			t.Fatalf("failure %s: %t %v", fail, got, err)
+		}
+	}
+	q.fail, q.wakes, q.savedEdits = "", nil, nil
+	if got, err := capture(); err != nil || !got || len(q.wakes) != 2 || len(q.savedEdits) != 3 {
+		t.Fatalf("capture %t %v %+v", got, err, q.wakes)
+	}
+	for i, v := range q.savedEdits {
+		row := q.recipients[i]
+		var fields map[string]presentationField
+		p, err := decodePresentation(v.Document)
+		if err != nil || p.TimeZone != "Asia/Tokyo" || p.Language != doc.Language || v.OrgID != orgID || v.AlertGroupID != row.ID || v.Revision != row.Revision+1 ||
+			v.WorkRouteID != row.RouteID || json.Unmarshal(v.Fields, &fields) != nil || fields["/time_zone"].Revision != v.Revision || len(fields) != 1 {
+			t.Fatalf("group %d: %s %v", row.ID, v.Fields, err)
+		}
+	}
+	q.recipients[0].Legacy = true
+	if got, err := capture(); err != nil || got {
+		t.Fatalf("legacy fallback %v %v", got, err)
+	}
+	q.recipients[1].Document = nil
+	if got, err := capture(); err == nil || got {
+		t.Fatal("accepted missing channel data")
+	}
+}
+
+func TestPresentationProgress(t *testing.T) {
+	h := newHarness(t)
+	h.svc.d.rerender = nil
+	lease := db.Lease{Owner: "r", Duration: UpdateLease, Clocks: clock.Clocks{Real: h.clock, Business: h.clock}}
+	q := &changeQueries{pending: []dbgen.PendingPresentationChangesRow{{AlertGroupID: 4, DesiredRevision: 8}}}
+	row := dbgen.LockOpenGroupUpdateRow{ID: 1, AfterAlertGroupID: 7, PresentationWork: true}
+	row.RouteID.Int64 = 2
+	h.db.updates = []*fakeUpdate{{id: 1}}
+	run := func() (batchOutcome, error) {
+		return h.svc.presentationBatch(t.Context(), h.db, q, lease, row, 1, new(committed))
+	}
+	for _, fail := range []string{"pending", "stale", "finish"} {
+		q.fail = fail
+		if _, err := run(); err == nil {
+			t.Fatalf("failure %s", fail)
+		}
+	}
+	q.fail, q.applied = "", nil
+	if out, err := run(); err != nil || out.done || len(q.applied) != 1 || q.applied[0].Revision != 8 || q.applied[0].AlertGroupID != 4 || h.db.updates[0].after != 4 {
+		t.Fatalf("progress %+v %v %+v", out, err, q.applied)
+	}
+	q.pending = nil
+	if out, err := run(); err != nil || !out.done || len(q.applied) != 1 || len(h.db.updates) != 0 {
+		t.Fatalf("repeat %+v %v", out, err)
+	}
+}
+
+func TestPinnedCompatibilityLayout(t *testing.T) {
+	row := presentationInputs()
+	row.MessageLabels = []string{"cluster"}
+	row.MessageOverrides = []byte(`{"route_override":{"changes":[{"id":"MB0000000000AE","settings":{"labels":["cluster"]}}]},"route_channels":{"telegram":{"changes":[{"id":"MB0000000000AD","settings":{"fields":["started_at"]}},{"id":"MB0000000000AF","settings":{"limit":8}}]}}}`)
+	got, err := presentationOf(row, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ch, layout := range got.Layouts {
+		want := routing.DefaultMessageLayout()
+		if ch == "telegram" {
+			want.Fields = []routing.LayoutField{{Field: routing.FieldStarted}}
+			want.AlertsListed = 8
+		}
+		if !layout.Equal(want) {
+			t.Fatalf("%s layout after selecting only labels: %+v", ch, layout)
+		}
+	}
+}

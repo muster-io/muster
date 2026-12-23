@@ -2086,3 +2086,43 @@ func TestPreviewLayout(t *testing.T) {
 		t.Errorf("without a label %+v", one)
 	}
 }
+
+func TestPinnedPresentationReader(t *testing.T) {
+	original := source("firing", 2)
+	r := withFake(t, &fakeQueries{group: original})
+	ctx := t.Context()
+	boom := errors.New("presentation unavailable")
+	r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return nil, boom })
+	if _, err := r.loadGroup(ctx, nil, original.ID); !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	if _, err := r.PreviewProfile(ctx, ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: original.PublicID}}); err != nil {
+		t.Fatalf("draft read delivery overlay: %v", err)
+	}
+	if _, err := r.readGroup(ctx, nil, original.PublicID, true); err != nil {
+		t.Fatalf("sample read delivery overlay: %v", err)
+	}
+	p := &Presentation{TimeZone: "Asia/Tokyo", WorkdayStart: "10:00", WeekStart: "sunday", Language: "ru", Root: "saved", Labels: []string{"pod"}, Layouts: map[string]routing.MessageLayout{}}
+	for name, n := range map[string]int{"mattermost": 3, "slack": 4, "telegram": 5, "bridge": 6} {
+		l := routing.DefaultMessageLayout()
+		l.AlertsListed = n
+		p.Layouts[name] = l
+	}
+	r.SetPinnedPresentations(func(_ context.Context, _ DBTX, id int64) (*Presentation, error) {
+		if id != original.ID {
+			t.Fatalf("group %d", id)
+		}
+		return p, nil
+	})
+	got, err := r.loadGroup(ctx, nil, original.ID)
+	if err != nil || got.Route.Language != "ru" || got.TimeZone != p.TimeZone || got.Route.RootMessage == nil || *got.Route.RootMessage != p.Root || got.Route.Line != nil {
+		t.Fatalf("%+v %v", got, err)
+	}
+	before := got.Route.Layout
+	for m, n := range map[Markup]int{MarkupMarkdown: 3, MarkupMrkdwn: 4, MarkupHTML: 5, MarkupCommonMark: 6} {
+		copyOf := got.forMarkup(m)
+		if copyOf.Route.Layout == nil || copyOf.Route.Layout.AlertsListed != n || got.Route.Layout != before || !slices.Equal(copyOf.Route.MessageLabels, p.Labels) {
+			t.Fatalf("%v: %+v", m, copyOf.Route)
+		}
+	}
+}

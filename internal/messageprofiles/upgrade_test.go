@@ -150,3 +150,93 @@ func TestFreezeLegacyCompactLinks(t *testing.T) {
 		t.Fatal("accepted a missing Compact")
 	}
 }
+
+func TestPinnedLegacyFields(t *testing.T) {
+	current := builtin(Compact)
+	r, _ := one(Resolved{Blocks: current.Blocks}, "alerts")
+	current.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: r.ID, Settings: map[string]any{"limit": 7}}}}}
+	parent, err := Freeze(current, Differences{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := Freeze(builtin(Compact), Differences{Channels: map[string]Override{"telegram": {Thread: map[string]any{"limit": 5}}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fallback := Legacy{Labels: []string{"team"}, Order: []string{"fields", "text", "labels", "alerts"}}
+	change := Legacy{OwnLabels: true, Labels: []string{}, OwnLayout: true, Fields: []string{"started_at"}, Summary: true,
+		ShowLabels: true, Alerts: true, Links: true, Order: []string{"alerts", "labels", "text", "fields"}, Limit: 3}
+	edits, err := ResolveLegacyEdits(parent, change.Changes(Legacy{}, true, nil), fallback, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resets, err := ResolveLegacyEdits(parent, []LegacyChange{{Field: limitField, Reset: true}, {Field: labelsField, Reset: true}, {Field: orderField, Reset: true}}, fallback, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range channels {
+		c := pinned[ch]
+		var projected Legacy
+		projected.ApplyValues(edits[ch])
+		if !slices.Equal(projected.Order, change.Order) || projected.Limit != 3 || !projected.Summary || projected.Description || !projected.Links || !projected.Alerts || !projected.ShowLabels || !slices.Equal(projected.Fields, change.Fields) {
+			t.Fatalf("projection: %+v", projected)
+		}
+		if err := c.ApplyPinned(edits[ch]); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == "summary" })
+		if c.Blocks[1].Kind != "alerts" || c.Blocks[i+1].Kind != "description" || c.LegacyLabels(fallback.Labels) == nil || len(c.LegacyLabels(fallback.Labels)) != 0 {
+			t.Fatalf("%s: %+v", ch, c)
+		}
+		if ch == "telegram" && c.Thread["limit"] != 5 || ch != "telegram" && c.Thread["limit"] != 3 {
+			t.Fatalf("%s thread %+v", ch, c)
+		}
+		newParent, _ := one(Resolved{Blocks: parent[ch].Blocks}, "alerts")
+		newParent.Settings["limit"] = 12
+		if err := c.ApplyPinned(resets[ch]); err != nil {
+			t.Fatal(err)
+		}
+		projected.ApplyValues(resets[ch])
+		want := 5
+		if ch == "slack" {
+			want = 7
+		}
+		a, _ := one(Resolved{Blocks: c.Blocks}, "alerts")
+		if projected.Limit != want || a.Settings["limit"] != want || c.Thread["limit"] != want || !slices.Equal(projected.Labels, fallback.Labels) || !slices.Equal(c.LegacyLabels([]string{"new_team"}), []string{"new_team"}) {
+			t.Fatalf("%s reset bound to the wrong value: %+v %+v", ch, projected, c)
+		}
+	}
+}
+
+func TestPinnedLegacyAmbiguity(t *testing.T) {
+	order := []string{"alerts", "text", "labels", "fields"}
+	for _, duplicate := range []bool{false, true} {
+		pinned, err := Freeze(builtin(Detailed), Differences{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := pinned["bridge"]
+		if duplicate {
+			for _, b := range c.Blocks {
+				if b.Kind == "labels" {
+					b.Settings["enabled"] = false
+				}
+			}
+		} else {
+			c.Blocks = slices.DeleteFunc(c.Blocks, func(b Block) bool { return b.Kind == "labels" })
+		}
+		pinned["bridge"] = c
+		for _, change := range []LegacyChange{{Field: labelsField, Value: []string{}}, {Field: showLabelsField, Value: false}, {Field: orderField, Value: order}} {
+			_, err := ResolveLegacyEdits(pinned, []LegacyChange{change}, Legacy{Order: order}, nil)
+			for _, got := range []error{err, c.ApplyPinned([]LegacyChange{change})} {
+				f, ok := errors.AsType[*FieldError](got)
+				if !ok || f.Pointer != string(change.Field) || f.Code != "ambiguous_message_profile_field" {
+					t.Fatalf("duplicate=%v %s: %v", duplicate, change.Field, got)
+				}
+			}
+		}
+		if err := c.ApplyPinned([]LegacyChange{{Field: limitField, Value: 3}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

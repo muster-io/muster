@@ -116,6 +116,15 @@ func TestRouteProfileProjectionAndResets(t *testing.T) {
 	if err := s.savePresentation(t.Context(), q, saved, &next, Input{OwnMessageLayout: new(false)}); err != nil {
 		t.Fatal(err)
 	}
+	reset, err := next.LegacyEdits()
+	if err != nil || len(reset) != 4 {
+		t.Fatalf("reset: %+v %v", reset, err)
+	}
+	for ch, edits := range reset {
+		if layout := old.WithLegacy(edits); !layout.Equal(DefaultMessageLayout()) {
+			t.Fatalf("%s C-38 reset differs from GET: %+v", ch, layout)
+		}
+	}
 	if len(next.MessageProfile.Legacy) != 1 || next.CompatibilityView().MessageLabels == nil || !next.CompatibilityView().MessageLayout.Equal(DefaultMessageLayout()) {
 		t.Fatalf("reset lost explicit labels: %+v", next)
 	}
@@ -243,5 +252,58 @@ func TestRouteProfileInheritsAfterParentRemovesSettings(t *testing.T) {
 	if next.CompatibilityView().MessageLayout.ShowSummary || len(next.MessageProfile.Legacy) != 2 ||
 		len(audit.Diff(viewOf(saved), viewOf(next))) == 0 {
 		t.Fatalf("missing setting: %+v", next.MessageProfile)
+	}
+}
+
+func TestRouteLegacyEditsAtCommit(t *testing.T) {
+	svc, _, c := newService(t)
+	svc.SetMessageProfiles(messageprofiles.New(orgID, nil).WithWrites(nil, c, templates.New(c, c)))
+	row := profileRow(t)
+	q := &profileTransaction{source: row}
+	before := routeOf(row)
+	if err := svc.readPresentation(&before, row); err != nil {
+		t.Fatal(err)
+	}
+	saved := before
+	saved.OwnMessageLayout = true
+	saved.MessageLayout = DefaultMessageLayout()
+	saved.MessageLayout.AlertsListed = 3
+	if err := svc.savePresentation(t.Context(), q, before, &saved, Input{MessageLayout: &saved.MessageLayout}); err != nil {
+		t.Fatal(err)
+	}
+	delta, err := saved.LegacyEdits()
+	if err != nil || len(delta) != 4 || len(saved.MessageProfile.Legacy) != 8 {
+		t.Fatalf("whole layout and delta: %+v %v", delta, err)
+	}
+	for ch, changes := range delta {
+		if len(changes) != 1 || changes[0].Field != "/message_layout/alerts_listed" || changes[0].Value != 3 || changes[0].Reset {
+			t.Fatalf("%s changed an unrequested field: %+v", ch, changes)
+		}
+	}
+	// A copy now has a channel limit. Read the current parent while saving
+	// a reset, before any worker is able to see a later parent.
+	var doc messageprofiles.Document
+	if err := json.Unmarshal(row.ProfileDocument, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc.ProfileChannels = map[string]messageprofiles.Override{"telegram": {Changes: []messageprofiles.Change{{ID: alertID, Settings: map[string]any{"limit": 7}}}}}
+	q.source.ProfileKey = pgtype.Text{}
+	q.source.ProfileDocument, _ = json.Marshal(doc)
+	reset := saved
+	reset.OwnMessageLayout = false
+	reset.MessageLayout = DefaultMessageLayout()
+	if err := svc.savePresentation(t.Context(), q, saved, &reset, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	delta, err = reset.LegacyEdits()
+	if err != nil || len(delta) != 4 {
+		t.Fatalf("reset: %+v %v", delta, err)
+	}
+	for ch, changes := range delta {
+		v := messageprofiles.Legacy{}
+		v.ApplyValues(changes)
+		if ch == "telegram" && v.Limit != 7 || ch != "telegram" && v.Limit != 5 || slices.ContainsFunc(changes, func(c messageprofiles.LegacyChange) bool { return !c.Reset }) {
+			t.Fatalf("reset for %s: %+v", ch, changes)
+		}
 	}
 }

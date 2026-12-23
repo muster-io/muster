@@ -373,7 +373,7 @@ export const getUpdateRouteUrl = (routeId: string,) => {
 }
 
 /**
- * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
+ * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
  * @summary Update a Route
  */
 export const updateRoute = async (routeId: string,
@@ -725,7 +725,7 @@ export const getMoveOpenAlertGroupsUrl = (routeId: string,) => {
 }
 
 /**
- * Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it.
+ * Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. In isolated development the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
  * @summary Move open Alert Groups to the Default route
  */
 export const moveOpenAlertGroups = async (routeId: string, options?: Parameters<typeof apiFetch>[1]): Promise<MovedAlertGroups> => {

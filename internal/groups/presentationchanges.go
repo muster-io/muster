@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package groups
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/db"
+	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/organization"
+	orgdb "github.com/muster-io/muster/internal/organization/dbgen"
+	"github.com/muster-io/muster/internal/routing"
+	routingdb "github.com/muster-io/muster/internal/routing/dbgen"
+)
+
+// ReadPresentation is the common read for subsequent events and claimed
+// work. Desired changes are visible immediately, even before their wake-up.
+// No result selects the preceding renderer during a rolling upgrade.
+func ReadPresentation(ctx context.Context, tx DBTX, orgID, groupID int64) (*Presentation, int64, error) {
+	row, err := dbgen.New(tx).EffectivePresentation(ctx, dbgen.EffectivePresentationParams{OrgID: orgID, AlertGroupID: groupID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the Alert Group presentation: %w", err)
+	}
+	p, err := decodePresentation(row.Document)
+	return p, row.Revision, err
+}
+
+func decodePresentation(raw []byte) (*Presentation, error) {
+	var p Presentation
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, fmt.Errorf("decode the Alert Group presentation: %w", err)
+	}
+	for _, ch := range []string{"mattermost", "slack", "telegram", "bridge"} {
+		if len(p.Channels[ch].Blocks) == 0 {
+			return nil, errors.New("incomplete Alert Group presentation")
+		}
+	}
+	return &p, nil
+}
+
+// One entry per changed field. Channel values are resolved at commit, even
+// on reset. Older entries for other fields keep their original revision.
+type presentationField struct {
+	Revision int64 `json:"revision"`
+	Reset    bool  `json:"reset"`
+	Value    any   `json:"value"`
+}
+
+type presentationEdit struct {
+	fields map[string]presentationField
+	edits  messageprofiles.LegacyEdits
+}
+
+func (e *presentationEdit) put(path string, value any, reset bool) {
+	e.fields[path] = presentationField{Reset: reset, Value: value}
+}
+
+func routeEdit(before, next routing.Route, changes messageprofiles.LegacyEdits) presentationEdit {
+	e := presentationEdit{fields: map[string]presentationField{}, edits: changes}
+	for ch, edits := range changes {
+		for _, change := range edits {
+			path := string(change.Field)
+			entry, found := e.fields[path]
+			if !found {
+				entry = presentationField{Reset: change.Reset, Value: map[string]any{}}
+				e.fields[path] = entry
+			}
+			entry.Value.(map[string]any)[ch] = change.Value
+		}
+	}
+	a, b := before.Policy, next.Policy
+	if a.Language != b.Language {
+		e.put("/policy/language", b.Language, false)
+	}
+	if !slices.Equal(a.SnoozeDurationsSeconds, b.SnoozeDurationsSeconds) {
+		e.put("/policy/snooze_durations_seconds", b.SnoozeDurationsSeconds, false)
+	}
+	template := func(path string, old, now *string) {
+		if old == nil && now == nil || old != nil && now != nil && *old == *now {
+			return
+		}
+		value := ""
+		if now != nil {
+			value = *now
+		}
+		e.put("/policy/templates/"+path, value, now == nil)
+	}
+	template("root_message", a.Templates.RootMessage, b.Templates.RootMessage)
+	template("line", a.Templates.Line, b.Templates.Line)
+	return e
+}
+
+func organizationEdit(a, b organization.Organization) presentationEdit {
+	e := presentationEdit{fields: map[string]presentationField{}}
+	for path, pair := range map[string][2]string{
+		"/severity_label": {a.SeverityLabel, b.SeverityLabel}, "/team_label": {a.TeamLabel, b.TeamLabel},
+		"/time_zone": {a.TimeZone, b.TimeZone}, "/workday_start": {a.WorkdayStart, b.WorkdayStart},
+		"/week_start": {a.WeekStart, b.WeekStart},
+	} {
+		if pair[0] != pair[1] {
+			e.put(path, pair[1], false)
+		}
+	}
+	if !slices.Equal(a.InstanceLabels, b.InstanceLabels) {
+		e.put("/instance_labels", b.InstanceLabels, false)
+	}
+	return e
+}
+
+func (e presentationEdit) apply(p *Presentation, key []string) error {
+	recompute := false
+	for path, f := range e.fields {
+		switch path {
+		case "/policy/templates/root_message":
+			p.Root = f.Value.(string)
+		case "/policy/templates/line":
+			p.Line = f.Value.(string)
+		case "/policy/language":
+			p.Language = f.Value.(string)
+		case "/policy/snooze_durations_seconds":
+			p.SnoozeDurations = f.Value.([]int64)
+		case "/severity_label":
+			p.SeverityLabel, recompute = f.Value.(string), true
+		case "/team_label":
+			p.TeamLabel, recompute = f.Value.(string), true
+		case "/time_zone":
+			p.TimeZone = f.Value.(string)
+		case "/workday_start":
+			p.WorkdayStart = f.Value.(string)
+		case "/week_start":
+			p.WeekStart = f.Value.(string)
+		case "/instance_labels":
+			p.InstanceLabels = f.Value.([]string)
+		case "/message_labels":
+			p.OwnLabels = !f.Reset
+			var resolved messageprofiles.Legacy
+			resolved.ApplyValues(e.edits["mattermost"])
+			p.Labels = resolved.Labels
+		default:
+			if strings.HasPrefix(path, "/message_layout/") {
+				p.OwnLayout = !f.Reset
+			}
+		}
+	}
+	if recompute && !p.OwnLabels {
+		p.Labels = routing.MessageLabels(nil, key, p.SeverityLabel, p.TeamLabel)
+	}
+	if p.Layouts == nil {
+		p.Layouts = map[string]routing.MessageLayout{}
+	}
+	for _, ch := range []string{"mattermost", "slack", "telegram", "bridge"} {
+		c := p.Channels[ch]
+		if len(e.edits[ch]) == 0 {
+			continue
+		}
+		if err := c.ApplyPinned(e.edits[ch]); err != nil {
+			return err
+		}
+		p.Channels[ch] = c
+		layout, ok := p.Layouts[ch]
+		if !ok {
+			layout = routing.DefaultMessageLayout()
+		}
+		p.Layouts[ch] = layout.WithLegacy(e.edits[ch])
+	}
+	return nil
+}
+
+// SaveRoutePresentation runs with the Route already locked. Profile and
+// assignment-only edits never enter the group walk.
+func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, before, next routing.Route) (bool, error) {
+	changes, err := next.LegacyEdits()
+	if err != nil {
+		return false, err
+	}
+	edit := routeEdit(before, next, changes)
+	if len(edit.fields) == 0 {
+		return true, nil
+	}
+	kind := KindRouteMessageSettings
+	if _, labels := edit.fields["/message_labels"]; labels {
+		kind = KindRouteMessageLabels
+	}
+	return s.captureEdit(ctx, dbgen.New(tx), before.ID, kind, edit)
+}
+
+// SaveOrganizationPresentation orders a settings save with every Route's
+// creation, Reopen, Unresolve and move. No profile defaults enter this edit.
+func (s *Service) SaveOrganizationPresentation(ctx context.Context, tx orgdb.DBTX, before, next organization.Organization) (bool, error) {
+	q := dbgen.New(tx)
+	if err := q.LockPresentationRoutes(ctx, s.orgID); err != nil {
+		return false, err
+	}
+	return s.captureEdit(ctx, q, 0, KindOrganizationMessageSettings, organizationEdit(before, next))
+}
+
+type presentationWakeups interface {
+	WakePresentationRoute(context.Context, dbgen.WakePresentationRouteParams) error
+	NotifyPresentationWork(context.Context) error
+}
+
+type presentationSaves interface {
+	presentationWakeups
+	StartPresentation(context.Context, dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error)
+	LockPresentationWork(context.Context, int64) (int64, error)
+	PresentationRecipients(context.Context, dbgen.PresentationRecipientsParams) ([]dbgen.PresentationRecipientsRow, error)
+	SavePresentationChange(context.Context, dbgen.SavePresentationChangeParams) (int64, error)
+}
+
+func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID int64, kind string, edit presentationEdit) (bool, error) {
+	mode, err := q.StartPresentation(ctx, dbgen.StartPresentationParams{OrgID: s.orgID, Development: s.development, LiveSince: s.real.Now().Add(-keyring.LiveExpiry)})
+	if err != nil || mode.Legacy {
+		return false, err
+	}
+	if _, err := q.LockPresentationWork(ctx, s.orgID); err != nil {
+		return false, err
+	}
+	rows, err := q.PresentationRecipients(ctx, dbgen.PresentationRecipientsParams{OrgID: s.orgID, RouteID: routeID})
+	if err != nil {
+		return false, err
+	}
+	work := map[int64]bool{}
+	legacy := false
+	for _, row := range rows {
+		if row.Legacy {
+			legacy = true
+			continue
+		}
+		p, err := decodePresentation(row.Document)
+		if err != nil {
+			return false, err
+		}
+		if err := edit.apply(p, row.GroupKeyLabels); err != nil {
+			return false, err
+		}
+		revision := row.Revision + 1
+		for key, field := range edit.fields {
+			field.Revision = revision
+			edit.fields[key] = field
+		}
+		fields, err := json.Marshal(edit.fields)
+		if err != nil {
+			return false, err
+		}
+		doc, err := json.Marshal(p)
+		if err != nil {
+			return false, err
+		}
+		n, err := q.SavePresentationChange(ctx, dbgen.SavePresentationChangeParams{OrgID: s.orgID, AlertGroupID: row.ID,
+			WorkRouteID: row.RouteID, Revision: revision, Fields: fields, Document: doc})
+		if err != nil {
+			return false, err
+		}
+		if n != 1 {
+			return false, errors.New("concurrent Alert Group presentation revision")
+		}
+		work[row.RouteID] = true
+	}
+	for route := range work {
+		if err := s.wakePresentation(ctx, q, route, kind); err != nil {
+			return false, err
+		}
+	}
+	return !legacy, nil
+}
+
+func (s *Service) wakePresentation(ctx context.Context, q presentationWakeups, routeID int64, kind string) error {
+	if err := q.WakePresentationRoute(ctx, dbgen.WakePresentationRouteParams{
+		OrgID: s.orgID, RouteID: routeID, Kind: kind, RequestedAt: s.clock.Now().UTC(),
+	}); err != nil {
+		return err
+	}
+	return q.NotifyPresentationWork(ctx)
+}
+
+type presentationProgress interface {
+	PendingPresentationChanges(context.Context, dbgen.PendingPresentationChangesParams) ([]dbgen.PendingPresentationChangesRow, error)
+	FinishPresentationChange(context.Context, dbgen.FinishPresentationChangeParams) (int64, error)
+}
+
+// presentationBatch never uses the Route's current recipient list or the
+// cursor of a previous batch. A later save can dirty even a lower group ID.
+// The group locks cover reading the current lifecycle state, rendering it
+// through the dispatcher and comparing the revision before acknowledging.
+func (s *Service) presentationBatch(ctx context.Context, q Queries, work presentationProgress, l db.Lease, row dbgen.LockOpenGroupUpdateRow, limit int, after *committed) (batchOutcome, error) {
+	rows, err := work.PendingPresentationChanges(ctx, dbgen.PendingPresentationChangesParams{
+		OrgID: s.orgID, RouteID: row.RouteID.Int64, Lim: int32(limit), //nolint:gosec // G115: the worker's bounded batch size
+	})
+	if err != nil {
+		return batchOutcome{}, err
+	}
+	ids := make([]int64, len(rows))
+	for i, next := range rows {
+		ids[i] = next.AlertGroupID
+	}
+	// Team classification is an independent team_evaluation job. An edit
+	// never expands its recipients through the current Route or its Teams.
+	changed, err := s.rerender(ctx, q, ids, after)
+	if err != nil {
+		return batchOutcome{}, err
+	}
+	for _, next := range rows {
+		n, err := work.FinishPresentationChange(ctx, dbgen.FinishPresentationChangeParams{
+			OrgID: s.orgID, RouteID: row.RouteID.Int64, AlertGroupID: next.AlertGroupID, Revision: next.DesiredRevision,
+		})
+		if err != nil {
+			return batchOutcome{}, err
+		}
+		if n != 1 {
+			return batchOutcome{}, errors.New("lost Alert Group presentation revision")
+		}
+	}
+	out := batchOutcome{changed: changed, done: len(ids) < limit}
+	if out.done {
+		err = q.DeleteOpenGroupUpdate(ctx, dbgen.DeleteOpenGroupUpdateParams{OrgID: s.orgID, ID: row.ID})
+	} else {
+		err = q.AdvanceOpenGroupUpdate(ctx, dbgen.AdvanceOpenGroupUpdateParams{
+			OrgID: s.orgID, ID: row.ID, AfterAlertGroupID: ids[len(ids)-1], LeaseUntil: l.Clocks.Real.Now().UTC().Add(l.Duration),
+		})
+	}
+	return out, err
+}

@@ -413,7 +413,7 @@ SELECT EXISTS (
 WITH pending AS (
     SELECT u.id
     FROM open_group_updates u
-    WHERE u.org_id = @org_id AND u.route_id = @route_id AND u.leased_by IS NULL
+    WHERE u.org_id = @org_id AND u.route_id = @route_id AND NOT u.presentation_work AND u.leased_by IS NULL
       AND (u.kind = @kind::text
            OR (u.kind IN ('route_message_labels', 'route_message_settings')
                AND @kind::text IN ('route_message_labels', 'route_message_settings')))

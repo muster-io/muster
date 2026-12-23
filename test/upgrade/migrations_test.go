@@ -86,6 +86,7 @@ func TestUpgradeMigrations(t *testing.T) {
 			if want >= 90 && (guards != 11 || metadata != 4) || want < 90 && (guards != 0 || metadata != 0) {
 				t.Fatalf("schema %d guards=%d metadata=%d", want, guards, metadata)
 			}
+			checkPresentationChanges(t, d.Pool, want)
 			expected := 2 * (min(want, 89) - baselineSchema)
 			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {
 				t.Fatalf("schema %d: profiles=%t route columns=%t validated=%d: %v", want, profiles, choices, validated, err)

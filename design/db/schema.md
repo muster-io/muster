@@ -241,9 +241,11 @@
   [`0088_message_profiles`](../../internal/db/migrations/0088_message_profiles.up.sql)
   (Message profiles, the Organization default and status styles, C-44.FR-1),
   [`0089_route_message_profiles`](../../internal/db/migrations/0089_route_message_profiles.up.sql)
-  (the Message profile selection and differences on a Route, C-44.FR-4), and
+  (the Message profile selection and differences on a Route, C-44.FR-4),
   [`0090_group_presentations`](../../internal/db/migrations/0090_group_presentations.up.sql)
-  (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32), in
+  (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32), and
+  [`0091_presentation_changes`](../../internal/db/migrations/0091_presentation_changes.up.sql)
+  (legacy edits for the open Alert Groups at commit, C-44.FR-8), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -367,7 +369,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Platform state | `keyring_state`, `replicas`, `runtime_state`, `downtime_periods` | runtime, Leader, CLI | stale replicas pruned |
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
 | Message profiles | `message_profiles` | messageprofiles | Built-ins are permanent |
-| Alert Group presentations | `alert_group_presentations` | groups | with the Alert Group summary |
+| Alert Group presentations | `alert_group_presentations`, `alert_group_presentation_changes` | groups | with the Alert Group summary |
 | Message profile upgrade | `message_profile_upgrade`, `message_profile_dirty`, `message_profile_drain` | groups, keyring, database triggers | a completed sweep clears its checkpoint |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
@@ -1563,6 +1565,19 @@ The previous production reader, delivery queue, leases and operation keys remain
   owner counts as legacy. Match a replica ID exactly, also accepting that ID with the suffix
   `/stale-scan` on `ingest_claims` alone. Neither deleting a replica record nor observing zero
   counts activates delivery.
+
+Migration 0091 adds the optional result of legacy changes alongside the immutable presentation.
+In isolated development a settings transaction locks the relevant Routes against opening, reopening
+and moving groups. It locks open Alert Groups by ID against resolution and writes the cumulative
+effective document, the changed fields with their values, reset flags and revisions, and the desired
+revision for each recipient. A later event reads this result immediately. Neither deletion of a
+profile nor a later change of parent is needed to interpret it.
+
+One marked `open_group_updates` row per Route wakes the existing worker. It reads only recorded IDs
+whose applied revision is behind, under the same ordering lock as the saves and moves. A move
+transfers pending work to the Default route. A batch renders the locked current state and acknowledges
+only that revision in the same transaction. Older rows keep their original cursor and lease semantics.
+Production and a mixed installation keep using the preceding path until activation.
 
 Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 [ADR-0016](../adr/0016-flat-domain-packages-command-layer-and-architecture-lints.md). Written only by `groups`, through

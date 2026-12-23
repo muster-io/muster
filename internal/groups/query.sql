@@ -1560,7 +1560,7 @@ WITH due AS MATERIALIZED (
 UPDATE open_group_updates u
 SET leased_by = @owner::text, lease_until = @lease_until::timestamptz
 WHERE u.org_id = @org_id AND u.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
+RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id, u.presentation_work,
           coalesce((SELECT r.public_id
                     FROM routes r
                     WHERE r.org_id = @org_id AND r.id = u.route_id), '')::text AS route_public_id,
@@ -1589,7 +1589,7 @@ RETURNING u.id, u.kind, u.route_id, u.requested_at, u.after_alert_group_id,
 -- and the change of the window that its walk covers (requested_at) — no row when the lease was lost.
 -- name: LockOpenGroupUpdate :one
 SELECT id, kind, route_id, destination_id, team_id, user_id, service_account_id, after_alert_group_id,
-       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked
+       maintenance_window_id, cause, affected_count, requested_at, webhook_reach_checked, presentation_work
 FROM open_group_updates
 WHERE org_id = @org_id AND id = @id AND leased_by = @owner::text AND lease_until > @now::timestamptz
 FOR NO KEY UPDATE;
@@ -2512,3 +2512,82 @@ WITH completed AS (
 UPDATE message_profile_dirty d SET after_group_id = @after_group_id
 WHERE d.org_id = @org_id AND d.source = @source AND d.source_id = @source_id AND d.revision = @revision
   AND NOT @finished::boolean;
+
+-- The Route lock taken by a save or a move precedes this lock. An Organization
+-- save takes all the Route locks in ID order. Grouping and Unresolve hold a
+-- shared lock on the Route before they open or reopen a group.
+-- name: LockPresentationRoutes :exec
+SELECT id FROM routes
+WHERE org_id = @org_id AND deleted_at IS NULL
+ORDER BY id FOR NO KEY UPDATE;
+
+-- Serialize saves, transfers and claims before locking group or queue rows.
+-- KEY SHARE by ordinary writers remains compatible. A pending upgrade or a
+-- mixed installation still runs the preceding walk.
+-- name: LockPresentationWork :one
+SELECT org_id FROM message_profile_upgrade
+WHERE org_id = @org_id
+FOR NO KEY UPDATE;
+
+-- name: PresentationRecipients :many
+-- Use the dispatcher's main-before-attached order. A resolution while
+-- waiting for a lock rechecks the open predicate under READ COMMITTED.
+SELECT g.id, g.route_id, g.group_key_labels, coalesce(p.legacy, true)::boolean AS legacy,
+       coalesce(c.desired_revision, 0)::bigint AS revision, coalesce(c.document, p.document)::jsonb AS document
+FROM alert_groups g
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = g.id
+WHERE g.org_id = @org_id AND (@route_id::bigint = 0 OR g.route_id = @route_id)
+  AND g.status <> 'resolved'
+ORDER BY coalesce(g.attached_to_id, g.id), g.attached_to_id IS NOT NULL, g.id
+FOR NO KEY UPDATE OF g;
+
+-- name: SavePresentationChange :execrows
+INSERT INTO alert_group_presentation_changes
+    (org_id, alert_group_id, work_route_id, desired_revision, fields, document)
+VALUES (@org_id, @alert_group_id, @work_route_id, @revision::bigint, @fields::jsonb, @document::jsonb)
+ON CONFLICT (org_id, alert_group_id) DO UPDATE SET
+    work_route_id = excluded.work_route_id, desired_revision = excluded.desired_revision,
+    fields = alert_group_presentation_changes.fields || excluded.fields, document = excluded.document
+WHERE alert_group_presentation_changes.org_id = @org_id
+  AND alert_group_presentation_changes.desired_revision + 1 = excluded.desired_revision;
+
+-- name: EffectivePresentation :one
+SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision
+FROM alert_group_presentations p
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
+WHERE p.org_id = @org_id AND p.alert_group_id = @alert_group_id AND NOT p.legacy;
+
+-- name: WakePresentationRoute :exec
+-- LockPresentationWork serializes this insert with the last batch, even
+-- when the existing row has already been leased. Never invalidate its lease.
+INSERT INTO open_group_updates (org_id, kind, route_id, requested_at, presentation_work)
+SELECT @org_id, @kind::text, @route_id::bigint, @requested_at::timestamptz, true
+WHERE NOT EXISTS (SELECT FROM open_group_updates u
+    WHERE u.org_id = @org_id AND u.route_id = @route_id AND u.presentation_work);
+
+-- name: NotifyPresentationWork :exec
+SELECT pg_notify('muster_open_group_updates', '');
+
+-- name: PendingPresentationChanges :many
+-- LockPresentationWork excludes moves and new saves. The dispatcher then
+-- takes the Alert Group locks, including attached groups, in its own order.
+SELECT c.alert_group_id, c.desired_revision
+FROM alert_group_presentation_changes c
+JOIN alert_groups g ON g.org_id = @org_id AND g.id = c.alert_group_id
+WHERE c.org_id = @org_id AND c.work_route_id = @route_id AND g.route_id = @route_id
+  AND c.applied_revision < c.desired_revision
+ORDER BY c.alert_group_id LIMIT @lim;
+
+-- name: FinishPresentationChange :execrows
+UPDATE alert_group_presentation_changes SET applied_revision = @revision::bigint
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND work_route_id = @route_id
+  AND desired_revision = @revision AND applied_revision < @revision;
+
+-- name: TransferPresentationWork :execrows
+UPDATE alert_group_presentation_changes c SET work_route_id = @to_route_id::bigint
+FROM alert_groups g
+WHERE c.org_id = @org_id AND c.work_route_id = @from_route_id
+  AND g.org_id = @org_id AND g.id = c.alert_group_id
+  AND g.moved_from_route_id = @from_route_id AND g.route_id = @to_route_id
+  AND c.applied_revision < c.desired_revision;
