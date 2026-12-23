@@ -12,15 +12,17 @@ import type {
 
 import type {
   MessageProfile,
-  MessageProfileList
+  MessageProfileList,
+  MessageProfilePreview
 } from '../../model';
 
 import {
   getGetMessageProfileResponseMock,
-  getListMessageProfilesResponseMock
+  getListMessageProfilesResponseMock,
+  getPreviewMessageProfileResponseMock
 } from './message-profiles.faker';
 
-export { getListMessageProfilesResponseMock, getGetMessageProfileResponseMock } from './message-profiles.faker';
+export { getListMessageProfilesResponseMock, getGetMessageProfileResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
 
 
 export const getListMessageProfilesMockHandler = (overrideResponse?: MessageProfileList | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<MessageProfileList> | MessageProfileList), options?: RequestHandlerOptions) => {
@@ -46,7 +48,20 @@ export const getGetMessageProfileMockHandler = (overrideResponse?: MessageProfil
       })
   }, options)
 }
+
+export const getPreviewMessageProfileMockHandler = (overrideResponse?: MessageProfilePreview | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<MessageProfilePreview> | MessageProfilePreview), options?: RequestHandlerOptions) => {
+  return http.post('*/message-profile-previews', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getPreviewMessageProfileResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
 export const getMessageProfilesMock = () => [
   getListMessageProfilesMockHandler(),
-  getGetMessageProfileMockHandler()
+  getGetMessageProfileMockHandler(),
+  getPreviewMessageProfileMockHandler()
 ]
