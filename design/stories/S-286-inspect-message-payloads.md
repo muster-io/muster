@@ -24,7 +24,7 @@ acceptance:
   - "[C-45.FR-10, C-45.AC-3] No live callback action, credential, signature or sensitive URL parameter is present in the export. Invalidated results cannot be downloaded. A denied clipboard operation leaves download usable."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1015
 ---
 
 # S-286. Inspect Bridge blocks and export sanitized payloads (FE)

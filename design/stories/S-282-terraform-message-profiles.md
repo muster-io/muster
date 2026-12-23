@@ -37,7 +37,7 @@ acceptance:
   - "[C-44.FR-35, C-44.AC-28] Drift after planning invalidates a destructive operation. Removing a singleton resource with destroy clears the management mark only. Removing it only from state keeps the mark. An unsupported server fails before mutation."
 verify: "make ci testacc"
 operator_attention: true
-issue: null
+issue: 1011
 ---
 
 # S-282. Manage Message profiles and explicit assignments in Terraform and OpenTofu (BE)

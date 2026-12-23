@@ -29,7 +29,7 @@ acceptance:
   - "[C-45.FR-10, C-45.FR-11, C-45.AC-8] Without a valid reference, matching user, permissions and unexpired session the old posts stay inaccessible. Cancellation makes no call. Unknown results show the duplicate risk and explain why cleanup may be impossible."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1019
 ---
 
 # S-290. Manage editor tests and resume a restored tab (FE)

@@ -40,7 +40,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-35, C-44.AC-3] Reject a system write, stale ETag, foreign Team, invalid emoji or failing title, body, line or Ack Timeout template without changing stored content. Require the impact operation for dependent resets."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 988
 ---
 
 # S-259. Create independent profiles and choose the Organization defaults (BE)

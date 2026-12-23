@@ -50,7 +50,7 @@ acceptance:
   - "[C-45.FR-11, C-45.AC-7] No target change, lost permission, missing ID, unsupported delete capability or expired session can trigger a delete on another message. Never clean C-42 or live posts. A stale test button stays inert."
 verify: "make ci test-integration e2e-go upgrade-check"
 operator_attention: false
-issue: null
+issue: 1031
 ---
 
 # S-302. Manually remove known test posts of the active editor session (BE)

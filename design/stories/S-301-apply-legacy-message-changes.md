@@ -37,7 +37,7 @@ acceptance:
   - "[C-44.FR-31, C-44.FR-32, C-44.AC-8] An ambiguous pinned variant prevents even a uniquely mapped current Route update. Repeating a claimed job cannot restore stale Desired state or leak the patch to another Route."
 verify: "make ci test-integration e2e-go upgrade-check"
 operator_attention: false
-issue: null
+issue: 1030
 ---
 
 # S-301. Preserve the recipients and order of legacy edits (BE)

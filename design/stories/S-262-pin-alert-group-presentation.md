@@ -38,7 +38,7 @@ acceptance:
   - "[C-44.FR-31, C-44.FR-32, C-44.AC-7] A late legacy write leaves dirty work or is refused at activation. Crash and resume creates neither holes nor duplicates. No backfill alone publishes or edits a Root message."
 verify: "make ci test-integration e2e-go upgrade-check"
 operator_attention: false
-issue: null
+issue: 991
 ---
 
 # S-262. Pin complete presentation at Alert Group creation (BE)

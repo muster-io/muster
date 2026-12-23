@@ -27,7 +27,7 @@ acceptance:
   - "[C-46.FR-9, C-46.FR-10, C-46.AC-6] An evicted version, deleted profile, missing rule, second writer or cancelled operation cannot overwrite local work. A removed dependency must be repaired or explicitly removed before save."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1026
 ---
 
 # S-297. Restore historical content through a reviewable draft (FE)

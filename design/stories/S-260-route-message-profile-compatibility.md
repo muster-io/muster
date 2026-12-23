@@ -33,7 +33,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-31, C-44.AC-4] An ambiguous field in an extended profile returns 422 with an RFC 9457 pointer and a remedy. Reject conflicting old and new inputs atomically. A token restricted to routes:write can still perform a valid old update."
 verify: "make ci test-integration e2e-go"
 operator_attention: false
-issue: null
+issue: 989
 ---
 
 # S-260. Assign a Message profile to a Route and preserve the old REST view (BE)

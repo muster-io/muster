@@ -25,7 +25,7 @@ acceptance:
   - "[C-46.FR-10, C-46.AC-3] A second concurrent change restarts comparison. Cancelling, an invalid merged document or a rejected impact analysis never discards the draft or silently resurrects a deleted block."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1022
 ---
 
 # S-293. Compare and merge conflicting profile and Route edits (FE)

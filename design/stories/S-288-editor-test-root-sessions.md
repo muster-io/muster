@@ -52,7 +52,7 @@ acceptance:
   - "[C-45.FR-10, C-45.FR-11, C-45.AC-5] Another user, changed target or expired session cannot edit. A failed or unknown outcome never renews activity. No real mentions, commands, Broken change or real delivery counts occur. Audit the operation and outcome. On a reused connection even a transport replay counts as a second request."
 verify: "make ci test-integration e2e-go E2E_REPLICAS=2"
 operator_attention: false
-issue: null
+issue: 1017
 ---
 
 # S-288. Send and update a marked test Root message in an editor session (BE)

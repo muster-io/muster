@@ -26,7 +26,7 @@ acceptance:
   - "[C-46.FR-9, C-46.FR-10, C-46.AC-5] An evicted version is reported unavailable. Missing rules are identified. Readers without preview or write permission cannot exercise those operations. Cancelling a lower limit preserves history."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1025
 ---
 
 # S-296. Inspect saved versions and confirm irreversible history deletion (FE)

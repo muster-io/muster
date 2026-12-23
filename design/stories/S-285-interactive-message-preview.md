@@ -25,7 +25,7 @@ acceptance:
   - "[C-45.FR-10, C-45.AC-2] Invalid JSON identifies the field. An expired real example cannot leave another user's result on screen. Changing an input during a request invalidates even a late successful response."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1014
 ---
 
 # S-285. Control the preview source, mode and selected event (FE)

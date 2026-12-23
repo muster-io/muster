@@ -38,7 +38,7 @@ acceptance:
   - "[C-45.FR-11, C-45.AC-4] The target analysis is testable in isolated dev. Before activation editor session operations remain closed and cannot enqueue work. A feature flag alone is not sufficient evidence of edit, delete or replay support. Verify each row of the channel matrix before accepting new operations."
 verify: "make ci test-integration e2e-go upgrade-check"
 operator_attention: false
-issue: null
+issue: 1016
 ---
 
 # S-287. Mark test Destinations and bind confirmation to the actual target (BE)

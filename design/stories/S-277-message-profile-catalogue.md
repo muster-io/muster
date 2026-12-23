@@ -25,7 +25,7 @@ acceptance:
   - "[C-44.FR-30, C-44.FR-35, C-44.AC-23] Protected profiles have no save or delete action. A change requiring dependent resets is held for impact confirmation. A failed save keeps the entered values."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1006
 ---
 
 # S-277. Open the Message profile catalogue and select an Organization default (FE)

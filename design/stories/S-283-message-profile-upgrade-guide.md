@@ -30,7 +30,7 @@ acceptance:
   - "[C-44.AC-29] The guide distinguishes body-only bridges, prior layouts and current blocks, documents a failed ambiguous write and makes no downgrade promise. No release relies on a future provider tag."
 verify: "make ci docs-check"
 operator_attention: false
-issue: null
+issue: 1012
 ---
 
 # S-283. Document and verify the change from legacy layouts to Message profiles

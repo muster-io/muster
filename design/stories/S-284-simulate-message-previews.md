@@ -33,7 +33,7 @@ acceptance:
   - "[C-45.FR-10, C-45.AC-1] An oversized or invalid input, an unavailable Alert Group or a missing read permission fails before rendering. Simulation never ingests, persists a sample, creates an Alert Group, runs an action or sends a request to the channel."
 verify: "make ci e2e-go"
 operator_attention: false
-issue: null
+issue: 1013
 ---
 
 # S-284. Preview examples, real Alert Groups and Alertmanager JSON (BE)

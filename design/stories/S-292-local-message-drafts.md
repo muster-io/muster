@@ -23,7 +23,7 @@ acceptance:
   - "[C-46.FR-10, C-46.AC-2] A storage failure keeps the form and last good copy, with a visible warning. Real examples, imported JSON, rendered output, payloads, test references and Undo stacks never enter persisted drafts."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1021
 ---
 
 # S-292. Recover separate browser drafts for concurrent editors (FE)

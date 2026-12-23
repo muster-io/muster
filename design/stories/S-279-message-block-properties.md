@@ -29,7 +29,7 @@ acceptance:
   - "[C-44.FR-33, C-44.AC-25] An incompatible compact format reports the responsible field before save. Switching to the detailed format preserves selected labels. Disabling buttons does not change the Destination set."
 verify: "make ci e2e"
 operator_attention: false
-issue: null
+issue: 1008
 ---
 
 # S-279. Configure block content, order, visibility and shortening (FE)
