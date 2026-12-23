@@ -178,6 +178,11 @@ func TestIntegrationMessageProfileWrites(t *testing.T) {
 		if err := Ensure(ctx, store, orgID, t0); err != nil {
 			t.Fatal(err)
 		}
+		// The migrated test database has no Leader to create the Audit log partition for t0.
+		if _, err := pool.Exec(ctx, `CREATE TABLE audit_log_p202610 PARTITION OF audit_log
+			FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')`); err != nil {
+			t.Fatal(err)
+		}
 		svc := profileWriter(orgID, store)
 		list, err := svc.List(ctx, 0, 10)
 		if err != nil || len(list.Items) != 2 {
