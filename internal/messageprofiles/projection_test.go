@@ -6,6 +6,7 @@ package messageprofiles
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -525,5 +526,146 @@ func TestLegacyDefaultsAfterRemovingParentSettings(t *testing.T) {
 	if !got.Summary || !got.Description || !got.ShowLabels || !got.Alerts || !got.Links || got.Limit != defaults.Limit ||
 		!slices.Equal(got.Labels, defaults.Labels) || !slices.Equal(got.Fields, defaults.Fields) {
 		t.Fatalf("old snapshot won over parent defaults: %+v", got)
+	}
+}
+
+// Exercise the same Encode/JSON boundary as a saved Route. Compare both
+// the inputs to the resolver and its order, settings and source paths.
+func storedPositions(t *testing.T, d Differences) Differences {
+	t.Helper()
+	raw, err := d.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Differences
+	if raw != nil {
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return decoded
+}
+
+func TestLegacyOrderPositionsRoundTrip(t *testing.T) {
+	doc := builtin(Compact)
+	id := func(kind string) string { b, _ := one(Resolved{Blocks: doc.Blocks}, kind); return b.ID }
+	notes, links, alerts := id("annotations"), id("links"), id("alerts")
+	summary, desc, labels, info := id("summary"), id("description"), id("labels"), id("information")
+	reversed := Override{Order: []string{notes, links}, Changes: []Change{{ID: notes, After: links}}}
+	after := Override{Changes: []Change{{ID: links, After: alerts}}}
+	before := Override{Changes: []Change{{ID: notes, Before: links}}}
+	movedPart := Override{Order: []string{alerts, links, summary, notes, desc, labels, info}, Changes: []Change{
+		{ID: labels, After: info, Settings: map[string]any{"caption": "kept"}},
+		{ID: links, Before: notes},
+		{ID: alerts, Before: summary},
+		{ID: desc, After: labels, Before: summary},
+	}}
+	for _, tc := range []struct {
+		name     string
+		original Differences
+	}{
+		{"order and opposite move", Differences{Route: reversed}},
+		{"only Links after Alerts", Differences{Route: after}},
+		{"only Annotations before Description", Differences{Route: Override{Changes: []Change{{ID: notes, Before: desc}}}}},
+		{"only Links after Summary", Differences{Route: Override{Changes: []Change{{ID: links, After: summary}}}}},
+		{"chained extra anchors", Differences{Route: Override{Changes: []Change{{ID: links, After: alerts}, {ID: notes, Before: links}}}}},
+		{"fallback anchor", Differences{Route: Override{Changes: []Change{{ID: links, After: textID, Before: alerts}}}}},
+		{"different positions in every layer", Differences{Route: movedPart, Channels: map[string]Override{
+			"mattermost": reversed, "slack": after, "telegram": before, "bridge": movedPart,
+		}}},
+		{"channel moves only", Differences{Channels: map[string]Override{
+			"mattermost": after, "slack": before, "telegram": {Changes: []Change{{ID: summary, Before: alerts}}}, "bridge": {Changes: []Change{{ID: links, Before: labels}}},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := storedPositions(t, tc.original)
+			previous := original
+			resolve := func(d Differences, ch string) Resolved {
+				t.Helper()
+				var r Resolved
+				var err error
+				if ch == "" {
+					r, err = d.draft(doc).common()
+				} else {
+					r, err = Resolve(d.draft(doc), ch)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			for _, order := range [][]string{{"alerts", "labels", "text", "fields"}, {"fields", "alerts", "text", "labels"}, {"text", "fields", "labels", "alerts"}} {
+				got, err := ApplyLegacy(doc, previous, previous, []LegacyChange{{orderField, order, false}})
+				if err != nil {
+					t.Fatalf("%v: %v", order, err)
+				}
+				got = storedPositions(t, got)
+				ids, _ := layoutIDs(Resolved{Blocks: doc.Blocks}, order)
+				for _, ch := range append([]string{""}, channels...) {
+					r := resolve(got, ch)
+					if !ordered(r, ids) || !slices.Equal(middleIDs(r, ids, false), middleIDs(resolve(original, ch), ids, false)) {
+						t.Fatalf("%s %v: %+v", ch, order, r.Blocks)
+					}
+					for _, c := range original.layer(ch).Changes {
+						if (c.ID == notes || c.ID == links) && !slices.ContainsFunc(got.layer(ch).Changes, func(edit Change) bool { return edit.ID == c.ID && edit.After == c.After && edit.Before == c.Before }) {
+							t.Fatalf("lost anchor in %s: %+v", ch, c)
+						}
+					}
+				}
+				reset, err := ApplyLegacy(doc, got, got, []LegacyChange{{Field: orderField, Reset: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				saved, _ := original.Encode()
+				cleared, _ := reset.Encode()
+				if string(saved) != string(cleared) {
+					t.Fatalf("changed order inputs: %s vs %s", saved, cleared)
+				}
+				reset = storedPositions(t, reset)
+				for _, ch := range append([]string{""}, channels...) {
+					if !reflect.DeepEqual(resolve(original, ch), resolve(reset, ch)) {
+						t.Fatalf("changed resolved layer %q", ch)
+					}
+				}
+				previous = got
+			}
+		})
+	}
+}
+
+func TestLegacyOrderRestoresPositionsOnly(t *testing.T) {
+	doc := builtin(Compact)
+	id := func(kind string) string { b, _ := one(Resolved{Blocks: doc.Blocks}, kind); return b.ID }
+	original := Differences{Route: Override{Order: []string{id("annotations"), id("links")}, Changes: []Change{
+		{ID: id("alerts"), After: id("description"), Settings: map[string]any{"limit": 9}},
+		{ID: id("annotations"), After: id("links")},
+	}}}
+	saved, err := ApplyLegacy(doc, original, original, []LegacyChange{{orderField, []string{"alerts", "labels", "text", "fields"}, false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved = storedPositions(t, saved)
+	edited := storedPositions(t, saved)
+	editSetting(&edited.Route, id("alerts"), "limit", 7, false)
+	edited.Route.Thread = map[string]any{"limit": 2}
+	edited, err = ApplyLegacy(doc, saved, edited, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := ApplyLegacy(doc, edited, edited, []LegacyChange{{Field: orderField, Reset: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	editSetting(&original.Route, id("alerts"), "limit", 7, false)
+	original.Route.Thread = map[string]any{"limit": 2}
+	want, _ := original.Encode()
+	got, _ := restored.Encode()
+	if string(want) != string(got) {
+		t.Fatalf("rolled back other edits: %s vs %s", want, got)
+	}
+	// A deliberate replacement of the layer must not revive its old pins.
+	cleared, err := ApplyLegacy(doc, saved, Differences{}, []LegacyChange{{Field: orderField, Reset: true}})
+	if raw, _ := cleared.Encode(); err != nil || raw != nil {
+		t.Fatalf("explicit clear left %s: %v", raw, err)
 	}
 }

@@ -452,3 +452,71 @@ func TestRouteMessageProfileProjection(t *testing.T) {
 		t.Fatalf("explicit false did not survive the next parent edit: %v", now)
 	}
 }
+
+// TestRouteMessageProfileOrderReset compares the raw Route differences and
+// all four previews before and after an old client's layout edit and reset.
+func TestRouteMessageProfileOrderReset(t *testing.T) {
+	h := Start(t, DevProcess)
+	api := adminAPI(t, h.Replicas[0].App)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	doc := compact["document"].(profileJSON)
+	_, notes := profileBlock(t, doc, "annotations")
+	_, links := profileBlock(t, doc, "links")
+	_, alerts := profileBlock(t, doc, "alerts")
+	id := h.text(t, `SELECT public_id FROM routes WHERE is_default AND deleted_at IS NULL`)
+	rt := layoutRoute{t: t, h: h, api: api, id: id, path: "/api/v1/routes/" + id}
+	raw := fmt.Sprintf(`SELECT message_overrides::text FROM routes WHERE public_id='%s'`, id)
+	previews := func(route profileJSON) map[string][]string {
+		t.Helper()
+		selection := route["message_profile"].(profileJSON)
+		result := map[string][]string{}
+		for _, ch := range []string{"mattermost", "slack", "telegram", "bridge"} {
+			draft := profileJSON{"profile_id": compact["id"], "channel": ch, "route_override": selection["route_override"]}
+			if overrides, ok := selection["route_channels"]; ok {
+				draft["route_channels"] = overrides
+			}
+			out := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+			result[ch] = strs(out["blocks"], "kind")
+		}
+		return result
+	}
+	for _, tc := range []struct {
+		name  string
+		input profileJSON
+		want  []string
+	}{
+		{"opposite move", profileJSON{"order": []any{notes["id"], links["id"]}, "changes": []profileJSON{{"id": notes["id"], "after": links["id"]}}},
+			[]string{"alerts", "links", "annotations", "labels", "summary", "description", "information"}},
+		{"Links after Alerts", profileJSON{"changes": []profileJSON{{"id": links["id"], "after": alerts["id"]}}},
+			[]string{"annotations", "alerts", "links", "labels", "summary", "description", "information"}},
+	} {
+		start := savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"route_override": tc.input} })
+		before := h.text(t, raw)
+		original := previews(start)
+		ordered := savedProfileRoute(rt, func(m profileJSON) {
+			delete(m, "message_profile")
+			m["own_message_layout"] = true
+			m["message_layout"].(profileJSON)["order"] = []string{"alerts", "labels", "text", "fields"}
+		})
+		common := ordered["message_profile"].(profileJSON)["route_override"].(profileJSON)
+		if draftJSON(t, common["changes"]) != draftJSON(t, tc.input["changes"]) {
+			t.Fatalf("%s lost a move: %v", tc.name, common)
+		}
+		for ch, kinds := range previews(ordered) {
+			if len(kinds) < len(tc.want)+1 || !slices.Equal(kinds[1:len(tc.want)+1], tc.want) {
+				t.Fatalf("%s %s: %v", tc.name, ch, kinds)
+			}
+		}
+		if again := savedProfileRoute(rt, func(profileJSON) {}); !reflect.DeepEqual(again, ordered) {
+			t.Fatalf("%s changed on read-back", tc.name)
+		}
+		cleared := savedProfileRoute(rt, func(m profileJSON) {
+			delete(m, "message_profile")
+			m["own_message_layout"] = false
+		})
+		if cleared["own_message_layout"] != false || !reflect.DeepEqual(cleared["message_profile"], start["message_profile"]) ||
+			!reflect.DeepEqual(cleared["message_layout"], start["message_layout"]) || h.text(t, raw) != before || !reflect.DeepEqual(previews(cleared), original) {
+			t.Fatalf("%s reset changed the Route presentation: %v", tc.name, cleared)
+		}
+	}
+}

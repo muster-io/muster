@@ -1501,9 +1501,9 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
 - **`routes.message_profile_id`, `routes.message_overrides`** (0089, C-44.FR-4) — a null reference inherits
   the Organization default, including on the Default route. A composite foreign key checks the Organization.
   The nullable JSON object stores sparse Route and channel overrides by block ID and records which compatibility
-  fields the earlier API set for independent resets. For an order change, `legacy_order_pins` distinguishes
-  extra positions needed to keep sibling order from positions the user already pinned in each layer.
-  Null means no new differences. Both old columns stay
+  fields the earlier API set for independent resets. For an order change, `legacy_positions` preserves
+  each changed layer's original order, change IDs and anchors. Reset restores these inputs before the
+  order merge without rolling back later setting edits. Null means no new differences. Both old columns stay
   writable. The earlier reader and delivery path use only those columns until activation. A change inherited
   from a parent never rewrites the Route or advances its version.
 - **`routes.message_layout`** (migration 0062, C-38.FR-1, FR-2) — the message layout of a Route's own

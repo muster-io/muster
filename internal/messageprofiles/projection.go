@@ -229,9 +229,9 @@ func ApplyLegacy(doc Document, previous, proposal Differences, changes []LegacyC
 	}
 	// A replaced order owns its supplied pins. Do not let a later reset
 	// remove them merely because a past legacy edit used the same ID.
-	for layer := range out.LegacyOrderPins {
-		if !slices.Equal(previous.layer(layer).Order, out.layer(layer).Order) {
-			delete(out.LegacyOrderPins, layer)
+	for layer := range out.LegacyPositions {
+		if !sameValue(positions(previous.layer(layer), nil), positions(out.layer(layer), nil)) {
+			delete(out.LegacyPositions, layer)
 		}
 	}
 	if len(changes) == 0 {
@@ -331,17 +331,17 @@ func conflict(field LegacyField) error {
 	return invalid(string(field), "This edit conflicts with message_profile. Change this setting in only one representation.")
 }
 
-// positions contains only the pins for represented blocks. Moving a custom
-// block does not itself constitute an edit of the legacy order.
+// positions selects order inputs for the given IDs, or all IDs for a whole
+// layer replacement. Changes to settings alone do not replace positions.
 func positions(o Override, ids []string) Override {
 	var p Override
 	for _, id := range o.Order {
-		if slices.Contains(ids, id) {
+		if ids == nil || slices.Contains(ids, id) {
 			p.Order = append(p.Order, id)
 		}
 	}
 	for _, c := range o.Changes {
-		if slices.Contains(ids, c.ID) && (c.After != "" || c.Before != "") {
+		if (ids == nil || slices.Contains(ids, c.ID)) && (c.After != "" || c.Before != "") {
 			p.Changes = append(p.Changes, Change{ID: c.ID, After: c.After, Before: c.Before})
 		}
 	}
@@ -369,36 +369,47 @@ func ordered(r Resolved, ids []string) bool {
 	return i < 0 || !hasDescription || i+1 < len(r.Blocks) && r.Blocks[i+1].Kind == "description"
 }
 
-// Insert extras after their retained predecessor. If two parts cross, defer
-// the later extra until after its earlier sibling. Never split the text part.
-func orderedIDs(r Resolved, ids []string) []string {
-	var ordered []string
-	at, cut := 0, 0
-	_, hasDescription := one(r, "description")
-	for _, b := range r.Blocks {
-		if !movable(b.Kind) {
-			continue
-		}
-		if i := slices.Index(ids, b.ID); i >= 0 {
-			cut = i + 1
-			if b.Kind == "summary" && hasDescription {
-				cut++
-			}
-			continue
-		}
-		if cut > at {
-			ordered = append(ordered, ids[at:cut]...)
-			at = cut
-		}
-		ordered = append(ordered, b.ID)
-	}
-	return append(ordered, ids[at:]...)
+// orderState saves the inputs to a layer before the first legacy edit. Keep
+// only IDs and moves, including the position of each move in the change list.
+// A reset takes the settings from the current layer.
+type orderState struct {
+	Order   []string `json:"order,omitempty"`
+	Changes []Change `json:"changes,omitempty"`
 }
 
-// Remove just the represented positions and moves. A legacy reset must not
-// erase an original pin on an extra block.
-func clearOrder(o *Override, ids, added []string) {
-	o.Order = slices.DeleteFunc(o.Order, func(id string) bool { return slices.Contains(ids, id) || slices.Contains(added, id) })
+func saveOrder(o Override) orderState {
+	state := orderState{Order: slices.Clone(o.Order)}
+	for _, c := range o.Changes {
+		state.Changes = append(state.Changes, Change{ID: c.ID, After: c.After, Before: c.Before})
+	}
+	return state
+}
+
+func (state orderState) restore(o *Override) {
+	o.Order = slices.Clone(state.Order)
+	current := make(map[string]map[string]any, len(o.Changes))
+	for _, c := range o.Changes {
+		current[c.ID] = c.Settings
+	}
+	var changes []Change
+	for _, c := range state.Changes {
+		c.Settings = current[c.ID]
+		delete(current, c.ID)
+		if len(c.Settings) > 0 || c.Before != "" || c.After != "" {
+			changes = append(changes, c)
+		}
+	}
+	for _, c := range o.Changes {
+		if len(current[c.ID]) > 0 {
+			changes = append(changes, Change{ID: c.ID, Settings: c.Settings})
+		}
+	}
+	o.Changes = changes
+}
+
+// Remove moves of represented parts when the legacy writer replaces them.
+// Preserve the separate moves and settings of every extra occurrence.
+func clearMoves(o *Override, ids []string) {
 	for i, c := range o.Changes {
 		if slices.Contains(ids, c.ID) {
 			o.Changes[i].After = ""
@@ -467,14 +478,21 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 	if !sameValue(pins, positions(previous, ids)) && (reset && pinned || !reset && !ordered(original, ids)) {
 		return conflict(orderField)
 	}
-	clearOrder(&layer, ids, d.LegacyOrderPins[ch])
-	delete(d.LegacyOrderPins, ch)
 	save := func() {
 		if ch == "" {
 			d.Route = layer
 		} else {
 			d.Channels[ch] = layer
 		}
+	}
+	state, saved := d.LegacyPositions[ch]
+	if reset {
+		if saved {
+			state.restore(&layer)
+			delete(d.LegacyPositions, ch)
+			save()
+		}
+		return nil
 	}
 	extras := middleIDs(original, ids, false)
 	matches := func() bool {
@@ -484,56 +502,154 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 		r, err := resolveChannel(draft, ch)
 		return err == nil && ordered(r, ids) && slices.Equal(middleIDs(r, ids, false), extras)
 	}
-	save()
-	if reset || !force && !pinned && matches() {
+	if !force && !pinned && matches() {
 		return nil
 	}
-	extra := layer.Order
-	full := orderedIDs(original, ids)
+	if saved {
+		state.restore(&layer)
+	} else {
+		if d.LegacyPositions == nil {
+			d.LegacyPositions = map[string]orderState{}
+		}
+		state = saveOrder(layer)
+		d.LegacyPositions[ch] = state
+	}
+	clearMoves(&layer, ids)
+	full, err := anchoredOrder(original, ids, &layer)
+	if err != nil {
+		return err
+	}
+	// Prefer the existing sparse pins. If the parent merge would reverse
+	// extras, constrain the remaining free positions in this layer as well.
 	layer.Order = nil
-	var added []string
 	for _, id := range full {
-		if slices.Contains(ids, id) || slices.Contains(extra, id) {
+		if slices.Contains(ids, id) || slices.Contains(state.Order, id) {
 			layer.Order = append(layer.Order, id)
-		} else {
-			added = append(added, id)
 		}
 	}
 	save()
 	if matches() {
 		return nil
 	}
-	// A sparse merge can reverse extras that followed different parts.
-	// Pin those positions too, remembering which pins to remove on reset.
-	if len(added) != 0 {
-		if d.LegacyOrderPins == nil {
-			d.LegacyOrderPins = map[string][]string{}
+	layer.Order = full
+	save()
+	if !matches() {
+		return ambiguous(orderField)
+	}
+	return nil
+}
+
+// An anchored occurrence is placed by applyMoves after the order merge.
+// Its position in Order cannot affect that result. Follow each chain to
+// its free root so we can constrain those roots instead of guessing orders.
+func anchoredOrder(r Resolved, ids []string, layer *Override) ([]string, error) {
+	blocks := make(map[string]Block, len(r.Blocks))
+	for _, b := range r.Blocks {
+		blocks[b.ID] = b
+	}
+	summary, _ := one(r, "summary")
+	desc, _ := one(r, "description")
+	pair := summary.ID != "" && desc.ID != ""
+	parents := map[string]string{}
+	var join Change
+	for _, c := range layer.Changes {
+		if c.Before == "" && c.After == "" {
+			continue
 		}
-		d.LegacyOrderPins[ch] = added
-		layer.Order = full
-		save()
-		if matches() {
-			return nil
+		m, err := placement(blocks[c.ID], c, "", blocks)
+		if err != nil {
+			return nil, err
+		}
+		parents[m.id] = m.anchor
+		if pair {
+			// The last position of the text pair closes a gap left by an
+			// extra anchored to its inside edge, without changing that anchor.
+			if m.anchor == summary.ID && !m.before {
+				join = Change{ID: desc.ID, After: summary.ID}
+			}
+			if m.anchor == desc.ID && m.before {
+				join = Change{ID: summary.ID, Before: desc.ID}
+			}
 		}
 	}
-	// A preserved extra move after Summary runs after the order merge.
-	// Place Description last so that both still form a single text part.
-	if summary, ok := one(original, "summary"); ok {
-		if desc, ok := one(original, "description"); ok {
-			move := Change{ID: desc.ID, After: summary.ID}
-			for i, c := range layer.Changes {
-				if c.ID == desc.ID {
-					move.Settings = c.Settings
-					layer.Changes = slices.Delete(layer.Changes, i, i+1)
-					break
-				}
-			}
-			layer.Changes = append(layer.Changes, move)
-			save()
-			if matches() {
-				return nil
+	if join.ID != "" {
+		for i, c := range layer.Changes {
+			if c.ID == join.ID {
+				join.Settings = c.Settings
+				layer.Changes = slices.Delete(layer.Changes, i, i+1)
+				break
 			}
 		}
+		layer.Changes = append(layer.Changes, join)
 	}
-	return ambiguous(orderField)
+	// The draft was checked for cycles before any represented moves were
+	// removed. The two text occurrences share one indivisible position.
+	root := func(id string) string {
+		for {
+			anchor, moved := parents[id]
+			if !moved {
+				break
+			}
+			id = anchor
+		}
+		if pair && id == desc.ID {
+			return summary.ID
+		}
+		return id
+	}
+	// Free extras between two anchored groups can occupy only the gap
+	// between those roots. Keep their nearest retained predecessor within
+	// that interval. An absent anchor already goes last in applyMoves.
+	type freeExtra struct {
+		id    string
+		after int
+	}
+	var waiting []freeExtra
+	var order []string
+	at, preferred := 0, 0
+	flush := func(end int) {
+		for _, extra := range waiting {
+			cut := max(at, min(extra.after, end))
+			order = append(order, ids[at:cut]...)
+			order = append(order, extra.id)
+			at = cut
+		}
+		waiting = nil
+		order = append(order, ids[at:end]...)
+		at = end
+	}
+	seen := map[string]bool{}
+	for _, b := range r.Blocks {
+		if !movable(b.Kind) {
+			continue
+		}
+		if i := slices.Index(ids, b.ID); i >= 0 {
+			preferred = i + 1
+			if pair && b.ID == summary.ID {
+				preferred++
+			}
+			continue
+		}
+		id := root(b.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if i := slices.Index(ids, id); i >= 0 {
+			if i < at {
+				return nil, ambiguous(orderField)
+			}
+			flush(i)
+			end := i + 1
+			if pair && id == summary.ID {
+				end++
+			}
+			order = append(order, ids[i:end]...)
+			at = end
+		} else {
+			waiting = append(waiting, freeExtra{id, preferred})
+		}
+	}
+	flush(len(ids))
+	return order, nil
 }

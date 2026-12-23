@@ -24,9 +24,9 @@ type Differences struct {
 	Route    Override             `json:"route_override,omitzero"`
 	Channels map[string]Override  `json:"route_channels,omitempty"`
 	Legacy   map[LegacyField]bool `json:"legacy,omitempty"`
-	// LegacyOrderPins records only extra positions added to keep sibling
-	// order stable. A legacy reset leaves the user's own positions intact.
-	LegacyOrderPins map[string][]string `json:"legacy_order_pins,omitempty"`
+	// LegacyPositions holds the original inputs to the order merge, since
+	// neither a resolved order nor a list of extra pins can recover them.
+	LegacyPositions map[string]orderState `json:"legacy_positions,omitempty"`
 }
 
 func (d Differences) draft(doc Document) Draft {
