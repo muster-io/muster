@@ -68,15 +68,23 @@ func (s *Service) validateDocument(draft Draft) error {
 	if err := draft.eachChannel(validate); err != nil {
 		return err
 	}
-	if len(draft.Document.ProfileChannels) != 0 {
+	if len(draft.Document.ProfileChannels) != 0 || len(draft.RouteChannels) != 0 {
 		// Also check the common values in isolation when all channels replace
 		// them. This includes a Thread inheriting its root Line template.
-		common := Draft{Document: draft.Document, Thread: draft.Document.Thread, threadPath: "/document"}
-		r, err := resolveChannel(common, "")
+		r, err := draft.common()
 		if err != nil {
 			return err
 		}
 		if err := validate("", r); err != nil {
+			return err
+		}
+	}
+	// A profile channel can also provide a narrower format or enable a
+	// template. Check the Route's common edit against that parent before
+	// a Route channel replaces the edited value.
+	if len(draft.Document.ProfileChannels) != 0 && len(draft.RouteChannels) != 0 {
+		draft.RouteChannels = nil
+		if err := draft.eachChannel(validate); err != nil {
 			return err
 		}
 	}

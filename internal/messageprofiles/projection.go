@@ -114,17 +114,14 @@ func layoutIDs(r Resolved, order []string) ([]string, bool) {
 // Project reads only representable settings from the common presentation.
 // Channel choices do not silently become common values. Missing or repeated
 // slots keep their old value and can still be returned unchanged.
-func Project(d Draft, v Legacy, compact bool) Legacy {
-	d.Thread = d.Document.Thread
-	r, err := resolveChannel(d, "")
+func Project(d Draft, v, defaults Legacy, compact bool) Legacy {
+	r, err := d.common()
 	if err != nil {
 		return v
 	}
 	show := func(kind string, dst *bool) {
 		if b, ok := one(r, kind); ok {
-			if value, present := b.Settings["enabled"].(bool); present {
-				*dst = value
-			}
+			*dst = b.Settings["enabled"] != false
 		}
 	}
 	show("summary", &v.Summary)
@@ -133,6 +130,7 @@ func Project(d Draft, v Legacy, compact bool) Legacy {
 	show("alerts", &v.Alerts)
 	show("links", &v.Links)
 	if b, ok := one(r, "alerts"); ok {
+		v.Limit = defaults.Limit
 		switch n := b.Settings["limit"].(type) {
 		case float64:
 			v.Limit = int(n)
@@ -141,14 +139,19 @@ func Project(d Draft, v Legacy, compact bool) Legacy {
 		}
 	}
 	if b, ok := one(r, "labels"); ok {
+		v.Labels = defaults.Labels
 		if list, ok := stringList(b.Settings["labels"]); ok {
 			v.Labels = list
 		}
 	}
-	if b, ok := one(r, "information"); ok && (!compact || r.Sources[b.ID].Settings["fields"] == RouteCommon) {
-		if list, ok := stringList(b.Settings["fields"]); ok {
+	if b, ok := one(r, "information"); ok {
+		v.Fields = defaults.Fields
+		if list, ok := stringList(b.Settings["fields"]); ok && (!compact || r.Sources[b.ID].Settings["fields"] == RouteCommon) {
 			v.Fields = list
 		}
+	}
+	if compact && len(d.Route.Order) == 0 {
+		v.Order = defaults.Order
 	}
 	if !compact || len(d.Route.Order) > 0 || slices.ContainsFunc(d.Route.Changes, func(c Change) bool { return c.Before != "" || c.After != "" }) {
 		if _, ok := layoutIDs(r, v.Order); ok {
@@ -217,15 +220,22 @@ func ApplyLegacy(doc Document, previous, proposal Differences, changes []LegacyC
 	if err != nil {
 		return out, err
 	}
-	if len(changes) == 0 {
-		return out, nil
-	}
 	// Changes and anchors may have arrived in lower case. Bind only after
 	// validating submitted resets and removing the reset values.
 	normalizeOverride(&out.Route)
 	for ch, o := range out.Channels {
 		normalizeOverride(&o)
 		out.Channels[ch] = o
+	}
+	// A replaced order owns its supplied pins. Do not let a later reset
+	// remove them merely because a past legacy edit used the same ID.
+	for layer := range out.LegacyOrderPins {
+		if !slices.Equal(previous.layer(layer).Order, out.layer(layer).Order) {
+			delete(out.LegacyOrderPins, layer)
+		}
+	}
+	if len(changes) == 0 {
+		return out, nil
 	}
 	if out.Legacy == nil {
 		out.Legacy = map[LegacyField]bool{}
@@ -237,21 +247,14 @@ func ApplyLegacy(doc Document, previous, proposal Differences, changes []LegacyC
 	if err := out.draft(doc).eachChannel(func(ch string, r Resolved) error { next[ch] = r; return nil }); err != nil {
 		return out, err
 	}
-	mixed := !sameValue(previous, proposal)
-	old := map[string]Resolved{}
-	if mixed {
-		if err := previous.draft(doc).eachChannel(func(ch string, r Resolved) error { old[ch] = r; return nil }); err != nil {
-			return out, err
-		}
-	}
 	for _, change := range changes {
-		if err := out.applyChange(change, next, old); err != nil {
-			return out, err
+		if change.Field == orderField {
+			err = out.editOrder(doc, change, previous, next)
+		} else {
+			err = out.applyChange(change, previous, next)
 		}
-		if change.Field == orderField && !change.Reset {
-			if err := out.joinText(doc); err != nil {
-				return out, err
-			}
+		if err != nil {
+			return Differences{}, err
 		}
 		if change.Reset {
 			delete(out.Legacy, change.Field)
@@ -262,39 +265,62 @@ func ApplyLegacy(doc Document, previous, proposal Differences, changes []LegacyC
 	return out, nil
 }
 
-func (d *Differences) applyChange(change LegacyChange, next, old map[string]Resolved) error {
-	field := change.Field
-	target := slots[field]
-	if field == orderField {
-		return d.editOrder(change, old, next)
+// localSetting reads a single layer. Comparing only the final values misses
+// a contradictory common edit hidden by pins in every Route channel.
+func localSetting(o Override, id, key string) any {
+	for _, c := range o.Changes {
+		if c.ID == id && c.Settings[key] != nil {
+			return c.Settings[key]
+		}
+	}
+	for _, b := range o.Blocks {
+		if b.ID == id {
+			return b.Settings[key]
+		}
+	}
+	return nil
+}
+
+func (d *Differences) applyChange(change LegacyChange, previous Differences, next map[string]Resolved) error {
+	target := slots[change.Field]
+	key := target.setting
+	edit := func(id string, before Override, layer *Override) error {
+		value := localSetting(*layer, id, key)
+		want := change.Value
+		if change.Reset {
+			// A reset can expose the original setting on a Route-local block.
+			want = localSetting(Override{Blocks: before.Blocks}, id, key)
+		}
+		unchanged := sameValue(localSetting(before, id, key), value)
+		compatible := sameValue(value, want) || change.Reset && value == nil
+		if !unchanged && !compatible {
+			return conflict(change.Field)
+		}
+		editSetting(layer, id, key, change.Value, change.Reset)
+		return nil
 	}
 	commonEdited := false
 	for _, ch := range channels {
 		r := next[ch]
-		layer := d.Channels[ch]
 		b, ok := one(r, target.kind)
 		if !ok {
-			return ambiguous(field)
-		}
-		source := r.Sources[b.ID]
-		key := target.setting
-		if before, ok := old[ch]; ok {
-			oldBlock, had := one(before, target.kind)
-			modified := !had || oldBlock.ID != b.ID || !sameValue(oldBlock.Settings[key], b.Settings[key]) ||
-				before.Sources[oldBlock.ID].Settings[key] != source.Settings[key]
-			if modified && (change.Reset && isLocal(source.Settings[key]) || !change.Reset && !sameValue(b.Settings[key], change.Value)) {
-				return conflict(field)
-			}
+			return ambiguous(change.Field)
 		}
 		// A common edit outranks a profile channel. A Route channel wins
 		// last, so an existing channel pin or local occurrence needs its own edit.
+		source := r.Sources[b.ID]
 		local := source.Presence == RouteChannel || source.Presence == ProfileChannel
 		if !local && !commonEdited {
-			editSetting(&d.Route, b.ID, key, change.Value, change.Reset)
+			if err := edit(b.ID, previous.Route, &d.Route); err != nil {
+				return err
+			}
 			commonEdited = true
 		}
 		if local || source.Settings[key] == RouteChannel {
-			editSetting(&layer, b.ID, key, change.Value, change.Reset)
+			layer := d.Channels[ch]
+			if err := edit(b.ID, previous.Channels[ch], &layer); err != nil {
+				return err
+			}
 			d.Channels[ch] = layer
 		}
 	}
@@ -305,117 +331,209 @@ func conflict(field LegacyField) error {
 	return invalid(string(field), "This edit conflicts with message_profile. Change this setting in only one representation.")
 }
 
-func isLocal(source Layer) bool { return source == RouteCommon || source == RouteChannel }
+// positions contains only the pins for represented blocks. Moving a custom
+// block does not itself constitute an edit of the legacy order.
+func positions(o Override, ids []string) Override {
+	var p Override
+	for _, id := range o.Order {
+		if slices.Contains(ids, id) {
+			p.Order = append(p.Order, id)
+		}
+	}
+	for _, c := range o.Changes {
+		if slices.Contains(ids, c.ID) && (c.After != "" || c.Before != "") {
+			p.Changes = append(p.Changes, Change{ID: c.ID, After: c.After, Before: c.Before})
+		}
+	}
+	return p
+}
 
-// Keep extra blocks in their original relative order, and keep their anchor
-// edits. Only moves of the four represented parts are replaced.
-func (d *Differences) editOrder(change LegacyChange, old, next map[string]Resolved) error {
+// middleIDs selects either the five represented IDs, in order, or just the
+// extra movable blocks (including hidden ones).
+func middleIDs(r Resolved, ids []string, parts bool) []string {
+	var out []string
+	for _, b := range r.Blocks {
+		if movable(b.Kind) && slices.Contains(ids, b.ID) == parts {
+			out = append(out, b.ID)
+		}
+	}
+	return out
+}
+
+func ordered(r Resolved, ids []string) bool {
+	if !slices.Equal(middleIDs(r, ids, true), ids) {
+		return false
+	}
+	i := slices.IndexFunc(r.Blocks, func(b Block) bool { return b.Kind == "summary" })
+	_, hasDescription := one(r, "description")
+	return i < 0 || !hasDescription || i+1 < len(r.Blocks) && r.Blocks[i+1].Kind == "description"
+}
+
+// Insert extras after their retained predecessor. If two parts cross, defer
+// the later extra until after its earlier sibling. Never split the text part.
+func orderedIDs(r Resolved, ids []string) []string {
+	var ordered []string
+	at, cut := 0, 0
+	_, hasDescription := one(r, "description")
+	for _, b := range r.Blocks {
+		if !movable(b.Kind) {
+			continue
+		}
+		if i := slices.Index(ids, b.ID); i >= 0 {
+			cut = i + 1
+			if b.Kind == "summary" && hasDescription {
+				cut++
+			}
+			continue
+		}
+		if cut > at {
+			ordered = append(ordered, ids[at:cut]...)
+			at = cut
+		}
+		ordered = append(ordered, b.ID)
+	}
+	return append(ordered, ids[at:]...)
+}
+
+// Remove just the represented positions and moves. A legacy reset must not
+// erase an original pin on an extra block.
+func clearOrder(o *Override, ids, added []string) {
+	o.Order = slices.DeleteFunc(o.Order, func(id string) bool { return slices.Contains(ids, id) || slices.Contains(added, id) })
+	for i, c := range o.Changes {
+		if slices.Contains(ids, c.ID) {
+			o.Changes[i].After = ""
+			o.Changes[i].Before = ""
+		}
+	}
+	o.Changes = slices.DeleteFunc(o.Changes, func(c Change) bool { return len(c.Settings) == 0 && c.After == "" && c.Before == "" })
+}
+
+// An empty channel selects the common Route, as in resolveChannel.
+func (d Differences) layer(ch string) Override {
+	if ch == "" {
+		return d.Route
+	}
+	return d.Channels[ch]
+}
+
+func (d Draft) common() (Resolved, error) {
+	d.Thread = d.Document.Thread
+	d.threadPath = "/document"
+	return resolveChannel(d, "")
+}
+
+func (d *Differences) editOrder(doc Document, change LegacyChange, previous Differences, next map[string]Resolved) error {
 	order, _ := change.Value.([]string)
-	var common []string
-	byChannel := map[string][]string{}
-	localOrder := map[string]bool{}
+	if change.Reset {
+		order = []string{"fields", "text", "labels", "alerts"}
+	}
+	common, err := d.draft(doc).common()
+	if err != nil {
+		return err
+	}
+	next[""] = common
+	ids := map[string][]string{}
 	for _, ch := range channels {
-		r := next[ch]
-		ids, ok := layoutIDs(r, order)
+		var ok bool
+		ids[ch], ok = layoutIDs(next[ch], order)
 		if !ok {
-			return ambiguous(change.Field)
-		}
-		byChannel[ch] = ids
-		orderOf := func(r Resolved) []string {
-			var out []string
-			for _, b := range r.Blocks {
-				if slices.Contains(ids, b.ID) {
-					out = append(out, b.ID)
-				}
-			}
-			return out
-		}
-		if prev, ok := old[ch]; ok && !slices.Equal(orderOf(prev), orderOf(r)) && (change.Reset || !slices.Equal(orderOf(r), ids)) {
-			return conflict(change.Field)
-		}
-		if ch == channels[0] {
-			common = ids
-		}
-		if !slices.Equal(common, ids) {
-			common = nil
-		}
-		for _, id := range ids {
-			source := r.Sources[id]
-			if source.Position == RouteChannel {
-				localOrder[ch] = true
-			}
-			if source.Presence == ProfileChannel || source.Presence == RouteChannel {
-				common = nil
-			}
+			return ambiguous(orderField)
 		}
 	}
-	apply := func(o *Override, ids []string, r Resolved, write bool) {
-		part := func(id string) bool { return slices.Contains(ids, id) }
-		// The parent's merge rule takes care of unpinned insertions. For
-		// pinned extra blocks retain the slots surrounding the four parts.
-		extra := slices.DeleteFunc(o.Order, part)
-		o.Order = extra
-		if write && !change.Reset {
-			o.Order = nil
-			i := 0
-			summary, _ := one(r, "summary")
-			for _, b := range r.Blocks {
-				if !part(b.ID) {
-					if slices.Contains(extra, b.ID) {
-						o.Order = append(o.Order, b.ID)
-					}
-					continue
-				}
-				if b.Kind == "description" {
-					continue
-				}
-				o.Order = append(o.Order, ids[i])
-				if ids[i] == summary.ID {
-					i++
-					o.Order = append(o.Order, ids[i])
-				}
-				i++
-			}
-		}
-		o.Changes = slices.DeleteFunc(o.Changes, func(c Change) bool { return part(c.ID) && len(c.Settings) == 0 })
-		for i, c := range o.Changes {
-			if part(c.ID) {
-				o.Changes[i].After = ""
-				o.Changes[i].Before = ""
-			}
+	// Every channel has a unique occurrence, but a part may be supplied
+	// independently in each channel. Never copy those IDs into the common layer.
+	for _, id := range ids[channels[0]] {
+		if common.Sources[id] != nil {
+			ids[""] = append(ids[""], id)
 		}
 	}
-	apply(&d.Route, byChannel[channels[0]], next[channels[0]], common != nil)
-	for _, ch := range channels {
-		o := d.Channels[ch]
-		apply(&o, byChannel[ch], next[ch], common == nil || localOrder[ch])
-		d.Channels[ch] = o
+	// Re-resolve even the channels that only pin extras after the common edit.
+	for _, ch := range append([]string{""}, channels...) {
+		if len(ids[ch]) == 0 {
+			continue
+		}
+		force := ch == "" || len(ids[""]) != len(ids[ch])
+		if err := d.orderLayer(doc, ch, ids[ch], next[ch], previous.layer(ch), change.Reset, force); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// Parent blocks inserted between Summary and Description follow their
-// predecessor during the order merge. Keep the old text part contiguous
-// without pinning or dropping those extra blocks.
-func (d *Differences) joinText(doc Document) error {
-	return d.draft(doc).eachChannel(func(ch string, r Resolved) error {
-		summary, _ := one(r, "summary")
-		description, _ := one(r, "description")
-		i := slices.IndexFunc(r.Blocks, func(b Block) bool { return b.ID == summary.ID })
-		if i >= 0 && i+1 < len(r.Blocks) && r.Blocks[i+1].ID == description.ID {
+func (d *Differences) orderLayer(doc Document, ch string, ids []string, original Resolved, previous Override, reset, force bool) error {
+	layer := d.layer(ch)
+	pins := positions(layer, ids)
+	pinned := len(pins.Order)+len(pins.Changes) > 0
+	if !sameValue(pins, positions(previous, ids)) && (reset && pinned || !reset && !ordered(original, ids)) {
+		return conflict(orderField)
+	}
+	clearOrder(&layer, ids, d.LegacyOrderPins[ch])
+	delete(d.LegacyOrderPins, ch)
+	save := func() {
+		if ch == "" {
+			d.Route = layer
+		} else {
+			d.Channels[ch] = layer
+		}
+	}
+	extras := middleIDs(original, ids, false)
+	matches := func() bool {
+		draft := d.draft(doc)
+		draft.ProfileChannels = doc.ProfileChannels
+		draft.Thread = doc.Thread
+		r, err := resolveChannel(draft, ch)
+		return err == nil && ordered(r, ids) && slices.Equal(middleIDs(r, ids, false), extras)
+	}
+	save()
+	if reset || !force && !pinned && matches() {
+		return nil
+	}
+	extra := layer.Order
+	full := orderedIDs(original, ids)
+	layer.Order = nil
+	var added []string
+	for _, id := range full {
+		if slices.Contains(ids, id) || slices.Contains(extra, id) {
+			layer.Order = append(layer.Order, id)
+		} else {
+			added = append(added, id)
+		}
+	}
+	save()
+	if matches() {
+		return nil
+	}
+	// A sparse merge can reverse extras that followed different parts.
+	// Pin those positions too, remembering which pins to remove on reset.
+	if len(added) != 0 {
+		if d.LegacyOrderPins == nil {
+			d.LegacyOrderPins = map[string][]string{}
+		}
+		d.LegacyOrderPins[ch] = added
+		layer.Order = full
+		save()
+		if matches() {
 			return nil
 		}
-		layer := d.Channels[ch]
-		move := Change{ID: description.ID, After: summary.ID}
-		for i, c := range layer.Changes {
-			if c.ID == description.ID {
-				move.Settings = c.Settings
-				layer.Changes = slices.Delete(layer.Changes, i, i+1)
-				break
+	}
+	// A preserved extra move after Summary runs after the order merge.
+	// Place Description last so that both still form a single text part.
+	if summary, ok := one(original, "summary"); ok {
+		if desc, ok := one(original, "description"); ok {
+			move := Change{ID: desc.ID, After: summary.ID}
+			for i, c := range layer.Changes {
+				if c.ID == desc.ID {
+					move.Settings = c.Settings
+					layer.Changes = slices.Delete(layer.Changes, i, i+1)
+					break
+				}
+			}
+			layer.Changes = append(layer.Changes, move)
+			save()
+			if matches() {
+				return nil
 			}
 		}
-		layer.Changes = append(layer.Changes, move)
-		d.Channels[ch] = layer
-		return nil
-	})
+	}
+	return ambiguous(orderField)
 }

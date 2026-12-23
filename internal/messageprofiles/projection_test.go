@@ -27,7 +27,7 @@ func TestLegacyProjectionEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Legacy) != 9 || !sameValue(Project(d.draft(doc), after, true), after) {
+	if len(d.Legacy) != 9 || !sameValue(Project(d.draft(doc), after, oldLayout(), true), after) {
 		t.Fatalf("projection: %+v", d)
 	}
 	for _, ch := range channels {
@@ -77,7 +77,7 @@ func TestLegacyProjectionEveryField(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected := Project(mid.draft(doc), before, true)
+		projected := Project(mid.draft(doc), before, oldLayout(), true)
 		if (projected.Limit == 3) != labelsFirst || (len(projected.Labels) == 0) == labelsFirst {
 			t.Fatalf("reset %v: %+v", labelsFirst, projected)
 		}
@@ -120,7 +120,7 @@ func TestLegacyAmbiguityChecksOnlyChangedSlots(t *testing.T) {
 				t.Fatalf("%s %s: %v", where, field, err)
 			}
 		}
-		before := Project(d.draft(doc), oldLayout(), false)
+		before := Project(d.draft(doc), oldLayout(), oldLayout(), false)
 		after := before
 		after.Limit, after.OwnLayout = 3, true
 		updated, err := ApplyLegacy(doc, d, d, after.Changes(before, false, d.Legacy))
@@ -130,7 +130,7 @@ func TestLegacyAmbiguityChecksOnlyChangedSlots(t *testing.T) {
 		if got, _ := json.Marshal(d); string(initial) != string(got) {
 			t.Fatal("changed input")
 		}
-		if p := Project(updated.draft(doc), before, false); p.Limit != 3 {
+		if p := Project(updated.draft(doc), before, oldLayout(), false); p.Limit != 3 {
 			t.Fatalf("wrong projection %v", p)
 		}
 	}
@@ -300,5 +300,230 @@ func TestRouteOverrideRuleAndTemplateChecks(t *testing.T) {
 	}
 	if f, ok := errors.AsType[*FieldError](RouteError(original, []LegacyChange{{limitField, 3, false}})); !ok || f.Pointer != string(limitField) || strings.Contains(f.Detail, "HOME") {
 		t.Fatalf("template error disclosed: %v", f)
+	}
+}
+
+func TestLegacyHiddenRouteSettings(t *testing.T) {
+	doc := builtin(Compact)
+	base := oldLayout()
+	after := Legacy{OwnLabels: true, OwnLayout: true, Labels: []string{}, Fields: []string{"started_at"}, Order: base.Order, Limit: 3}
+	for _, change := range after.Changes(base, false, nil) {
+		t.Run(string(change.Field), func(t *testing.T) {
+			target := slots[change.Field]
+			block, _ := one(Resolved{Blocks: doc.Blocks}, target.kind)
+			pin := func(v any) Override {
+				return Override{Changes: []Change{{ID: block.ID, Settings: map[string]any{target.setting: v}}}}
+			}
+			var contradictory, channel any
+			switch change.Field {
+			case labelsField:
+				contradictory, channel = []string{"zone"}, []string{"cluster"}
+			case fieldsField:
+				contradictory, channel = []string{"severity"}, []string{"route"}
+			case limitField:
+				contradictory, channel = 8, 7
+			default:
+				contradictory, channel = true, false
+			}
+			previous := Differences{Channels: map[string]Override{}}
+			doc.ProfileChannels = map[string]Override{}
+			for _, ch := range channels {
+				doc.ProfileChannels[ch] = pin(contradictory)
+				previous.Channels[ch] = pin(channel)
+			}
+			raw, _ := previous.Encode()
+			for _, ch := range append([]string{""}, channels...) {
+				proposed, _ := previous.clone()
+				if ch == "" {
+					proposed.Route = pin(contradictory)
+				} else {
+					proposed.Channels[ch] = pin(contradictory)
+				}
+				submitted, _ := proposed.Encode()
+				_, err := ApplyLegacy(doc, previous, proposed, []LegacyChange{change})
+				if f, ok := errors.AsType[*FieldError](err); !ok || f.Code != "invalid_format" || f.Pointer != string(change.Field) {
+					t.Fatalf("conflict in %q: %v", ch, err)
+				}
+				if now, _ := proposed.Encode(); string(now) != string(submitted) {
+					t.Fatal("modified rejected proposal")
+				}
+			}
+			agreed, _ := previous.clone()
+			agreed.Route = pin(change.Value)
+			got, err := ApplyLegacy(doc, previous, agreed, []LegacyChange{change})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ch := range append([]string{""}, channels...) {
+				layer := got.Route
+				if ch != "" {
+					layer = got.Channels[ch]
+				}
+				if !sameValue(localSetting(layer, block.ID, target.setting), change.Value) {
+					t.Fatalf("wrong %q pin: %+v", ch, layer)
+				}
+			}
+			for _, proposal := range []Differences{got, {}, {Route: got.Route}, {Channels: got.Channels}} {
+				cleared, err := ApplyLegacy(doc, got, proposal, []LegacyChange{{Field: change.Field, Reset: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if raw, err := cleared.Encode(); err != nil || raw != nil {
+					t.Fatalf("reset left %s: %v", raw, err)
+				}
+			}
+			if now, _ := previous.Encode(); string(now) != string(raw) {
+				t.Fatal("modified prior layers")
+			}
+		})
+	}
+}
+
+func TestLegacyOrderEveryLayer(t *testing.T) {
+	doc := builtin(Compact)
+	id := func(kind string) string { b, _ := one(Resolved{Blocks: doc.Blocks}, kind); return b.ID }
+	notes, links := id("annotations"), id("links")
+	doc.ProfileChannels = map[string]Override{
+		"slack":  {Order: []string{links, notes}},
+		"bridge": {Blocks: []Block{{ID: textID, Kind: "custom_text", Settings: map[string]any{"text": "kept"}}}},
+	}
+	original := Differences{Channels: map[string]Override{
+		"telegram":   {Order: []string{notes, links}},
+		"mattermost": {Order: []string{links, notes}},
+	}}
+	want := map[string][]string{"": {notes, links}, "mattermost": {links, notes}, "slack": {links, notes}, "telegram": {notes, links}, "bridge": {notes, links, textID}}
+	previous := original
+	order := oldLayout().Order
+	var permutations func(int)
+	permutations = func(start int) {
+		if start < len(order) {
+			for i := start; i < len(order); i++ {
+				order[start], order[i] = order[i], order[start]
+				permutations(start + 1)
+				order[start], order[i] = order[i], order[start]
+			}
+			return
+		}
+		d, err := ApplyLegacy(doc, previous, previous, []LegacyChange{{orderField, order, false}})
+		if err != nil {
+			t.Fatalf("%v: %v", order, err)
+		}
+		for ch, extras := range want {
+			r, err := d.draft(doc).common()
+			if ch != "" {
+				r, err = Resolve(d.draft(doc), ch)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seen, other []string
+			for i, b := range r.Blocks {
+				switch b.Kind {
+				case "summary":
+					if r.Blocks[i+1].Kind != "description" {
+						t.Fatalf("split text in %s: %v", ch, r.Blocks)
+					}
+					seen = append(seen, "text")
+				case "information":
+					seen = append(seen, "fields")
+				case "alerts", "labels":
+					seen = append(seen, b.Kind)
+				case "annotations", "links", "custom_text":
+					other = append(other, b.ID)
+				}
+			}
+			if !slices.Equal(order, seen) || !slices.Equal(other, extras) {
+				t.Fatalf("%s want %v with %v, got %v with %v", ch, order, extras, seen, other)
+			}
+		}
+		reset := []LegacyChange{{orderField, oldLayout().Order, true}}
+		cleared, err := ApplyLegacy(doc, d, d, reset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, _ := cleared.Encode()
+		b, _ := original.Encode()
+		if string(a) != string(b) {
+			t.Fatalf("reset changed extra positions: %s vs %s", a, b)
+		}
+		cleared, err = ApplyLegacy(doc, d, Differences{}, reset)
+		if raw, _ := cleared.Encode(); err != nil || raw != nil {
+			t.Fatalf("compatible reset left %s: %v", raw, err)
+		}
+		previous = d
+	}
+	permutations(0)
+}
+
+func TestLegacyOrderHiddenCommonConflict(t *testing.T) {
+	doc := builtin(Compact)
+	pin := func(order []string) Override {
+		ids, _ := layoutIDs(Resolved{Blocks: doc.Blocks}, order)
+		return Override{Order: ids}
+	}
+	before := Differences{Channels: map[string]Override{}}
+	for _, ch := range channels {
+		before.Channels[ch] = pin(oldLayout().Order)
+	}
+	after := before
+	after.Route = pin([]string{"fields", "labels", "text", "alerts"})
+	_, err := ApplyLegacy(doc, before, after, []LegacyChange{{orderField, []string{"alerts", "labels", "text", "fields"}, false}})
+	if f, ok := errors.AsType[*FieldError](err); !ok || f.Pointer != string(orderField) || f.Code != "invalid_format" {
+		t.Fatalf("masked order: %v", err)
+	}
+}
+
+func TestLegacyOrderAnchoredExtraAndChannelOnlyPart(t *testing.T) {
+	doc := builtin(Compact)
+	summary, _ := one(Resolved{Blocks: doc.Blocks}, "summary")
+	doc.Blocks = slices.DeleteFunc(doc.Blocks, func(b Block) bool { return b.Kind == "labels" })
+	doc.ProfileChannels = map[string]Override{}
+	for i, ch := range channels {
+		doc.ProfileChannels[ch] = Override{Blocks: []Block{{ID: "MB0000000000B" + string(rune('A'+i)), Kind: "labels"}}}
+	}
+	original := Differences{Route: Override{
+		Blocks:  []Block{{ID: textID, Kind: "custom_text", Settings: map[string]any{"text": "extra"}}},
+		Changes: []Change{{ID: textID, After: summary.ID}},
+	}}
+	order := []string{"alerts", "labels", "text", "fields"}
+	d, err := ApplyLegacy(doc, original, original, []LegacyChange{{orderField, order, false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range channels {
+		r, err := Resolve(d.draft(doc), ch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, ok := layoutIDs(r, order)
+		if !ok || !ordered(r, ids) {
+			t.Fatalf("%s: %v", ch, r.Blocks)
+		}
+		if slices.Contains(d.Route.Order, doc.ProfileChannels[ch].Blocks[0].ID) {
+			t.Fatalf("%s ID stored in common order", ch)
+		}
+	}
+	reset, err := ApplyLegacy(doc, d, d, []LegacyChange{{Field: orderField, Reset: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := reset.Encode()
+	b, _ := original.Encode()
+	if string(a) != string(b) {
+		t.Fatalf("lost extra anchor: %s vs %s", a, b)
+	}
+}
+
+func TestLegacyDefaultsAfterRemovingParentSettings(t *testing.T) {
+	doc := builtin(Compact)
+	for i := range doc.Blocks {
+		doc.Blocks[i].Settings = nil
+	}
+	defaults := oldLayout()
+	stale := Legacy{OwnLayout: true, OwnLabels: true, Order: defaults.Order, Fields: []string{"severity"}, Labels: []string{"app"}, Limit: 11}
+	got := Project(Draft{Document: doc}, stale, defaults, false)
+	if !got.Summary || !got.Description || !got.ShowLabels || !got.Alerts || !got.Links || got.Limit != defaults.Limit ||
+		!slices.Equal(got.Labels, defaults.Labels) || !slices.Equal(got.Fields, defaults.Fields) {
+		t.Fatalf("old snapshot won over parent defaults: %+v", got)
 	}
 }

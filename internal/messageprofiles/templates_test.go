@@ -148,3 +148,36 @@ func TestProfileInlineDryRun(t *testing.T) {
 		t.Fatal("multiline template was stored")
 	}
 }
+
+func TestRouteCommonTemplateDryRun(t *testing.T) {
+	s, _ := writer()
+	doc := profileDraft().Document
+	for _, tc := range []struct {
+		path   string
+		common Override
+	}{
+		{"/route_override/changes/0/settings/template", Override{Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ env }}"}}}}},
+		{"/route_override/thread/template", Override{Thread: map[string]any{"template": "{{ env }}"}}},
+		{"/route_override/blocks/0/settings/template", Override{Blocks: []Block{{ID: textID, Kind: "custom_text", Settings: map[string]any{"template": "{{ env }}"}}}}},
+	} {
+		d := Differences{Route: tc.common, Channels: map[string]Override{}}
+		for _, ch := range channels {
+			layer := Override{Thread: map[string]any{"template": "{{ .Labels.pod }}"}, Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ .Labels.pod }}"}}}}
+			if len(tc.common.Blocks) != 0 {
+				layer.Changes = append(layer.Changes, Change{ID: textID, Settings: map[string]any{"template": "{{ .AlertGroup.Title }}"}})
+			}
+			d.Channels[ch] = layer
+		}
+		err := s.CheckRoute(t.Context(), nil, doc, d, d, false)
+		if f, ok := errors.AsType[*FieldError](err); !ok || f.Code != templates.CodeUnknownFunction || f.Pointer != tc.path {
+			t.Fatalf("expected %s, got %v", tc.path, err)
+		}
+	}
+	doc.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"format": "a"}}}}}
+	d := Differences{Route: Override{Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ println .Labels.pod }}"}}}},
+		Channels: map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ .Labels.pod }}"}}}}}}
+	err := s.CheckRoute(t.Context(), nil, doc, d, d, false)
+	if f, ok := errors.AsType[*FieldError](err); !ok || f.Pointer != "/route_override/changes/0/settings/template" || !strings.Contains(f.Detail, "Use D") {
+		t.Fatalf("expected format diagnostic: %v", err)
+	}
+}

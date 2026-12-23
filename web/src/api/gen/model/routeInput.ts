@@ -51,17 +51,43 @@ export interface RouteInput {
   run_team_chains?: boolean;
   /** The Team that owns the Route (C-25.FR-2), which only organizes and filters and never adds delivery; `null` clears it, and an update that omits it keeps it. An unknown or deleted Team is refused with `422` `unknown_id`. */
   owning_team_id?: NullablePublicId | null;
-  /** Whether the Route has a list of "Labels in the message" of its own (`route.message_labels`, C-29.FR-2). False, the default of a create, computes the list from the current Group key and the Organization's settings and ignores `message_labels`; an update that omits it keeps it. */
+  /**
+     * Whether the Route owns its legacy label selection (C-29.FR-2). False on creation unless supplied.
+     * Omit the flag on update to keep the choice. False resets only this selection and ignores
+     * `message_labels`. The Route can still project labels from its Message profile and overrides.
+     */
   own_message_labels?: boolean;
   /**
-     * The label names of the line of key labels of the Route's Root messages, in their order, each shown as `name=value` when every firing Alert has the same value, as `name: N values` when they differ, and not at all when no Alert has it. Read only when `own_message_labels` is true, and then required unless the Route already has a list of its own, which an update that omits it keeps; an empty name is refused with `422` `invalid_format`, one given twice with `duplicate`, and the names a Group key takes are taken. A change, a change of the Group key while the list is computed, or a rename of the Route re-renders its open Root messages Quietly. A read gives the effective list: the Route's own, or while `own_message_labels` is false the list computed from the Group key without `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`. The computed list follows the Organization's settings as they are now, and a change of them does not change the Route's ETag; sent back with `own_message_labels` false, it is ignored.
+     * The effective legacy label names in order. Each key with a value appears as `name=value` when all
+     * firing Alerts agree or as `name: N values` when they differ. With Message profiles the common Labels
+     * selection is projected when representable. The computed fallback takes the Group key except
+     * `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`.
+     * Inherited changes leave the Route ETag alone.
+     * The server reads this input only with `own_message_labels` true. Supply the list unless the Route
+     * already owns one. An empty list is explicit. Names follow the Group key rules. Empty names return
+     * `422 invalid_format` and repeated names return `422 duplicate`. A changed selection requires a unique
+     * Labels block per channel. Returning a read unchanged preserves inheritance. A legacy label edit,
+     * a Group key change affecting the computed list or a rename re-renders open Root messages Quietly.
      * @maxItems 50
      */
   message_labels?: string[];
   message_profile?: RouteMessageProfile;
-  /** Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5). */
+  /**
+     * Whether the Route owns a legacy layout (C-38.FR-1). False on creation unless supplied. Omit the flag
+     * on update to keep the choice. False ignores `message_layout` and resets only the legacy layout.
+     * Labels in the message, the Message profile choice and unrelated overrides survive this reset.
+     */
   own_message_layout?: boolean;
-  /** The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own. */
+  /**
+     * The effective four-block view of the common presentation, including representable Message profile
+     * settings and Route overrides. The fallback is the C-29.FR-1 layout. A false `own_message_layout`
+     * can therefore return a different layout. Inherited changes leave the Route ETag alone (C-38.FR-15).
+     * The server reads this input only with `own_message_layout` true. Supply the layout unless the Route
+     * already owns one. Returning the read unchanged keeps the stored overrides. A changed field without
+     * a unique target in every channel returns `422 ambiguous_message_profile_field`. Change the relevant
+     * blocks by ID instead. Legacy saves and resets re-render open Root messages Quietly (C-38.FR-14).
+     * The Audit log records the legacy layout as a whole at `/message_layout`.
+     */
   message_layout?: RouteMessageLayout;
   policy: RoutePolicy;
   /**

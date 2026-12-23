@@ -174,3 +174,66 @@ func TestRouteProfileSelectionAndOwner(t *testing.T) {
 		t.Fatalf("wrong path: %v", err)
 	}
 }
+
+func TestRouteProfileInheritsAfterParentRemovesSettings(t *testing.T) {
+	s, _, clock := newService(t)
+	s.SetMessageProfiles(messageprofiles.New(orgID, nil).WithWrites(nil, clock, templates.New(clock, clock)))
+	row := profileRow(t)
+	row.ProfileKey = pgtype.Text{}
+	var parent messageprofiles.Document
+	if err := json.Unmarshal(row.ProfileDocument, &parent); err != nil {
+		t.Fatal(err)
+	}
+	parent.Blocks[1].Settings = map[string]any{"enabled": false}
+	parent.Blocks[5].Settings = map[string]any{"limit": 9}
+	row.ProfileDocument, _ = json.Marshal(parent)
+	q := &profileTransaction{source: row}
+	before := routeOf(row)
+	if err := s.readPresentation(&before, row); err != nil {
+		t.Fatal(err)
+	}
+	requested := before.CompatibilityView()
+	if requested.MessageLayout.ShowSummary || requested.MessageLayout.AlertsListed != 9 {
+		t.Fatal("missing parent values")
+	}
+	requested.OwnMessageLayout = true
+	requested.MessageLayout.AlertsListed = 3
+	if err := s.savePresentation(t.Context(), q, before, &requested, Input{MessageLayout: &requested.MessageLayout}); err != nil {
+		t.Fatal(err)
+	}
+	if len(requested.MessageProfile.Legacy) != 1 {
+		t.Fatalf("copied the parent: %+v", requested.MessageProfile)
+	}
+	row.MessageLayout, _ = storedLayout(&requested.MessageLayout)
+	row.MessageOverrides = requested.presentation.raw
+	delete(parent.Blocks[1].Settings, "enabled")
+	row.ProfileDocument, _ = json.Marshal(parent)
+	q.source = row
+	saved := routeOf(row)
+	if err := s.readPresentation(&saved, row); err != nil {
+		t.Fatal(err)
+	}
+	view := saved.CompatibilityView()
+	if !view.MessageLayout.ShowSummary || view.MessageLayout.AlertsListed != 3 {
+		t.Fatalf("stale projection: %+v", view.MessageLayout)
+	}
+	in := Input{MessageLayout: &view.MessageLayout}
+	in.keepProjection(saved)
+	if in.MessageLayout != nil {
+		t.Fatal("read-back retained a stale value")
+	}
+	view.MessageLayout.ShowSummary = false
+	in.MessageLayout = &view.MessageLayout
+	in.keepProjection(saved)
+	if in.MessageLayout == nil {
+		t.Fatal("lost explicit false")
+	}
+	next := view
+	if err := s.savePresentation(t.Context(), q, saved, &next, in); err != nil {
+		t.Fatal(err)
+	}
+	if next.CompatibilityView().MessageLayout.ShowSummary || len(next.MessageProfile.Legacy) != 2 ||
+		len(audit.Diff(viewOf(saved), viewOf(next))) == 0 {
+		t.Fatalf("missing setting: %+v", next.MessageProfile)
+	}
+}

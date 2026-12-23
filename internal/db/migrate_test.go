@@ -7917,7 +7917,12 @@ func TestIntegrationRouteMessageProfilesMigration(t *testing.T) {
 				created_at, updated_at FROM organizations`)
 		e.exec(t, `INSERT INTO message_profiles (org_id, public_id, name, format_version, document, created_at, updated_at)
 			SELECT id, 'MP0000000000AA', name, 1, '{"blocks":[]}', created_at, updated_at FROM organizations`)
+		const validated = `SELECT count(*) FROM pg_constraint WHERE conrelid = 'routes'::regclass AND convalidated
+			AND conname IN ('routes_message_profile_fk', 'routes_message_overrides_check')`
 		e.step(t, 1)
+		if e.count(t, validated) != 2 {
+			t.Fatal("the Route constraints were not validated on expansion")
+		}
 		const empty = `SELECT count(*) FROM routes WHERE message_profile_id IS NULL AND message_overrides IS NULL
 			AND cardinality(message_labels) = 0 AND message_layout IS NULL`
 		if e.count(t, empty) != 1 {
@@ -7939,12 +7944,18 @@ func TestIntegrationRouteMessageProfilesMigration(t *testing.T) {
 			t.Fatal("an old update discarded the new settings")
 		}
 		e.step(t, -1)
+		if e.count(t, validated) != 0 {
+			t.Fatal("the Route constraints survived the rollback")
+		}
 		if e.count(t, `SELECT count(*) FROM routes WHERE name = 'Previous writer' AND cardinality(message_labels) = 0`) != 1 ||
 			e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'routes'
 				AND column_name IN ('message_profile_id', 'message_overrides')`) != 0 {
 			t.Fatal("down lost earlier configuration or retained new columns")
 		}
 		e.step(t, 1)
+		if e.count(t, validated) != 2 {
+			t.Fatal("the Route constraints were not validated on re-expansion")
+		}
 		if e.count(t, empty) != 1 {
 			t.Fatal("up again did not restore inheritance")
 		}

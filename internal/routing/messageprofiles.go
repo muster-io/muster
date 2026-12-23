@@ -111,7 +111,11 @@ func (r Route) CompatibilityView() Route {
 		return r
 	}
 	parent := r.presentation.parent
-	v := messageprofiles.Project(messageprofiles.Draft{Document: parent.Document, Route: p.Route, RouteChannels: p.Channels}, r.legacy(), parent.Key == messageprofiles.Compact)
+	// The stored legacy layout can contain a prior parent's values. When
+	// the parent removes a property, fall back to the current default.
+	defaults := Route{MessageLayout: DefaultMessageLayout(), MessageLabels: MessageLabels(nil, r.GroupKey, r.labels.severity, r.labels.team)}
+	draft := messageprofiles.Draft{Document: parent.Document, Route: p.Route, RouteChannels: p.Channels}
+	v := messageprofiles.Project(draft, r.legacy(), defaults.legacy(), parent.Key == messageprofiles.Compact)
 	if checkMessageLabels(v.Labels) == nil {
 		r.MessageLabels = v.Labels
 	}

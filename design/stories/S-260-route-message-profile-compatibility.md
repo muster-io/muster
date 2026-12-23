@@ -31,6 +31,8 @@ files_touched:
   - internal/messageprofiles/write.go
   - internal/messageprofiles/write_test.go
   - internal/messageprofiles/assignment.go
+  - internal/messageprofiles/templates.go
+  - internal/messageprofiles/templates_test.go
   - internal/messageprofiles/projection.go
   - internal/messageprofiles/projection_test.go
   - internal/routing/messagelayout.go
@@ -89,6 +91,7 @@ None.
 - The file list includes the migration version checks, profile and Organization writes that must preserve
   dependent Route differences, the shared override encoder and the Route Audit log permission checks.
   The Organization impact fixture now changes the Alerts limit because Detailed has two Labels blocks.
+  The shared template checks also need to exercise Route templates hidden by every channel override.
   Keep assignment and projection separate from the Route CRUD and exercise both independently.
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.

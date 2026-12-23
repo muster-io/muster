@@ -16,3 +16,14 @@ ALTER TABLE routes
     ADD CONSTRAINT routes_message_overrides_check CHECK (jsonb_typeof(message_overrides) = 'object') NOT VALID;
 
 COMMIT;
+
+-- Release the expansion lock before scanning existing Routes.
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5min';
+
+ALTER TABLE routes VALIDATE CONSTRAINT routes_message_profile_fk;
+ALTER TABLE routes VALIDATE CONSTRAINT routes_message_overrides_check;
+
+COMMIT;

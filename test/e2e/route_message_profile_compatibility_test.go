@@ -163,8 +163,16 @@ func TestRouteMessageProfileCompatibility(t *testing.T) {
 	edit := func(n int) profileJSON {
 		return profileJSON{"changes": []profileJSON{{"id": alerts["id"], "settings": profileJSON{"limit": n}}}}
 	}
+	channels := []string{"mattermost", "slack", "telegram", "bridge"}
+	allChannels := func(layer profileJSON) profileJSON {
+		out := profileJSON{}
+		for _, ch := range channels {
+			out[ch] = layer
+		}
+		return out
+	}
 	saved := savedProfileRoute(rt, func(m profileJSON) {
-		m["message_profile"] = profileJSON{"profile_id": detailed["id"], "route_override": edit(12), "route_channels": profileJSON{"telegram": edit(7)}}
+		m["message_profile"] = profileJSON{"profile_id": detailed["id"], "route_override": edit(12), "route_channels": allChannels(edit(7))}
 	})
 	if saved["message_layout"].(profileJSON)["alerts_listed"] != float64(12) || saved["own_message_layout"] != false || saved["message_profile"].(profileJSON)["profile_id"] != detailed["id"] {
 		t.Fatalf("new Route projection: %v", saved)
@@ -200,6 +208,19 @@ func TestRouteMessageProfileCompatibility(t *testing.T) {
 			m["own_message_layout"] = true
 			m["message_layout"].(profileJSON)["alerts_listed"] = 3
 		}},
+		{"/message_layout/alerts_listed", "invalid_format", func(m profileJSON) {
+			m["message_profile"].(profileJSON)["route_channels"].(profileJSON)["bridge"] = edit(11)
+			m["own_message_layout"] = true
+			m["message_layout"].(profileJSON)["alerts_listed"] = 3
+		}},
+		{"/message_profile/route_override/changes/0/settings/template", "unknown_function", func(m profileJSON) {
+			template := func(src string) profileJSON {
+				return profileJSON{"changes": []profileJSON{{"id": alerts["id"], "settings": profileJSON{"template": src}}}}
+			}
+			selection := m["message_profile"].(profileJSON)
+			selection["route_override"] = template("{{ env }}")
+			selection["route_channels"] = allChannels(template("{{ .Labels.pod }}"))
+		}},
 		{"/message_profile/route_channels/bridge/changes/0/settings/limit", "out_of_range", func(m profileJSON) {
 			m["message_profile"].(profileJSON)["route_channels"] = profileJSON{"bridge": edit(21)}
 		}},
@@ -230,7 +251,11 @@ func TestRouteMessageProfileCompatibility(t *testing.T) {
 	}
 	now, _ := rt.read()
 	selected := now["message_profile"].(profileJSON)
-	for _, layer := range []profileJSON{selected["route_override"].(profileJSON), selected["route_channels"].(profileJSON)["telegram"].(profileJSON)} {
+	layers := []profileJSON{selected["route_override"].(profileJSON)}
+	for _, ch := range channels {
+		layers = append(layers, selected["route_channels"].(profileJSON)[ch].(profileJSON))
+	}
+	for _, layer := range layers {
 		change := layer["changes"].([]any)[0].(profileJSON)
 		if change["id"] != alerts["id"] || change["settings"].(profileJSON)["limit"] != float64(3) {
 			t.Fatalf("old edit missed a channel: %v", layer)
@@ -310,5 +335,120 @@ func TestRouteMessageProfileReferences(t *testing.T) {
 	result := after["message_profile"].(profileJSON)
 	if draftJSON(t, result["route_override"]) != draftJSON(t, choice["route_override"]) || result["profile_id"] != p["id"] || result["route_channels"] == nil {
 		t.Fatalf("sparse write: %v", result)
+	}
+}
+
+// TestRouteMessageProfileProjection checks what the four previews resolve,
+// including a channel that pinned only blocks outside the old layout.
+func TestRouteMessageProfileProjection(t *testing.T) {
+	h := Start(t, DevProcess)
+	api := adminAPI(t, h.Replicas[0].App)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	doc := compact["document"].(profileJSON)
+	_, notes := profileBlock(t, doc, "annotations")
+	_, links := profileBlock(t, doc, "links")
+	id := h.text(t, `SELECT public_id FROM routes WHERE is_default AND deleted_at IS NULL`)
+	rt := layoutRoute{t: t, h: h, api: api, id: id, path: "/api/v1/routes/" + id}
+	initial, _ := rt.read()
+	pinned := savedProfileRoute(rt, func(m profileJSON) {
+		m["message_profile"] = profileJSON{"route_channels": profileJSON{
+			"telegram": profileJSON{"order": []any{notes["id"], links["id"]}},
+		}}
+	})
+	ordered := savedProfileRoute(rt, func(m profileJSON) {
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["order"] = []string{"alerts", "labels", "text", "fields"}
+	})
+	if !reflect.DeepEqual(ordered["message_layout"].(profileJSON)["order"], []any{"alerts", "labels", "text", "fields"}) {
+		t.Fatalf("wrong common order: %v", ordered)
+	}
+	selection := ordered["message_profile"].(profileJSON)
+	for _, ch := range []string{"mattermost", "slack", "telegram", "bridge"} {
+		out := api.json(http.MethodPost, profilePreviews, draftJSON(t, profileJSON{
+			"channel": ch, "profile_id": compact["id"], "route_override": selection["route_override"], "route_channels": selection["route_channels"],
+		}), http.StatusOK)
+		var seen, extra []string
+		kinds := strs(out["blocks"], "kind")
+		for i, kind := range kinds {
+			switch kind {
+			case "summary":
+				if i+1 >= len(kinds) || kinds[i+1] != "description" {
+					t.Fatalf("%s split text: %v", ch, kinds)
+				}
+				seen = append(seen, kind)
+			case "description", "information", "alerts", "labels":
+				seen = append(seen, kind)
+			case "links", "annotations":
+				extra = append(extra, kind)
+			}
+		}
+		if !slices.Equal(seen, []string{"alerts", "labels", "summary", "description", "information"}) ||
+			!slices.Equal(extra, []string{"annotations", "links"}) {
+			t.Fatalf("%s: %v", ch, kinds)
+		}
+	}
+	if got := savedProfileRoute(rt, func(profileJSON) {}); !reflect.DeepEqual(got, ordered) {
+		t.Fatal("round-trip changed the order")
+	}
+	extras := savedProfileRoute(rt, func(m profileJSON) {
+		m["own_message_layout"] = false
+		m["message_profile"].(profileJSON)["route_override"] = profileJSON{}
+	})
+	if !reflect.DeepEqual(extras["message_profile"], pinned["message_profile"]) ||
+		!reflect.DeepEqual(extras["message_layout"], initial["message_layout"]) {
+		t.Fatalf("reset changed extra pins: %v", extras)
+	}
+	savedProfileRoute(rt, func(m profileJSON) {
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["order"] = []string{"alerts", "labels", "text", "fields"}
+	})
+	cleared := savedProfileRoute(rt, func(m profileJSON) {
+		m["own_message_layout"] = false
+		m["message_profile"] = profileJSON{"route_override": profileJSON{}, "route_channels": profileJSON{}}
+	})
+	if cleared["own_message_layout"] != false || !reflect.DeepEqual(cleared["message_profile"], initial["message_profile"]) || rt.stored() != "null" {
+		t.Fatalf("joint reset retained differences: %v", cleared)
+	}
+
+	p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": compact["id"], "name": "Summary inheritance"}), http.StatusCreated)
+	parent := p["document"].(profileJSON)
+	_, summary := profileBlock(t, parent, "summary")
+	settings := summary["settings"].(profileJSON)
+	update := func() {
+		t.Helper()
+		p = api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": parent}), http.StatusOK, "If-Match", p["etag"].(string))
+	}
+	settings["enabled"] = false
+	update()
+	savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"profile_id": p["id"]} })
+	saved := savedProfileRoute(rt, func(m profileJSON) {
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["alerts_listed"] = 3
+	})
+	if saved["message_layout"].(profileJSON)["show_summary"] != false {
+		t.Fatal("ignored the disabled Summary")
+	}
+	auditSQL := fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE action='route.updated' AND resource_public_id='%s'`, rt.id)
+	audits := h.count(t, auditSQL)
+	const queue = `SELECT count(*) FROM open_group_updates`
+	pending := h.count(t, queue)
+	delete(settings, "enabled")
+	update()
+	inherited, tag := rt.read()
+	layout := inherited["message_layout"].(profileJSON)
+	if tag != saved["etag"] || layout["show_summary"] != true || layout["alerts_listed"] != float64(3) {
+		t.Fatalf("stale projection %v", inherited)
+	}
+	if got := savedProfileRoute(rt, func(profileJSON) {}); !reflect.DeepEqual(got, inherited) || h.count(t, auditSQL) != audits || h.count(t, queue) != pending {
+		t.Fatal("a parent edit or unchanged GET wrote the Route or enqueued work")
+	}
+	explicit := savedProfileRoute(rt, func(m profileJSON) { m["message_layout"].(profileJSON)["show_summary"] = false })
+	if explicit["etag"] == tag || explicit["message_layout"].(profileJSON)["show_summary"] != false || h.count(t, auditSQL) != audits+1 {
+		t.Fatal("lost explicit false")
+	}
+	settings["enabled"] = true
+	update()
+	if now, current := rt.read(); current != explicit["etag"] || now["message_layout"].(profileJSON)["show_summary"] != false {
+		t.Fatalf("explicit false did not survive the next parent edit: %v", now)
 	}
 }
