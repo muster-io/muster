@@ -14,7 +14,7 @@ import (
 )
 
 // markQueries are the named queries, by package, that read or write managed_by: the reads, creations and updates of
-// the twelve kinds of C-33.FR-11, the reads of Message profiles (C-44), the writes of the mark alone of Connections
+// the twelve kinds of C-33.FR-11, the reads and writes of Message profiles (C-44), the writes of the mark alone of Connections
 // and Destinations, and the lock of a Connection, which reads managed_by_version for its ETag.
 // Every other query leaves the column alone, so that a write
 // that does not take the field — a rename, a Secret, a check, a health or a start-up step — keeps the mark, which the
@@ -30,7 +30,7 @@ var markQueries = map[string][]string{
 	"integrations": {"ListIntegrations", "GetIntegration", "InsertIntegration", "UpdateIntegration"},
 	"links": {"ListLookupTables", "GetLookupTable", "InsertLookupTable", "UpdateLookupTable", "ListLinkRules",
 		"GetLinkRule", "InsertLinkRule", "UpdateLinkRule"},
-	"messageprofiles": {"ListProfiles", "GetProfile"},
+	"messageprofiles": {"ListProfiles", "GetProfile", "InsertProfile", "UpdateProfile"},
 	"oidc":            {"GetSettings", "InsertSettings", "UpdateSettings"},
 	"organization":    {"GetOutboundPolicySettings", "UpdateOutboundPolicy", "GetSettings", "UpdateSettings"},
 	"routing":         {"ListRoutes", "GetRoute", "InsertRoute", "UpdateRoute"},

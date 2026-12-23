@@ -245,6 +245,32 @@ function connectionField(t: TFunction, pointer: string): string | undefined {
 /** The names of the changed fields of the Organization; the button set is one field. */
 function organizationField(t: TFunction, pointer: string): string | undefined {
   switch (pointer) {
+    case "/default_message_profile_id":
+      return t("audit.fields.defaultMessageProfile");
+    case "/message_label_exclusions":
+      return t("audit.fields.messageLabelExclusions");
+    case "/managed_by":
+      return t("audit.fields.managedBy");
+    case "/message_status_styles/firing/emoji":
+      return t("audit.fields.statusFiringEmoji");
+    case "/message_status_styles/firing/color":
+      return t("audit.fields.statusFiringColor");
+    case "/message_status_styles/acknowledged/emoji":
+      return t("audit.fields.statusAcknowledgedEmoji");
+    case "/message_status_styles/acknowledged/color":
+      return t("audit.fields.statusAcknowledgedColor");
+    case "/message_status_styles/snoozed/emoji":
+      return t("audit.fields.statusSnoozedEmoji");
+    case "/message_status_styles/snoozed/color":
+      return t("audit.fields.statusSnoozedColor");
+    case "/message_status_styles/resolved/emoji":
+      return t("audit.fields.statusResolvedEmoji");
+    case "/message_status_styles/resolved/color":
+      return t("audit.fields.statusResolvedColor");
+    case "/message_status_styles/storm/emoji":
+      return t("audit.fields.statusStormEmoji");
+    case "/message_status_styles/storm/color":
+      return t("audit.fields.statusStormColor");
     case "/totp_required":
       return t("audit.fields.totpRequired");
     case "/buttons":
@@ -471,6 +497,18 @@ export function fieldLabel(
       break;
     case "route":
       label = routeField(t, pointer);
+      break;
+    case "message_profile":
+      switch (pointer) {
+        case "/name":
+          return t("audit.fields.name");
+        case "/owning_team_id":
+          return t("teams.owner.label");
+        case "/managed_by":
+          return t("audit.fields.managedBy");
+        case "/document":
+          return t("audit.fields.messageProfileDocument");
+      }
       break;
     case "organization":
       label = organizationField(t, pointer);

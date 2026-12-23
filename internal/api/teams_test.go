@@ -555,9 +555,9 @@ func TestManagedByOperations(t *testing.T) {
 	}
 	slices.Sort(got)
 	want := []string{"createConnection", "createDestination", "createEscalationChain", "createIntegration",
-		"createLinkRule", "createLookupTable", "createRoute", "createSchedule", "createTeam", "updateConnection",
+		"createLinkRule", "createLookupTable", "createMessageProfile", "createRoute", "createSchedule", "createTeam", "updateConnection",
 		"updateDestination", "updateEscalationChain", "updateIntegration", "updateLinkRule", "updateLookupTable",
-		"updateOidcSettings", "updateOrganization", "updateOutboundPolicy", "updateRoute", "updateSchedule",
+		"updateMessageProfile", "updateOidcSettings", "updateOrganization", "updateOutboundPolicy", "updateRoute", "updateSchedule",
 		"updateTeam"}
 	if !slices.Equal(got, want) {
 		t.Errorf("operations with managed_by x-unprocessable = %v, want %v", got, want)

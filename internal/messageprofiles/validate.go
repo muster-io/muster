@@ -14,10 +14,16 @@ import (
 )
 
 // FieldError refers to the original draft, before inheritance and reordering.
-type FieldError struct{ Pointer, Code, Detail string }
+type FieldError struct {
+	Pointer, Code, Detail string
+	Line, Column          int
+}
 
-func (e *FieldError) Error() string           { return e.Pointer + ": " + e.Detail }
-func invalid(path, detail string) *FieldError { return &FieldError{path, "invalid_format", detail} }
+func (e *FieldError) Error() string { return e.Pointer + ": " + e.Detail }
+func fieldError(path, code, detail string) *FieldError {
+	return &FieldError{Pointer: path, Code: code, Detail: detail}
+}
+func invalid(path, detail string) *FieldError { return fieldError(path, "invalid_format", detail) }
 func pointerKey(k string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
 }
@@ -37,7 +43,7 @@ func (d Draft) validateIDs() error {
 				return invalid(fmt.Sprintf("%s/blocks/%d/id", path, i), "Expected a Message block ID.")
 			}
 			if seen[id] {
-				return &FieldError{fmt.Sprintf("%s/blocks/%d/id", path, i), "duplicate", "This Message block ID is already in use."}
+				return fieldError(fmt.Sprintf("%s/blocks/%d/id", path, i), "duplicate", "This Message block ID is already in use.")
 			}
 			seen[id] = true
 		}
@@ -47,7 +53,7 @@ func (d Draft) validateIDs() error {
 		return err
 	}
 	for _, ch := range channels {
-		if err := check("/profile_channels/"+ch, d.ProfileChannels[ch].Blocks); err != nil {
+		if err := check(d.channelsPath+"/profile_channels/"+ch, d.ProfileChannels[ch].Blocks); err != nil {
 			return err
 		}
 	}
@@ -66,7 +72,7 @@ func validateKind(kind string, kinds map[string]bool, i int, layer Layer, path s
 	switch kind {
 	case "heading", "summary", "description", "alerts", "links", "service", "buttons":
 		if kinds[kind] {
-			return &FieldError{path + "/kind", "duplicate", "This block may occur only once."}
+			return fieldError(path+"/kind", "duplicate", "This block may occur only once.")
 		}
 	case "information", "labels", "annotations", "custom_text":
 	default:
@@ -196,7 +202,7 @@ func validateValue(kind, key string, v any, path string) error {
 			return invalid(path, "Expected a positive integer.")
 		}
 		if (kind == "alerts" || kind == "thread") && (n < 1 || n > 20) {
-			return &FieldError{path, "out_of_range", "The Alert limit must be between 1 and 20."}
+			return fieldError(path, "out_of_range", "The Alert limit must be between 1 and 20.")
 		}
 		valid = n >= 1
 	case "fields", "annotations", "exclude", "allow":
@@ -214,6 +220,24 @@ func validateValue(kind, key string, v any, path string) error {
 			valid = slices.Contains([]string{"inline", "lines", "values"}, s)
 		default:
 			valid = isString && s != ""
+		}
+	case "single":
+		valid = slices.Contains([]string{"hidden", "instance", "all"}, s)
+	case "order":
+		valid = slices.Contains([]string{"identifier", "label", "newest", "oldest"}, s)
+	case "resolved_order":
+		valid = slices.Contains([]string{"latest", "identifier", "label"}, s)
+	case "resolved_style":
+		valid = slices.Contains([]string{"strike", "emoji"}, s)
+	case "distinct_values":
+		valid = slices.Contains([]string{"count", "unique", "hidden"}, s)
+	case "placement":
+		valid = slices.Contains([]string{"shared", "beside_alert", "label"}, s)
+	case "source":
+		// Summary and Description may select an annotation by name.
+		valid = isString && strings.TrimSpace(s) != ""
+		if kind == "labels" {
+			valid = slices.Contains([]string{"route", "group", "common", "aggregate", "all"}, s)
 		}
 	case "differences":
 		valid = slices.Contains([]string{"first", "per_alert", "unique", "hide"}, s)

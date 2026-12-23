@@ -7340,6 +7340,30 @@ type ConnectionRef struct {
 // ConnectionType defines model for ConnectionType.
 type ConnectionType string
 
+// CreateMessageProfileInput defines model for CreateMessageProfileInput.
+type CreateMessageProfileInput struct {
+	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data.
+	Document *MessageProfileDocument `json:"document,omitempty"`
+
+	// ManagedBy Tool managing this profile. Omit on update to preserve the mark or send null to clear it.
+	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
+
+	// Name Nonempty name, unique within the Organization without regard to case.
+	Name string `json:"name"`
+
+	// OwningTeamId A `public_id` in the format of `PublicId`, or null.
+	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id,omitempty"`
+
+	// SourceEtag Optional quoted ETag of the source. A mismatch returns 412.
+	SourceEtag *string `json:"source_etag,omitempty"`
+
+	// SourceId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	SourceId *PublicId `json:"source_id,omitempty"`
+}
+
 // DeliveryEntry An entry that reached a Destination of an Alert Group (C-26.FR-3, FR-4), with the condition it had when it first did. Entries are added and never removed, so a Destination keeps the entries that once reached it after the Severity level fell or the Team's Alerts resolved.
 type DeliveryEntry struct {
 	// Kind `route`, the Alert Group's Route, or `team`, a Team of the Alert Group on a Route with `deliver_to_teams`.
@@ -9379,9 +9403,14 @@ type MessageLayoutTeam struct {
 // MessageProfile defines model for MessageProfile.
 type MessageProfile struct {
 	// ContentRevision Revision of the saved content, independent of the name and owner.
-	ContentRevision int64                  `json:"content_revision"`
-	CreatedAt       time.Time              `json:"created_at"`
-	Document        MessageProfileDocument `json:"document"`
+	ContentRevision int64     `json:"content_revision"`
+	CreatedAt       time.Time `json:"created_at"`
+
+	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data.
+	Document MessageProfileDocument `json:"document"`
 
 	// Etag The same value as the ETag header on the individual profile.
 	Etag *string `json:"etag,omitempty"`
@@ -9403,13 +9432,26 @@ type MessageProfile struct {
 	SystemKey nullable.Nullable[string] `json:"system_key"`
 }
 
-// MessageProfileDocument defines model for MessageProfileDocument.
+// MessageProfileDocument Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+// AlertGroup. Other templates receive the Root message data.
 type MessageProfileDocument struct {
+	// AckTimeoutNotice Optional Ack timeout notice template with the Root message data.
+	AckTimeoutNotice *string `json:"ack_timeout_notice,omitempty"`
+
 	// Blocks Common Message blocks in display order.
 	Blocks []MessageBlock `json:"blocks"`
+
+	// ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	ProfileChannels *ProfileChannels `json:"profile_channels,omitempty"`
+
+	// Thread Common Thread overrides for the Alert style, including an optional Line template.
+	Thread *map[string]interface{} `json:"thread,omitempty"`
 }
 
-// MessageProfileDraft Supply document, profile_id or both. A document replaces the common blocks for this preview only.
+// MessageProfileDraft Supply document, profile_id or both. A document replaces the saved presentation for this preview only.
+// Explicit draft thread and profile_channels replace the corresponding document fields.
 // A draft based on a saved profile with changed common blocks must include its profile_etag.
 // A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
 // values returned by the individual reads. Omit event to preview the Root message.
@@ -9419,8 +9461,13 @@ type MessageProfileDraft struct {
 	Channel      MessageProfileDraftChannel `json:"channel"`
 
 	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
-	DestinationId *PublicId               `json:"destination_id,omitempty"`
-	Document      *MessageProfileDocument `json:"document,omitempty"`
+	DestinationId *PublicId `json:"destination_id,omitempty"`
+
+	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data.
+	Document *MessageProfileDocument `json:"document,omitempty"`
 
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
@@ -9516,6 +9563,15 @@ type MessageStatusStyles struct {
 	Resolved     StatusStyle `json:"resolved"`
 	Snoozed      StatusStyle `json:"snoozed"`
 	Storm        StatusStyle `json:"storm"`
+}
+
+// MessageStatusStylesInput defines model for MessageStatusStylesInput.
+type MessageStatusStylesInput struct {
+	Acknowledged StatusStyleInput `json:"acknowledged"`
+	Firing       StatusStyleInput `json:"firing"`
+	Resolved     StatusStyleInput `json:"resolved"`
+	Snoozed      StatusStyleInput `json:"snoozed"`
+	Storm        StatusStyleInput `json:"storm"`
 }
 
 // Messenger defines model for Messenger.
@@ -9956,6 +10012,9 @@ type Organization struct {
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CriticalIsUrgent bool `json:"critical_is_urgent"`
 
+	// DefaultMessageProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DefaultMessageProfileId *PublicId `json:"default_message_profile_id,omitempty"`
+
 	// DirectMessages Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
 	DirectMessages bool `json:"direct_messages"`
 
@@ -9968,7 +10027,11 @@ type Organization struct {
 
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
-	Name      string                    `json:"name"`
+
+	// MessageLabelExclusions Exact label names or patterns with * wildcards. An empty array clears the list.
+	MessageLabelExclusions *[]string            `json:"message_label_exclusions,omitempty"`
+	MessageStatusStyles    *MessageStatusStyles `json:"message_status_styles,omitempty"`
+	Name                   string               `json:"name"`
 
 	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.
 	NotificationRules NotificationRuleSet `json:"notification_rules"`
@@ -10090,13 +10153,20 @@ type OrganizationInput struct {
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	CriticalIsUrgent *bool `json:"critical_is_urgent,omitempty"`
 
+	// DefaultMessageProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DefaultMessageProfileId *PublicId `json:"default_message_profile_id,omitempty"`
+
 	// DirectMessages Whether people can be Paged by direct message (`organization.direct_messages`, default true). Omit on update to keep the stored value. Turning it off leaves existing actions in the rules.
 	DirectMessages *bool    `json:"direct_messages,omitempty"`
 	InstanceLabels []string `json:"instance_labels"`
 
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
-	Name      string                    `json:"name"`
+
+	// MessageLabelExclusions Exact label names or patterns with * wildcards. An empty array clears the list.
+	MessageLabelExclusions *[]string                 `json:"message_label_exclusions,omitempty"`
+	MessageStatusStyles    *MessageStatusStylesInput `json:"message_status_styles,omitempty"`
+	Name                   string                    `json:"name"`
 
 	// NotificationRules The Organization's default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.
 	NotificationRules *NotificationRuleSet `json:"notification_rules,omitempty"`
@@ -11914,6 +11984,15 @@ type StatusStyle struct {
 	Emoji string `json:"emoji"`
 }
 
+// StatusStyleInput defines model for StatusStyleInput.
+type StatusStyleInput struct {
+	// Color A number sign followed by six hexadecimal digits.
+	Color string `json:"color"`
+
+	// Emoji A status emoji of one to eight Unicode code points.
+	Emoji string `json:"emoji"`
+}
+
 // StoredSnapshot defines model for StoredSnapshot.
 type StoredSnapshot struct {
 	AlertCount nullable.Nullable[int] `json:"alert_count,omitempty"`
@@ -13127,6 +13206,24 @@ type UndeliveredMention struct {
 
 	// User The person; absent for a group or everyone, which `mention` names.
 	User *UserRef `json:"user,omitempty"`
+}
+
+// UpdateMessageProfileInput defines model for UpdateMessageProfileInput.
+type UpdateMessageProfileInput struct {
+	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
+	// AlertGroup. Other templates receive the Root message data.
+	Document *MessageProfileDocument `json:"document,omitempty"`
+
+	// ManagedBy Tool managing this profile. Omit on update to preserve the mark or send null to clear it.
+	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
+
+	// Name Nonempty name, unique within the Organization without regard to case.
+	Name *string `json:"name,omitempty"`
+
+	// OwningTeamId A `public_id` in the format of `PublicId`, or null.
+	OwningTeamId nullable.Nullable[NullablePublicId] `json:"owning_team_id,omitempty"`
 }
 
 // User defines model for User.
@@ -14450,6 +14547,12 @@ type ListMessageProfilesParams struct {
 	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// UpdateMessageProfileParams defines parameters for UpdateMessageProfile.
+type UpdateMessageProfileParams struct {
+	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
+	IfMatch IfMatch `json:"If-Match"`
+}
+
 // UpdateOidcSettingsParams defines parameters for UpdateOidcSettings.
 type UpdateOidcSettingsParams struct {
 	// IfMatch ETag of the representation being replaced, as returned by the last read. A mismatch gets `412`; a missing header gets `428`.
@@ -14935,6 +15038,12 @@ type RemoveTotpJSONRequestBody = TotpRemoval
 
 // PreviewMessageProfileJSONRequestBody defines body for PreviewMessageProfile for application/json ContentType.
 type PreviewMessageProfileJSONRequestBody = MessageProfileDraft
+
+// CreateMessageProfileJSONRequestBody defines body for CreateMessageProfile for application/json ContentType.
+type CreateMessageProfileJSONRequestBody = CreateMessageProfileInput
+
+// UpdateMessageProfileJSONRequestBody defines body for UpdateMessageProfile for application/json ContentType.
+type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
 
 // UpdateOidcSettingsJSONRequestBody defines body for UpdateOidcSettings for application/json ContentType.
 type UpdateOidcSettingsJSONRequestBody = OidcSettingsInput
@@ -18681,12 +18790,78 @@ type ClientInterface interface {
 	// Corresponds with GET /message-profiles (the `ListMessageProfiles` operationId).
 	ListMessageProfiles(ctx context.Context, params *ListMessageProfilesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CreateMessageProfileWithBody Create or copy a Message profile
+	//
+	// Available in development mode during the transition. Requires message-profiles:write.
+	// Supply either an independent document or source_id. Copying additionally requires
+	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+	// with its own name, owner, management mark and content revision. An optional source_etag
+	// checks the source revision. A missing or foreign source returns 404.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+	CreateMessageProfileWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CreateMessageProfile Create or copy a Message profile
+	//
+	// Available in development mode during the transition. Requires message-profiles:write.
+	// Supply either an independent document or source_id. Copying additionally requires
+	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+	// with its own name, owner, management mark and content revision. An optional source_etag
+	// checks the source revision. A missing or foreign source returns 404.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+	CreateMessageProfile(ctx context.Context, body CreateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetMessageProfile Read a Message profile
 	//
 	// Returns the saved document. The ETag covers the profile's content, name and ownership.
 	//
 	// Corresponds with GET /message-profiles/{profile_id} (the `GetMessageProfile` operationId).
 	GetMessageProfile(ctx context.Context, profileId MessageProfileId, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateMessageProfileWithBody Edit a custom Message profile
+	//
+	// Available in development mode during the transition. Requires both message-profiles:write
+	// and message-profiles:read because the response includes the saved document even for a rename.
+	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+	// change increments content_revision. A rename or management mark changes only the ETag.
+	// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+	// deletion that would reset dependent overrides returns 409 profile_impact_required.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+	UpdateMessageProfileWithBody(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UpdateMessageProfile Edit a custom Message profile
+	//
+	// Available in development mode during the transition. Requires both message-profiles:write
+	// and message-profiles:read because the response includes the saved document even for a rename.
+	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+	// change increments content_revision. A rename or management mark changes only the ETag.
+	// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+	// deletion that would reset dependent overrides returns 409 profile_impact_required.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+	UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// GetOidcSettings Read OIDC settings
 	//
@@ -18736,14 +18911,14 @@ type ClientInterface interface {
 
 	// GetOrganization Read the Organization
 	//
-	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
 	//
 	// Corresponds with GET /organization (the `GetOrganization` operationId).
 	GetOrganization(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateOrganizationWithBody Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -18752,7 +18927,7 @@ type ClientInterface interface {
 
 	// UpdateOrganization Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -22890,6 +23065,58 @@ func (c *Client) ListMessageProfiles(ctx context.Context, params *ListMessagePro
 	return c.Client.Do(req)
 }
 
+// CreateMessageProfileWithBody Create or copy a Message profile
+//
+// Available in development mode during the transition. Requires message-profiles:write.
+// Supply either an independent document or source_id. Copying additionally requires
+// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+// with its own name, owner, management mark and content revision. An optional source_etag
+// checks the source revision. A missing or foreign source returns 404.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+func (c *Client) CreateMessageProfileWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageProfileRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CreateMessageProfile Create or copy a Message profile
+//
+// Available in development mode during the transition. Requires message-profiles:write.
+// Supply either an independent document or source_id. Copying additionally requires
+// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+// with its own name, owner, management mark and content revision. An optional source_etag
+// checks the source revision. A missing or foreign source returns 404.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+func (c *Client) CreateMessageProfile(ctx context.Context, body CreateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateMessageProfileRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // GetMessageProfile Read a Message profile
 //
 // Returns the saved document. The ETag covers the profile's content, name and ownership.
@@ -22897,6 +23124,60 @@ func (c *Client) ListMessageProfiles(ctx context.Context, params *ListMessagePro
 // Corresponds with GET /message-profiles/{profile_id} (the `GetMessageProfile` operationId).
 func (c *Client) GetMessageProfile(ctx context.Context, profileId MessageProfileId, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMessageProfileRequest(c.Server, profileId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateMessageProfileWithBody Edit a custom Message profile
+//
+// Available in development mode during the transition. Requires both message-profiles:write
+// and message-profiles:read because the response includes the saved document even for a rename.
+// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+// change increments content_revision. A rename or management mark changes only the ETag.
+// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+// deletion that would reset dependent overrides returns 409 profile_impact_required.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+func (c *Client) UpdateMessageProfileWithBody(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateMessageProfileRequestWithBody(c.Server, profileId, params, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// UpdateMessageProfile Edit a custom Message profile
+//
+// Available in development mode during the transition. Requires both message-profiles:write
+// and message-profiles:read because the response includes the saved document even for a rename.
+// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+// change increments content_revision. A rename or management mark changes only the ETag.
+// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+// deletion that would reset dependent overrides returns 409 profile_impact_required.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+func (c *Client) UpdateMessageProfile(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUpdateMessageProfileRequest(c.Server, profileId, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -23015,7 +23296,7 @@ func (c *Client) GetOpenApiSpec(ctx context.Context, reqEditors ...RequestEditor
 
 // GetOrganization Read the Organization
 //
-// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
 //
 // Corresponds with GET /organization (the `GetOrganization` operationId).
 func (c *Client) GetOrganization(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -23032,7 +23313,7 @@ func (c *Client) GetOrganization(ctx context.Context, reqEditors ...RequestEdito
 
 // UpdateOrganizationWithBody Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes any type of body and a specified content type.
 //
@@ -23051,7 +23332,7 @@ func (c *Client) UpdateOrganizationWithBody(ctx context.Context, params *UpdateO
 
 // UpdateOrganization Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -32140,6 +32421,46 @@ func NewListMessageProfilesRequest(server string, params *ListMessageProfilesPar
 	return req, nil
 }
 
+// NewCreateMessageProfileRequest calls the generic CreateMessageProfile builder with application/json body
+func NewCreateMessageProfileRequest(server string, body CreateMessageProfileJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateMessageProfileRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewCreateMessageProfileRequestWithBody constructs an http.Request for the CreateMessageProfile method, with any body, and a specified content type
+func NewCreateMessageProfileRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-profiles")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewGetMessageProfileRequest constructs an http.Request for the GetMessageProfile method
 func NewGetMessageProfileRequest(server string, profileId MessageProfileId) (*http.Request, error) {
 	var err error
@@ -32169,6 +32490,66 @@ func NewGetMessageProfileRequest(server string, profileId MessageProfileId) (*ht
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUpdateMessageProfileRequest calls the generic UpdateMessageProfile builder with application/json body
+func NewUpdateMessageProfileRequest(server string, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewUpdateMessageProfileRequestWithBody(server, profileId, params, "application/json", bodyReader)
+}
+
+// NewUpdateMessageProfileRequestWithBody constructs an http.Request for the UpdateMessageProfile method, with any body, and a specified content type
+func NewUpdateMessageProfileRequestWithBody(server string, profileId MessageProfileId, params *UpdateMessageProfileParams, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "profile_id", profileId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-profiles/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPut, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
 	}
 
 	return req, nil
@@ -38086,6 +38467,38 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /message-profiles (the `ListMessageProfiles` operationId).
 	ListMessageProfilesWithResponse(ctx context.Context, params *ListMessageProfilesParams, reqEditors ...RequestEditorFn) (*ListMessageProfilesResponse, error)
 
+	// CreateMessageProfileWithBodyWithResponse Create or copy a Message profile
+	//
+	// Available in development mode during the transition. Requires message-profiles:write.
+	// Supply either an independent document or source_id. Copying additionally requires
+	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+	// with its own name, owner, management mark and content revision. An optional source_etag
+	// checks the source revision. A missing or foreign source returns 404.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+	CreateMessageProfileWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageProfileResponse, error)
+
+	// CreateMessageProfileWithResponse Create or copy a Message profile
+	//
+	// Available in development mode during the transition. Requires message-profiles:write.
+	// Supply either an independent document or source_id. Copying additionally requires
+	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+	// with its own name, owner, management mark and content revision. An optional source_etag
+	// checks the source revision. A missing or foreign source returns 404.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+	CreateMessageProfileWithResponse(ctx context.Context, body CreateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageProfileResponse, error)
+
 	// GetMessageProfileWithResponse Read a Message profile
 	//
 	// Returns the saved document. The ETag covers the profile's content, name and ownership.
@@ -38094,6 +38507,40 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /message-profiles/{profile_id} (the `GetMessageProfile` operationId).
 	GetMessageProfileWithResponse(ctx context.Context, profileId MessageProfileId, reqEditors ...RequestEditorFn) (*GetMessageProfileResponse, error)
+
+	// UpdateMessageProfileWithBodyWithResponse Edit a custom Message profile
+	//
+	// Available in development mode during the transition. Requires both message-profiles:write
+	// and message-profiles:read because the response includes the saved document even for a rename.
+	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+	// change increments content_revision. A rename or management mark changes only the ETag.
+	// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+	// deletion that would reset dependent overrides returns 409 profile_impact_required.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+	UpdateMessageProfileWithBodyWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error)
+
+	// UpdateMessageProfileWithResponse Edit a custom Message profile
+	//
+	// Available in development mode during the transition. Requires both message-profiles:write
+	// and message-profiles:read because the response includes the saved document even for a rename.
+	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+	// change increments content_revision. A rename or management mark changes only the ETag.
+	// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+	// deletion that would reset dependent overrides returns 409 profile_impact_required.
+	// The complete document and its enabled templates are checked before saving. Explicit Link
+	// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+	// 422 at the offending field. A name already in use returns 409 name_taken.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+	UpdateMessageProfileWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error)
 
 	// GetOidcSettingsWithResponse Read OIDC settings
 	//
@@ -38151,7 +38598,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetOrganizationWithResponse Read the Organization
 	//
-	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -38160,7 +38607,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateOrganizationWithBodyWithResponse Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38169,7 +38616,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateOrganizationWithResponse Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -50450,6 +50897,125 @@ func (r ListMessageProfilesResponse) ContentType() string {
 	return ""
 }
 
+// CreateMessageProfileResponse201Headers the declared response headers of an HTTP 201 response for CreateMessageProfile
+type CreateMessageProfileResponse201Headers struct {
+	ETag     *string
+	Location *string
+}
+
+// CreateMessageProfileResponse429Headers the declared response headers of an HTTP 429 response for CreateMessageProfile
+type CreateMessageProfileResponse429Headers struct {
+	RetryAfter *int
+}
+
+type CreateMessageProfileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *MessageProfile
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// Headers201 the parsed response headers for an HTTP 201 response
+	Headers201 *CreateMessageProfileResponse201Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CreateMessageProfileResponse429Headers
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r CreateMessageProfileResponse) GetJSON201() *MessageProfile {
+	return r.JSON201
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateMessageProfileResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetBody returns the raw response body bytes
+func (r CreateMessageProfileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateMessageProfileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateMessageProfileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CreateMessageProfileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // GetMessageProfileResponse200Headers the declared response headers of an HTTP 200 response for GetMessageProfile
 type GetMessageProfileResponse200Headers struct {
 	ETag *string
@@ -50541,6 +51107,131 @@ func (r GetMessageProfileResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r GetMessageProfileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// UpdateMessageProfileResponse200Headers the declared response headers of an HTTP 200 response for UpdateMessageProfile
+type UpdateMessageProfileResponse200Headers struct {
+	ETag *string
+}
+
+// UpdateMessageProfileResponse429Headers the declared response headers of an HTTP 429 response for UpdateMessageProfile
+type UpdateMessageProfileResponse429Headers struct {
+	RetryAfter *int
+}
+
+type UpdateMessageProfileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageProfile
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON428 the response for an HTTP 428 `application/problem+json` response
+	ApplicationproblemJSON428 *PreconditionRequired
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *UpdateMessageProfileResponse200Headers
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *UpdateMessageProfileResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r UpdateMessageProfileResponse) GetJSON200() *MessageProfile {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON428 returns the response for an HTTP 428 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON428() *PreconditionRequired {
+	return r.ApplicationproblemJSON428
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r UpdateMessageProfileResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetBody returns the raw response body bytes
+func (r UpdateMessageProfileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r UpdateMessageProfileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UpdateMessageProfileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r UpdateMessageProfileResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -51017,6 +51708,8 @@ type UpdateOrganizationResponse struct {
 	ApplicationproblemJSON401 *Unauthorized
 	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
 	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
 	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
 	ApplicationproblemJSON412 *PreconditionFailed
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
@@ -51025,6 +51718,8 @@ type UpdateOrganizationResponse struct {
 	ApplicationproblemJSON428 *PreconditionRequired
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *UpdateOrganizationResponse200Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -51051,6 +51746,11 @@ func (r UpdateOrganizationResponse) GetApplicationproblemJSON403() *Forbidden {
 	return r.ApplicationproblemJSON403
 }
 
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r UpdateOrganizationResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
 // GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
 func (r UpdateOrganizationResponse) GetApplicationproblemJSON412() *PreconditionFailed {
 	return r.ApplicationproblemJSON412
@@ -51069,6 +51769,11 @@ func (r UpdateOrganizationResponse) GetApplicationproblemJSON428() *Precondition
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
 func (r UpdateOrganizationResponse) GetApplicationproblemJSON429() *TooManyRequests {
 	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r UpdateOrganizationResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
 }
 
 // GetBody returns the raw response body bytes
@@ -60673,6 +61378,50 @@ func (c *ClientWithResponses) ListMessageProfilesWithResponse(ctx context.Contex
 	return ParseListMessageProfilesResponse(rsp)
 }
 
+// CreateMessageProfileWithBodyWithResponse Create or copy a Message profile
+//
+// Available in development mode during the transition. Requires message-profiles:write.
+// Supply either an independent document or source_id. Copying additionally requires
+// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+// with its own name, owner, management mark and content revision. An optional source_etag
+// checks the source revision. A missing or foreign source returns 404.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+func (c *ClientWithResponses) CreateMessageProfileWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateMessageProfileResponse, error) {
+	rsp, err := c.CreateMessageProfileWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageProfileResponse(rsp)
+}
+
+// CreateMessageProfileWithResponse Create or copy a Message profile
+//
+// Available in development mode during the transition. Requires message-profiles:write.
+// Supply either an independent document or source_id. Copying additionally requires
+// message-profiles:read and rewrites every internal block ID and reference. A copy starts
+// with its own name, owner, management mark and content revision. An optional source_etag
+// checks the source revision. A missing or foreign source returns 404.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-profiles (the `CreateMessageProfile` operationId).
+func (c *ClientWithResponses) CreateMessageProfileWithResponse(ctx context.Context, body CreateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateMessageProfileResponse, error) {
+	rsp, err := c.CreateMessageProfile(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateMessageProfileResponse(rsp)
+}
+
 // GetMessageProfileWithResponse Read a Message profile
 //
 // Returns the saved document. The ETag covers the profile's content, name and ownership.
@@ -60686,6 +61435,52 @@ func (c *ClientWithResponses) GetMessageProfileWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseGetMessageProfileResponse(rsp)
+}
+
+// UpdateMessageProfileWithBodyWithResponse Edit a custom Message profile
+//
+// Available in development mode during the transition. Requires both message-profiles:write
+// and message-profiles:read because the response includes the saved document even for a rename.
+// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+// change increments content_revision. A rename or management mark changes only the ETag.
+// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+// deletion that would reset dependent overrides returns 409 profile_impact_required.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+func (c *ClientWithResponses) UpdateMessageProfileWithBodyWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error) {
+	rsp, err := c.UpdateMessageProfileWithBody(ctx, profileId, params, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateMessageProfileResponse(rsp)
+}
+
+// UpdateMessageProfileWithResponse Edit a custom Message profile
+//
+// Available in development mode during the transition. Requires both message-profiles:write
+// and message-profiles:read because the response includes the saved document even for a rename.
+// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+// change increments content_revision. A rename or management mark changes only the ETag.
+// A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+// deletion that would reset dependent overrides returns 409 profile_impact_required.
+// The complete document and its enabled templates are checked before saving. Explicit Link
+// rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+// 422 at the offending field. A name already in use returns 409 name_taken.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PUT /message-profiles/{profile_id} (the `UpdateMessageProfile` operationId).
+func (c *ClientWithResponses) UpdateMessageProfileWithResponse(ctx context.Context, profileId MessageProfileId, params *UpdateMessageProfileParams, body UpdateMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*UpdateMessageProfileResponse, error) {
+	rsp, err := c.UpdateMessageProfile(ctx, profileId, params, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUpdateMessageProfileResponse(rsp)
 }
 
 // GetOidcSettingsWithResponse Read OIDC settings
@@ -60780,7 +61575,7 @@ func (c *ClientWithResponses) GetOpenApiSpecWithResponse(ctx context.Context, re
 
 // GetOrganizationWithResponse Read the Organization
 //
-// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -60795,7 +61590,7 @@ func (c *ClientWithResponses) GetOrganizationWithResponse(ctx context.Context, r
 
 // UpdateOrganizationWithBodyWithResponse Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -60810,7 +61605,7 @@ func (c *ClientWithResponses) UpdateOrganizationWithBodyWithResponse(ctx context
 
 // UpdateOrganizationWithResponse Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -72709,6 +73504,125 @@ func ParseListMessageProfilesResponse(rsp *http.Response) (*ListMessageProfilesR
 	return response, nil
 }
 
+// ParseCreateMessageProfileResponse parses an HTTP response from a CreateMessageProfileWithResponse call
+func ParseCreateMessageProfileResponse(rsp *http.Response) (*CreateMessageProfileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateMessageProfileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest MessageProfile
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 201:
+		var headers CreateMessageProfileResponse201Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		if values := rsp.Header.Values("Location"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "Location", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: "uri-reference"}); err != nil {
+				return nil, err
+			}
+			headers.Location = &value
+		}
+		response.Headers201 = &headers
+	case rsp.StatusCode == 429:
+		var headers CreateMessageProfileResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
 // ParseGetMessageProfileResponse parses an HTTP response from a GetMessageProfileWithResponse call
 func ParseGetMessageProfileResponse(rsp *http.Response) (*GetMessageProfileResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -72787,6 +73701,125 @@ func ParseGetMessageProfileResponse(rsp *http.Response) (*GetMessageProfileRespo
 		response.Headers200 = &headers
 	case rsp.StatusCode == 429:
 		var headers GetMessageProfileResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseUpdateMessageProfileResponse parses an HTTP response from a UpdateMessageProfileWithResponse call
+func ParseUpdateMessageProfileResponse(rsp *http.Response) (*UpdateMessageProfileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UpdateMessageProfileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageProfile
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 428:
+		var dest PreconditionRequired
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON428 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers UpdateMessageProfileResponse200Headers
+		if values := rsp.Header.Values("ETag"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "ETag", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.ETag = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 429:
+		var headers UpdateMessageProfileResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
@@ -73240,6 +74273,13 @@ func ParseUpdateOrganizationResponse(rsp *http.Response) (*UpdateOrganizationRes
 		}
 		response.ApplicationproblemJSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
 		var dest PreconditionFailed
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -73267,6 +74307,13 @@ func ParseUpdateOrganizationResponse(rsp *http.Response) (*UpdateOrganizationRes
 			return nil, err
 		}
 		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
 
 	}
 

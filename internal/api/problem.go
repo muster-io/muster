@@ -93,6 +93,7 @@ const (
 	codeServiceAccountDenied  = "service_account_not_allowed"
 	codeOIDCRecheckRequired   = "oidc_recheck_required"
 	codeBuiltinImmutable      = "builtin_immutable"
+	codeProfileImpactRequired = "profile_impact_required"
 	codeSuggestionObsolete    = "suggestion_obsolete"
 	codeInUse                 = "in_use"
 	codeCheckFailed           = "destination_check_failed"
@@ -398,7 +399,9 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		return p
 	}
 	if f, ok := errors.AsType[*messageprofiles.FieldError](err); ok {
-		return fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
+		p := fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
+		p.Errors[0].Line, p.Errors[0].Column = positive(f.Line), positive(f.Column)
+		return p
 	}
 	if f, ok := errors.AsType[*tokens.FieldError](err); ok {
 		return fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
@@ -519,6 +522,16 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 			"The built-in Muster Integration cannot be changed, deleted or given a token.")
 	case errors.Is(err, integrations.ErrVersionMismatch):
 		return errPreconditionFailed
+	case errors.Is(err, messageprofiles.ErrVersionMismatch):
+		return errPreconditionFailed
+	case errors.Is(err, messageprofiles.ErrBuiltinImmutable):
+		return problem(http.StatusConflict, typeConflict, codeBuiltinImmutable, "Copy the built-in Message profile before editing it.")
+	case errors.Is(err, messageprofiles.ErrNameTaken):
+		return problem(http.StatusConflict, typeConflict, codeNameTaken, "Another Message profile has this name.")
+	case errors.Is(err, messageprofiles.ErrRuleRead):
+		return forbidden(gen.LinkRulesRead)
+	case errors.Is(err, organization.ErrProfileImpactRequired):
+		return problem(http.StatusConflict, typeConflict, codeProfileImpactRequired, "Analyse and confirm the dependent Message profile changes first.")
 	case errors.Is(err, messageprofiles.ErrNotFound):
 		return problem(http.StatusNotFound, typeNotFound, "", "No such Message profile.")
 	case errors.Is(err, links.ErrTableNotFound):

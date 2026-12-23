@@ -641,3 +641,55 @@ func TestOrganizationDirectMessages(t *testing.T) {
 		t.Fatalf("omitted = %d %s", a.status, a.body)
 	}
 }
+
+func TestOrganizationProfilePermissions(t *testing.T) {
+	const path = "/api/v1/organization"
+	for _, tok := range []string{fullToken, serviceToken} {
+		x, tokens, _, _ := newTokensAPI(t)
+		f := newFakeOrganization()
+		x.srv.organization = f
+		f.org.DefaultMessageProfileID = compactID
+		style := organization.StatusStyle{Emoji: "🔴", Color: "#123456"}
+		f.org.MessageStatusStyles = organization.MessageStatusStyles{Firing: style, Acknowledged: style, Snoozed: style, Resolved: style, Storm: style}
+		f.org.MessageLabelExclusions = []string{"private*"}
+		get := func() answer { return x.as(t, tok, http.MethodGet, path, "") }
+		put := func(body string) answer { return x.as(t, tok, http.MethodPut, path, body, "If-Match", "*") }
+		token := tokens.idents[tok]
+		token.Permissions = []auth.Permission{"organization:write", "message-profiles:read"}
+		current := get()
+		if strings.Contains(string(current.body), "message_profile") {
+			t.Fatal("new representation outside development")
+		}
+		legacy := updateBody(t, current.body, nil)
+		withProfile := updateBody(t, current.body, func(v map[string]any) { v["default_message_profile_id"] = compactID })
+		if a := put(withProfile); a.status != 501 || len(f.inputs) != 0 {
+			t.Fatalf("new write outside development: %d", a.status)
+		}
+		x.srv.messageProfiles = &fakeProfiles{}
+		token.Permissions = []auth.Permission{"organization:write"}
+		if a := get(); a.status != 200 || strings.Contains(string(a.body), "private*") || strings.Contains(string(a.body), compactID) {
+			t.Fatal("profile settings visible without read")
+		}
+		if a := put(withProfile); a.status != 403 || !strings.Contains(string(a.body), "message-profiles:read") || len(f.inputs) != 0 {
+			t.Fatalf("assignment: %d %s", a.status, a.body)
+		}
+		if a := put(legacy); a.status != 200 || len(f.inputs) != 1 || f.inputs[0].DefaultMessageProfileID != nil || f.inputs[0].MessageStatusStyles != nil || f.inputs[0].MessageLabelExclusions != nil ||
+			strings.Contains(string(a.body), compactID) {
+			t.Fatalf("legacy: %d %s", a.status, a.body)
+		}
+		token.Permissions = []auth.Permission{"message-profiles:read"}
+		if a := put(withProfile); a.status != 403 || len(f.inputs) != 1 {
+			t.Fatalf("without organization:write: %d", a.status)
+		}
+		current = get()
+		if current.status != 200 || current.json(t)["default_message_profile_id"] != compactID {
+			t.Fatalf("read: %s", current.body)
+		}
+		token.Permissions = append(token.Permissions, "organization:write")
+		a := put(updateBody(t, current.body, nil))
+		if a.status != 200 || len(f.inputs) != 2 || *f.inputs[1].DefaultMessageProfileID != compactID ||
+			*f.inputs[1].MessageStatusStyles != f.org.MessageStatusStyles || (*f.inputs[1].MessageLabelExclusions)[0] != "private*" {
+			t.Fatalf("profile settings: %d %s", a.status, a.body)
+		}
+	}
+}

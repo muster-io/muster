@@ -17,9 +17,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/managedby"
 	"github.com/muster-io/muster/internal/organization"
 )
 
@@ -162,6 +164,77 @@ func TestIntegrationMessageProfileIsolation(t *testing.T) {
 			if _, err := local.Get(ctx, item.PublicID); !errors.Is(err, ErrNotFound) {
 				t.Errorf("foreign ID: %v", err)
 			}
+		}
+	})
+}
+
+// TestIntegrationMessageProfileWrites exercises real jsonb equality, the
+// If-Match race, and rollback after the SQL write but before audit commit.
+func TestIntegrationMessageProfileWrites(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		pool, orgID := profileDB(t, s)
+		store := NewStore(pool)
+		if err := Ensure(ctx, store, orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		svc := profileWriter(orgID, store)
+		list, err := svc.List(ctx, 0, 10)
+		if err != nil || len(list.Items) != 2 {
+			t.Fatalf("catalogue %+v, %v", list, err)
+		}
+		source := list.Items[1]
+		in := Creation{SourceID: source.PublicID, SourceVersion: &source.Version,
+			Input: Input{Name: new("Operations"), ManagedBy: managedby.Set("terraform")}}
+		duplicate, err := svc.Create(ctx, author, in)
+		if err != nil || duplicate.ContentRevision != 1 || duplicate.Version != 1 {
+			t.Fatalf("copy %+v, %v", duplicate, err)
+		}
+		if _, err := svc.Create(ctx, author, in); !errors.Is(err, ErrNameTaken) {
+			t.Fatalf("duplicate: %v", err)
+		}
+		unchanged, err := svc.Update(ctx, author, duplicate.PublicID, &duplicate.Version, Input{Document: &duplicate.Document})
+		if err != nil || !reflect.DeepEqual(duplicate, unchanged) {
+			t.Fatalf("no-op %+v, %v", unchanged, err)
+		}
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, title := range []string{"First", "Second"} {
+			go func() {
+				<-start
+				d := duplicate.Document
+				d.AckTimeoutNotice = &title
+				_, err := svc.Update(ctx, author, duplicate.PublicID, &duplicate.Version, Input{Document: &d})
+				results <- err
+			}()
+		}
+		close(start)
+		a, b := <-results, <-results
+		if a != nil {
+			a, b = b, a
+		}
+		if a != nil || !errors.Is(b, ErrVersionMismatch) {
+			t.Fatalf("concurrent writers: %v / %v", a, b)
+		}
+		badActor := author
+		badActor.Actor = audit.CLI("")
+		if _, err := svc.Update(ctx, badActor, duplicate.PublicID, new(int64(2)), Input{Name: new("Partial")}); err == nil {
+			t.Fatal("committed without an audit entry")
+		}
+		got, err := svc.Get(ctx, duplicate.PublicID)
+		if err != nil || got.Version != 2 || got.ContentRevision != 2 || got.Document.AckTimeoutNotice == nil ||
+			got.ManagedBy != "terraform" || got.Name != duplicate.Name {
+			t.Fatalf("after rollback %+v, %v", got, err)
+		}
+		renamed, err := svc.Update(ctx, author, duplicate.PublicID, &got.Version, Input{Name: new("Renamed")})
+		if err != nil || renamed.Version != 3 || renamed.ContentRevision != 2 {
+			t.Fatalf("rename %+v, %v", renamed, err)
+		}
+		var created, updated int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='message_profile.created'),
+				count(*) FILTER (WHERE action='message_profile.updated')
+			FROM audit_log WHERE org_id=$1 AND resource_public_id=$2`, orgID, duplicate.PublicID).Scan(&created, &updated); err != nil || created != 1 || updated != 2 {
+			t.Fatalf("created %d, updated %d: %v", created, updated, err)
 		}
 	})
 }

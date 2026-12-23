@@ -37,6 +37,21 @@ type SeverityStyle struct {
 	Color string        `json:"color"`
 }
 
+// StatusStyle is one entry of the Organization's Message profile palette.
+type StatusStyle struct {
+	Emoji string `json:"emoji"`
+	Color string `json:"color"`
+}
+
+// MessageStatusStyles includes Storm, whose summary is separate from Alert Group messages.
+type MessageStatusStyles struct {
+	Firing       StatusStyle `json:"firing"`
+	Acknowledged StatusStyle `json:"acknowledged"`
+	Snoozed      StatusStyle `json:"snoozed"`
+	Resolved     StatusStyle `json:"resolved"`
+	Storm        StatusStyle `json:"storm"`
+}
+
 // Retention are the retention periods, in days.
 type Retention struct {
 	StoredSnapshotsDays     int64

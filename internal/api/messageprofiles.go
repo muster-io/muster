@@ -18,6 +18,8 @@ import (
 // MessageProfiles is the Organization's catalogue. A nil service keeps these
 // operations unavailable outside development mode until the transition.
 type MessageProfiles interface {
+	Create(context.Context, messageprofiles.Requester, messageprofiles.Creation) (messageprofiles.Profile, error)
+	Update(context.Context, messageprofiles.Requester, string, *int64, messageprofiles.Input) (messageprofiles.Profile, error)
 	List(ctx context.Context, after int64, limit int) (messageprofiles.Page, error)
 	Get(ctx context.Context, id string) (messageprofiles.Profile, error)
 }
@@ -40,17 +42,10 @@ func (s *Server) ListMessageProfiles(ctx context.Context, req gen.ListMessagePro
 	if err != nil {
 		return nil, err
 	}
-	styles := page.Styles
 	out := gen.MessageProfileList{
 		Items: make([]gen.MessageProfileSummary, 0, len(page.Items)), DefaultMessageProfileId: page.DefaultID,
 		MessageLabelExclusions: page.LabelExclusions,
-		MessageStatusStyles: gen.MessageStatusStyles{
-			Firing:       gen.StatusStyle{Emoji: styles.Firing.Emoji, Color: styles.Firing.Color},
-			Acknowledged: gen.StatusStyle{Emoji: styles.Acknowledged.Emoji, Color: styles.Acknowledged.Color},
-			Snoozed:      gen.StatusStyle{Emoji: styles.Snoozed.Emoji, Color: styles.Snoozed.Color},
-			Resolved:     gen.StatusStyle{Emoji: styles.Resolved.Emoji, Color: styles.Resolved.Color},
-			Storm:        gen.StatusStyle{Emoji: styles.Storm.Emoji, Color: styles.Storm.Color},
-		},
+		MessageStatusStyles:    messageStylesOf(page.Styles),
 	}
 	for _, p := range page.Items {
 		out.Items = append(out.Items, messageProfileSummaryOf(p))
@@ -81,18 +76,150 @@ func (s *Server) GetMessageProfile(ctx context.Context, req gen.GetMessageProfil
 	if err != nil {
 		return nil, err
 	}
+	out := messageProfileOf(p)
+	return gen.GetMessageProfile200JSONResponse{Body: out,
+		Headers: gen.GetMessageProfile200ResponseHeaders{ETag: out.Etag}}, nil
+}
+
+func messageProfileOf(p messageprofiles.Profile) gen.MessageProfile {
 	v := messageProfileSummaryOf(p.Summary)
 	out := gen.MessageProfile{
 		Id: v.Id, Name: v.Name, SystemKey: v.SystemKey, OwningTeamId: v.OwningTeamId,
 		ManagedBy: v.ManagedBy, CreatedAt: v.CreatedAt, Etag: v.Etag,
 		FormatVersion: p.FormatVersion, ContentRevision: p.ContentRevision,
 	}
-	out.Document.Blocks = make([]gen.MessageBlock, 0, len(p.Document.Blocks))
-	for _, b := range p.Document.Blocks {
-		out.Document.Blocks = append(out.Document.Blocks, gen.MessageBlock{Id: b.ID, Kind: b.Kind, Settings: b.Settings})
+	out.Document.Blocks = messageBlocksOf(p.Document.Blocks)
+	out.Document.AckTimeoutNotice = p.Document.AckTimeoutNotice
+	if p.Document.Thread != nil {
+		out.Document.Thread = &p.Document.Thread
 	}
-	return gen.GetMessageProfile200JSONResponse{Body: out,
-		Headers: gen.GetMessageProfile200ResponseHeaders{ETag: v.Etag}}, nil
+	if len(p.Document.ProfileChannels) > 0 {
+		channels := gen.ProfileChannels{}
+		for ch, o := range p.Document.ProfileChannels {
+			var edit gen.ProfileOverride
+			if len(o.Blocks) > 0 {
+				edit.Blocks = new(messageBlocksOf(o.Blocks))
+			}
+			if len(o.Order) > 0 {
+				edit.Order = &o.Order
+			}
+			if len(o.Thread) > 0 {
+				edit.Thread = &o.Thread
+			}
+			if len(o.ResetThread) > 0 {
+				edit.ResetThread = &o.ResetThread
+			}
+			if len(o.Changes) > 0 {
+				changes := make([]gen.MessageBlockChange, 0, len(o.Changes))
+				for _, c := range o.Changes {
+					v := gen.MessageBlockChange{Id: c.ID}
+					if c.After != "" {
+						v.After = &c.After
+					}
+					if c.Before != "" {
+						v.Before = &c.Before
+					}
+					if len(c.Settings) > 0 {
+						v.Settings = &c.Settings
+					}
+					if len(c.Reset) > 0 {
+						v.Reset = &c.Reset
+					}
+					changes = append(changes, v)
+				}
+				edit.Changes = &changes
+			}
+			channels[ch] = edit
+		}
+		out.Document.ProfileChannels = &channels
+	}
+	return out
+}
+
+func messageBlocksOf(blocks []messageprofiles.Block) []gen.MessageBlock {
+	out := make([]gen.MessageBlock, 0, len(blocks))
+	for _, b := range blocks {
+		out = append(out, gen.MessageBlock{Id: b.ID, Kind: b.Kind, Settings: b.Settings})
+	}
+	return out
+}
+
+func documentInput(v *gen.MessageProfileDocument) *messageprofiles.Document {
+	if v == nil {
+		return nil
+	}
+	return &messageprofiles.Document{Blocks: profileBlocks(v.Blocks), ProfileChannels: profileChannels(v.ProfileChannels),
+		Thread: draftValue(v.Thread), AckTimeoutNotice: v.AckTimeoutNotice}
+}
+
+func profileRequester(ctx context.Context, read bool) (messageprofiles.Requester, error) {
+	id, err := identity(ctx)
+	if err != nil {
+		return messageprofiles.Requester{}, err
+	}
+	if !id.Can(auth.Permission(gen.MessageProfilesWrite)) {
+		return messageprofiles.Requester{}, forbidden(gen.MessageProfilesWrite)
+	}
+	if read && !id.Can(auth.Permission(gen.MessageProfilesRead)) {
+		return messageprofiles.Requester{}, forbidden(gen.MessageProfilesRead)
+	}
+	return messageprofiles.Requester{Actor: id.Actor(), Transport: id.Transport, Address: clientAddress(ctx),
+		CanReadRules: id.Can(auth.Permission(gen.LinkRulesRead))}, nil
+}
+
+// CreateMessageProfile creates a new document or copies an authorized source.
+func (s *Server) CreateMessageProfile(ctx context.Context, req gen.CreateMessageProfileRequestObject) (gen.CreateMessageProfileResponseObject, error) {
+	if s.messageProfiles == nil {
+		return nil, errNotImplemented
+	}
+	b := req.Body
+	if b == nil {
+		return nil, errBodyMissing
+	}
+	by, err := profileRequester(ctx, b.SourceId != nil)
+	if err != nil {
+		return nil, err
+	}
+	in := messageprofiles.Creation{SourceID: deref(b.SourceId), Input: messageprofiles.Input{Name: &b.Name,
+		OwningTeamID: owningTeamOf(b.OwningTeamId), ManagedBy: managedByIn(b.ManagedBy), Document: documentInput(b.Document)}}
+	if b.SourceEtag != nil {
+		if in.SourceVersion, err = ifMatch(*b.SourceEtag); err != nil || in.SourceVersion == nil {
+			return nil, errPreconditionFailed
+		}
+	}
+	p, err := s.messageProfiles.Create(ctx, by, in)
+	if err != nil {
+		return nil, err
+	}
+	out := messageProfileOf(p)
+	location := BasePath + "/message-profiles/" + p.PublicID
+	return gen.CreateMessageProfile201JSONResponse{Body: out, Headers: gen.CreateMessageProfile201ResponseHeaders{ETag: out.Etag, Location: &location}}, nil
+}
+
+// UpdateMessageProfile also reads the document, including on metadata-only writes.
+func (s *Server) UpdateMessageProfile(ctx context.Context, req gen.UpdateMessageProfileRequestObject) (gen.UpdateMessageProfileResponseObject, error) {
+	if s.messageProfiles == nil {
+		return nil, errNotImplemented
+	}
+	by, err := profileRequester(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	version, err := ifMatch(req.Params.IfMatch)
+	if err != nil {
+		return nil, err
+	}
+	b := req.Body
+	if b == nil {
+		return nil, errBodyMissing
+	}
+	p, err := s.messageProfiles.Update(ctx, by, req.ProfileId, version, messageprofiles.Input{Name: b.Name,
+		OwningTeamID: owningTeamOf(b.OwningTeamId), ManagedBy: managedByIn(b.ManagedBy), Document: documentInput(b.Document)})
+	if err != nil {
+		return nil, err
+	}
+	out := messageProfileOf(p)
+	return gen.UpdateMessageProfile200JSONResponse{Body: out, Headers: gen.UpdateMessageProfile200ResponseHeaders{ETag: out.Etag}}, nil
 }
 
 // PreviewMessageProfile checks all resource permissions before looking up a
@@ -236,7 +363,7 @@ func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, o
 		out.RouteEtag = &tag
 	}
 	if b.Document != nil {
-		d.Document.Blocks = profileBlocks(b.Document.Blocks)
+		d.Document = *documentInput(b.Document)
 	}
 	return d, nil
 }
@@ -250,8 +377,11 @@ func draftValue[T any](p *T) T {
 }
 
 func profileChannels(in *gen.ProfileChannels) map[string]messageprofiles.Override {
+	if in == nil {
+		return nil // Inherit the saved profile channels.
+	}
 	out := make(map[string]messageprofiles.Override)
-	for k, v := range draftValue(in) {
+	for k, v := range *in {
 		out[k] = profileOverride(v)
 	}
 	return out

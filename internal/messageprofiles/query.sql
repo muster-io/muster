@@ -39,3 +39,29 @@ SELECT p.public_id, p.system_key, p.name, p.created_at, p.version, p.managed_by,
 FROM message_profiles p
 LEFT JOIN teams t ON t.org_id = @org_id AND t.id = p.owning_team_id
 WHERE p.org_id = @org_id AND p.public_id = @public_id;
+
+-- The Organization row serializes writes, copies and default selection. Take
+-- share locks on referenced objects until the document and its audit commit.
+-- name: LockProfileTeam :one
+SELECT id FROM teams
+WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL
+FOR SHARE;
+
+-- name: LockProfileRules :many
+SELECT public_id FROM link_rules
+WHERE org_id = @org_id AND public_id = ANY(@ids::text[])
+ORDER BY id
+FOR SHARE;
+
+-- name: InsertProfile :exec
+INSERT INTO message_profiles
+    (org_id, public_id, name, owning_team_id, managed_by, format_version, document, created_at, updated_at)
+VALUES (@org_id, @public_id, @name, sqlc.narg('owning_team_id')::bigint, sqlc.narg('managed_by')::text,
+        @format_version, @document, @now, @now);
+
+-- name: UpdateProfile :execrows
+UPDATE message_profiles
+SET name = @name, managed_by = sqlc.narg('managed_by')::text,
+    content_revision = content_revision + CASE WHEN document IS DISTINCT FROM @document::jsonb THEN 1 ELSE 0 END,
+    document = @document::jsonb, version = version + 1, updated_at = @now
+WHERE org_id = @org_id AND public_id = @public_id AND version = @expected AND system_key IS NULL;

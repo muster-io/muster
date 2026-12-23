@@ -22,6 +22,7 @@ import (
 var t0 = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 
 type fakeStore struct {
+	Queries
 	locked   int64
 	inserts  []dbgen.EnsureBuiltinParams
 	settings dbgen.EnsureSettingsParams
