@@ -410,3 +410,20 @@ func (s *BlockSource) inlineConflict(field settingField, perAlert *BlockSource) 
 	}
 	return invalid(latestField(field, fields...), "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
 }
+
+// ReadableChannels checks stored occurrences before using them for delivery.
+// A damaged document must not select arbitrary slots, IDs or enabled buttons.
+// Syntax and execution failures belong to the individual template instead.
+func ReadableChannels(frozen map[string]Channel) bool {
+	for _, ch := range channels {
+		c := frozen[ch]
+		d := Draft{Document: Document{Blocks: c.Blocks}, Thread: c.Thread}
+		if len(c.Blocks) == 0 || d.validateIDs() != nil {
+			return false
+		}
+		if _, err := resolveChannel(d, ch); err != nil {
+			return false
+		}
+	}
+	return true
+}

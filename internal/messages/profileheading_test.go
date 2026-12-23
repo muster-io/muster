@@ -104,8 +104,8 @@ func TestProfileIndependentText(t *testing.T) {
 		t.Errorf("unique: %q", p.Output)
 	}
 	description["template"] = "{{ .Status }}"
-	if p = preview(); p.Sections[1].Diagnostic != "template_renderer_unavailable" || !strings.Contains(p.Sections[2].Output, "detail: first") {
-		t.Errorf("pending template: %+v", p)
+	if p = preview(); p.Sections[1].Diagnostic != "" || p.Sections[1].Output != "firing" || !strings.Contains(p.Sections[2].Output, "detail: first") {
+		t.Errorf("rendered template: %+v", p)
 	}
 }
 

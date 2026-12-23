@@ -275,9 +275,9 @@ var TemplateError = register(&Definition{
 	OrEntity:    EntityDestination,
 	OrNameLabel: "destination_name",
 	Extra:       []string{"template"},
-	Condition: "A template of a Route failed while rendering a message, so its messages use the Fallback template; or a " +
-		"request template of an outgoing webhook Destination failed, so that request was not sent. It resolves when " +
-		"the template renders again or, for a Route, a new template is saved.",
+	Condition: "A Route template failed and a substitute was used, or a request template failed and the outgoing webhook " +
+		"was not sent. Active Message profiles keep the warning until the last failing part recovers or retires. " +
+		"Earlier Routes clear it on a successful render or replacement of the failing template.",
 	Summary: "A template of Route {name} keeps failing",
 	Description: "A message template of Route {name} failed while rendering, so its messages show every label in the " +
 		"Fallback template instead. The Route page shows the error with its line and column; fix the template in the " +

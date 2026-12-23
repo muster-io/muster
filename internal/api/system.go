@@ -61,7 +61,27 @@ func (s *Server) GetSystemStatus(ctx context.Context, _ gen.GetSystemStatusReque
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetSystemStatus200JSONResponse(systemStatusOf(st)), nil
+	out := systemStatusOf(st)
+	id, err := identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.messageProfiles != nil && id.Can(auth.Permission(gen.RoutesRead)) && id.Can(auth.Permission(gen.MessageProfilesRead)) && id.Can(auth.Permission(gen.AlertGroupsRead)) {
+		failures := []gen.ProfileTemplateFailure{}
+		for _, e := range st.TemplateErrors {
+			for _, f := range e.Failures {
+				cause := gen.ProfileTemplateFailure{RouteId: e.Subject.ID, AlertGroupId: f.AlertGroupID, ProfileId: f.ProfileID,
+					ContentRevision: f.ContentRevision, Legacy: f.Legacy, Revision: f.Revision, Channel: f.Channel, Slot: f.Slot,
+					Diagnostic: f.Diagnostic, Since: f.Since.UTC()}
+				if f.BlockID != "" {
+					cause.BlockId = &f.BlockID
+				}
+				failures = append(failures, cause)
+			}
+		}
+		out.ProfileTemplateFailures = &failures
+	}
+	return gen.GetSystemStatus200JSONResponse(out), nil
 }
 
 // systemStatusOf is the API form of the System status: every list present, every nullable time and result set or

@@ -142,10 +142,22 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		return Roots{}, err
 	}
 	out := Roots{Messages: make(map[messages.Markup]messages.Rendered, len(markups))}
+	attempt, err := r.BeginProfileAttempt(ctx, db, src)
+	if err != nil {
+		return Roots{}, err
+	}
 	var rendered []string
 	failed := map[string]bool{}
 	for _, mk := range markups {
 		if _, ok := out.Messages[mk]; ok {
+			continue
+		}
+		if attempt != nil {
+			rd, err := r.ProfileRoot(ctx, db, attempt, mk)
+			if err != nil {
+				return Roots{}, err
+			}
+			out.Messages[mk] = rd
 			continue
 		}
 		rd := r.Root(src, mk)
@@ -156,7 +168,12 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		}
 		rendered = append(rendered, rd.Rendered...)
 	}
-	if out.After, err = r.Settle(ctx, db, src, out.Failures, rendered); err != nil {
+	if attempt != nil {
+		out.Failures, out.After, err = r.SettleProfile(ctx, db, attempt)
+	} else {
+		out.After, err = r.Settle(ctx, db, src, out.Failures, rendered)
+	}
+	if err != nil {
 		return Roots{}, err
 	}
 	data := r.Data(src)

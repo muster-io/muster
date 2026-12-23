@@ -18,6 +18,8 @@ SET template_error_since = NULL, template_error = NULL, template_error_template 
 FROM (SELECT l.id
       FROM routes l
       WHERE l.org_id = $1 AND l.id = $2 AND l.template_error_template = $3::text
+        AND NOT EXISTS (SELECT FROM profile_template_failures f
+            WHERE f.org_id = $1 AND f.route_id = l.id AND f.since IS NOT NULL)
       FOR UPDATE SKIP LOCKED) locked
 WHERE r.org_id = $1 AND r.id = locked.id
 RETURNING r.public_id
@@ -44,6 +46,44 @@ func (q *Queries) ClearTemplateError(ctx context.Context, arg ClearTemplateError
 			return nil, err
 		}
 		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const expireProfileAttempts = `-- name: ExpireProfileAttempts :many
+DELETE FROM profile_template_failures f USING alert_groups g, organizations o
+WHERE f.org_id = $1 AND g.org_id = $1 AND g.id = f.alert_group_id
+  AND o.id = $1 AND g.status = 'resolved'
+  AND g.resolved_at < $2::timestamptz - o.retention_alert_details_days * interval '24 hours'
+RETURNING f.route_id, f.since
+`
+
+type ExpireProfileAttemptsParams struct {
+	OrgID     int64
+	ClockTime time.Time
+}
+
+type ExpireProfileAttemptsRow struct {
+	RouteID int64
+	Since   pgtype.Timestamptz
+}
+
+func (q *Queries) ExpireProfileAttempts(ctx context.Context, arg ExpireProfileAttemptsParams) ([]ExpireProfileAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, expireProfileAttempts, arg.OrgID, arg.ClockTime)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExpireProfileAttemptsRow{}
+	for rows.Next() {
+		var i ExpireProfileAttemptsRow
+		if err := rows.Scan(&i.RouteID, &i.Since); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -837,6 +877,248 @@ func (q *Queries) ListRouteSnapshots(ctx context.Context, arg ListRouteSnapshots
 	return items, nil
 }
 
+const lockProfileAttempt = `-- name: LockProfileAttempt :one
+SELECT g.route_id, p.profile_id, p.content_revision, p.legacy,
+       coalesce(c.desired_revision, 0)::bigint AS revision
+FROM alert_group_presentations p
+JOIN alert_groups g ON g.org_id = $1 AND g.id = p.alert_group_id
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
+WHERE p.org_id = $1 AND p.alert_group_id = $2
+FOR NO KEY UPDATE OF g, p
+`
+
+type LockProfileAttemptParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+type LockProfileAttemptRow struct {
+	RouteID         int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	Revision        int64
+}
+
+// The group and its pin serialize moves, overlay saves and completion.
+func (q *Queries) LockProfileAttempt(ctx context.Context, arg LockProfileAttemptParams) (LockProfileAttemptRow, error) {
+	row := q.db.QueryRow(ctx, lockProfileAttempt, arg.OrgID, arg.AlertGroupID)
+	var i LockProfileAttemptRow
+	err := row.Scan(
+		&i.RouteID,
+		&i.ProfileID,
+		&i.ContentRevision,
+		&i.Legacy,
+		&i.Revision,
+	)
+	return i, err
+}
+
+const lockProfileRoutes = `-- name: LockProfileRoutes :many
+SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous
+FROM routes WHERE org_id = $1 AND id = ANY($2::bigint[]) ORDER BY id FOR NO KEY UPDATE
+`
+
+type LockProfileRoutesParams struct {
+	OrgID    int64
+	RouteIds []int64
+}
+
+type LockProfileRoutesRow struct {
+	ID       int64
+	PublicID string
+	Name     string
+	Previous string
+}
+
+// Lock the affected Routes in the same order on every replica, before taking
+// the fresh READ COMMITTED snapshot for each oldest outstanding cause.
+func (q *Queries) LockProfileRoutes(ctx context.Context, arg LockProfileRoutesParams) ([]LockProfileRoutesRow, error) {
+	rows, err := q.db.Query(ctx, lockProfileRoutes, arg.OrgID, arg.RouteIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockProfileRoutesRow{}
+	for rows.Next() {
+		var i LockProfileRoutesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PublicID,
+			&i.Name,
+			&i.Previous,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nextProfileAttempt = `-- name: NextProfileAttempt :one
+SELECT nextval('profile_template_attempt')::bigint AS attempt
+`
+
+func (q *Queries) NextProfileAttempt(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, nextProfileAttempt)
+	var attempt int64
+	err := row.Scan(&attempt)
+	return attempt, err
+}
+
+const profileAttempts = `-- name: ProfileAttempts :many
+SELECT org_id, alert_group_id, route_id, profile_id, content_revision, legacy, revision, channel, block_id, slot, source_hash, attempt, since, diagnostic FROM profile_template_failures
+WHERE org_id = $1 AND alert_group_id = $2
+ORDER BY channel, block_id, slot
+`
+
+type ProfileAttemptsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+func (q *Queries) ProfileAttempts(ctx context.Context, arg ProfileAttemptsParams) ([]ProfileTemplateFailure, error) {
+	rows, err := q.db.Query(ctx, profileAttempts, arg.OrgID, arg.AlertGroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProfileTemplateFailure{}
+	for rows.Next() {
+		var i ProfileTemplateFailure
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.AlertGroupID,
+			&i.RouteID,
+			&i.ProfileID,
+			&i.ContentRevision,
+			&i.Legacy,
+			&i.Revision,
+			&i.Channel,
+			&i.BlockID,
+			&i.Slot,
+			&i.SourceHash,
+			&i.Attempt,
+			&i.Since,
+			&i.Diagnostic,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const projectProfileCause = `-- name: ProjectProfileCause :one
+WITH oldest AS (
+    SELECT f.since, f.diagnostic,
+      CASE WHEN f.slot IN ('line','thread_line') THEN 'line'
+           WHEN f.slot = 'ack_timeout_notice' THEN f.slot ELSE 'root_message' END AS kind
+    FROM profile_template_failures f
+    WHERE f.org_id = $1 AND f.route_id = $2 AND f.since IS NOT NULL
+    ORDER BY f.since, f.alert_group_id, f.channel, f.block_id, f.slot LIMIT 1
+)
+UPDATE routes r SET
+    template_error_since = (SELECT since FROM oldest),
+    template_error = (SELECT diagnostic FROM oldest),
+    template_error_template = (SELECT kind FROM oldest)
+WHERE r.org_id = $1 AND r.id = $2
+RETURNING coalesce(r.template_error_template,'')::text AS current_kind
+`
+
+type ProjectProfileCauseParams struct {
+	OrgID   int64
+	RouteID int64
+}
+
+func (q *Queries) ProjectProfileCause(ctx context.Context, arg ProjectProfileCauseParams) (string, error) {
+	row := q.db.QueryRow(ctx, projectProfileCause, arg.OrgID, arg.RouteID)
+	var current_kind string
+	err := row.Scan(&current_kind)
+	return current_kind, err
+}
+
+const retireProfilePart = `-- name: RetireProfilePart :exec
+DELETE FROM profile_template_failures
+WHERE org_id = $1 AND alert_group_id = $2
+  AND channel = $3 AND block_id = $4 AND slot = $5
+`
+
+type RetireProfilePartParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	Channel      string
+	BlockID      string
+	Slot         string
+}
+
+func (q *Queries) RetireProfilePart(ctx context.Context, arg RetireProfilePartParams) error {
+	_, err := q.db.Exec(ctx, retireProfilePart,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Channel,
+		arg.BlockID,
+		arg.Slot,
+	)
+	return err
+}
+
+const saveProfileAttempt = `-- name: SaveProfileAttempt :exec
+INSERT INTO profile_template_failures (org_id, alert_group_id, route_id, profile_id, content_revision,
+        legacy, revision, channel, block_id, slot, source_hash, attempt, since, diagnostic)
+VALUES ($1, $2, $3, $4, $5, $6, $7,
+        $8, $9, $10, $11, $12, $13, $14)
+ON CONFLICT (org_id, alert_group_id, channel, block_id, slot) DO UPDATE SET
+    route_id = excluded.route_id, revision = excluded.revision, profile_id = excluded.profile_id,
+    content_revision = excluded.content_revision, legacy = excluded.legacy,
+    source_hash = excluded.source_hash, attempt = excluded.attempt,
+    since = excluded.since, diagnostic = excluded.diagnostic
+WHERE profile_template_failures.org_id = $1 AND profile_template_failures.attempt < excluded.attempt
+`
+
+type SaveProfileAttemptParams struct {
+	OrgID           int64
+	AlertGroupID    int64
+	RouteID         int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	Revision        int64
+	Channel         string
+	BlockID         string
+	Slot            string
+	SourceHash      []byte
+	Attempt         int64
+	Since           pgtype.Timestamptz
+	Diagnostic      string
+}
+
+func (q *Queries) SaveProfileAttempt(ctx context.Context, arg SaveProfileAttemptParams) error {
+	_, err := q.db.Exec(ctx, saveProfileAttempt,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.RouteID,
+		arg.ProfileID,
+		arg.ContentRevision,
+		arg.Legacy,
+		arg.Revision,
+		arg.Channel,
+		arg.BlockID,
+		arg.Slot,
+		arg.SourceHash,
+		arg.Attempt,
+		arg.Since,
+		arg.Diagnostic,
+	)
+	return err
+}
+
 const setTemplateError = `-- name: SetTemplateError :many
 UPDATE routes r
 SET template_error_since = $1::timestamptz, template_error = $2::text, template_error_template = $3::text
@@ -883,4 +1165,33 @@ func (q *Queries) SetTemplateError(ctx context.Context, arg SetTemplateErrorPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const transferProfilePart = `-- name: TransferProfilePart :exec
+UPDATE profile_template_failures SET route_id = $1, revision = $2
+WHERE org_id = $3 AND alert_group_id = $4
+  AND channel = $5 AND block_id = $6 AND slot = $7
+`
+
+type TransferProfilePartParams struct {
+	RouteID      int64
+	Revision     int64
+	OrgID        int64
+	AlertGroupID int64
+	Channel      string
+	BlockID      string
+	Slot         string
+}
+
+func (q *Queries) TransferProfilePart(ctx context.Context, arg TransferProfilePartParams) error {
+	_, err := q.db.Exec(ctx, transferProfilePart,
+		arg.RouteID,
+		arg.Revision,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Channel,
+		arg.BlockID,
+		arg.Slot,
+	)
+	return err
 }

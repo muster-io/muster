@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (91)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (92)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":91`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":92`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":91`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":92`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (91)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (92)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":91`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":92`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8029,6 +8029,32 @@ func TestIntegrationPresentationChangesMigration(t *testing.T) {
 				e.count(t, `SELECT count(*) FROM open_group_updates WHERE NOT presentation_work
                 AND after_alert_group_id=51 AND leased_by='older' AND lease_until='2026-10-02'`) != 1 {
 				t.Fatal("expansion changed an outstanding claim")
+			}
+			if pass == 0 {
+				e.step(t, -1)
+			}
+		}
+	})
+}
+
+func TestIntegrationProfileTemplateFailuresMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 92))
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at, message_labels)
+			SELECT id, 'RT0000000000GP', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, created_at, updated_at, '{}' FROM organizations`)
+		e.exec(t, `UPDATE routes SET template_error='old', template_error_since=created_at, template_error_template='line' WHERE name='r'`)
+		for pass := range 2 {
+			if e.count(t, `SELECT count(*) FROM pg_class WHERE relname IN ('profile_template_failures','profile_template_attempt')`) != 0 {
+				t.Fatal("left profile error objects")
+			}
+			e.step(t, 1)
+			if e.count(t, `SELECT count(*) FROM profile_template_failures`) != 0 ||
+				e.count(t, `SELECT count(*) FROM routes WHERE template_error='old' AND template_error_template='line'`) != 1 {
+				t.Fatal("lost a pre-existing Route warning or invented a cause")
 			}
 			if pass == 0 {
 				e.step(t, -1)

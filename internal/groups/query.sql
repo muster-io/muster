@@ -2563,10 +2563,14 @@ WHERE alert_group_presentation_changes.org_id = @org_id
   AND alert_group_presentation_changes.desired_revision + 1 = excluded.desired_revision;
 
 -- name: EffectivePresentation :one
-SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision
+SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
+       p.profile_id, p.content_revision, p.legacy, p.format_version,
+       EXISTS (SELECT FROM profile_template_failures f
+               WHERE f.org_id = @org_id AND f.alert_group_id = p.alert_group_id
+                  AND (f.slot <> 'profile' OR f.since IS NOT NULL)) AS tracked
 FROM alert_group_presentations p
 LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
-WHERE p.org_id = @org_id AND p.alert_group_id = @alert_group_id AND NOT p.legacy;
+WHERE p.org_id = @org_id AND p.alert_group_id = @alert_group_id;
 
 -- name: WakePresentationRoute :exec
 -- LockPresentationWork serializes this insert with the last batch, even

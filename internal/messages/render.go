@@ -378,6 +378,14 @@ func (r *Renderer) linkInput(src *Source) links.Input {
 // selects the previous heading, Alert lines and template semantics. A later
 // Destination uses its own channel from the same creation, even after Reopen.
 type Presentation struct {
+	// These columns are read next to the document. The document cannot
+	// choose its own version or claim an earlier attempt.
+	ProfileID       string                             `json:"-"`
+	ContentRevision int64                              `json:"-"`
+	Revision        int64                              `json:"-"`
+	Legacy          bool                               `json:"-"`
+	Unreadable      bool                               `json:"-"`
+	Tracked         bool                               `json:"-"`
 	Channels        map[string]messageprofiles.Channel `json:"channels"`
 	Layouts         map[string]routing.MessageLayout   `json:"layouts,omitempty"`
 	Styles          messageprofiles.Styles             `json:"status_styles"`
@@ -408,6 +416,9 @@ func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (
 
 func (src *Source) usePresentation(p *Presentation) {
 	src.presentation = p
+	if p.Unreadable {
+		return
+	}
 	src.TimeZone, src.WorkdayStart, src.WeekStart = p.TimeZone, p.WorkdayStart, p.WeekStart
 	src.InstanceLabels, src.Route.MessageLabels = p.InstanceLabels, p.Labels
 	src.Route.Language, src.Route.SnoozeDurations = p.Language, p.SnoozeDurations
@@ -418,6 +429,7 @@ func (src *Source) usePresentation(p *Presentation) {
 		return &v
 	}
 	src.Route.RootMessage, src.Route.Line = text(p.Root), text(p.Line)
+	src.Route.AckTimeoutNotice = text(p.AckTimeout)
 }
 
 // Keep the C-38 renderer until the profile renderer takes over. Use the
@@ -426,7 +438,7 @@ func (src *Source) forMarkup(markup Markup) *Source {
 	if src.presentation == nil {
 		return src
 	}
-	name := map[Markup]string{MarkupMarkdown: "mattermost", MarkupHTML: "telegram", MarkupMrkdwn: "slack", MarkupCommonMark: "bridge"}[markup]
+	name := channelName(markup)
 	layout, ok := src.presentation.Layouts[name]
 	if !ok {
 		return src
@@ -522,12 +534,16 @@ func textOf(t pgtype.Text) *string {
 
 // Failure is a Route template that failed while rendering a message: its kind and the error with its position.
 type Failure struct {
-	Template string
-	Error    *templates.Error
+	profileDetail string
+	Template      string
+	Error         *templates.Error
 }
 
 // Detail is the failure as the Timeline and the Route show it: "root_message template failed: line 4, column 7: …".
 func (f Failure) Detail() string {
+	if f.profileDetail != "" {
+		return f.profileDetail
+	}
 	return f.Template + " template failed: " + f.Error.Error()
 }
 
@@ -579,6 +595,9 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	out := Rendered{KeyID: keyID}
 	// The Fallback template keeps every label in Muster's default frame: the fields of C-29.FR-1 and every link.
 	fallback := func() Message {
+		if src.presentation != nil {
+			return m
+		}
 		m.Fields, m.Links, m.Order = fields(src, lang, DefaultLayout(CompactAlertsListed)), r.messageLinks(src, lang,
 			true), nil
 		return r.fallback(m, src, lang)

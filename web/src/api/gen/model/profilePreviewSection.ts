@@ -12,6 +12,7 @@ import type { ProfileLabelBlock } from './profileLabelBlock';
 import type { ProfilePreviewSectionStatus } from './profilePreviewSectionStatus';
 import type { PublicId } from './publicId';
 import type { ServiceBlock } from './serviceBlock';
+import type { TemplateBlock } from './templateBlock';
 import type { TextBlock } from './textBlock';
 
 /**
@@ -24,6 +25,7 @@ export interface ProfilePreviewSection {
   status: ProfilePreviewSectionStatus;
   output: string;
   diagnostic?: string;
+  template?: TemplateBlock;
   heading?: HeaderBlock;
   text?: TextBlock;
   information?: InformationBlock;

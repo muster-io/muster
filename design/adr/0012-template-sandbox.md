@@ -52,6 +52,13 @@ fallback body, since the receiving side expects its own format, and the Destinat
 counted and raise `MusterTemplateError` the same way. There is no automatic rollback to an earlier version of a
 template.
 
+**Proposed amendment for maintainer review, after Message profile activation only (C-44.FR-12).**
+Replace a failed message part with its built-in equivalent or omit an optional part. If the existing
+Root message template fails, render the pinned profile once without that template. If the profile
+cannot be read or used, render the protected minimum independently. Showing every label could expose
+excluded data. Keep each cause visible until that part recovers or leaves use. Preserve the preceding
+fallback before activation and the rules for outgoing webhooks and Link rules.
+
 **The Group key is not a template** (ADR-0003), so grouping never depends on template execution.
 
 ## Consequences

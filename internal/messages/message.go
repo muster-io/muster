@@ -185,6 +185,7 @@ type ProfileValue struct {
 // ProfileRow refers to one episode. Only the Integration public ID,
 // fingerprint and episode cross the API boundary.
 type ProfileRow struct {
+	Line          string         `json:"line,omitempty"`
 	AlertID       int64          `json:"alert_id,omitempty"`
 	IntegrationID string         `json:"integration_id,omitempty"`
 	Fingerprint   string         `json:"fingerprint"`

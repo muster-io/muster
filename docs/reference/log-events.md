@@ -348,7 +348,7 @@ A run of an Escalation chain stopped before its last step: group is the public_i
 
 WARN · fields: `route`, `group`, `template`, `error` · C-12
 
-A template of a Route failed while rendering a message, so the message used the Fallback template — every label under Muster's heading, footer and buttons: route is the public_id of the Route, group the public_id of the Alert Group, template the kind of template and error what failed, with its line and column. The Route shows a template error and MusterTemplateError fires until the template renders again. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.
+A template of a Route failed. An active Message profile substitutes only the failed part and reports its channel, block and slot in error. Earlier messages use the Fallback template. Route is the public_id of the Route, group the public_id of the Alert Group, template the kind of template and error what failed, with its line and column. The Route shows a template error and MusterTemplateError fires until the last failure recovers or retires. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.
 
 ### `gateway_acknowledge_refused`
 

@@ -6,6 +6,7 @@ import type { ActiveStorm } from './activeStorm';
 import type { BrokenDestination } from './brokenDestination';
 import type { IntegrationAttention } from './integrationAttention';
 import type { OutgoingHeartbeatResult } from './outgoingHeartbeatResult';
+import type { ProfileTemplateFailure } from './profileTemplateFailure';
 import type { QueueDepth } from './queueDepth';
 import type { ReplicaStatus } from './replicaStatus';
 import type { SystemStatusRecovery } from './systemStatusRecovery';
@@ -15,6 +16,8 @@ import type { TemplateErrorEntry } from './templateErrorEntry';
  * Read-only status for Admins.
  */
 export interface SystemStatus {
+  /** Active causes, visible with routes:read, alert-groups:read and message-profiles:read in addition to system-status:read. */
+  profile_template_failures?: ProfileTemplateFailure[];
   version: string;
   commit?: string;
   /** Every live replica with the key ids it holds; the Leader is flagged. */

@@ -258,6 +258,20 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 	lang, markup := language(src.Route.Language), cmp.Or(in.Markup, MarkupPlain)
 	builtin := BuiltinSource(TemplateAckTimeoutNotice, lang)
 	source := cmp.Or(deref(src.Route.AckTimeoutNotice), builtin)
+	attempt, err := r.BeginProfileAttempt(ctx, db, src)
+	if err != nil {
+		return Message{}, err
+	}
+	channel := channelName(markup)
+	if attempt != nil && channel != "" {
+		p := src.presentation
+		source = cmp.Or(p.AckTimeout, deref(p.Channels[channel].AckTimeoutNotice), builtin)
+		if p.Unreadable {
+			attempt.record(templatePart{channel, "", "profile"}, "profile", true)
+		}
+	} else {
+		attempt = nil
+	}
 	var failures []Failure
 	var rendered []string
 	text, err := r.notice(source, src, markup)
@@ -272,7 +286,15 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 	case source != builtin:
 		rendered = []string{TemplateAckTimeoutNotice}
 	}
-	after, err := r.Settle(ctx, db, src, failures, rendered)
+	var after func(context.Context)
+	if attempt != nil {
+		if source != builtin {
+			attempt.record(templatePart{channel, "", TemplateAckTimeoutNotice}, source, len(failures) != 0)
+		}
+		failures, after, err = r.SettleProfile(ctx, db, attempt)
+	} else {
+		after, err = r.Settle(ctx, db, src, failures, rendered)
+	}
 	if err != nil {
 		return Message{}, err
 	}

@@ -8,6 +8,7 @@ package systemstatus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -117,8 +118,24 @@ type IntegrationAttention struct {
 	Since       *time.Time
 }
 
+// ProfileTemplateFailure is one cause on a pinned Alert Group. The
+// compatibility summary above it never contains occurrence IDs or data.
+type ProfileTemplateFailure struct {
+	AlertGroupID    string    `json:"alert_group_id"`
+	ProfileID       string    `json:"profile_id"`
+	ContentRevision int64     `json:"content_revision"`
+	Legacy          bool      `json:"legacy"`
+	Revision        int64     `json:"revision"`
+	Channel         string    `json:"channel"`
+	BlockID         string    `json:"block_id"`
+	Slot            string    `json:"slot"`
+	Diagnostic      string    `json:"diagnostic"`
+	Since           time.Time `json:"since"`
+}
+
 // TemplateError is a Route or a Destination whose template keeps failing.
 type TemplateError struct {
+	Failures    []ProfileTemplateFailure
 	SubjectKind string
 	Subject     Entity
 	Template    string
@@ -205,7 +222,13 @@ func (s *Service) Get(ctx context.Context) (Status, error) {
 	}
 	out.TemplateErrors = make([]TemplateError, 0, len(templates))
 	for _, r := range templates {
-		out.TemplateErrors = append(out.TemplateErrors, TemplateError{SubjectKind: r.Kind,
+		var failures []ProfileTemplateFailure
+		if len(r.Failures) != 0 {
+			if err := json.Unmarshal(r.Failures, &failures); err != nil {
+				return Status{}, fmt.Errorf("read profile template failures: %w", err)
+			}
+		}
+		out.TemplateErrors = append(out.TemplateErrors, TemplateError{SubjectKind: r.Kind, Failures: failures,
 			Subject: Entity{r.PublicID, r.Name}, Template: r.Template, Since: r.Since, Error: r.Error})
 	}
 	storms, err := q.ListActiveStorms(ctx, org)

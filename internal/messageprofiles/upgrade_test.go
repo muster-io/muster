@@ -5,6 +5,7 @@ package messageprofiles
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -307,6 +308,37 @@ func TestPinnedTemplatesOnEnable(t *testing.T) {
 			if !ok || f.Pointer != string(field) || f.Code != "invalid_format" || f.Line != 0 || f.Column != 0 || f.Detail != "The resulting presentation is invalid. Use the Message profile editor." {
 				t.Fatalf("%s %q: private diagnostic or accepted invalid template: %v", kind, tc.src, err)
 			}
+		}
+	}
+}
+
+func TestProfileReadableChannels(t *testing.T) {
+	for _, key := range []string{Compact, Detailed, "legacy"} {
+		var frozen map[string]Channel
+		var err error
+		if key == "legacy" {
+			frozen, err = FreezeLegacy(builtin(Compact), Legacy{Limit: 3, Order: []string{"fields", "labels", "alerts", "text"}, Labels: []string{"pod"}, Fields: []string{"severity"}, Alerts: true}, nil)
+		} else {
+			frozen, err = Freeze(builtin(key), Differences{}, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(frozen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]Channel
+		if err := json.Unmarshal(raw, &got); err != nil || !ReadableChannels(got) {
+			t.Fatalf("unreadable %s: %v %s", key, err, raw)
+		}
+		got["mattermost"].Blocks[1].ID = got["mattermost"].Blocks[0].ID
+		if ReadableChannels(got) {
+			t.Fatalf("duplicate occurrence in %s", key)
+		}
+		delete(got, "mattermost")
+		if ReadableChannels(got) {
+			t.Fatalf("missing channel in %s", key)
 		}
 	}
 }

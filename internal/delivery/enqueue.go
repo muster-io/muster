@@ -449,6 +449,19 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		return err
 	}
 	if len(dests) == 0 {
+		// A move still transfers active template warnings if the new
+		// Route has no messenger. There is no new render to claim success.
+		if moved {
+			if renderer, ok := s.renderer.(MessageRenderer); ok {
+				after, err := renderer.MoveProfileAttempts(ctx, tx, g.ID)
+				if err != nil {
+					return err
+				}
+				if after != nil {
+					later(after)
+				}
+			}
+		}
 		return s.wake(ctx, q, left > 0 || queued || edits != 0)
 	}
 	joined := r.Joined()

@@ -1073,10 +1073,14 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 }
 
 const effectivePresentation = `-- name: EffectivePresentation :one
-SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision
+SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
+       p.profile_id, p.content_revision, p.legacy, p.format_version,
+       EXISTS (SELECT FROM profile_template_failures f
+               WHERE f.org_id = $1 AND f.alert_group_id = p.alert_group_id
+                  AND (f.slot <> 'profile' OR f.since IS NOT NULL)) AS tracked
 FROM alert_group_presentations p
 LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
-WHERE p.org_id = $1 AND p.alert_group_id = $2 AND NOT p.legacy
+WHERE p.org_id = $1 AND p.alert_group_id = $2
 `
 
 type EffectivePresentationParams struct {
@@ -1085,14 +1089,27 @@ type EffectivePresentationParams struct {
 }
 
 type EffectivePresentationRow struct {
-	Document []byte
-	Revision int64
+	Document        []byte
+	Revision        int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	FormatVersion   int64
+	Tracked         bool
 }
 
 func (q *Queries) EffectivePresentation(ctx context.Context, arg EffectivePresentationParams) (EffectivePresentationRow, error) {
 	row := q.db.QueryRow(ctx, effectivePresentation, arg.OrgID, arg.AlertGroupID)
 	var i EffectivePresentationRow
-	err := row.Scan(&i.Document, &i.Revision)
+	err := row.Scan(
+		&i.Document,
+		&i.Revision,
+		&i.ProfileID,
+		&i.ContentRevision,
+		&i.Legacy,
+		&i.FormatVersion,
+		&i.Tracked,
+	)
 	return i, err
 }
 

@@ -90,7 +90,12 @@ Names in the form `area.setting` refer to rows of [defaults.md](defaults.md).
   footer and buttons — is used, `muster_template_errors_total{route,destination,template}` grows, the Route shows a
   template error, the Timeline records it and the Internal alert `MusterTemplateError` is raised; it resolves when the
   template renders again. A failing Link rule is left out of the message and counted.
-  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ C-44.FR-12 and FR-15 isolate failures and use a pinned profile or the protected minimum for profile messages. No emergency path may reveal all labels.
+  _Revised for L2 (2026-12-23, proposed for 0.2.x):_ After Message profile activation,
+  C-44.FR-12 and FR-15 replace only the failing part or omit an optional one. On failure of a Root
+  message template, render its pinned profile once without the failed template. Use the protected
+  minimum if the profile is unreadable or unusable. Preserve exclusions and mandatory notices. Record
+  independent causes and clear the Route warning and Internal alert only after the last one recovers
+  or leaves use. Before activation the preceding fallback still applies.
 - **C-12.FR-7** Safe output: alert data is escaped for the Destination's markup (HTML in Telegram, Markdown in
   Mattermost, mrkdwn in Slack — implemented by the adapters, C-13.FR-8, C-14.FR-13 and C-24.FR-7); `@` in alert data
   is neutralized with a
@@ -190,6 +195,9 @@ C-14.
   position.
 - **C-12.AC-3** A template that fails on the next Snapshot produces a message from the Fallback template, raises
   `MusterTemplateError` and increases `muster_template_errors_total` for that Route.
+  _Proposed for maintainer review, after Message profile activation only._ Verify the local substitute,
+  the single attempt with the pinned profile and the independent minimum of C-44.AC-12. Check that
+  excluded labels stay hidden and delivery of a substitute cannot clear an outstanding error.
 - **C-12.AC-4** An Alert Group with 25 Alerts shows the distinct values of the differing labels and "Full list in
   Muster"; rendered with a length limit of 4,096 characters, it keeps the title, status, footer, buttons and the link.
 - **C-12.AC-5** With the Route language set to Russian, the default message and Thread replies are in Russian.

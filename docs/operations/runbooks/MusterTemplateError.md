@@ -20,9 +20,16 @@ A template failed to render. This alert has two sources with the same name, seve
     counter also counts the URL templates of Link rules (`template="link_rule"`), which raise no Internal alert, so
     the chart rule can fire where the Internal alert does not.
 
+After Message profile activation a Route stays marked until its last failing part renders successfully or
+leaves use. Inspect `profile_template_failures` on `GET /api/v1/system-status` with the Route, Alert Group
+and Message profile read permissions. Each cause identifies a pinned revision, channel and slot. A
+successful substitute or preview leaves the cause active.
+
 ## Impact
 
-- A Route template that fails: the message is rendered with the **Fallback template** instead — every label under
+- An active Message profile substitutes only the failed part. A broken Root message template uses the pinned
+  profile once, with an independent minimum if that document cannot be read.
+- Before activation, a Route template that fails: the message is rendered with the **Fallback template** instead — every label under
   Muster's heading, with the footer and the buttons. People still see and act on the Alert Group, in a plainer
   format.
 - A request template of an outgoing webhook that fails: that request is not sent; the delivery or the Thread reply

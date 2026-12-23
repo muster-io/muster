@@ -2861,6 +2861,24 @@ Only `internal/maintenance` writes the table.
 The Permissions `maintenance:read` and `maintenance:write` and their allocation are reference data of migration 0063,
 as in 0025 and 0046.
 
+### 4.21 Profile template failures
+
+Expansion 0092 adds `profile_template_failures` and the monotonic sequence
+`profile_template_attempt`. Only the isolated candidate settles profile renders before activation.
+The primary key identifies the Organization, pinned Alert Group, channel, block and template slot.
+An empty block ID reserves a slot outside the ordered document. The profile public ID, content
+revision, legacy flag and effective overlay revision identify the source. A source digest preserves
+unresolved, unchanged parts across compatible edits. Never store source text or Alert values here.
+
+Reserve an attempt before executing a template. Check the pin, Route and revision again at settlement.
+A null `since` records a successful slot's last accepted attempt to reject late failures.
+Retire a removed slot after validating the effective pin revision.
+Ordinary renders with no templates and no existing causes need no row. Retire causes before Alert Group detail
+retention and cascade any remaining rows with the pin. Recompute the old and new Route summaries on movement, using the active index
+ordered by onset, group, channel, block and slot. Keep the 0001 Route checks. Existing single warnings
+remain readable and are reconciled by the next applicable render. Downgrade drops the new detail,
+leaving the summary intact. Previews neither allocate an attempt nor write a result.
+
 ## 5. Queues and claims
 
 All three queue mechanisms of [ADR-0006](../adr/0006-postgresql-only-storage-and-queues.md) follow one shape: claim

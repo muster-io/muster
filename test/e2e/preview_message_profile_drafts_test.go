@@ -162,7 +162,7 @@ func TestPreviewMessageProfileDrafts(t *testing.T) {
 		t.Fatalf("Stored Snapshot preview %v", out)
 	}
 	sample["event"] = "ack_timeout"
-	if out = post(sample); out["sections"].([]any)[0].(obj)["diagnostic"] != "thread_renderer_unavailable" {
+	if out = post(sample); out["sections"].([]any)[0].(obj)["status"] != "rendered" || out["output"] == "" || out["sections"].([]any)[0].(obj)["diagnostic"] != nil {
 		t.Fatalf("Thread preview %v", out)
 	}
 

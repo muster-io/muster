@@ -207,6 +207,8 @@ SET template_error_since = NULL, template_error = NULL, template_error_template 
 FROM (SELECT l.id
       FROM routes l
       WHERE l.org_id = @org_id AND l.id = @id AND l.template_error_template = @template::text
+        AND NOT EXISTS (SELECT FROM profile_template_failures f
+            WHERE f.org_id = @org_id AND f.route_id = l.id AND f.since IS NOT NULL)
       FOR UPDATE SKIP LOCKED) locked
 WHERE r.org_id = @org_id AND r.id = locked.id
 RETURNING r.public_id;
@@ -311,3 +313,72 @@ SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        coalesce((SELECT jsonb_agg(v) FROM aggregates v), '[]'::jsonb)::jsonb AS pairs,
        coalesce((SELECT jsonb_agg(d ORDER BY d.pos) FROM displayed d), '[]'::jsonb)::jsonb AS alerts
 FROM eligible;
+
+-- name: NextProfileAttempt :one
+SELECT nextval('profile_template_attempt')::bigint AS attempt;
+
+-- The group and its pin serialize moves, overlay saves and completion.
+-- name: LockProfileAttempt :one
+SELECT g.route_id, p.profile_id, p.content_revision, p.legacy,
+       coalesce(c.desired_revision, 0)::bigint AS revision
+FROM alert_group_presentations p
+JOIN alert_groups g ON g.org_id = @org_id AND g.id = p.alert_group_id
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
+WHERE p.org_id = @org_id AND p.alert_group_id = @alert_group_id
+FOR NO KEY UPDATE OF g, p;
+
+-- name: ProfileAttempts :many
+SELECT * FROM profile_template_failures
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id
+ORDER BY channel, block_id, slot;
+
+-- name: SaveProfileAttempt :exec
+INSERT INTO profile_template_failures (org_id, alert_group_id, route_id, profile_id, content_revision,
+        legacy, revision, channel, block_id, slot, source_hash, attempt, since, diagnostic)
+VALUES (@org_id, @alert_group_id, @route_id, @profile_id, @content_revision, @legacy, @revision,
+        @channel, @block_id, @slot, @source_hash, @attempt, sqlc.narg('since'), @diagnostic)
+ON CONFLICT (org_id, alert_group_id, channel, block_id, slot) DO UPDATE SET
+    route_id = excluded.route_id, revision = excluded.revision, profile_id = excluded.profile_id,
+    content_revision = excluded.content_revision, legacy = excluded.legacy,
+    source_hash = excluded.source_hash, attempt = excluded.attempt,
+    since = excluded.since, diagnostic = excluded.diagnostic
+WHERE profile_template_failures.org_id = @org_id AND profile_template_failures.attempt < excluded.attempt;
+
+-- name: RetireProfilePart :exec
+DELETE FROM profile_template_failures
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id
+  AND channel = @channel AND block_id = @block_id AND slot = @slot;
+
+-- name: TransferProfilePart :exec
+UPDATE profile_template_failures SET route_id = @route_id, revision = @revision
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id
+  AND channel = @channel AND block_id = @block_id AND slot = @slot;
+
+-- Lock the affected Routes in the same order on every replica, before taking
+-- the fresh READ COMMITTED snapshot for each oldest outstanding cause.
+-- name: LockProfileRoutes :many
+SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous
+FROM routes WHERE org_id = @org_id AND id = ANY(@route_ids::bigint[]) ORDER BY id FOR NO KEY UPDATE;
+
+-- name: ProjectProfileCause :one
+WITH oldest AS (
+    SELECT f.since, f.diagnostic,
+      CASE WHEN f.slot IN ('line','thread_line') THEN 'line'
+           WHEN f.slot = 'ack_timeout_notice' THEN f.slot ELSE 'root_message' END AS kind
+    FROM profile_template_failures f
+    WHERE f.org_id = @org_id AND f.route_id = @route_id AND f.since IS NOT NULL
+    ORDER BY f.since, f.alert_group_id, f.channel, f.block_id, f.slot LIMIT 1
+)
+UPDATE routes r SET
+    template_error_since = (SELECT since FROM oldest),
+    template_error = (SELECT diagnostic FROM oldest),
+    template_error_template = (SELECT kind FROM oldest)
+WHERE r.org_id = @org_id AND r.id = @route_id
+RETURNING coalesce(r.template_error_template,'')::text AS current_kind;
+
+-- name: ExpireProfileAttempts :many
+DELETE FROM profile_template_failures f USING alert_groups g, organizations o
+WHERE f.org_id = @org_id AND g.org_id = @org_id AND g.id = f.alert_group_id
+  AND o.id = @org_id AND g.status = 'resolved'
+  AND g.resolved_at < sqlc.arg(clock_time)::timestamptz - o.retention_alert_details_days * interval '24 hours'
+RETURNING f.route_id, f.since;

@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package messages
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/muster-io/muster/internal/internalalerts"
+	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messages/dbgen"
+	"github.com/muster-io/muster/internal/metrics"
+)
+
+// A part has a stable address even when a compatible edit moves it or
+// changes a different block. An empty block identifies a Route-wide slot.
+type templatePart struct{ channel, block, slot string }
+
+func (p templatePart) kind() string {
+	switch p.slot {
+	case TemplateLine, "thread_line":
+		return TemplateLine
+	case TemplateAckTimeoutNotice:
+		return TemplateAckTimeoutNotice
+	}
+	return TemplateRootMessage
+}
+
+func (p templatePart) detail() string {
+	return fmt.Sprintf("%s %s %s template failed", p.channel, cmp.Or(p.block, "route"), p.slot)
+}
+
+type templateResult struct {
+	source string
+	failed bool
+}
+
+// ProfileAttempt spans all distinct messenger channels of one live render.
+// A missing result means the part did not run, never that it succeeded.
+type ProfileAttempt struct {
+	src     *Source
+	serial  int64
+	results map[templatePart]templateResult
+}
+
+func (a *ProfileAttempt) record(part templatePart, source string, failed bool) {
+	if a == nil {
+		return
+	}
+	a.results[part] = templateResult{source, failed || a.results[part].failed}
+}
+
+func channelName(markup Markup) string {
+	switch markup {
+	case MarkupPlain:
+		return ""
+	case MarkupMarkdown:
+		return "mattermost"
+	case MarkupCommonMark:
+		return "bridge"
+	case MarkupMrkdwn:
+		return "slack"
+	case MarkupHTML:
+		return "telegram"
+	}
+	return ""
+}
+
+func (p *Presentation) sources() map[templatePart]string {
+	sources := map[templatePart]string{}
+	for channel, ch := range p.Channels {
+		add := func(block, slot, text string) {
+			if text != "" {
+				sources[templatePart{channel, block, slot}] = text
+			}
+		}
+		add("", TemplateRootMessage, p.Root)
+		add("", TemplateAckTimeoutNotice, cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice)))
+		for _, b := range ch.Blocks {
+			if b.Kind == "alerts" && ch.Thread["enabled"] != false {
+				add(b.ID, "thread_line", cmp.Or(p.Line, profileString(ch.Thread["template"])))
+			}
+			if b.Settings["enabled"] == false {
+				continue
+			}
+			source := profileString(b.Settings["template"])
+			if b.Kind == "alerts" {
+				if p.Line != "" {
+					add("", TemplateLine, p.Line)
+				} else {
+					add(b.ID, TemplateLine, source)
+				}
+			} else {
+				add(b.ID, b.Kind, source)
+			}
+		}
+	}
+	return sources
+}
+
+// BeginProfileAttempt gives attempts their order before executing the first
+// template. Preview never enters this path. A template-free group creates
+// neither a sequence value nor a per-render database record.
+func (r *Renderer) BeginProfileAttempt(ctx context.Context, db DBTX, src *Source) (*ProfileAttempt, error) {
+	p := src.presentation
+	if p == nil || !p.Unreadable && !p.Tracked && src.Route.ErrorTemplate == "" && len(p.sources()) == 0 {
+		return nil, nil
+	}
+	n, err := dbgen.New(db).NextProfileAttempt(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("start profile render: %w", err)
+	}
+	return &ProfileAttempt{src: src, serial: n, results: map[templatePart]templateResult{}}, nil
+}
+
+func (a *ProfileAttempt) current(v dbgen.LockProfileAttemptRow) bool {
+	p := a.src.presentation
+	return v.RouteID == a.src.Route.ID && v.ProfileID == p.ProfileID && v.ContentRevision == p.ContentRevision && v.Legacy == p.Legacy && v.Revision == p.Revision
+}
+
+func sourceHash(text string) []byte {
+	h := sha256.Sum256([]byte(text))
+	return h[:]
+}
+
+type profileChanges struct {
+	save     []dbgen.SaveProfileAttemptParams
+	retire   []dbgen.RetireProfilePartParams
+	transfer []dbgen.TransferProfilePartParams
+	routes   []int64
+	failed   []templatePart
+	started  []Failure
+}
+
+// Reconcile all known slots, including a second channel absent from this
+// delivery. Only a proven removal or replacement retires an unexecuted part.
+// In particular, an unreadable pin can tell us nothing about prior parts.
+func (a *ProfileAttempt) changes(orgID int64, now time.Time, prior []dbgen.ProfileTemplateFailure) profileChanges {
+	var out profileChanges
+	p := a.src.presentation
+	route := a.src.Route.ID
+	sources := p.sources()
+	old := map[templatePart]dbgen.ProfileTemplateFailure{}
+	for _, row := range prior {
+		key := templatePart{row.Channel, row.BlockID, row.Slot}
+		old[key] = row
+		if _, ran := a.results[key]; ran || row.Attempt >= a.serial {
+			continue
+		}
+		src, used := sources[key]
+		switch {
+		case !p.Unreadable && key.slot != "profile" && (!used || !bytes.Equal(sourceHash(src), row.SourceHash)):
+			out.retire = append(out.retire, dbgen.RetireProfilePartParams{OrgID: orgID, AlertGroupID: a.src.ID, Channel: key.channel, BlockID: key.block, Slot: key.slot})
+			if row.Since.Valid {
+				out.routes = append(out.routes, row.RouteID)
+			}
+		case row.RouteID != route || row.Revision != p.Revision:
+			out.transfer = append(out.transfer, dbgen.TransferProfilePartParams{OrgID: orgID, AlertGroupID: a.src.ID, Channel: key.channel, BlockID: key.block, Slot: key.slot, RouteID: route, Revision: p.Revision})
+			if row.Since.Valid && row.RouteID != route {
+				out.routes = append(out.routes, row.RouteID, route)
+			}
+		}
+	}
+	keys := slices.SortedFunc(maps.Keys(a.results), func(x, y templatePart) int {
+		return cmp.Or(cmp.Compare(x.channel, y.channel), cmp.Compare(x.block, y.block), cmp.Compare(x.slot, y.slot))
+	})
+	for _, key := range keys {
+		row := old[key]
+		if row.Attempt >= a.serial {
+			continue
+		}
+		res := a.results[key]
+		// A successful document read only needs a fence if that document
+		// previously failed. Ordinary renders never create synthetic slots.
+		if key.slot == "profile" && !res.failed && !row.Since.Valid {
+			continue
+		}
+		update := dbgen.SaveProfileAttemptParams{OrgID: orgID, AlertGroupID: a.src.ID, RouteID: route, ProfileID: p.ProfileID,
+			ContentRevision: p.ContentRevision, Legacy: p.Legacy, Revision: p.Revision, Channel: key.channel, BlockID: key.block,
+			Slot: key.slot, SourceHash: sourceHash(res.source), Attempt: a.serial}
+		if res.failed {
+			out.failed = append(out.failed, key)
+			update.Diagnostic = "template_execution_failed"
+			if key.slot == "profile" {
+				update.Diagnostic = "profile_unreadable"
+			}
+			if row.Since.Valid && bytes.Equal(row.SourceHash, update.SourceHash) {
+				update.Since = row.Since
+			} else {
+				update.Since = pgtype.Timestamptz{Valid: true, Time: now}
+				out.started = append(out.started, Failure{Template: key.kind(), profileDetail: key.detail()})
+				out.routes = append(out.routes, route)
+			}
+		}
+		if row.Since.Valid && (row.RouteID != route || !res.failed) {
+			out.routes = append(out.routes, row.RouteID, route)
+		}
+		// A warning from before expansion has no occurrence ID. Only its own
+		// kind rendering successfully reconciles that old flag.
+		if !p.Tracked && !res.failed && a.src.Route.ErrorTemplate == key.kind() {
+			out.routes = append(out.routes, route)
+		}
+		out.save = append(out.save, update)
+	}
+	return out
+}
+
+func (c profileChanges) write(ctx context.Context, q *dbgen.Queries) error {
+	for _, p := range c.retire {
+		if err := q.RetireProfilePart(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, p := range c.transfer {
+		if err := q.TransferProfilePart(ctx, p); err != nil {
+			return err
+		}
+	}
+	for _, p := range c.save {
+		if err := q.SaveProfileAttempt(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SettleProfile commits journal changes, the Route summary and its Internal
+// alert in the transaction that stores the message. Only new failures are
+// reported to the dispatcher for Timeline entries.
+func (r *Renderer) SettleProfile(ctx context.Context, db DBTX, a *ProfileAttempt) ([]Failure, func(context.Context), error) {
+	q := dbgen.New(db)
+	now := r.business.Now().UTC()
+	v, err := q.LockProfileAttempt(ctx, dbgen.LockProfileAttemptParams{OrgID: r.orgID, AlertGroupID: a.src.ID})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !a.current(v) {
+		return nil, func(context.Context) {}, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("lock profile render: %w", err)
+	}
+	prior, err := q.ProfileAttempts(ctx, dbgen.ProfileAttemptsParams{OrgID: r.orgID, AlertGroupID: a.src.ID})
+	if err != nil {
+		return nil, nil, fmt.Errorf("read profile attempts: %w", err)
+	}
+	changes := a.changes(r.orgID, now, prior)
+	if err := changes.write(ctx, q); err != nil {
+		return nil, nil, fmt.Errorf("record profile attempts: %w", err)
+	}
+	recovered, err := r.projectCauses(ctx, db, changes.routes, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	route, group := a.src.Route.PublicID, a.src.PublicID
+	return changes.started, func(ctx context.Context) {
+		for _, part := range changes.failed {
+			metrics.TemplateErrors.With(route, "", part.kind()).Inc()
+			r.log.Log(ctx, logging.FallbackTemplateUsed, logging.F("route", route), logging.F("group", group), logging.F("template", part.kind()), logging.F("error", part.detail()))
+		}
+		recovered(ctx)
+	}, nil
+}
+
+func (r *Renderer) projectCauses(ctx context.Context, db DBTX, ids []int64, now time.Time) (func(context.Context), error) {
+	var cleared []dbgen.LockProfileRoutesRow
+	if len(ids) != 0 {
+		q := dbgen.New(db)
+		routes, err := q.LockProfileRoutes(ctx, dbgen.LockProfileRoutesParams{OrgID: r.orgID, RouteIds: ids})
+		if err != nil {
+			return nil, fmt.Errorf("lock profile Routes: %w", err)
+		}
+		for _, route := range routes {
+			kind, err := q.ProjectProfileCause(ctx, dbgen.ProjectProfileCauseParams{OrgID: r.orgID, RouteID: route.ID})
+			if err != nil {
+				return nil, fmt.Errorf("update profile warning: %w", err)
+			}
+			switch {
+			case kind != "" && kind != route.Previous:
+				if err := r.internal.Raise(ctx, r.q(db), now, internalalerts.TemplateError, internalalerts.Entity{ID: route.PublicID, Name: route.Name}, map[string]string{"template": kind}); err != nil {
+					return nil, err
+				}
+			case kind == "" && route.Previous != "":
+				if err := r.internal.Resolve(ctx, r.q(db), now, internalalerts.TemplateError, route.PublicID); err != nil {
+					return nil, err
+				}
+				cleared = append(cleared, route)
+			}
+		}
+	}
+	return func(ctx context.Context) {
+		for _, route := range cleared {
+			r.log.Log(ctx, logging.TemplateRecovered, logging.F("route", route.PublicID), logging.F("template", route.Previous))
+		}
+	}, nil
+}
+
+// ExpireProfileAttempts retires causes before retention deletes a group's
+// details and ultimately its pin. A retry after commit finds no old causes.
+func (r *Renderer) ExpireProfileAttempts(ctx context.Context, now time.Time) error {
+	var after func(context.Context)
+	err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		expired, err := dbgen.New(tx).ExpireProfileAttempts(ctx, dbgen.ExpireProfileAttemptsParams{OrgID: r.orgID, ClockTime: now})
+		if err != nil {
+			return fmt.Errorf("expire profile attempts: %w", err)
+		}
+		var routes []int64
+		for _, part := range expired {
+			if part.Since.Valid {
+				routes = append(routes, part.RouteID)
+			}
+		}
+		after, err = r.projectCauses(ctx, tx, routes, now)
+		return err
+	})
+	if err == nil {
+		after(ctx)
+	}
+	return err
+}
+
+// MoveProfileAttempts handles a move that has no Root message to render.
+func (r *Renderer) MoveProfileAttempts(ctx context.Context, db DBTX, groupID int64) (func(context.Context), error) {
+	if r.pinned == nil {
+		return nil, nil
+	}
+	src, err := r.loadGroup(ctx, db, groupID)
+	if err != nil || src.presentation == nil || !src.presentation.Tracked {
+		return nil, err
+	}
+	a, err := r.BeginProfileAttempt(ctx, db, src)
+	if err != nil {
+		return nil, err
+	}
+	_, after, err := r.SettleProfile(ctx, db, a)
+	return after, err
+}
