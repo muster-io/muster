@@ -13,6 +13,7 @@ import (
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 // fieldNames are the names of the fields of a layout.
@@ -395,5 +396,12 @@ func TestPreviewAttachedSource(t *testing.T) {
 			!strings.Contains(res.Output, "BODY PodDown") || !strings.Contains(res.Output, "Firing / total") {
 			t.Errorf("%s: preview from an attached group: %s, %v", format, res.Output, err)
 		}
+	}
+}
+
+func TestCommonOfMissingAndEmpty(t *testing.T) {
+	got := commonOf(templates.Alerts{{Labels: templates.KV{"empty": "", "optional": ""}}, {Labels: templates.KV{"empty": ""}}})
+	if v, ok := got["empty"]; !ok || v != "" || len(got) != 1 {
+		t.Fatalf("common labels %v", got)
 	}
 }

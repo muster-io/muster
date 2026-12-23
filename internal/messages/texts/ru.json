@@ -112,6 +112,8 @@
   "gatewayContact.code_few": "Ваш код Muster: {code}. Он действителен {minutes} минуты. Никому его не сообщайте.",
   "gatewayContact.code_many": "Ваш код Muster: {code}. Он действителен {minutes} минут. Никому его не сообщайте.",
   "gatewayContact.code_other": "Ваш код Muster: {code}. Он действителен {minutes} минуты. Никому его не сообщайте.",
+  "labels.common": "Общие метки",
+  "labels.group": "Метки группировки",
   "labels.values_few": "{count} значения",
   "labels.values_many": "{count} значений",
   "labels.values_one": "{count} значение",

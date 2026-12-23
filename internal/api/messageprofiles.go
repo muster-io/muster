@@ -328,12 +328,64 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	}
 	for _, section := range preview.Sections {
 		item := gen.ProfilePreviewSection{Id: section.ID, Status: gen.ProfilePreviewSectionStatus(section.Status), Output: section.Output}
+		setProfileContent(&item, section.Block)
 		if section.Diagnostic != "" {
 			item.Diagnostic = &section.Diagnostic
 		}
 		out.Sections = append(out.Sections, item)
 	}
 	return gen.PreviewMessageProfile200JSONResponse(out), nil
+}
+
+// The internal membership ID never leaves the renderer. Examples and Stored
+// Snapshots have no membership and do not acquire an invented episode.
+func setProfileContent(item *gen.ProfilePreviewSection, b messages.ProfileBlock) {
+	switch b.Kind {
+	case "labels":
+		item.Labels = &gen.ProfileLabelBlock{Source: b.Source, Items: profileValues(b.Items)}
+	case "annotations":
+		item.Annotations = &gen.ProfileAnnotationBlock{Items: profileValues(b.Items)}
+	case "alerts":
+		item.FiringCount, item.ResolvedCount = &b.Firing, &b.Resolved
+	default:
+		return
+	}
+	if b.Kind != "alerts" && len(b.Rows) == 0 {
+		return
+	}
+	rows := make([]gen.ProfileAlertRow, 0, len(b.Rows))
+	for _, row := range b.Rows {
+		v := gen.ProfileAlertRow{Fingerprint: row.Fingerprint, Resolved: row.Resolved}
+		if row.IntegrationID != "" {
+			v.IntegrationId, v.Episode = &row.IntegrationID, &row.Episode
+		}
+		if len(row.Labels) > 0 {
+			v.Labels = new(profileValues(row.Labels))
+		}
+		if len(row.Annotations) > 0 {
+			v.Annotations = new(profileValues(row.Annotations))
+		}
+		rows = append(rows, v)
+	}
+	item.Rows = &rows
+}
+
+func profileValues(in []messages.ProfileValue) []gen.ProfileDisplayValue {
+	out := make([]gen.ProfileDisplayValue, 0, len(in))
+	for _, v := range in {
+		item := gen.ProfileDisplayValue{Key: v.Key, Values: append([]string{}, v.Values...)}
+		if v.Alias != "" {
+			item.Alias = &v.Alias
+		}
+		if v.Count > 0 {
+			item.Count = &v.Count
+		}
+		if v.Remaining > 0 {
+			item.Remaining = &v.Remaining
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // profileDraft reads only explicit parents. Their validators remain independent

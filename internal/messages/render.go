@@ -93,6 +93,7 @@ type queries interface {
 	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (dbgen.GetGroupIDByPublicIDRow,
 		error)
 	ListRenderAlerts(ctx context.Context, arg dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow, error)
+	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)
 	GetReplyEntry(ctx context.Context, arg dbgen.GetReplyEntryParams) (dbgen.GetReplyEntryRow, error)
@@ -139,7 +140,7 @@ var (
 	ErrSnapshotNotFound = errors.New("no such stored snapshot")
 )
 
-// ReadAlerts is the most Alerts of an Alert Group a message reads; the counts of the Alerts section cover them.
+// ReadAlerts caps the C-38 read. Message profiles compare every eligible Alert before limiting the rows.
 const ReadAlerts = 1000
 
 // Source is an Alert Group as its messages show it, read through the transaction of the change, with the
@@ -261,13 +262,17 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
-	Fingerprint  string
-	Labels       map[string]string
-	Annotations  map[string]string
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	GeneratorURL string
-	Firing       bool
+	// Only an Alert Group read for a profile supplies membership identity.
+	AlertID       int64  `json:"alert_id"`
+	IntegrationID string `json:"integration_id"`
+	Episode       int64
+	Fingerprint   string
+	Labels        map[string]string
+	Annotations   map[string]string
+	StartsAt      time.Time  `json:"starts_at"`
+	EndsAt        *time.Time `json:"ended_at"`
+	GeneratorURL  string
+	Firing        bool
 }
 
 // Load reads the Alert Group groupID and its Alerts through db.

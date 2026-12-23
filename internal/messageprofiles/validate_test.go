@@ -32,6 +32,17 @@ func TestDraftFieldPointers(t *testing.T) {
 		{"/document/blocks/3/kind", func(d *Draft) { d.Document.Blocks[2].Kind = "service" }},
 		{"/document/blocks/1/settings/a~1b~0c", func(d *Draft) { d.Document.Blocks[1].Settings["a/b~c"] = true }},
 		{"/document/blocks/1/settings/labels", func(d *Draft) { d.Document.Blocks[1].Settings["labels"] = []any{true} }},
+		{"/document/blocks/1/settings/aliases", func(d *Draft) { d.Document.Blocks[1].Settings["aliases"] = []any{"host"} }},
+		{"/document/blocks/1/settings/aliases/a~1b~0c", func(d *Draft) {
+			d.Document.Blocks[1].Settings["aliases"] = map[string]any{"a/b~c": "  "}
+		}},
+		{"/document/blocks/2/settings/aliases/key", func(d *Draft) {
+			d.Document.Blocks[2].Settings = map[string]any{"aliases": map[string]any{"key": "a\x00b"}}
+		}},
+		{"/route_override/changes/0/settings/repeat", func(d *Draft) {
+			d.Route.Changes = []Change{{ID: labelsID, Settings: map[string]any{"repeat": "true"}}}
+		}},
+		{"/document/blocks/3/settings/inherit_exclusions", func(d *Draft) { d.Document.Blocks[3].Settings["inherit_exclusions"] = 0 }},
 		{"/document/blocks/3/settings/limit", func(d *Draft) { d.Document.Blocks[3].Settings["limit"] = 0.5 }},
 		{"/document/blocks/3/settings/limit", func(d *Draft) { d.Document.Blocks[3].Settings["limit"] = 21 }},
 		{"/document/blocks/4/settings/rules/0", func(d *Draft) { d.Document.Blocks[4].Settings = map[string]any{"rules": []string{alertsID}} }},

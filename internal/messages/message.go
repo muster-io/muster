@@ -22,6 +22,7 @@ import (
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -141,6 +142,48 @@ type Message struct {
 	// keeps the Alert Group back (C-22.FR-9, C-34.FR-11). Unset for
 	// any other message, whose hash it keeps.
 	Attached bool `json:"attached,omitempty"`
+	// Present only for a rendered Message profile. Omitting both keeps old
+	// Desired state payloads and their hashes byte-for-byte stable.
+	Blocks       []ProfileBlock          `json:"blocks,omitempty"`
+	StatusStyles *messageprofiles.Styles `json:"status_styles,omitempty"`
+}
+
+// ProfileBlock is one visible occurrence in document order. Diagnostics and
+// source settings belong to the editor, never to this representation.
+type ProfileBlock struct {
+	ID        string         `json:"id"`
+	Kind      string         `json:"kind"`
+	Source    string         `json:"source,omitempty"`
+	Caption   string         `json:"caption,omitempty"`
+	Format    string         `json:"format,omitempty"`
+	BoldNames bool           `json:"bold_names,omitempty"`
+	Text      string         `json:"text,omitempty"`
+	Items     []ProfileValue `json:"items,omitempty"`
+	Rows      []ProfileRow   `json:"rows,omitempty"`
+	Firing    int64          `json:"firing_count,omitempty"`
+	Resolved  int64          `json:"resolved_count,omitempty"`
+}
+
+// ProfileValue preserves the source key separately from its display name.
+// A count has no values. An explicitly empty string is a value.
+type ProfileValue struct {
+	Key       string   `json:"key"`
+	Alias     string   `json:"alias,omitempty"`
+	Values    []string `json:"values,omitempty"`
+	Count     int64    `json:"count,omitempty"`
+	Remaining int64    `json:"remaining,omitempty"`
+}
+
+// ProfileRow refers to one episode. Only the Integration public ID,
+// fingerprint and episode cross the API boundary.
+type ProfileRow struct {
+	AlertID       int64          `json:"alert_id,omitempty"`
+	IntegrationID string         `json:"integration_id,omitempty"`
+	Fingerprint   string         `json:"fingerprint"`
+	Episode       int64          `json:"episode,omitempty"`
+	Resolved      bool           `json:"resolved"`
+	Labels        []ProfileValue `json:"labels,omitempty"`
+	Annotations   []ProfileValue `json:"annotations,omitempty"`
 }
 
 // Lead is the text before and after the Mentions of a message whose Mentions stand in its text, neutral and in the

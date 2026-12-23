@@ -249,9 +249,31 @@ Add local occurrences in `blocks`. Keep the Heading first and Service informatio
 Use `order` for the local order of middle IDs. New parent blocks follow their nearest surviving predecessor,
 then fall back to the closest successor or the end. An individual move uses `after` and optionally `before`
 as its fallback. Invalid edits return 422 with a pointer into the input, including errors in other channels.
-Match `blocks`, `sources` and `sections` by ID. The initial renderer supports Heading, basic Summary and
-Description, plain Custom text and button labels. An unavailable section names its diagnostic and contributes
-no text. The preview saves nothing and sends nothing.
+Match `blocks`, `sources` and `sections` by ID. The preview supports Heading, basic Summary and
+Description, Labels, Annotations, plain Custom text and button labels. An unavailable section names its
+diagnostic and contributes no text. The preview saves nothing and sends nothing.
+
+### Labels and Annotations in a draft
+
+Use `source: group` for the Group key stored when the Alert Group was created, `common` for values
+present and equal on every eligible Alert, `route` for the selected Route labels, and `aggregate` or
+`all` for all keys. An explicit `labels` array selects names in order. Omit it to keep the source
+selection. Set `distinct_values` to `count`, `unique` or `hidden` for differences. The unique list shows
+the first `distinct_limit` values in natural order (five by default) and the remaining count.
+
+For example, a Labels block with
+`{"source":"common","labels":["zone"],"allow":["zone"],"aliases":{"zone":"Location"}}` shows an
+otherwise excluded key under a local name. `exclude` adds exact names or patterns where `*` matches
+any text. Set `inherit_exclusions` to false to start with no Organization exclusions in that block.
+Each Labels or Alerts block applies its own choices to the original key. Annotations use `annotations`
+for the ordered selection and `differences` for `per_alert`, `first`, `unique` or `hide`. Both Labels
+and Annotations support `aliases` and `repeat: true`. A hidden block or a count claims no value.
+
+On an Alert Group the latest episode of each Alert determines membership. A moved last episode removes
+that Alert. Setting `show_resolved` to false on Alerts excludes resolved Alerts before comparison.
+An omitted key differs from a present empty string. The Alerts section exposes `firing_count`,
+`resolved_count` and bounded `rows`. Each real row carries the Integration public ID, fingerprint
+and episode. A row limit never changes the counts or the values used for comparison.
 
 ## Security
 

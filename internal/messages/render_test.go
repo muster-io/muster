@@ -39,7 +39,11 @@ var errBoom = errors.New("boom")
 // fakeQueries keep one Alert Group, its Route, the Route's Stored Snapshots and its template error in memory, and
 // record the synthetic Stored Snapshots of Internal alerts.
 type fakeQueries struct {
-	group *Source
+	group       *Source
+	profileData *dbgen.GetProfileAlertsRow
+	profileRead dbgen.GetProfileAlertsParams
+	exclusions  []string
+	styles      []byte
 	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
 	layout    []byte
 	snapshots [][]byte
@@ -160,6 +164,24 @@ func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsPa
 	return out, f.err("ListRenderAlerts")
 }
 
+func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error) {
+	f.profileRead = p
+	if f.profileData != nil {
+		return *f.profileData, f.err("GetProfileAlerts")
+	}
+	data := sampleProfileData(f.group.Alerts, p)
+	var pairs []profileAggregate
+	for _, values := range []map[string]profileAggregate{data.labels, data.annotations} {
+		for _, aggregate := range values {
+			pairs = append(pairs, aggregate)
+		}
+	}
+	out := dbgen.GetProfileAlertsRow{Firing: data.firing, Resolved: data.resolved}
+	out.Pairs, _ = json.Marshal(pairs)
+	out.Alerts, _ = json.Marshal(data.rows)
+	return out, f.err("GetProfileAlerts")
+}
+
 func (f *fakeQueries) ListAlertsByFingerprint(_ context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 	[]dbgen.ListAlertsByFingerprintRow, error) {
 	var out []dbgen.ListAlertsByFingerprintRow
@@ -199,6 +221,7 @@ func (f *fakeQueries) GetPreviewRoute(_ context.Context, arg dbgen.GetPreviewRou
 
 func (f *fakeQueries) GetRenderSettings(context.Context, int64) (dbgen.GetRenderSettingsRow, error) {
 	row := dbgen.GetRenderSettingsRow{TimeZone: "UTC", WorkdayStart: "09:00", WeekStart: "monday", Name: "Default",
+		MessageLabelExclusions: f.exclusions, MessageStatusStyles: f.styles,
 		Language: "en", SnoozeDurationsSeconds: []int64{3600}, MessageLayout: f.defaultLayout}
 	if f.group != nil && f.group.WorkdayStart != "" {
 		row.WorkdayStart, row.WeekStart = f.group.WorkdayStart, f.group.WeekStart

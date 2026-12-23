@@ -41,7 +41,7 @@ func TestProfilePreviewExample(t *testing.T) {
 				t.Errorf("wrong occurrence %d", i)
 			}
 		}
-		if p.Sections[3].Diagnostic != "block_renderer_unavailable" || p.Sections[4].Status != "hidden" ||
+		if p.Sections[3].Diagnostic != "" || p.Sections[3].Status != "rendered" || !strings.Contains(p.Sections[3].Output, "prod") || p.Sections[4].Status != "hidden" ||
 			p.Sections[5].Output == "" || p.Sections[6].Output == "" {
 			t.Errorf("%s sections %+v", format, p.Sections)
 		}

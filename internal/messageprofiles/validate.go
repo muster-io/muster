@@ -128,9 +128,9 @@ var controls = map[string][]string{
 	"summary":     {"source", "bold", "differences", "template", "limit"},
 	"description": {"source", "bold", "differences", "template", "limit"},
 	"information": {"fields", "caption"},
-	"labels":      {"source", "format", "bold_names", "distinct_values", "distinct_limit", "labels", "caption", "exclude", "allow"},
-	"annotations": {"annotations", "differences", "caption"},
-	"alerts":      {"single", "show_resolved", "resolved_order", "resolved_style", "format", "labels", "order", "limit", "annotations", "template", "exclude", "allow"},
+	"labels":      {"source", "format", "bold_names", "distinct_values", "distinct_limit", "labels", "caption", "exclude", "allow", "inherit_exclusions", "aliases", "repeat"},
+	"annotations": {"annotations", "differences", "caption", "aliases", "repeat"},
+	"alerts":      {"single", "show_resolved", "resolved_order", "resolved_style", "format", "labels", "order", "limit", "annotations", "template", "exclude", "allow", "inherit_exclusions"},
 	"links":       {"rules", "placement"},
 	"custom_text": {"text", "template", "format"},
 	"service":     {"fields"},
@@ -200,7 +200,20 @@ func validateValue(kind, key string, v any, path string) error {
 	}
 	var valid bool
 	switch key {
-	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names":
+	case "aliases":
+		aliases, ok := v.(map[string]any)
+		if !ok {
+			return invalid(path, "Expected aliases by source key.")
+		}
+		for _, name := range slices.Sorted(maps.Keys(aliases)) {
+			alias, ok := aliases[name].(string)
+			if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(alias) == "" ||
+				strings.ContainsRune(name, 0) || strings.ContainsRune(alias, 0) {
+				return invalid(path+"/"+pointerKey(name), "Expected a nonempty source key and display name without NUL.")
+			}
+		}
+		return nil
+	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names", "repeat", "inherit_exclusions":
 		_, valid = v.(bool)
 		if kind == "heading" && key == "enabled" && v == false {
 			return invalid(path, "The Heading must remain visible.")
