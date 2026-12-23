@@ -152,6 +152,11 @@ profile. Replace all five entries of `message_status_styles` together and pass a
 `message_label_exclusions` array to clear the patterns. A dependent reset or transfer needs the
 impact operation and returns `409 profile_impact_required` on a direct write.
 
+The full Audit log stays in the database. With only `audit-log:read`, a caller can see who
+changed a Message profile and when. The ID, name, details and diff of the profile and changes to
+the three presentation settings of the Organization also need `message-profiles:read`. A hidden
+profile ID does not match the `resource_id` filter.
+
 ### Preview a draft
 
 In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every

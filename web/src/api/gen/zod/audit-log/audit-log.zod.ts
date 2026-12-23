@@ -6,7 +6,7 @@ import * as zod from 'zod';
 
 
 /**
- * Newest first. The log is append-only; configuration changes carry a before/after diff in which Secrets only show that they changed.
+ * Newest first. The log is append-only; configuration changes carry a before/after diff in which Secrets only show that they changed. Without `message-profiles:read`, Message profile entries retain the action and actor but omit resource identifiers, names, details and changes. Hidden IDs cannot match a resource_id filter. Organization entries omit only changes to the default Message profile, message status styles and excluded labels.
  * @summary List Audit log entries
  */
 export const listAuditLogQueryLimitDefault = 50;

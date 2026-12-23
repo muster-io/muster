@@ -10,7 +10,7 @@ import type { PublicId } from './publicId';
 export type OrganizationInput = OrganizationBase & {
   default_message_profile_id?: PublicId;
   message_status_styles?: MessageStatusStylesInput;
-  /** Exact label names or patterns with * wildcards. An empty array clears the list. */
+  /** Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list. */
   message_label_exclusions?: string[];
   outgoing_heartbeat: OrganizationInputOutgoingHeartbeat;
 };

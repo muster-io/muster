@@ -5,7 +5,6 @@ package messageprofiles
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -33,67 +32,88 @@ func example(now time.Time) templates.Data {
 	return d
 }
 
-// Validate active templates at their source paths. A common block disabled in
-// one channel may be enabled in another. Line templates see one Alert at a time.
+// Cache the dry-run result by source path, never the decision to allow it.
+// The same Line template can be valid in one channel and invalid in another.
 func (s *Service) validateDocument(draft Draft) error {
-	checked := map[string]bool{}
-	check := func(path, src string, line bool) error {
-		if checked[path] {
+	multiline := map[string]bool{}
+	check := func(settings map[string]any, source *BlockSource, line bool) error {
+		src, ok := settings["template"].(string)
+		if !ok || settings["enabled"] == false {
 			return nil
 		}
-		checked[path] = true
-		if strings.TrimSpace(src) == "" {
-			return invalid(path, "Supply a template or omit it.")
-		}
-		tmpl, err := s.sandbox.Parse("message_profile", src)
-		if err == nil {
-			data := example(s.business.Now())
-			if line {
-				for _, alert := range data.Alerts {
-					if _, err = tmpl.Execute(templates.LineData{Alert: alert, AlertGroup: data.AlertGroup}); err != nil {
-						break
-					}
-				}
-			} else {
-				_, err = tmpl.Execute(data)
+		path := source.paths["template"]
+		multi, checked := multiline[path]
+		if !checked {
+			var err error
+			multi, err = s.dryRun(path, src, line)
+			if err != nil {
+				return err
 			}
+			multiline[path] = multi
 		}
-		if e, ok := errors.AsType[*templates.Error](err); ok {
-			return &FieldError{Pointer: path, Code: e.Code, Detail: e.Detail, Line: e.Line, Column: e.Column}
-		}
-		return err
-	}
-	if err := draft.eachChannel(func(_ string, r Resolved) error {
-		for _, b := range r.Blocks {
-			if src, ok := b.Settings["template"].(string); ok && b.Settings["enabled"] != false {
-				if err := check(r.Sources[b.ID].paths["template"], src, b.Kind == "alerts"); err != nil {
-					return err
-				}
-			}
-		}
-		if src, ok := r.Thread["template"].(string); ok && r.Thread["enabled"] != false {
-			return check(r.threadPaths["template"], src, true)
+		if multi && line && (settings["format"] == "a" || settings["format"] == "b") {
+			path := latestField(source.field("template"), source.field("format"), source.field("enabled"))
+			return invalid(path, "Formats A and B need single-line output. Use D for multiple lines.")
 		}
 		return nil
-	}); err != nil {
-		return err
 	}
-	// The common values are themselves configurable even when every channel
-	// currently overrides them. Check them before a copy or a later reset.
-	for i, b := range draft.Document.Blocks {
-		if src, ok := b.Settings["template"].(string); ok && b.Settings["enabled"] != false {
-			if err := check(fmt.Sprintf("/document/blocks/%d/settings/template", i), src, b.Kind == "alerts"); err != nil {
+	validate := func(_ string, r Resolved) error {
+		for _, b := range r.Blocks {
+			if err := check(b.Settings, r.Sources[b.ID], b.Kind == "alerts"); err != nil {
 				return err
 			}
 		}
+		return check(r.Thread, &BlockSource{Settings: r.ThreadSources, paths: r.threadPaths}, true)
 	}
-	if src, ok := draft.Document.Thread["template"].(string); ok && draft.Document.Thread["enabled"] != false {
-		if err := check("/document/thread/template", src, true); err != nil {
+	if err := draft.eachChannel(validate); err != nil {
+		return err
+	}
+	if len(draft.Document.ProfileChannels) != 0 {
+		// Also check the common values in isolation when all channels replace
+		// them. This includes a Thread inheriting its root Line template.
+		common := Draft{Document: draft.Document, Thread: draft.Document.Thread, threadPath: "/document"}
+		r, err := resolveChannel(common, "")
+		if err != nil {
+			return err
+		}
+		if err := validate("", r); err != nil {
 			return err
 		}
 	}
 	if ack := draft.Document.AckTimeoutNotice; ack != nil {
-		return check("/document/ack_timeout_notice", *ack, false)
+		_, err := s.dryRun("/document/ack_timeout_notice", *ack, false)
+		return err
 	}
 	return nil
+}
+
+// Line templates see one Alert at a time, including the second example Alert.
+func (s *Service) dryRun(path, src string, line bool) (bool, error) {
+	if strings.ContainsRune(src, 0) {
+		return false, invalid(path, "Remove the NUL character.")
+	}
+	if strings.TrimSpace(src) == "" {
+		return false, invalid(path, "Supply a template or omit it.")
+	}
+	tmpl, err := s.sandbox.Parse("message_profile", src)
+	multiline := false
+	if err == nil {
+		data := example(s.business.Now())
+		if line {
+			for _, alert := range data.Alerts {
+				var output string
+				output, err = tmpl.Execute(templates.LineData{Alert: alert, AlertGroup: data.AlertGroup})
+				if err != nil {
+					break
+				}
+				multiline = multiline || strings.ContainsAny(output, "\r\n\u0085\u2028\u2029")
+			}
+		} else {
+			_, err = tmpl.Execute(data)
+		}
+	}
+	if e, ok := errors.AsType[*templates.Error](err); ok {
+		return false, &FieldError{Pointer: path, Code: e.Code, Detail: e.Detail, Line: e.Line, Column: e.Column}
+	}
+	return multiline, err
 }

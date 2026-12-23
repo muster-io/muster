@@ -645,7 +645,7 @@ func applyInput(before Organization, in Input) (Organization, error) {
 		seen := map[string]bool{}
 		for i, mask := range *in.MessageLabelExclusions {
 			path := fmt.Sprintf("/message_label_exclusions/%d", i)
-			if !labelMask.MatchString(mask) {
+			if !validLabelMask(mask) {
 				return Organization{}, &FieldError{path, CodeInvalidFormat, "Use a label name or a pattern with * wildcards."}
 			}
 			if seen[mask] {
@@ -1103,8 +1103,19 @@ func validateTeamLabel(label *string) *FieldError {
 	return nil
 }
 
-// Like labelName, with a wildcard allowed also at the start.
-var labelMask = regexp.MustCompile(`^[a-zA-Z_*][a-zA-Z0-9_*]*$`)
+// Label exclusions address the keys Alertmanager can supply, including keys
+// with punctuation as in routing.validLabelName. Only * is a wildcard.
+func validLabelMask(mask string) bool {
+	if mask == "" || !utf8.ValidString(mask) {
+		return false
+	}
+	for _, r := range mask {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("{}!=~,\\\"'`[]?", r) {
+			return false
+		}
+	}
+	return true
+}
 
 func validateMessageStyles(styles MessageStatusStyles) *FieldError {
 	for _, entry := range []struct {
@@ -1116,7 +1127,7 @@ func validateMessageStyles(styles MessageStatusStyles) *FieldError {
 	} {
 		pointer := "/message_status_styles/" + entry.name
 		if !validStatusEmoji(entry.style.Emoji) {
-			return &FieldError{pointer + "/emoji", CodeInvalidFormat, "Use a status emoji of one to eight Unicode code points."}
+			return &FieldError{pointer + "/emoji", CodeInvalidFormat, "Use a single status emoji of at most eight Unicode code points."}
 		}
 		if !hexColour.MatchString(entry.style.Color) {
 			return &FieldError{pointer + "/color", CodeInvalidFormat, "Use a CSS hex colour such as #d32f2f."}
@@ -1125,28 +1136,15 @@ func validateMessageStyles(styles MessageStatusStyles) *FieldError {
 	return nil
 }
 
-// Bridge v1 counts code points. Permit compound symbols (joiners, variation
-// selectors, skin tones and keycaps) without accepting plain text or markup.
-func validStatusEmoji(s string) bool {
-	if s == "" || utf8.RuneCountInString(s) > 8 {
-		return false
-	}
-	if strings.HasSuffix(s, "\u20e3") {
-		return regexpKeycap.MatchString(s)
-	}
-	symbol := false
-	for _, r := range s {
-		switch {
-		case unicode.Is(unicode.So, r):
-			symbol = true
-		case r == '\u200d' && symbol:
-			symbol = false
-		case symbol && (r == '\ufe0f' || r >= 0x1f3fb && r <= 0x1f3ff):
-		default:
-			return false
-		}
-	}
-	return symbol
-}
+// Bridge v1 counts code points. A status uses one emoji sequence: a flag,
+// keycap, base with optional presentation or skin tone, or joined components.
+// The generated classes exclude components that cannot stand alone.
+const emojiUnit = "(?:" + emojiBase + "\ufe0f?|" + emojiModifierBase + "[\U0001f3fb-\U0001f3ff])"
 
-var regexpKeycap = regexp.MustCompile("^[#*0-9]\ufe0f?\u20e3$")
+var statusEmoji = regexp.MustCompile("^(?:" + emojiFlags + "|[#*0-9]\ufe0f?\u20e3|" +
+	"\U0001f3f4[\U000e0061-\U000e007a]{5}\U000e007f|" +
+	emojiUnit + "(?:\u200d(?:" + emojiUnit + "|[\U0001f9b0-\U0001f9b3]))*)$")
+
+func validStatusEmoji(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= 8 && statusEmoji.MatchString(s)
+}

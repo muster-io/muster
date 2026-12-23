@@ -6,6 +6,7 @@ package messageprofiles
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/muster-io/muster/internal/templates"
@@ -76,5 +77,74 @@ func TestProfileDisabledTemplate(t *testing.T) {
 	d.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"enabled": true}}}}}
 	if err := s.validateDocument(Draft{Document: d}); err == nil {
 		t.Fatal("accepted a broken template enabled by a channel")
+	}
+}
+
+func TestProfileInlineDryRun(t *testing.T) {
+	s, f := writer()
+	ctx := t.Context()
+	const multiline = "{{ if eq .Labels.pod \"checkout-2\" }}{{ println \"first\" }}second{{ end }}"
+	makeDoc := func() Document {
+		d := profileDraft().Document
+		d.Blocks[3].Settings = map[string]any{"format": "d", "template": multiline}
+		return d
+	}
+	saved, err := s.Create(ctx, author, Creation{Input: Input{Name: new("Allowed"), Document: new(makeDoc())}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneLine := makeDoc()
+	oneLine.Blocks[3].Settings = map[string]any{"format": "b", "labels": []string{"cluster", "pod"}, "template": "{{ .Labels.pod }}"}
+	if err := s.validateDocument(Draft{Document: oneLine}); err != nil {
+		t.Fatalf("B with multiple labels: %v", err)
+	}
+	check := func(path string, err error) {
+		t.Helper()
+		if f, ok := errors.AsType[*FieldError](err); !ok || f.Pointer != path || !strings.Contains(f.Detail, "Use D") {
+			t.Fatalf("want %s with D hint: %v", path, err)
+		}
+	}
+	for _, tc := range []struct {
+		path   string
+		change func(*Document)
+	}{
+		{"/document/blocks/3/settings/template", func(d *Document) { d.Blocks[3].Settings["format"] = "a" }},
+		{"/document/blocks/3/settings/template", func(d *Document) { d.Blocks[3].Settings["format"] = "b" }},
+		{"/document/profile_channels/slack/thread/format", func(d *Document) {
+			d.ProfileChannels = map[string]Override{"slack": {Thread: map[string]any{"format": "b"}}}
+		}},
+		{"/document/thread/format", func(d *Document) { d.Thread = map[string]any{"format": "a"} }},
+		{"/document/profile_channels/telegram/changes/0/settings/format", func(d *Document) {
+			d.ProfileChannels = map[string]Override{"telegram": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"format": "a"}}}}}
+		}},
+		{"/document/profile_channels/bridge/thread/format", func(d *Document) {
+			d.ProfileChannels = map[string]Override{"bridge": {Thread: map[string]any{"format": "a"}}}
+		}},
+		{"/document/thread/format", func(d *Document) {
+			d.Thread = map[string]any{"format": "a"}
+			d.ProfileChannels = map[string]Override{}
+			for _, ch := range channels {
+				d.ProfileChannels[ch] = Override{Thread: map[string]any{"format": "d"}}
+			}
+		}},
+	} {
+		doc := makeDoc()
+		tc.change(&doc)
+		in := Input{Name: new("Refused"), Document: &doc}
+		_, err := s.Create(ctx, author, Creation{Input: in})
+		check(tc.path, err)
+		_, err = s.Update(ctx, author, saved.PublicID, &saved.Version, in)
+		check(tc.path, err)
+		// A template already stored by a previous writer is dry-run on copy.
+		row := f.profiles[saved.PublicID]
+		prior := row
+		row.Document, _ = json.Marshal(doc)
+		f.profiles[saved.PublicID] = row
+		_, err = s.Create(ctx, author, Creation{Input: Input{Name: new("Copy")}, SourceID: saved.PublicID})
+		check(tc.path, err)
+		f.profiles[saved.PublicID] = prior
+	}
+	if len(f.profiles) != 1 || len(f.audits) != 1 {
+		t.Fatal("multiline template was stored")
 	}
 }

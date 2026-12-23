@@ -5,10 +5,15 @@ package api
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/organization"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // auditCursor names the cursors of listAuditLog.
@@ -40,13 +45,26 @@ func (s *Server) ListAuditLog(ctx context.Context, req gen.ListAuditLogRequestOb
 	} else if ok {
 		f.After = &audit.Cursor{At: key.At, ID: key.ID}
 	}
+	id, err := identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	canReadProfiles := id.Can(auth.Permission(gen.MessageProfilesRead))
+	if !canReadProfiles {
+		// A filter on a hidden identifier must not confirm its existence.
+		if _, err := publicid.Parse(publicid.MessageProfile, f.ResourceID); err == nil {
+			empty := gen.AuditEntryList{Items: []gen.AuditEntry{}}
+			empty.NextCursor.SetNull()
+			return gen.ListAuditLog200JSONResponse(empty), nil
+		}
+	}
 	page, err := s.auditLog.List(ctx, f)
 	if err != nil {
 		return nil, err
 	}
 	out := gen.AuditEntryList{Items: make([]gen.AuditEntry, 0, len(page.Entries))}
 	for _, e := range page.Entries {
-		out.Items = append(out.Items, auditEntryOf(e))
+		out.Items = append(out.Items, auditEntryOf(e, canReadProfiles))
 	}
 	if page.Next != nil {
 		out.NextCursor.Set(encodeCursor(auditCursor, auditKey{At: page.Next.At, ID: page.Next.ID}))
@@ -56,7 +74,14 @@ func (s *Server) ListAuditLog(ctx context.Context, req gen.ListAuditLogRequestOb
 	return gen.ListAuditLog200JSONResponse(out), nil
 }
 
-func auditEntryOf(e audit.Listed) gen.AuditEntry {
+// Filter the representation only. Keep the append-only entry, pagination and
+// other configuration changes in the same transaction available to auditors.
+func auditEntryOf(e audit.Listed, canReadProfiles bool) gen.AuditEntry {
+	if !canReadProfiles && e.ResourceType == messageprofiles.ResourceType {
+		e.ResourceID, e.ResourceName = "", ""
+		e.Diff, e.Details = nil, map[string]any{}
+	}
+	hideSettings := !canReadProfiles && e.ResourceType == organization.ResourceType
 	out := gen.AuditEntry{
 		Id: e.PublicID, At: e.At.UTC(), Action: e.Action, Transport: gen.Transport(e.Transport),
 		Actor: gen.AuditActor{Kind: gen.AuditActorKind(e.Actor.Kind), Name: e.Actor.Name},
@@ -69,6 +94,9 @@ func auditEntryOf(e audit.Listed) gen.AuditEntry {
 	setNullable(&out.ResourceName, e.ResourceName)
 	diff := make([]gen.AuditDiffEntry, 0, len(e.Diff))
 	for _, c := range e.Diff {
+		if hideSettings && presentationSetting(c.Pointer) {
+			continue
+		}
 		d := gen.AuditDiffEntry{Pointer: c.Pointer, Before: c.Before, After: c.After}
 		if c.SecretChanged {
 			changed := true
@@ -78,8 +106,26 @@ func auditEntryOf(e audit.Listed) gen.AuditEntry {
 	}
 	out.Diff = &diff
 	details := e.Details
+	if hideSettings && len(details) > 0 {
+		details = make(map[string]any)
+		for key, value := range e.Details {
+			if !presentationSetting(key) {
+				details[key] = value
+			}
+		}
+	}
 	out.Details = &details
 	return out
+}
+
+func presentationSetting(pointer string) bool {
+	field, _, _ := strings.Cut(strings.TrimPrefix(pointer, "/"), "/")
+	switch field {
+	case "default_message_profile_id", "message_status_styles", "message_label_exclusions":
+		return true
+	default:
+		return false
+	}
 }
 
 // setNullable sets n to v, or to null when v is empty.

@@ -7343,7 +7343,9 @@ type CreateMessageProfileInput struct {
 	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
 	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
 	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
-	// AlertGroup. Other templates receive the Root message data.
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
 	Document *MessageProfileDocument `json:"document,omitempty"`
 
 	// ManagedBy Tool managing this profile. Omit on update to preserve the mark or send null to clear it.
@@ -9407,7 +9409,9 @@ type MessageProfile struct {
 	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
 	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
 	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
-	// AlertGroup. Other templates receive the Root message data.
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
 	Document MessageProfileDocument `json:"document"`
 
 	// Etag The same value as the ETag header on the individual profile.
@@ -9433,7 +9437,9 @@ type MessageProfile struct {
 // MessageProfileDocument Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
 // Set settings.template on the Heading for a title, on Summary, Description or Custom text for
 // body text, and on Alerts for a Line template. The Line data contains a single Alert and
-// AlertGroup. Other templates receive the Root message data.
+// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+// Line template output in every effective channel and Thread. Use D for multiple lines.
+// Stored strings cannot contain U+0000, including in disabled blocks.
 type MessageProfileDocument struct {
 	// AckTimeoutNotice Optional Ack timeout notice template with the Root message data.
 	AckTimeoutNotice *string `json:"ack_timeout_notice,omitempty"`
@@ -9464,7 +9470,9 @@ type MessageProfileDraft struct {
 	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
 	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
 	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
-	// AlertGroup. Other templates receive the Root message data.
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
 	Document *MessageProfileDocument `json:"document,omitempty"`
 
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
@@ -10026,7 +10034,7 @@ type Organization struct {
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
 
-	// MessageLabelExclusions Exact label names or patterns with * wildcards. An empty array clears the list.
+	// MessageLabelExclusions Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.
 	MessageLabelExclusions *[]string            `json:"message_label_exclusions,omitempty"`
 	MessageStatusStyles    *MessageStatusStyles `json:"message_status_styles,omitempty"`
 	Name                   string               `json:"name"`
@@ -10161,7 +10169,7 @@ type OrganizationInput struct {
 	// ManagedBy The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization's settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.
 	ManagedBy nullable.Nullable[string] `json:"managed_by,omitempty"`
 
-	// MessageLabelExclusions Exact label names or patterns with * wildcards. An empty array clears the list.
+	// MessageLabelExclusions Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.
 	MessageLabelExclusions *[]string                 `json:"message_label_exclusions,omitempty"`
 	MessageStatusStyles    *MessageStatusStylesInput `json:"message_status_styles,omitempty"`
 	Name                   string                    `json:"name"`
@@ -11987,7 +11995,7 @@ type StatusStyleInput struct {
 	// Color A number sign followed by six hexadecimal digits.
 	Color string `json:"color"`
 
-	// Emoji A status emoji of one to eight Unicode code points.
+	// Emoji One status emoji, including its optional modifiers, of at most eight Unicode code points.
 	Emoji string `json:"emoji"`
 }
 
@@ -13211,7 +13219,9 @@ type UpdateMessageProfileInput struct {
 	// Document Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
 	// Set settings.template on the Heading for a title, on Summary, Description or Custom text for
 	// body text, and on Alerts for a Line template. The Line data contains a single Alert and
-	// AlertGroup. Other templates receive the Root message data.
+	// AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+	// Line template output in every effective channel and Thread. Use D for multiple lines.
+	// Stored strings cannot contain U+0000, including in disabled blocks.
 	Document *MessageProfileDocument `json:"document,omitempty"`
 
 	// ManagedBy Tool managing this profile. Omit on update to preserve the mark or send null to clear it.

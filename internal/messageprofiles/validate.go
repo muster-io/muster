@@ -186,6 +186,18 @@ func canonicalRules(v any, path string) (any, error) {
 
 func validateValue(kind, key string, v any, path string) error {
 	s, isString := v.(string)
+	// PostgreSQL jsonb cannot store U+0000. Even disabled values are persisted.
+	if strings.ContainsRune(s, 0) {
+		return invalid(path, "Remove the NUL character.")
+	}
+	values, isList := stringList(v)
+	if isList {
+		for i, item := range values {
+			if strings.ContainsRune(item, 0) {
+				return invalid(fmt.Sprintf("%s/%d", path, i), "Remove the NUL character.")
+			}
+		}
+	}
 	var valid bool
 	switch key {
 	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names":
@@ -206,9 +218,9 @@ func validateValue(kind, key string, v any, path string) error {
 		}
 		valid = n >= 1
 	case "fields", "annotations", "exclude", "allow":
-		_, valid = stringList(v)
+		valid = isList
 	case "labels":
-		_, valid = stringList(v)
+		valid = isList
 		if kind != "labels" && isString {
 			valid = slices.Contains([]string{"distinguishing", "all_differences", "all", "selected"}, s)
 		}
@@ -307,26 +319,28 @@ func validateAlertStyle(values map[string]any, src, perAlert *BlockSource) error
 	if values["format"] != "a" || values["enabled"] == false {
 		return nil
 	}
-	conflict := func(field settingField) error {
-		fields := []settingField{src.field("format"), src.field("enabled")}
-		if perAlert != nil {
-			fields = append(fields, perAlert.field("enabled"))
-		}
-		path := latestField(field, fields...)
-		return invalid(path, "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
-	}
 	if perAlert != nil {
-		return conflict(perAlert.field("differences"))
+		return src.inlineConflict(perAlert.field("differences"), perAlert)
 	}
 	labels := values["labels"]
 	if names, ok := stringList(labels); ok && len(names) != 1 || !ok && labels != nil && labels != "distinguishing" {
-		return conflict(src.field("labels"))
+		return src.inlineConflict(src.field("labels"), nil)
 	}
 	if rows, _ := stringList(values["annotations"]); len(rows) > 0 {
-		return conflict(src.field("annotations"))
+		return src.inlineConflict(src.field("annotations"), nil)
 	}
 	if template, _ := values["template"].(string); strings.ContainsAny(template, "\r\n") {
-		return conflict(src.field("template"))
+		return src.inlineConflict(src.field("template"), nil)
 	}
 	return nil
+}
+
+// Both literal and rendered line breaks point at the most specific cause,
+// including an edit that switched an inherited template to inline format.
+func (s *BlockSource) inlineConflict(field settingField, perAlert *BlockSource) error {
+	fields := []settingField{s.field("format"), s.field("enabled")}
+	if perAlert != nil {
+		fields = append(fields, perAlert.field("enabled"))
+	}
+	return invalid(latestField(field, fields...), "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
 }

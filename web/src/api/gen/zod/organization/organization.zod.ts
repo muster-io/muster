@@ -176,7 +176,7 @@ export const GetOrganizationResponse = zod.object({
   "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesStormColorRegExp)
 })
 }).optional(),
-  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names or patterns with * wildcards. An empty array clears the list.'),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "id": zod.string().regex(getOrganizationResponseTwoIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "working_hours": zod.object({
   "days": zod.array(zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']).describe('A day of the week. As the Organization\'s `week_start` it is `organization.week_start` (default `monday`), the first day of the week, on which the Snooze preset `week_start` ends at the start of the working day; omit it on an update to keep it.')).min(1),
@@ -339,27 +339,27 @@ export const UpdateOrganizationBody = zod.object({
   "default_message_profile_id": zod.string().regex(updateOrganizationBodyTwoDefaultMessageProfileIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "message_status_styles": zod.object({
   "firing": zod.object({
-  "emoji": zod.string().describe('A status emoji of one to eight Unicode code points.'),
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
   "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
 }),
   "acknowledged": zod.object({
-  "emoji": zod.string().describe('A status emoji of one to eight Unicode code points.'),
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
   "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
 }),
   "snoozed": zod.object({
-  "emoji": zod.string().describe('A status emoji of one to eight Unicode code points.'),
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
   "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
 }),
   "resolved": zod.object({
-  "emoji": zod.string().describe('A status emoji of one to eight Unicode code points.'),
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
   "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
 }),
   "storm": zod.object({
-  "emoji": zod.string().describe('A status emoji of one to eight Unicode code points.'),
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
   "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
 })
 }).optional(),
-  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names or patterns with * wildcards. An empty array clears the list.'),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "outgoing_heartbeat": zod.object({
   "url": zod.url().nullish().describe('Write-only Secret; such URLs carry tokens. Omit to keep the stored one; `null` clears it.'),
   "proxy": zod.object({
@@ -539,7 +539,7 @@ export const UpdateOrganizationResponse = zod.object({
   "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesStormColorRegExp)
 })
 }).optional(),
-  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names or patterns with * wildcards. An empty array clears the list.'),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "id": zod.string().regex(updateOrganizationResponseTwoIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "working_hours": zod.object({
   "days": zod.array(zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']).describe('A day of the week. As the Organization\'s `week_start` it is `organization.week_start` (default `monday`), the first day of the week, on which the Snooze preset `week_start` ends at the start of the working day; omit it on an update to keep it.')).min(1),

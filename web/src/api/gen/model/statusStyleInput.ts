@@ -4,7 +4,7 @@
  */
 
 export interface StatusStyleInput {
-  /** A status emoji of one to eight Unicode code points. */
+  /** One status emoji, including its optional modifiers, of at most eight Unicode code points. */
   emoji: string;
   /** A number sign followed by six hexadecimal digits. */
   color: string;

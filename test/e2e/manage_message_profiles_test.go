@@ -138,6 +138,7 @@ func TestManageMessageProfiles(t *testing.T) {
 	}
 	checkProfileScopes(t, r, api, renamed)
 	checkOrganizationProfiles(t, h, api, renamed, teamCopy, presets["compact"])
+	checkProfileAudit(t, r, renamed)
 	checkForeignProfileWrites(t, h, api, renamed)
 	if !reflect.DeepEqual(readProfile(api, renamed), renamed) || !reflect.DeepEqual(readProfile(api, source), source) ||
 		len(profileUpdates(api, renamed)) != 2 || len(profileUpdates(api, source)) != 0 {
@@ -273,12 +274,19 @@ func checkOrganizationProfiles(t *testing.T, h *Harness, api patClient, saved, t
 	if current["default_message_profile_id"] != builtin["id"] {
 		t.Fatal("previous settings input changed default")
 	}
+	countAudit := func() int64 {
+		return h.count(t, ` SELECT count(*) FROM audit_log WHERE action='organization.updated' `)
+	}
+	priorAudit := countAudit()
 	for _, tc := range []struct {
 		path   string
 		change func(profileJSON)
 	}{
 		{"/default_message_profile_id", func(o profileJSON) { o["default_message_profile_id"] = team["id"] }},
 		{"/message_status_styles/storm/emoji", func(o profileJSON) { storm(o)["emoji"] = strings.Repeat("🔥", 9) }},
+		{"/message_status_styles/storm/emoji", func(o profileJSON) { storm(o)["emoji"] = "\ufffd" }},
+		{"/message_status_styles/storm/emoji", func(o profileJSON) { storm(o)["emoji"] = "🌧❄️" }},
+		{"/message_label_exclusions/0", func(o profileJSON) { o["message_label_exclusions"] = []string{"invalid label"} }},
 		{"/message_status_styles/storm/color", func(o profileJSON) { storm(o)["color"] = "blue" }},
 		{"/message_label_exclusions/1", func(o profileJSON) { o["message_label_exclusions"] = []string{"pod", "pod"} }},
 	} {
@@ -289,24 +297,25 @@ func checkOrganizationProfiles(t *testing.T, h *Harness, api patClient, saved, t
 			tc.change(m)
 		})
 		profileFieldError(t, a, tc.path)
-		if !reflect.DeepEqual(read(), current) {
+		if !reflect.DeepEqual(read(), current) || countAudit() != priorAudit {
 			t.Fatalf("partial settings after %s", tc.path)
 		}
 	}
 	profileConflict(t, api.do(http.MethodPut, profileURL(saved), draftJSON(t, profileJSON{"owning_team_id": team["owning_team_id"]}), "If-Match", saved["etag"].(string)), "profile_impact_required")
 	before := h.count(t, `SELECT count(*) FROM open_group_updates`)
-	masks := []any{"pod_*", "instance", "*secret*"}
+	masks := []any{"pod_*", "instance", "*secret*", "app-name", "k8s.app", "app.kubernetes.io/name", "k8s.*"}
 	a := putOrganization(api, func(m profileJSON) {
+		m["name"] = "Visible legacy change"
 		m["default_message_profile_id"], m["message_label_exclusions"] = saved["id"], masks
-		storm(m)["color"], storm(m)["emoji"] = "#0077aa", "🌧"
+		storm(m)["color"], storm(m)["emoji"] = "#0077aa", "‼️"
 	})
 	if a.status != http.StatusOK {
 		t.Fatalf("Organization presentation: %d %s", a.status, a.body)
 	}
 	updated := read()
 	if updated["default_message_profile_id"] != saved["id"] || !reflect.DeepEqual(updated["message_label_exclusions"], masks) ||
-		storm(updated)["color"] != "#0077aa" || storm(updated)["emoji"] != "🌧" || len(updated["message_status_styles"].(profileJSON)) != 5 ||
-		h.count(t, `SELECT count(*) FROM open_group_updates`) != before {
+		storm(updated)["color"] != "#0077aa" || storm(updated)["emoji"] != "‼️" || len(updated["message_status_styles"].(profileJSON)) != 5 ||
+		h.count(t, `SELECT count(*) FROM open_group_updates`) != before || countAudit() != priorAudit+1 {
 		t.Fatalf("saved settings: %v", updated)
 	}
 	catalogue := api.json(http.MethodGet, messageProfilesURL, "", http.StatusOK)
@@ -354,5 +363,123 @@ func checkForeignProfileWrites(t *testing.T, h *Harness, api patClient, saved pr
 	}
 	if h.count(t, `SELECT count(*) FROM message_profiles WHERE name IN ('Unknown team','Unknown copy','Stale copy','Forbidden')`) != 0 {
 		t.Fatal("bad creation left a profile")
+	}
+}
+
+// A personal token can narrow its scope. Service account tokens take the
+// whole Role. Exercise each through the API and compare the same saved entries.
+func checkProfileAudit(t *testing.T, r *Replica, saved profileJSON) {
+	t.Helper()
+	admin := newAgentSignedIn(t, r)
+	token := func(name string, permissions ...string) patClient {
+		t.Helper()
+		o := admin.json(http.MethodPost, "/api/v1/me/personal-access-tokens", draftJSON(t, profileJSON{"name": name, "permissions": permissions}), http.StatusCreated)
+		return patClient{t: t, base: r.App, token: o["value"].(string)}
+	}
+	auditor := token("audit-only", "audit-log:read")
+	const profilePath = "/api/v1/audit-log?resource_type=message_profile"
+	const orgPath = "/api/v1/audit-log?action=organization.updated&limit=1"
+	read := func(client patClient, path string) []any {
+		return client.json(http.MethodGet, path, "", http.StatusOK)["items"].([]any)
+	}
+	profiles := read(auditor, profilePath)
+	if len(profiles) == 0 || len(profileUpdates(auditor, saved)) != 0 {
+		t.Fatal("hidden ID matched a filter or audit activity disappeared")
+	}
+	for _, entry := range profiles {
+		item := entry.(profileJSON)
+		if item["resource_name"] != nil || item["resource_id"] != nil || len(item["diff"].([]any)) != 0 ||
+			len(item["details"].(profileJSON)) != 0 || item["action"] == nil || item["actor"] == nil {
+			t.Fatalf("narrow profile audit: %v", item)
+		}
+	}
+	org := read(auditor, orgPath)[0].(profileJSON)["diff"].([]any)
+	if len(org) != 1 || org[0].(profileJSON)["pointer"] != "/name" || org[0].(profileJSON)["after"] != "Visible legacy change" {
+		t.Fatalf("narrow Organization audit: %v", org)
+	}
+	viewer := saToken(t, r, "audit-viewer", "viewer")
+	if a := viewer.do(http.MethodGet, profilePath, ""); a.status != http.StatusForbidden {
+		t.Fatalf("Service account without audit access: %d", a.status)
+	}
+	for _, client := range []patClient{token("profile-auditor", "audit-log:read", "message-profiles:read"), saToken(t, r, "profile-auditor", "admin")} {
+		updates := profileUpdates(client, saved)
+		if len(updates) != 2 || updates[0].(profileJSON)["resource_name"] != saved["name"] {
+			t.Fatalf("profile audit: %v", updates)
+		}
+		doc := updates[1].(profileJSON)["diff"].([]any)[0].(profileJSON)
+		if doc["pointer"] != "/document" || doc["before"] == nil || !reflect.DeepEqual(doc["after"], saved["document"]) {
+			t.Fatalf("missing before/after: %v", doc)
+		}
+		full := read(client, orgPath)[0].(profileJSON)["diff"].([]any)
+		fields := map[string]profileJSON{}
+		for _, item := range full {
+			d := item.(profileJSON)
+			fields[d["pointer"].(string)] = d
+		}
+		if fields["/default_message_profile_id"]["after"] != saved["id"] || fields["/message_status_styles/storm/emoji"]["before"] != "⛈" ||
+			fields["/message_status_styles/storm/emoji"]["after"] != "‼️" || !strings.Contains(draftJSON(t, fields["/message_label_exclusions"]["after"]), "k8s.*") {
+			t.Fatalf("combined Organization audit: %v", full)
+		}
+	}
+}
+
+func TestMessageProfileWriteValidation(t *testing.T) {
+	h := Start(t, DevProcess)
+	api := adminAPI(t, h.Replicas[0].App)
+	const alertsID = "MB0000000000AB"
+	const multiline = `{{ println "first" }}second`
+	document := func() profileJSON {
+		return profileJSON{"blocks": []any{
+			profileJSON{"id": "MB0000000000AA", "kind": "heading", "settings": profileJSON{}},
+			profileJSON{"id": alertsID, "kind": "alerts", "settings": profileJSON{"format": "d", "template": multiline}},
+			profileJSON{"id": "MB0000000000AC", "kind": "custom_text", "settings": profileJSON{"text": "valid"}},
+		}}
+	}
+	saved := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Detailed rows", "document": document()}), http.StatusCreated)
+	// Simulate a profile from an earlier writer. This invalid document can no
+	// longer be created through the API. A copy must still validate its source.
+	h.exec(t, `INSERT INTO message_profiles(org_id,public_id,name,format_version,document,created_at,updated_at)
+		SELECT id,'MP0000000000BB','Earlier document',1,
+		'{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},
+		 {"id":"MB0000000000AB","kind":"alerts","settings":{"format":"a","template":"{{ println \"first\" }}second"}}]}',
+		 created_at,updated_at FROM organizations`)
+	const rows = `SELECT count(*) FROM message_profiles`
+	const entries = `SELECT count(*) FROM audit_log WHERE resource_type='message_profile'`
+	beforeRows, beforeEntries := h.count(t, rows), h.count(t, entries)
+	for _, tc := range []struct {
+		path string
+		hint bool
+		edit func(d, alerts, text profileJSON)
+	}{
+		{"/document/blocks/1/settings/template", true, func(_, a, _ profileJSON) { a["format"] = "a" }},
+		{"/document/blocks/1/settings/template", true, func(_, a, _ profileJSON) { a["format"] = "b" }},
+		{"/document/thread/format", true, func(d, _, _ profileJSON) { d["thread"] = profileJSON{"format": "a"} }},
+		{"/document/profile_channels/slack/changes/0/settings/format", true, func(d, _, _ profileJSON) {
+			d["profile_channels"] = profileJSON{"slack": profileJSON{"changes": []profileJSON{{"id": alertsID, "settings": profileJSON{"format": "a"}}}}}
+		}},
+		{"/document/profile_channels/bridge/thread/format", true, func(d, _, _ profileJSON) {
+			d["profile_channels"] = profileJSON{"bridge": profileJSON{"thread": profileJSON{"format": "a"}}}
+		}},
+		{"/document/blocks/1/settings/template", false, func(_, a, _ profileJSON) { a["template"] = "A\x00B" }},
+		{"/document/blocks/2/settings/text", false, func(_, _, txt profileJSON) { txt["text"] = "A\x00B" }},
+		{"/document/ack_timeout_notice", false, func(d, _, _ profileJSON) { d["ack_timeout_notice"] = "A\x00B" }},
+	} {
+		doc := document()
+		_, alerts := profileBlock(t, doc, "alerts")
+		_, txt := profileBlock(t, doc, "custom_text")
+		tc.edit(doc, alerts["settings"].(profileJSON), txt["settings"].(profileJSON))
+		body := draftJSON(t, profileJSON{"name": "Refused", "document": doc})
+		for _, a := range []answer{api.do(http.MethodPost, messageProfilesURL, body), api.do(http.MethodPut, profileURL(saved), body, "If-Match", saved["etag"].(string))} {
+			profileFieldError(t, a, tc.path)
+			if tc.hint && !strings.Contains(string(a.body), "Use D") {
+				t.Fatalf("missing D hint: %s", a.body)
+			}
+		}
+	}
+	a := api.do(http.MethodPost, messageProfilesURL, `{"source_id":"MP0000000000BB","name":"Invalid copy"}`)
+	profileFieldError(t, a, "/document/blocks/1/settings/template")
+	if !strings.Contains(string(a.body), "Use D") || h.count(t, rows) != beforeRows || h.count(t, entries) != beforeEntries ||
+		!reflect.DeepEqual(saved, readProfile(api, saved)) {
+		t.Fatalf("failed copy or validation changed state: %s", a.body)
 	}
 }

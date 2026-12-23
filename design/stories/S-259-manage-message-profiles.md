@@ -9,6 +9,8 @@ covers: [C-44.FR-3, C-44.FR-30, C-44.FR-35, C-44.AC-3]
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - internal/api/auditlog.go
+  - internal/api/auditlog_test.go
   - internal/api/problem.go
   - internal/api/server_test.go
   - internal/api/teams_test.go
@@ -31,6 +33,8 @@ files_touched:
   - internal/templates/sandbox.go
   - internal/api/organization.go
   - internal/api/organization_test.go
+  - Makefile
+  - internal/tools/emoji.mjs
   - internal/organization/settings.go
   - internal/organization/organization.go
   - internal/organization/organization_test.go

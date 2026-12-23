@@ -11,7 +11,7 @@ import type { WorkingHours } from './workingHours';
 export type Organization = OrganizationBase & {
   default_message_profile_id?: PublicId;
   message_status_styles?: MessageStatusStyles;
-  /** Exact label names or patterns with * wildcards. An empty array clears the list. */
+  /** Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list. */
   message_label_exclusions?: string[];
   id: PublicId;
   /** The Organization's Working hours, derived (C-25.FR-9) — `working_days`, from `workday_start` to `workday_end`, in `time_zone` — which every Team without its own follows. */
@@ -22,7 +22,7 @@ export type Organization = OrganizationBase & {
 } & Required<Pick<OrganizationBase & {
   default_message_profile_id?: PublicId;
   message_status_styles?: MessageStatusStyles;
-  /** Exact label names or patterns with * wildcards. An empty array clears the list. */
+  /** Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list. */
   message_label_exclusions?: string[];
   id: PublicId;
   /** The Organization's Working hours, derived (C-25.FR-9) — `working_days`, from `workday_start` to `workday_end`, in `time_zone` — which every Team without its own follows. */

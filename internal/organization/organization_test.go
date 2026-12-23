@@ -1630,7 +1630,7 @@ func TestOrganizationPresentationSettings(t *testing.T) {
 	}
 	in := inputOf(first)
 	in.DefaultMessageProfileID = new("mp0000000000ab")
-	in.MessageLabelExclusions = &[]string{"pod_*", "instance", "*secret*"}
+	in.MessageLabelExclusions = &[]string{"pod_*", "instance", "*secret*", "app-name", "k8s.app", "app.kubernetes.io/name", "k8s.*", "русский.ключ", "*"}
 	styles.Storm = StatusStyle{Emoji: "⛈️", Color: "#ff00aa"}
 	in.MessageStatusStyles = &styles
 	update := func(in Input) (Organization, error) {
@@ -1645,6 +1645,11 @@ func TestOrganizationPresentationSettings(t *testing.T) {
 		{"/message_status_styles/firing/emoji", func(i *Input) { i.MessageStatusStyles.Firing.Emoji = "" }},
 		{"/message_status_styles/acknowledged/emoji", func(i *Input) { i.MessageStatusStyles.Acknowledged.Emoji = "OK" }},
 		{"/message_status_styles/snoozed/emoji", func(i *Input) { i.MessageStatusStyles.Snoozed.Emoji = strings.Repeat("🌩", 9) }},
+		{"/message_status_styles/resolved/emoji", func(i *Input) { i.MessageStatusStyles.Resolved.Emoji = "\ufffd" }},
+		{"/message_status_styles/storm/emoji", func(i *Input) { i.MessageStatusStyles.Storm.Emoji = "❗🔥" }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"a\x00b"} }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{""} }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"a b"} }},
 		{"/message_status_styles/resolved/color", func(i *Input) { i.MessageStatusStyles.Resolved.Color = "#abc" }},
 		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"[pat]"} }},
 		{"/message_label_exclusions/1", func(i *Input) { i.MessageLabelExclusions = &[]string{"pod", "pod"} }},
@@ -1700,5 +1705,18 @@ func TestOrganizationPresentationSettings(t *testing.T) {
 	cleared, err := svc.Update(ctx, actor, audit.TransportAPI, netip.Addr{}, &again.Version, legacy)
 	if err != nil || cleared.MessageLabelExclusions == nil || len(cleared.MessageLabelExclusions) != 0 || len(s.buttonUpdates) != 0 {
 		t.Errorf("clear exclusions: %+v, %v", cleared, err)
+	}
+}
+
+func TestOneStatusEmoji(t *testing.T) {
+	for _, s := range []string{"🔴", "⛈", "‼️", "☝🏽", "✅", "1️⃣", "🇺🇸", "👩🏿‍💻", "👩‍🦰", "👩‍❤️‍💋‍👩"} {
+		if !validStatusEmoji(s) {
+			t.Errorf("rejected %q", s)
+		}
+	}
+	for _, s := range []string{"", "abc", "1", "\ufffd", "🌩🌩", "‼️❗", "🎉🏿", "🏽", "🔥\u200d", "\u200d🔥", "🦰", "🇦", "🇦🇦", "🇺 ", "\u26c8\ufe0f\ufe0f", "👩🏿‍❤️‍💋‍👩"} {
+		if validStatusEmoji(s) {
+			t.Errorf("accepted %q", s)
+		}
 	}
 }

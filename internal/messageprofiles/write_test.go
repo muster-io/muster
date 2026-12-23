@@ -285,3 +285,40 @@ func TestProfileWriteRollback(t *testing.T) {
 		}
 	}
 }
+
+// Disabled values still go to jsonb, including settings on a channel-only block.
+func TestProfileNULRefusals(t *testing.T) {
+	s, f := writer()
+	ctx := t.Context()
+	saved, err := s.Create(ctx, author, Creation{Input: Input{Name: new("Original"), Document: new(copyExample())}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		pointer string
+		change  func(*Document)
+	}{
+		{"/document/blocks/0/settings/template", func(d *Document) { d.Blocks[0].Settings = map[string]any{"template": "before\x00after"} }},
+		{"/document/blocks/1/settings/labels/1", func(d *Document) { d.Blocks[1].Settings["labels"] = []any{"cluster", "app\x00name"} }},
+		{"/document/profile_channels/telegram/blocks/0/settings/text", func(d *Document) {
+			d.ProfileChannels["telegram"].Blocks[0].Settings = map[string]any{"text": "A\x00B", "enabled": false}
+		}},
+		{"/document/profile_channels/telegram/changes/0/settings/caption", func(d *Document) { d.ProfileChannels["telegram"].Changes[0].Settings["caption"] = "x\x00" }},
+		{"/document/thread/template", func(d *Document) { d.Thread["template"] = "\x00" }},
+		{"/document/ack_timeout_notice", func(d *Document) { d.AckTimeoutNotice = new("notice\x00") }},
+	} {
+		doc := copyExample()
+		tc.change(&doc)
+		in := Input{Name: new("Must not save"), Document: &doc}
+		_, createErr := s.Create(ctx, author, Creation{Input: in})
+		_, editErr := s.Update(ctx, author, saved.PublicID, &saved.Version, in)
+		for _, err := range []error{createErr, editErr} {
+			if fe, ok := errors.AsType[*FieldError](err); !ok || fe.Pointer != tc.pointer || fe.Code != "invalid_format" {
+				t.Errorf("want invalid_format at %s: %v", tc.pointer, err)
+			}
+		}
+	}
+	if len(f.profiles) != 1 || len(f.audits) != 1 || f.profiles[saved.PublicID].Version != 1 {
+		t.Fatal("a NUL reached storage")
+	}
+}
