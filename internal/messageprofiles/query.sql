@@ -65,3 +65,20 @@ SET name = @name, managed_by = sqlc.narg('managed_by')::text,
     content_revision = content_revision + CASE WHEN document IS DISTINCT FROM @document::jsonb THEN 1 ELSE 0 END,
     document = @document::jsonb, version = version + 1, updated_at = @now
 WHERE org_id = @org_id AND public_id = @public_id AND version = @expected AND system_key IS NULL;
+
+-- Resolve inheritance and an explicit choice under the same Organization lock as
+-- profile writes. A Team label never authorizes use of a Team profile.
+-- name: RouteProfile :one
+SELECT p.id, p.public_id, p.system_key, p.document, p.owning_team_id
+FROM organizations o
+JOIN message_profiles p ON p.org_id = @org_id
+WHERE o.id = @org_id
+  AND CASE WHEN @choice::text = '' THEN p.id = o.default_message_profile_id ELSE p.public_id = @choice::text END;
+
+-- name: DependentRouteOverrides :many
+SELECT r.message_overrides
+FROM routes r
+JOIN organizations o ON o.id = r.org_id
+JOIN message_profiles p ON p.org_id = r.org_id AND p.id = coalesce(r.message_profile_id, o.default_message_profile_id)
+WHERE r.org_id = @org_id AND p.public_id = @public_id AND r.deleted_at IS NULL AND r.message_overrides IS NOT NULL
+ORDER BY r.id;

@@ -156,6 +156,10 @@ func TestMessageProfileAuditAccess(t *testing.T) {
 					{Pointer: "/default_message_profile_id", After: compactID}, {Pointer: "/message_status_styles/firing/emoji", After: "👋"},
 					{Pointer: "/message_label_exclusions", After: []string{"private*"}}, {Pointer: "/managed_by", After: "visible-manager"}},
 				Details: map[string]any{"message_status_styles": "hidden palette", "count": 1}},
+			{PublicID: "AE0000000000AC", At: t0, Actor: audit.ListedActor{Kind: audit.ActorUser, PublicID: "SRAAAAAAAAAAAA", Name: "Author"}, Transport: audit.TransportAPI, Action: "route.updated",
+				ResourceType: "route", ResourceID: routeID, ResourceName: "Payments",
+				Diff:    []audit.Change{{Pointer: "/message_profile", After: compactID}, {Pointer: "/message_profile/route_override", After: "hidden Route template"}, {Pointer: "/message_labels", After: []string{"cluster"}}},
+				Details: map[string]any{"message_profile": "hidden reference", "count": 1}},
 		}}}
 		x.srv.auditLog = reader
 		id := tokens.idents[token]
@@ -166,13 +170,17 @@ func TestMessageProfileAuditAccess(t *testing.T) {
 			t.Fatalf("narrow token: %d %s", a.status, a.body)
 		}
 		items := a.json(t)["items"].([]any)
+		route := items[2].(map[string]any)
+		if len(route["diff"].([]any)) != 1 || !strings.Contains(string(a.body), "/message_labels") || len(route["details"].(map[string]any)) != 1 {
+			t.Fatalf("Route audit: %s", a.body)
+		}
 		profile, org := items[0].(map[string]any), items[1].(map[string]any)
 		if profile["resource_id"] != nil || profile["resource_name"] != nil || len(profile["diff"].([]any)) != 0 ||
 			len(profile["details"].(map[string]any)) != 0 || profile["action"] != "message_profile.updated" ||
 			len(org["diff"].([]any)) != 2 || org["resource_name"] != "Visible" || org["details"].(map[string]any)["count"] != float64(1) {
 			t.Fatalf("wrong audit projection: %s", a.body)
 		}
-		for _, s := range []string{compactID, "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette"} {
+		for _, s := range []string{compactID, "hidden Route template", "hidden reference", "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette"} {
 			if strings.Contains(string(a.body), s) {
 				t.Fatalf("audit exposed %q", s)
 			}
@@ -188,7 +196,7 @@ func TestMessageProfileAuditAccess(t *testing.T) {
 		if a.status != http.StatusOK || reader.filter.ResourceID != compactID {
 			t.Fatalf("combined token: %d %s", a.status, a.body)
 		}
-		for _, s := range []string{compactID, "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette", "visible-manager", "Old org", "New org"} {
+		for _, s := range []string{compactID, "hidden Route template", "hidden reference", "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette", "visible-manager", "Old org", "New org"} {
 			if !strings.Contains(string(a.body), s) {
 				t.Fatalf("full audit lost %q: %s", s, a.body)
 			}

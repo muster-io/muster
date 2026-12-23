@@ -10970,6 +10970,18 @@ type Route struct {
 	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
 	MessageLayout RouteMessageLayout `json:"message_layout"`
 
+	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation other builds omit it and return 501 on writes that include it.
+	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+	// profile with local differences requires confirmation (409 profile_impact_required).
+	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+	MessageProfile *RouteMessageProfile `json:"message_profile,omitempty"`
+
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity MinimumSeverity `json:"minimum_severity"`
 
@@ -11038,6 +11050,18 @@ type RouteInput struct {
 
 	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
 	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
+
+	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation other builds omit it and return 501 on writes that include it.
+	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+	// profile with local differences requires confirmation (409 profile_impact_required).
+	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+	MessageProfile *RouteMessageProfile `json:"message_profile,omitempty"`
 
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity *MinimumSeverity `json:"minimum_severity,omitempty"`
@@ -11124,6 +11148,30 @@ type RouteMessageLayoutField struct {
 
 // RouteMessageLayoutFieldName A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
 type RouteMessageLayoutFieldName string
+
+// RouteMessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+// Until activation other builds omit it and return 501 on writes that include it.
+// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+// profile with local differences requires confirmation (409 profile_impact_required).
+// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+type RouteMessageProfile struct {
+	ProfileId nullable.Nullable[PublicId] `json:"profile_id,omitempty"`
+
+	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	RouteChannels *ProfileChannels `json:"route_channels,omitempty"`
+
+	// RouteOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+	// local order. An inherited block absent from this list follows its nearest surviving predecessor
+	// in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+	// follow this merge. Omit order to keep the parent order. Heading stays first and service and
+	// buttons stay last. Thread settings use the same sparse precedence.
+	RouteOverride *ProfileOverride `json:"route_override,omitempty"`
+}
 
 // RouteOrder defines model for RouteOrder.
 type RouteOrder struct {
@@ -19093,7 +19141,7 @@ type ClientInterface interface {
 
 	// CreateRouteWithBody Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -19102,7 +19150,7 @@ type ClientInterface interface {
 
 	// CreateRoute Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19123,7 +19171,7 @@ type ClientInterface interface {
 
 	// UpdateRouteWithBody Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -19132,7 +19180,7 @@ type ClientInterface interface {
 
 	// UpdateRoute Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -23698,7 +23746,7 @@ func (c *Client) ListRoutes(ctx context.Context, params *ListRoutesParams, reqEd
 
 // CreateRouteWithBody Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes any type of body and a specified content type.
 //
@@ -23717,7 +23765,7 @@ func (c *Client) CreateRouteWithBody(ctx context.Context, contentType string, bo
 
 // CreateRoute Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23768,7 +23816,7 @@ func (c *Client) GetRoute(ctx context.Context, routeId RouteId, reqEditors ...Re
 
 // UpdateRouteWithBody Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes any type of body and a specified content type.
 //
@@ -23787,7 +23835,7 @@ func (c *Client) UpdateRouteWithBody(ctx context.Context, routeId RouteId, param
 
 // UpdateRoute Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -38804,7 +38852,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRouteWithBodyWithResponse Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38813,7 +38861,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRouteWithResponse Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38838,7 +38886,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithBodyWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38847,7 +38895,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -53075,6 +53123,8 @@ type CreateRouteResponse struct {
 	ApplicationproblemJSON422 *Unprocessable
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
 	// Headers201 the parsed response headers for an HTTP 201 response
 	Headers201 *CreateRouteResponse201Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -53114,6 +53164,11 @@ func (r CreateRouteResponse) GetApplicationproblemJSON422() *Unprocessable {
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
 func (r CreateRouteResponse) GetApplicationproblemJSON429() *TooManyRequests {
 	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateRouteResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
 }
 
 // GetBody returns the raw response body bytes
@@ -53344,6 +53399,8 @@ type UpdateRouteResponse struct {
 	ApplicationproblemJSON428 *PreconditionRequired
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *UpdateRouteResponse200Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -53398,6 +53455,11 @@ func (r UpdateRouteResponse) GetApplicationproblemJSON428() *PreconditionRequire
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
 func (r UpdateRouteResponse) GetApplicationproblemJSON429() *TooManyRequests {
 	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r UpdateRouteResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
 }
 
 // GetBody returns the raw response body bytes
@@ -61913,7 +61975,7 @@ func (c *ClientWithResponses) ListRoutesWithResponse(ctx context.Context, params
 
 // CreateRouteWithBodyWithResponse Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61928,7 +61990,7 @@ func (c *ClientWithResponses) CreateRouteWithBodyWithResponse(ctx context.Contex
 
 // CreateRouteWithResponse Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61971,7 +62033,7 @@ func (c *ClientWithResponses) GetRouteWithResponse(ctx context.Context, routeId 
 
 // UpdateRouteWithBodyWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61986,7 +62048,7 @@ func (c *ClientWithResponses) UpdateRouteWithBodyWithResponse(ctx context.Contex
 
 // UpdateRouteWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -75540,6 +75602,13 @@ func ParseCreateRouteResponse(rsp *http.Response) (*CreateRouteResponse, error) 
 		}
 		response.ApplicationproblemJSON429 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
 	}
 
 	switch {
@@ -75812,6 +75881,13 @@ func ParseUpdateRouteResponse(rsp *http.Response) (*UpdateRouteResponse, error) 
 			return nil, err
 		}
 		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
 
 	}
 

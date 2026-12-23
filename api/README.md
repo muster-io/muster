@@ -157,6 +157,35 @@ changed a Message profile and when. The ID, name, details and diff of the profil
 the three presentation settings of the Organization also need `message-profiles:read`. A hidden
 profile ID does not match the `resource_id` filter.
 
+### Assign a Message profile to a Route
+
+In development, `Route.message_profile` is visible only with `message-profiles:read`, including on list,
+create, update and reorder responses and in Route Audit log diffs. To write it, combine that permission
+with `routes:write`. The Default route follows the same rules. Send `{"profile_id":null}` inside
+`message_profile` to inherit the Organization choice or name an existing profile of the Organization
+or the Route’s actual owning Team. Omitted fields stay unchanged. Each supplied `route_override` or
+`route_channels` replaces that layer. Use the same block IDs and sparse changes as in preview. A
+destructive switch requires impact confirmation. Shared changes leave the Route ETag alone.
+
+The previous operations and delivery path remain available. An old client needs only its original
+rights. Both ownership flags remain independent. A false flag ignores the associated value. An owned
+empty label list is explicit. Returning a read unchanged or omitting a setting preserves it. The old
+view has four movable blocks. Each changed field needs one target per channel, including in each
+applicable pinned document when applying old changes to open Alert Groups. IDs can differ by document.
+
+| Old input | Target |
+|---|---|
+| `message_labels` | Labels selection, including an explicit empty list |
+| `fields` | Information fields in order, with Started mapped to `started_at` and a named label to `label:<name>` |
+| `show_summary`, `show_description` | Visibility of Summary and Description independently |
+| `show_labels`, `show_alerts`, `show_links` | Visibility of Labels, Alerts and Links respectively |
+| `alerts_listed` | Alerts limit |
+| `order` | Information, adjacent Summary and Description for text, Labels and Alerts by stable ID. Keep unrelated blocks in their relative order |
+
+A missing or repeated target returns `422 ambiguous_message_profile_field` at the changed field.
+Edit by block ID in `message_profile` or use the editor. Contradictory changes through the two views
+also fail atomically. Neither failure advances the Route ETag, records a success or queues delivery.
+
 ### Preview a draft
 
 In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every

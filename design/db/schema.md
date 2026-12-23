@@ -237,9 +237,11 @@
   [`0086_direct_bridge_bot`](../../internal/db/migrations/0086_direct_bridge_bot.up.sql)
   (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14),
   [`0087_account_links_direct_unreachable`](../../internal/db/migrations/0087_account_links_direct_unreachable.up.sql)
-  (Account links unreachable by direct message, C-43.FR-19), and
+  (Account links unreachable by direct message, C-43.FR-19),
   [`0088_message_profiles`](../../internal/db/migrations/0088_message_profiles.up.sql)
-  (Message profiles, the Organization default and status styles, C-44.FR-1), in
+  (Message profiles, the Organization default and status styles, C-44.FR-1), and
+  [`0089_route_message_profiles`](../../internal/db/migrations/0089_route_message_profiles.up.sql)
+  (the Message profile selection and differences on a Route, C-44.FR-4), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1496,6 +1498,12 @@ Serves C-08, C-09.FR-19, C-11.FR-14, C-12, C-17; [ADR-0003](../adr/0003-route-fi
   route included, the defaults of the columns, all seven Loud events and false, the fixed loudness of L1
   (C-36.FR-10); the application writes both columns on every create and update, so the defaults matter only to a
   replica of the earlier version during a rolling update, which neither reads nor writes them.
+- **`routes.message_profile_id`, `routes.message_overrides`** (0089, C-44.FR-4) — a null reference inherits
+  the Organization default, including on the Default route. A composite foreign key checks the Organization.
+  The nullable JSON object stores sparse Route and channel overrides by block ID and records which compatibility
+  fields the earlier API set for independent resets. Null means no new differences. Both old columns stay
+  writable. The earlier reader and delivery path use only those columns until activation. A change inherited
+  from a parent never rewrites the Route or advances its version.
 - **`routes.message_layout`** (migration 0062, C-38.FR-1, FR-2) — the message layout of a Route's own
   (`route.message_layout`), a `jsonb` of the order of the four movable blocks (`fields`, `text`, `labels`, `alerts`,
   hidden ones included), the fields in their order and the settings of the blocks and of the other links; null while

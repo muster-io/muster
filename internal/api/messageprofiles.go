@@ -93,47 +93,56 @@ func messageProfileOf(p messageprofiles.Profile) gen.MessageProfile {
 	if p.Document.Thread != nil {
 		out.Document.Thread = &p.Document.Thread
 	}
-	if len(p.Document.ProfileChannels) > 0 {
-		channels := gen.ProfileChannels{}
-		for ch, o := range p.Document.ProfileChannels {
-			var edit gen.ProfileOverride
-			if len(o.Blocks) > 0 {
-				edit.Blocks = new(messageBlocksOf(o.Blocks))
-			}
-			if len(o.Order) > 0 {
-				edit.Order = &o.Order
-			}
-			if len(o.Thread) > 0 {
-				edit.Thread = &o.Thread
-			}
-			if len(o.ResetThread) > 0 {
-				edit.ResetThread = &o.ResetThread
-			}
-			if len(o.Changes) > 0 {
-				changes := make([]gen.MessageBlockChange, 0, len(o.Changes))
-				for _, c := range o.Changes {
-					v := gen.MessageBlockChange{Id: c.ID}
-					if c.After != "" {
-						v.After = &c.After
-					}
-					if c.Before != "" {
-						v.Before = &c.Before
-					}
-					if len(c.Settings) > 0 {
-						v.Settings = &c.Settings
-					}
-					if len(c.Reset) > 0 {
-						v.Reset = &c.Reset
-					}
-					changes = append(changes, v)
-				}
-				edit.Changes = &changes
-			}
-			channels[ch] = edit
-		}
-		out.Document.ProfileChannels = &channels
-	}
+	out.Document.ProfileChannels = profileChannelsOf(p.Document.ProfileChannels)
 	return out
+}
+
+func profileChannelsOf(in map[string]messageprofiles.Override) *gen.ProfileChannels {
+	if len(in) == 0 {
+		return nil
+	}
+	channels := gen.ProfileChannels{}
+	for ch, o := range in {
+		channels[ch] = profileOverrideOf(o)
+	}
+	return &channels
+}
+
+func profileOverrideOf(o messageprofiles.Override) gen.ProfileOverride {
+	var edit gen.ProfileOverride
+	if len(o.Blocks) > 0 {
+		edit.Blocks = new(messageBlocksOf(o.Blocks))
+	}
+	if len(o.Order) > 0 {
+		edit.Order = &o.Order
+	}
+	if len(o.Thread) > 0 {
+		edit.Thread = &o.Thread
+	}
+	if len(o.ResetThread) > 0 {
+		edit.ResetThread = &o.ResetThread
+	}
+	if len(o.Changes) > 0 {
+		changes := make([]gen.MessageBlockChange, 0, len(o.Changes))
+		for _, c := range o.Changes {
+			v := gen.MessageBlockChange{Id: c.ID}
+			if c.After != "" {
+				v.After = &c.After
+			}
+			if c.Before != "" {
+				v.Before = &c.Before
+			}
+			if len(c.Settings) > 0 {
+				v.Settings = &c.Settings
+			}
+			if len(c.Reset) > 0 {
+				v.Reset = &c.Reset
+			}
+			changes = append(changes, v)
+		}
+		edit.Changes = &changes
+	}
+	return edit
 }
 
 func messageBlocksOf(blocks []messageprofiles.Block) []gen.MessageBlock {

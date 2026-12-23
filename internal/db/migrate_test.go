@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (88)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (89)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":88`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":89`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":88`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":89`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (88)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (89)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":88`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":89`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -7893,6 +7893,60 @@ func TestIntegrationMessageProfilesMigration(t *testing.T) {
 		if e.count(t, `SELECT count(*) FROM organizations WHERE default_message_profile_id IS NULL`) != 2 ||
 			e.count(t, `SELECT count(*) FROM role_permissions WHERE permission LIKE 'message-profiles:%'`) != 4 {
 			t.Fatal("up again did not restore the pre-bootstrap state")
+		}
+	})
+}
+
+// TestIntegrationRouteMessageProfilesMigration keeps the old writer's two
+// independent settings and exercises the scoped reference on populated data.
+func TestIntegrationRouteMessageProfilesMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 89))
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at, message_labels)
+			SELECT id, 'RT0000000000GP', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, created_at, updated_at, '{}' FROM organizations`)
+		e.exec(t, `INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
+			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+			oidc_token_grace_seconds, created_at, updated_at)
+			SELECT 'RG0000000000BB', 'Other', time_zone, severity_label, severity_mapping, severity_styles,
+				critical_is_urgent, instance_labels, 14, 90, 730, 365, totp_required, oidc_token_grace_seconds,
+				created_at, updated_at FROM organizations`)
+		e.exec(t, `INSERT INTO message_profiles (org_id, public_id, name, format_version, document, created_at, updated_at)
+			SELECT id, 'MP0000000000AA', name, 1, '{"blocks":[]}', created_at, updated_at FROM organizations`)
+		e.step(t, 1)
+		const empty = `SELECT count(*) FROM routes WHERE message_profile_id IS NULL AND message_overrides IS NULL
+			AND cardinality(message_labels) = 0 AND message_layout IS NULL`
+		if e.count(t, empty) != 1 {
+			t.Fatal("the expansion changed the Route")
+		}
+		for sql, constraint := range map[string]string{
+			`UPDATE routes SET message_profile_id = (SELECT id FROM message_profiles WHERE name = 'Other')`: "routes_message_profile_fk",
+			`UPDATE routes SET message_overrides = '[]'`:                                                    "routes_message_overrides_check",
+		} {
+			_, err := e.d.Pool.Exec(t.Context(), sql)
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != constraint {
+				t.Fatalf("expected %s, got %v", constraint, err)
+			}
+		}
+		e.exec(t, `UPDATE routes SET message_profile_id = (SELECT id FROM message_profiles WHERE name = 'Muster'),
+			message_overrides = '{"route_override":{}}'`)
+		e.exec(t, `UPDATE routes SET name = 'Previous writer', version = version + 1`)
+		if e.count(t, `SELECT count(*) FROM routes WHERE message_profile_id IS NOT NULL AND message_overrides IS NOT NULL`) != 1 {
+			t.Fatal("an old update discarded the new settings")
+		}
+		e.step(t, -1)
+		if e.count(t, `SELECT count(*) FROM routes WHERE name = 'Previous writer' AND cardinality(message_labels) = 0`) != 1 ||
+			e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_name = 'routes'
+				AND column_name IN ('message_profile_id', 'message_overrides')`) != 0 {
+			t.Fatal("down lost earlier configuration or retained new columns")
+		}
+		e.step(t, 1)
+		if e.count(t, empty) != 1 {
+			t.Fatal("up again did not restore inheritance")
 		}
 	})
 }

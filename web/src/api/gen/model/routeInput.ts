@@ -9,6 +9,7 @@ import type { MinimumSeverity } from './minimumSeverity';
 import type { NullablePublicId } from './nullablePublicId';
 import type { PublicId } from './publicId';
 import type { RouteMessageLayout } from './routeMessageLayout';
+import type { RouteMessageProfile } from './routeMessageProfile';
 import type { RoutePolicy } from './routePolicy';
 
 export interface RouteInput {
@@ -57,6 +58,7 @@ export interface RouteInput {
      * @maxItems 50
      */
   message_labels?: string[];
+  message_profile?: RouteMessageProfile;
   /** Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5). */
   own_message_layout?: boolean;
   /** The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own. */

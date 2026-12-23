@@ -28,7 +28,15 @@ import (
 	"github.com/muster-io/muster/internal/templates"
 )
 
+func (f *writeStore) DependentRouteOverrides(_ context.Context, p dbgen.DependentRouteOverridesParams) ([][]byte, error) {
+	if p.OrgID != 7 || p.PublicID == "" || f.broken == "dependents" {
+		return nil, errWrite
+	}
+	return f.dependents, nil
+}
+
 type writeStore struct {
+	dependents [][]byte
 	fakeStore
 	profiles map[string]dbgen.GetProfileRow
 	audits   []auditdb.InsertAuditEntryParams
@@ -320,5 +328,32 @@ func TestProfileNULRefusals(t *testing.T) {
 	}
 	if len(f.profiles) != 1 || len(f.audits) != 1 || f.profiles[saved.PublicID].Version != 1 {
 		t.Fatal("a NUL reached storage")
+	}
+}
+
+func TestDependentRouteOverrides(t *testing.T) {
+	ctx := t.Context()
+	for _, c := range []Change{{ID: labelsID, Settings: map[string]any{"enabled": false}}, {ID: alertsID, After: labelsID}} {
+		s, f := writer()
+		doc := profileDraft().Document
+		p, err := s.Create(ctx, author, Creation{Input: Input{Name: new("Parent"), Document: &doc}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := Differences{Channels: map[string]Override{"bridge": {Changes: []Change{c}}}}
+		raw, err := d.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.dependents = [][]byte{raw}
+		doc.Blocks = slices.Delete(slices.Clone(doc.Blocks), 1, 2)
+		if _, err = s.Update(ctx, author, p.PublicID, &p.Version, Input{Document: &doc}); !errors.Is(err, organization.ErrProfileImpactRequired) || len(f.audits) != 1 {
+			t.Fatalf("dependent removal: %v", err)
+		}
+		doc = profileDraft().Document
+		doc.Blocks[3].Settings["limit"] = 12
+		if changed, err := s.Update(ctx, author, p.PublicID, &p.Version, Input{Document: &doc}); err != nil || changed.ContentRevision != 2 {
+			t.Fatalf("compatible edit: %+v %v", changed, err)
+		}
 	}
 }

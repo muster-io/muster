@@ -568,6 +568,7 @@ export * from './routeMessageLayout';
 export * from './routeMessageLayoutBlock';
 export * from './routeMessageLayoutField';
 export * from './routeMessageLayoutFieldName';
+export * from './routeMessageProfile';
 export * from './routeOrder';
 export * from './routePolicy';
 export * from './routeProfile';

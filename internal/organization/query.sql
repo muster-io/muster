@@ -88,11 +88,12 @@ SELECT id FROM message_profiles
 WHERE org_id = @org_id AND public_id = @public_id AND owning_team_id IS NULL
 FOR SHARE;
 
--- Until explicit assignments exist every Route inherits. Even an empty
+-- Only inheriting Routes depend on a change to the default. Even an empty
 -- explicit label list is a difference that cannot be discarded here.
 -- name: HasPresentationOverrides :one
 SELECT EXISTS (SELECT 1 FROM routes WHERE org_id = @org_id AND deleted_at IS NULL
-               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL))::boolean;
+               AND message_profile_id IS NULL
+               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL OR message_overrides IS NOT NULL))::boolean;
 
 -- LockSettings locks the organization row until the transaction ends and returns its version.
 -- name: LockSettings :one

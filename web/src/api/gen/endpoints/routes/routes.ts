@@ -30,6 +30,7 @@ import type {
   ListRoutesParams,
   MovedAlertGroups,
   NotFoundResponse,
+  NotImplementedResponse,
   PreconditionFailedResponse,
   PreconditionRequiredResponse,
   Route,
@@ -184,7 +185,7 @@ export const getCreateRouteUrl = () => {
 }
 
 /**
- * Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+ * Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
  * @summary Create a Route
  */
 export const createRoute = async (routeInput: RouteInput, options?: Parameters<typeof apiFetch>[1]): Promise<Route> => {
@@ -218,7 +219,7 @@ return apiFetch<Route>(getCreateRouteUrl(),
 
 export const getCreateRouteMutationKey = () => ['createRoute'] as const;
 
-export const getCreateRouteMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
+export const getCreateRouteMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRoute>>, TError,CreateRouteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof createRoute>>, TError,CreateRouteMutationVariables, TContext> => {
 
@@ -247,13 +248,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type CreateRouteMutationResult = NonNullable<Awaited<ReturnType<typeof createRoute>>>
     export type CreateRouteMutationBody = RouteInput
-    export type CreateRouteMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse
+    export type CreateRouteMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
     export type CreateRouteMutationVariables = {data: RouteInput}
 
     /**
  * @summary Create a Route
  */
-export const useCreateRoute = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse,
+export const useCreateRoute = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | ConflictResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createRoute>>, TError,CreateRouteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof createRoute>>,
@@ -372,7 +373,7 @@ export const getUpdateRouteUrl = (routeId: string,) => {
 }
 
 /**
- * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+ * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
  * @summary Update a Route
  */
 export const updateRoute = async (routeId: string,
@@ -407,7 +408,7 @@ return apiFetch<Route>(getUpdateRouteUrl(routeId),
 
 export const getUpdateRouteMutationKey = () => ['updateRoute'] as const;
 
-export const getUpdateRouteMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse,
+export const getUpdateRouteMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateRoute>>, TError,UpdateRouteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof updateRoute>>, TError,UpdateRouteMutationVariables, TContext> => {
 
@@ -436,13 +437,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type UpdateRouteMutationResult = NonNullable<Awaited<ReturnType<typeof updateRoute>>>
     export type UpdateRouteMutationBody = RouteInput
-    export type UpdateRouteMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse
+    export type UpdateRouteMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse
     export type UpdateRouteMutationVariables = {routeId: string;data: RouteInput}
 
     /**
  * @summary Update a Route
  */
-export const useUpdateRoute = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse,
+export const useUpdateRoute = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateRoute>>, TError,UpdateRouteMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof updateRoute>>,

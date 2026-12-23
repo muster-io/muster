@@ -37,6 +37,7 @@ import (
 	"github.com/muster-io/muster/internal/managedby"
 	"github.com/muster-io/muster/internal/matchers"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/routing/dbgen"
@@ -333,6 +334,8 @@ type Route struct {
 	// layout (C-38.FR-1): its own, or Muster's default as it is now while it has none.
 	OwnMessageLayout bool
 	MessageLayout    MessageLayout
+	MessageProfile   *MessageProfile
+	presentation     presentation
 	// ManagedBy is the tool that keeps the Route as code, nil for none (C-33.FR-11); nothing that routes reads it.
 	ManagedBy *string
 	// labels are the Organization's labels the computed list is made of.
@@ -481,6 +484,7 @@ type Input struct {
 	// the request left it out, which keeps a stored layout of its own.
 	OwnMessageLayout *bool
 	MessageLayout    *MessageLayout
+	MessageProfile   *MessageProfileInput
 	// ManagedBy is the mark of the tool that keeps the Route as code (C-33.FR-11), the Default route's included.
 	ManagedBy managedby.Input
 }
@@ -650,6 +654,7 @@ type Service struct {
 	stormSummaries StormSummaries
 	// templates are the template checks of messages; without them templates are saved without a dry run.
 	templates TemplateHooks
+	profiles  *messageprofiles.Service
 
 	// info holds the muster_route_info series this replica exports, by public_id to name.
 	infoMu sync.Mutex
@@ -749,7 +754,7 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 	}
 	out := List{Version: version, Routes: make([]Route, len(rows))}
 	for i, r := range rows {
-		out.Routes[i] = routeOf(dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
+		row := dbgen.GetRouteRow{ID: r.ID, PublicID: r.PublicID, Name: r.Name,
 			Description: r.Description, Position: r.Position, IsDefault: r.IsDefault,
 			MinimumSeverity: r.MinimumSeverity,
 			GroupKey:        r.GroupKey, ReopenWindowSeconds: r.ReopenWindowSeconds, GracePeriodSeconds: r.GracePeriodSeconds,
@@ -766,7 +771,13 @@ func (s *Service) list(ctx context.Context, q Queries) (List, error) {
 			OwningTeamSlug: r.OwningTeamSlug, OwningTeamDeleted: r.OwningTeamDeleted, MessageLabels: r.MessageLabels,
 			SeverityLabel: r.SeverityLabel, TeamLabel: r.TeamLabel, DeliverToTeams: r.DeliverToTeams,
 			RunTeamChains: r.RunTeamChains, ManagedBy: r.ManagedBy, LoudEvents: r.LoudEvents,
-			NewAlertsRemoveAck: r.NewAlertsRemoveAck, MessageLayout: r.MessageLayout})
+			NewAlertsRemoveAck: r.NewAlertsRemoveAck, MessageLayout: r.MessageLayout,
+			MessageProfileID: r.MessageProfileID, MessageOverrides: r.MessageOverrides, ProfilePublicID: r.ProfilePublicID,
+			ProfileKey: r.ProfileKey, ProfileDocument: r.ProfileDocument}
+		out.Routes[i] = routeOf(row)
+		if err := s.readPresentation(&out.Routes[i], row); err != nil {
+			return List{}, err
+		}
 	}
 	if err := s.withMatchers(ctx, q, out.Routes); err != nil {
 		return List{}, err
@@ -862,6 +873,9 @@ func (s *Service) get(ctx context.Context, q Queries, publicID string) (Route, e
 		return Route{}, fmt.Errorf("read the route %s: %w", id, err)
 	}
 	list := []Route{routeOf(r)}
+	if err := s.readPresentation(&list[0], r); err != nil {
+		return Route{}, err
+	}
 	if err := s.withMatchers(ctx, q, list); err != nil {
 		return Route{}, err
 	}
@@ -1217,6 +1231,13 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 		if err != nil {
 			return err
 		}
+		proposed := Route{OwningTeam: owner, OwnMessageLabels: own != nil, MessageLabels: own, OwnMessageLayout: ownLayout != nil, MessageLayout: DefaultMessageLayout()}
+		if ownLayout != nil {
+			proposed.MessageLayout = *ownLayout
+		}
+		if err := s.savePresentation(ctx, q, Route{}, &proposed, in); err != nil {
+			return err
+		}
 		id := publicid.New(publicid.Route)
 		p := in.Policy
 		routeID, err := q.InsertRoute(ctx, dbgen.InsertRouteParams{
@@ -1234,6 +1255,7 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 			DeliverToTeams: in.DeliverToTeams != nil && *in.DeliverToTeams,
 			RunTeamChains:  in.RunTeamChains == nil || *in.RunTeamChains,
 			ManagedBy:      managedby.Text(in.ManagedBy.Apply(nil)), LoudEvents: p.LoudEvents,
+			MessageProfileID: proposed.presentation.id, MessageOverrides: proposed.presentation.raw,
 			NewAlertsRemoveAck: p.NewAlertsRemoveAck, MessageLayout: layout, Now: s.clock.Now().UTC(),
 		})
 		if err != nil {
@@ -1347,6 +1369,11 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 	}
 	var before, updated Route
 	err := s.store.InTx(ctx, func(q Queries) error {
+		if s.profiles != nil {
+			if err := s.profiles.LockAssignments(ctx, q.DB()); err != nil {
+				return err
+			}
+		}
 		// A new owner is read before the Route is locked: a Team's deletion locks the Team, then its Routes.
 		owner, err := s.resolveOwner(ctx, q, in.OwningTeamID, nil)
 		if err != nil {
@@ -1403,6 +1430,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 			next.Description = *in.Description
 		}
 		next.ManagedBy = in.ManagedBy.Apply(before.ManagedBy)
+		in.keepProjection(before)
 		own, err := messageLabelsOf(in, &before)
 		if err != nil {
 			return err
@@ -1420,6 +1448,9 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		next.OwnMessageLayout, next.MessageLayout = ownLayout != nil, DefaultMessageLayout()
 		if ownLayout != nil {
 			next.MessageLayout = *ownLayout
+		}
+		if err := s.savePresentation(ctx, q, before, &next, in); err != nil {
+			return err
 		}
 		// Muster's default is resolved on both sides as it is now, so that only a change of the Route's own layout, or of
 		// the choice, is a change (C-38.FR-15).
@@ -1442,6 +1473,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 			RemindersCapSeconds: p.Reminders.CapSeconds, AutoUnacknowledge: p.AutoUnacknowledge,
 			OwningTeamID: ownerID(next.OwningTeam), MessageLabels: own, DeliverToTeams: next.DeliverToTeams,
 			RunTeamChains: next.RunTeamChains, ManagedBy: managedby.Text(next.ManagedBy), LoudEvents: p.LoudEvents,
+			MessageProfileID: next.presentation.id, MessageOverrides: next.presentation.raw,
 			NewAlertsRemoveAck: p.NewAlertsRemoveAck, MessageLayout: layout, Now: s.clock.Now().UTC(),
 		}); err != nil {
 			return fmt.Errorf("update the route %s: %w", before.PublicID, nameTaken(err))
@@ -1989,6 +2021,7 @@ type view struct {
 	// /message_layout rather than field by field.
 	OwnMessageLayout bool    `json:"own_message_layout"`
 	MessageLayout    any     `json:"message_layout"`
+	MessageProfile   any     `json:"message_profile"`
 	Policy           Policy  `json:"policy"`
 	ManagedBy        *string `json:"managed_by"`
 }
@@ -2023,6 +2056,9 @@ func viewOf(r Route) view {
 		Urgent: r.Urgent, GroupKey: key, DestinationIDs: dests, DestinationEntries: entries, ChainEntries: chains,
 		DeliverToTeams: r.DeliverToTeams, RunTeamChains: r.RunTeamChains, MessageLabels: r.ownLabels(),
 		OwnMessageLayout: r.OwnMessageLayout, MessageLayout: r.MessageLayout.clone(), Policy: p, ManagedBy: r.ManagedBy}
+	if r.MessageProfile != nil && (r.MessageProfile.ProfileID != "" || len(r.presentation.raw) > 0) {
+		v.MessageProfile = *r.MessageProfile
+	}
 	if r.OwningTeam != nil {
 		v.OwningTeamID = &r.OwningTeam.PublicID
 	}

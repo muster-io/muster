@@ -320,9 +320,12 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.started_at AS storm_since, s.alert_group_count AS storm_alert_group_count,
        r.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout,
+       r.message_profile_id, r.message_overrides, mp.public_id AS profile_public_id,
+       mp.system_key AS profile_key, mp.document AS profile_document
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
+LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = $1 AND r.public_id = $2 AND r.deleted_at IS NULL
@@ -379,6 +382,11 @@ type GetRouteRow struct {
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
 	MessageLayout                  []byte
+	MessageProfileID               pgtype.Int8
+	MessageOverrides               []byte
+	ProfilePublicID                pgtype.Text
+	ProfileKey                     pgtype.Text
+	ProfileDocument                []byte
 }
 
 // GetRoute reads a Route that is not deleted with its place in evaluation order, zero-based, its template error, its
@@ -432,6 +440,11 @@ func (q *Queries) GetRoute(ctx context.Context, arg GetRouteParams) (GetRouteRow
 		&i.LoudEvents,
 		&i.NewAlertsRemoveAck,
 		&i.MessageLayout,
+		&i.MessageProfileID,
+		&i.MessageOverrides,
+		&i.ProfilePublicID,
+		&i.ProfileKey,
+		&i.ProfileDocument,
 	)
 	return i, err
 }
@@ -581,7 +594,7 @@ INSERT INTO routes (
     template_ack_timeout_notice,
     ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
     reminders_cap_seconds, auto_unacknowledge, owning_team_id, message_labels, deliver_to_teams, run_team_chains,
-    managed_by, loud_events, new_alerts_remove_ack, message_layout, created_at, updated_at
+    managed_by, loud_events, new_alerts_remove_ack, message_layout, message_profile_id, message_overrides, created_at, updated_at
 )
 SELECT $1, $2, $3, $4,
        coalesce((SELECT CASE WHEN $5::boolean THEN min(p.position) - 1 ELSE max(p.position) + 1 END
@@ -595,7 +608,7 @@ SELECT $1, $2, $3, $4,
        $21, $22, $23,
        $24::bigint, $25::text[], $26, $27,
        $28::text, $29::text[], $30,
-       $31::jsonb, $32, $32
+       $31::jsonb, $32::bigint, $33::jsonb, $34, $34
 RETURNING id
 `
 
@@ -631,6 +644,8 @@ type InsertRouteParams struct {
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
 	MessageLayout                  []byte
+	MessageProfileID               pgtype.Int8
+	MessageOverrides               []byte
 	Now                            time.Time
 }
 
@@ -669,6 +684,8 @@ func (q *Queries) InsertRoute(ctx context.Context, arg InsertRouteParams) (int64
 		arg.LoudEvents,
 		arg.NewAlertsRemoveAck,
 		arg.MessageLayout,
+		arg.MessageProfileID,
+		arg.MessageOverrides,
 		arg.Now,
 	)
 	var id int64
@@ -1431,9 +1448,12 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.alert_group_count AS storm_alert_group_count, r.owning_team_id, t.public_id AS owning_team_public_id,
        t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout,
+       r.message_profile_id, r.message_overrides, mp.public_id AS profile_public_id,
+       mp.system_key AS profile_key, mp.document AS profile_document
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
+LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = $1 AND r.deleted_at IS NULL
@@ -1485,6 +1505,11 @@ type ListRoutesRow struct {
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
 	MessageLayout                  []byte
+	MessageProfileID               pgtype.Int8
+	MessageOverrides               []byte
+	ProfilePublicID                pgtype.Text
+	ProfileKey                     pgtype.Text
+	ProfileDocument                []byte
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
@@ -1547,6 +1572,11 @@ func (q *Queries) ListRoutes(ctx context.Context, orgID int64) ([]ListRoutesRow,
 			&i.LoudEvents,
 			&i.NewAlertsRemoveAck,
 			&i.MessageLayout,
+			&i.MessageProfileID,
+			&i.MessageOverrides,
+			&i.ProfilePublicID,
+			&i.ProfileKey,
+			&i.ProfileDocument,
 		); err != nil {
 			return nil, err
 		}
@@ -1952,8 +1982,9 @@ SET name = $1, description = $2, minimum_severity = $3,
     deliver_to_teams = $23, run_team_chains = $24,
     managed_by = $25::text, loud_events = $26::text[],
     new_alerts_remove_ack = $27, message_layout = $28::jsonb,
-    updated_at = $29, version = version + 1
-WHERE org_id = $30 AND id = $31
+    message_profile_id = $29::bigint, message_overrides = $30::jsonb,
+    updated_at = $31, version = version + 1
+WHERE org_id = $32 AND id = $33
 `
 
 type UpdateRouteParams struct {
@@ -1985,6 +2016,8 @@ type UpdateRouteParams struct {
 	LoudEvents                     []string
 	NewAlertsRemoveAck             bool
 	MessageLayout                  []byte
+	MessageProfileID               pgtype.Int8
+	MessageOverrides               []byte
 	Now                            time.Time
 	OrgID                          int64
 	ID                             int64
@@ -2022,6 +2055,8 @@ func (q *Queries) UpdateRoute(ctx context.Context, arg UpdateRouteParams) error 
 		arg.LoudEvents,
 		arg.NewAlertsRemoveAck,
 		arg.MessageLayout,
+		arg.MessageProfileID,
+		arg.MessageOverrides,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,

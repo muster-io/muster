@@ -2953,7 +2953,8 @@ paths:
       summary: Create a Route
       description: 'Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with
         `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template
-        that fails is refused with `422` and the error position.'
+        that fails is refused with `422` and the error position. Supplying `message_profile` also requires
+        `message-profiles:read`. The response omits it without that permission.'
       x-permission: routes:write
       x-listener: app
       security:
@@ -2990,6 +2991,8 @@ paths:
           $ref: '#/components/responses/Unprocessable'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /routes/{route_id}:
     get:
       operationId: getRoute
@@ -3027,7 +3030,9 @@ paths:
       - Routes
       summary: Update a Route
       description: Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps
-        its stored value; an explicit `null` clears a nullable one.
+        its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires
+        `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old
+        view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
       x-permission: routes:write
       x-listener: app
       security:
@@ -3071,6 +3076,8 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
     delete:
       operationId: deleteRoute
       tags:
@@ -11265,6 +11272,9 @@ components:
           description: A required field is missing or empty.
         - code: invalid_format
           description: The value has the wrong format.
+        - code: ambiguous_message_profile_field
+          description: A changed Route layout or label field has no unique target in at least one channel.
+            Use the Message profile editor or specify overrides by block ID.
         - code: unknown_id
           description: A field names a resource by its `public_id` that does not exist, that the caller may not see or that
             is of the wrong type, such as a Destination in `destination_ids` or a Mattermost Connection given to
@@ -15649,6 +15659,8 @@ components:
             is ignored.'
           items:
             type: string
+        message_profile:
+          $ref: '#/components/schemas/RouteMessageProfile'
         own_message_layout:
           type: boolean
           description: Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the
@@ -15820,6 +15832,29 @@ components:
         alert_group_count:
           type: integer
           description: How many of the Route's recent Alert Groups have an Alert with the label.
+    RouteMessageProfile:
+      type: object
+      additionalProperties: false
+      description: |
+        In development, a Route including the Default route returns this field only with message-profiles:read.
+        Until activation other builds omit it and return 501 on writes that include it.
+        A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+        A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+        of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+        update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+        profile with local differences requires confirmation (409 profile_impact_required).
+        Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+        value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+        identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+      properties:
+        profile_id:
+          oneOf:
+          - $ref: '#/components/schemas/PublicId'
+          - type: 'null'
+        route_override:
+          $ref: '#/components/schemas/ProfileOverride'
+        route_channels:
+          $ref: '#/components/schemas/ProfileChannels'
     RouteMessageLayout:
       type: object
       description: 'The message layout of a Route (`route.message_layout`, C-38.FR-2): the order of the four movable
