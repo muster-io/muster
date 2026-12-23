@@ -150,8 +150,20 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 			}
 			team.Valid = true
 		}
-		if id != "" && (owner != before.OwningTeamID || losesDependentBlock(before.Document, doc)) {
-			return organization.ErrProfileImpactRequired
+		var removed removedBlocks
+		if id != "" {
+			if owner != before.OwningTeamID {
+				return organization.ErrProfileImpactRequired
+			}
+			removed = removedProfileBlocks(before.Document, doc)
+			// Removing the referring profile overrides in this same PUT
+			// cannot bypass confirmation.
+			for ch := range removed {
+				o := before.Document.ProfileChannels[ch]
+				if removed.referencedBy(ch, o.Order, o.Changes) {
+					return organization.ErrProfileImpactRequired
+				}
+			}
 		}
 		data, err := s.prepareDocument(ctx, q, by, doc, in.SourceID != "")
 		if err != nil {
@@ -179,7 +191,7 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 				return nil
 			}
 			if !sameValue(before.Document, doc) {
-				if err := s.checkDependents(ctx, q, before, doc); err != nil {
+				if err := s.checkDependents(ctx, q, before.PublicID, doc, removed); err != nil {
 					return err
 				}
 			}
@@ -207,37 +219,6 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 		return Profile{}, err
 	}
 	return out, nil
-}
-
-// Even removing the referring overrides in the same PUT cannot bypass confirmation.
-func losesDependentBlock(before, after Document) bool {
-	for channel, o := range before.ProfileChannels {
-		exists := map[string]bool{}
-		for _, b := range after.Blocks {
-			exists[publicid.Normalize(b.ID)] = true
-		}
-		for _, b := range after.ProfileChannels[channel].Blocks {
-			exists[publicid.Normalize(b.ID)] = true
-		}
-		removed := map[string]bool{}
-		for _, b := range before.Blocks {
-			removed[b.ID] = !exists[b.ID]
-		}
-		for _, b := range o.Blocks {
-			removed[b.ID] = !exists[b.ID]
-		}
-		for _, id := range o.Order {
-			if removed[id] {
-				return true
-			}
-		}
-		for _, c := range o.Changes {
-			if removed[c.ID] || removed[c.After] || removed[c.Before] {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, doc Document, copying bool) ([]byte, error) {

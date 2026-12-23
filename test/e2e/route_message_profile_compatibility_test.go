@@ -520,3 +520,61 @@ func TestRouteMessageProfileOrderReset(t *testing.T) {
 		}
 	}
 }
+
+// TestRouteMessageProfileResetDependencies keeps a parent block used only
+// by the positions a legacy layout reset would restore.
+func TestRouteMessageProfileResetDependencies(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	compact := readBuiltinProfiles(t, api)["compact"]
+	preview := &layoutPreview{compact: c, h: h}
+	for _, layer := range []string{"common", "telegram"} {
+		p := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Saved " + layer, "source_id": compact["id"]}), http.StatusCreated)
+		doc := p["document"].(profileJSON)
+		index, notes := profileBlock(t, doc, "annotations")
+		_, info := profileBlock(t, doc, "information")
+		move := profileJSON{"changes": []profileJSON{{"id": info["id"], "after": notes["id"]}}}
+		selection := profileJSON{"profile_id": p["id"]}
+		if layer == "common" {
+			selection["route_override"] = move
+		} else {
+			selection["route_channels"] = profileJSON{layer: move}
+		}
+		category := "saved" + layer
+		id := c.routeOf("Saved anchor "+layer, category, []string{"alertname"}, dests, "")
+		rt := layoutRoute{t: t, h: h, api: api, id: id, path: "/api/v1/routes/" + id}
+		savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = selection })
+		saved := savedProfileRoute(rt, func(m profileJSON) {
+			delete(m, "message_profile")
+			m["own_message_layout"] = true
+			m["message_layout"].(profileJSON)["order"] = []string{"fields", "text", "labels", "alerts"}
+		})
+		raw := fmt.Sprintf(`SELECT message_overrides::text FROM routes WHERE public_id='%s'`, id)
+		positions := h.text(t, raw)
+		anchor := notes["id"].(string)
+		if strings.Contains(draftJSON(t, saved["message_profile"]), anchor) || !strings.Contains(positions, anchor) || !strings.Contains(positions, "legacy_positions") {
+			t.Fatalf("%s anchor must exist only in the saved layer: %s", layer, positions)
+		}
+		group := c.fire(category, "SavedAnchor"+layer, map[string]string{"summary": "stable"}, map[string]string{"category": category, "severity": "warning"})
+		c.root(c.number(group))
+		c.settled()
+		// A first delivery can change the health of a Destination in GET.
+		beforeRoute, routeTag := rt.read()
+		snapshot := func() []int64 {
+			return []int64{int64(preview.sends()), h.count(t, "SELECT count(*) FROM deliveries"),
+				h.count(t, "SELECT coalesce(sum(desired_version),0) FROM deliveries"), h.count(t, "SELECT count(*) FROM open_group_updates"),
+				h.count(t, fmt.Sprintf(`SELECT count(*) FROM audit_log WHERE resource_public_id IN ('%s','%s')`, id, p["id"]))}
+		}
+		before := snapshot()
+		blocks := slices.Delete(slices.Clone(doc["blocks"].([]any)), index, index+1)
+		body := draftJSON(t, profileJSON{"name": "Must roll back", "document": profileJSON{"blocks": blocks}})
+		profileConflict(t, api.do(http.MethodPut, profileURL(p), body, "If-Match", p["etag"].(string)), "profile_impact_required")
+		if now := readProfile(api, p); !reflect.DeepEqual(now, p) {
+			t.Fatalf("%s changed parent or revisions: %v", layer, now)
+		}
+		if now, tag := rt.read(); tag != routeTag || !reflect.DeepEqual(now, beforeRoute) || h.text(t, raw) != positions || !slices.Equal(snapshot(), before) {
+			t.Fatalf("%s refused deletion changed the Route, audit or delivery state: %v", layer, now)
+		}
+	}
+}

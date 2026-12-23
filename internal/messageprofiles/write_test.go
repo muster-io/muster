@@ -333,6 +333,49 @@ func TestProfileNULRefusals(t *testing.T) {
 
 func TestDependentRouteOverrides(t *testing.T) {
 	ctx := t.Context()
+	for _, layer := range append([]string{""}, channels...) {
+		name := layer
+		if name == "" {
+			name = "common"
+		}
+		t.Run("legacy position/"+name, func(t *testing.T) {
+			s, f := writer()
+			doc := builtin(Compact)
+			p, err := s.Create(t.Context(), author, Creation{Input: Input{Name: new("Parent"), Document: &doc}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, _ := one(Resolved{Blocks: doc.Blocks}, "information")
+			notes, _ := one(Resolved{Blocks: doc.Blocks}, "annotations")
+			moved := Override{Changes: []Change{{ID: info.ID, After: notes.ID}}}
+			d := Differences{Route: moved}
+			if layer != "" {
+				d = Differences{Channels: map[string]Override{layer: moved}}
+			}
+			hidden, err := ApplyLegacy(doc, d, d, []LegacyChange{{orderField, oldLayout().Order, false}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := hidden.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hidden.LegacyPositions = nil
+			active, err := hidden.Encode()
+			if err != nil || !bytes.Contains(raw, []byte(notes.ID)) || bytes.Contains(active, []byte(notes.ID)) {
+				t.Fatalf("expected Annotations only in the saved positions: %s vs %s, %v", raw, active, err)
+			}
+			f.dependents = [][]byte{raw}
+			next := doc
+			next.Blocks = slices.DeleteFunc(slices.Clone(doc.Blocks), func(b Block) bool { return b.ID == notes.ID })
+			if _, err = s.Update(t.Context(), author, p.PublicID, &p.Version, Input{Document: &next}); !errors.Is(err, organization.ErrProfileImpactRequired) {
+				t.Fatalf("lost saved anchor: %v", err)
+			}
+			if got := f.profiles[p.PublicID]; got.Version != p.Version || got.ContentRevision != p.ContentRevision || len(f.audits) != 1 {
+				t.Fatalf("refusal changed the parent: %+v", got)
+			}
+		})
+	}
 	for _, c := range []Change{{ID: labelsID, Settings: map[string]any{"enabled": false}}, {ID: alertsID, After: labelsID}} {
 		s, f := writer()
 		doc := profileDraft().Document
@@ -355,5 +398,49 @@ func TestDependentRouteOverrides(t *testing.T) {
 		if changed, err := s.Update(ctx, author, p.PublicID, &p.Version, Input{Document: &doc}); err != nil || changed.ContentRevision != 2 {
 			t.Fatalf("compatible edit: %+v %v", changed, err)
 		}
+	}
+}
+
+func TestRouteBlockReferences(t *testing.T) {
+	before := profileDraft().Document
+	before.ProfileChannels = map[string]Override{"slack": {Blocks: []Block{{ID: textID, Kind: "custom_text", Settings: map[string]any{"text": "note"}}}}}
+	after := profileDraft().Document
+	removed := removedProfileBlocks(before, after)
+	// The target exists in Slack alone. Common overrides and Slack see it,
+	// even as the secondary anchor. In other channels it was always absent.
+	for _, o := range []Override{
+		{Order: []string{alertsID, textID}},
+		{Changes: []Change{{ID: textID, Settings: map[string]any{"enabled": false}}}},
+		{Changes: []Change{{ID: alertsID, After: textID}}},
+		{Changes: []Change{{ID: alertsID, After: notesID, Before: strings.ToLower(textID)}}},
+	} {
+		for _, layer := range append([]string{""}, channels...) {
+			active := Differences{Route: o}
+			if layer != "" {
+				active = Differences{Channels: map[string]Override{layer: o}}
+			}
+			saved := Differences{LegacyPositions: map[string]orderState{layer: saveOrder(o)}}
+			for _, d := range []Differences{active, saved} {
+				if got, want := removed.affectsRoute(d), layer == "" || layer == "slack"; got != want {
+					t.Fatalf("layer %q: got impact %v for %+v", layer, got, d)
+				}
+			}
+		}
+	}
+	// Deleting the Slack-only occurrence is safe for this Telegram Route.
+	s, f := writer()
+	p, err := s.Create(t.Context(), author, Creation{Input: Input{Name: new("Channels"), Document: &before}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor := Override{Changes: []Change{{ID: alertsID, After: textID, Before: notesID}}}
+	d := Differences{Channels: map[string]Override{"telegram": anchor}, LegacyPositions: map[string]orderState{"bridge": saveOrder(anchor)}}
+	raw, err := d.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.dependents = [][]byte{raw}
+	if updated, err := s.Update(t.Context(), author, p.PublicID, &p.Version, Input{Document: &after}); err != nil || updated.ContentRevision != 2 {
+		t.Fatalf("an intentionally absent anchor required confirmation: %v", err)
 	}
 }

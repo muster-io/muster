@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -187,8 +188,74 @@ func RouteError(err error, changed []LegacyChange) error {
 	return &result
 }
 
-func (s *Service) checkDependents(ctx context.Context, q Queries, before Profile, doc Document) error {
-	rows, err := q.DependentRouteOverrides(ctx, dbgen.DependentRouteOverridesParams{OrgID: s.orgID, PublicID: before.PublicID})
+// A reference matters only where its target existed before the edit. An
+// intentionally absent anchor, including one in another channel, is harmless.
+type removedBlocks map[string]map[string]bool
+
+func removedProfileBlocks(before, after Document) removedBlocks {
+	removed := removedBlocks{}
+	for _, ch := range channels {
+		lost := map[string]bool{}
+		for _, blocks := range [][]Block{before.Blocks, before.ProfileChannels[ch].Blocks} {
+			for _, b := range blocks {
+				lost[publicid.Normalize(b.ID)] = true
+			}
+		}
+		for _, blocks := range [][]Block{after.Blocks, after.ProfileChannels[ch].Blocks} {
+			for _, b := range blocks {
+				delete(lost, publicid.Normalize(b.ID))
+			}
+		}
+		if len(lost) != 0 {
+			removed[ch] = lost
+		}
+	}
+	return removed
+}
+
+// blockReferences includes both anchors even when only one currently wins.
+// The active layers and the saved inputs of a later reset use the same IDs.
+func blockReferences(order []string, changes []Change) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for _, id := range order {
+			if !yield(publicid.Normalize(id)) {
+				return
+			}
+		}
+		for _, c := range changes {
+			for _, id := range []string{c.ID, c.After, c.Before} {
+				if id != "" && !yield(publicid.Normalize(id)) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (removed removedBlocks) referencedBy(ch string, order []string, changes []Change) bool {
+	for id := range blockReferences(order, changes) {
+		if removed[ch][id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (removed removedBlocks) affectsRoute(d Differences) bool {
+	for ch := range removed {
+		for _, key := range []string{"", ch} {
+			active := d.layer(key)
+			saved := d.LegacyPositions[key]
+			if removed.referencedBy(ch, active.Order, active.Changes) || removed.referencedBy(ch, saved.Order, saved.Changes) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) checkDependents(ctx context.Context, q Queries, profileID string, doc Document, removed removedBlocks) error {
+	rows, err := q.DependentRouteOverrides(ctx, dbgen.DependentRouteOverridesParams{OrgID: s.orgID, PublicID: profileID})
 	if err != nil {
 		return fmt.Errorf("read dependent Route overrides: %w", err)
 	}
@@ -197,22 +264,8 @@ func (s *Service) checkDependents(ctx context.Context, q Queries, before Profile
 		if err := json.Unmarshal(raw, &d); err != nil {
 			return fmt.Errorf("read Route overrides: %w", err)
 		}
-		// Anchors can be absent by design. Losing a previously present one
-		// still requires confirmation, even if the remaining order validates.
-		for _, ch := range channels {
-			exists := func(doc Document, id string) bool {
-				match := func(b Block) bool { return publicid.Normalize(b.ID) == id }
-				return slices.ContainsFunc(doc.Blocks, match) || slices.ContainsFunc(doc.ProfileChannels[ch].Blocks, match)
-			}
-			for _, o := range []Override{d.Route, d.Channels[ch]} {
-				for _, change := range o.Changes {
-					for _, id := range []string{change.After, change.Before} {
-						if id != "" && exists(before.Document, id) && !exists(doc, id) {
-							return organization.ErrProfileImpactRequired
-						}
-					}
-				}
-			}
+		if removed.affectsRoute(d) {
+			return organization.ErrProfileImpactRequired
 		}
 		if err := s.validateDocument(d.draft(doc)); err != nil {
 			return organization.ErrProfileImpactRequired
