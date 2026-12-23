@@ -374,6 +374,18 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 		return h.text(t, fmt.Sprintf(`SELECT jsonb_build_array(group_key_values,group_key_labels,group_key_sha256)::text FROM alert_groups WHERE public_id='%s'`, id))
 	}
 	key := grouping()
+	// Install both triggers before pausing a claim. CREATE TRIGGER needs a
+	// table lock that the blocked claim would hold until we release it.
+	// Hold only the independent evaluation, on both replicas. The original
+	// Route wake-up must join the new Team and render in one transaction.
+	h.exec(t, `CREATE FUNCTION hold_evaluation() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		NEW.leased_by:='paused';
+		NEW.lease_until:='2099-01-01 00:00:00+00';
+		RETURN NEW;
+	END; $$;
+	CREATE TRIGGER hold_evaluation BEFORE INSERT ON open_group_updates
+	FOR EACH ROW WHEN (NEW.kind='team_evaluation') EXECUTE FUNCTION hold_evaluation()`)
 	wait, resume := pausePresentationClaim(t, h)
 	savedProfileRoute(rt, func(m profileJSON) {
 		delete(m, "message_profile")
@@ -394,16 +406,6 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 		}
 	}
 	check(2, "team")
-	// Hold only the independent evaluation, on both replicas. The original
-	// Route wake-up must join the new Team and render in one transaction.
-	h.exec(t, `CREATE FUNCTION hold_evaluation() RETURNS trigger LANGUAGE plpgsql AS $$
-	BEGIN
-		NEW.leased_by:='paused';
-		NEW.lease_until:='2099-01-01 00:00:00+00';
-		RETURN NEW;
-	END; $$;
-	CREATE TRIGGER hold_evaluation BEFORE INSERT ON open_group_updates
-	FOR EACH ROW WHEN (NEW.kind='team_evaluation') EXECUTE FUNCTION hold_evaluation()`)
 	// A Snapshot classified with the old stamp can still attach an Alert.
 	// Its shared barrier precedes both the save and the resumed batch.
 	ctx := t.Context()
