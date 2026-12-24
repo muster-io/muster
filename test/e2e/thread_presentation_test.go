@@ -52,6 +52,10 @@ func threadAlert(name, fp, pod, note string, at time.Time) profileJSON {
 		"annotations":  profileJSON{"why": note}}
 }
 
+// Direct queue writes bypass delivery.Enqueue. Wake the workers on the same
+// commit, since the fallback poll can outlast the test's deadline.
+const wakeThreadDelivery = ` RETURNING pg_notify('muster_delivery', '')`
+
 // One collector contains two Integrations' equal fingerprints. Hold only
 // this delivery's batching deadline, never the ingestion or rendering path.
 func TestThreadPresentation(t *testing.T) {
@@ -168,7 +172,7 @@ func TestThreadPresentation(t *testing.T) {
 	// A genuine 0.2.5 write names only the second event, when both
 	// Integrations were firing. It has no body and no private columns.
 	h.exec(t, `INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at)
- SELECT org_id,delivery_id,alert_group_id,destination_id,event,ARRAY[event_seqs[2]],'quiet','{}',fingerprints,'pending',created_at,created_at`+waiting)
+ SELECT org_id,delivery_id,alert_group_id,destination_id,event,ARRAY[event_seqs[2]],'quiet','{}',fingerprints,'pending',created_at,created_at`+waiting+wakeThreadDelivery)
 	eventually(t, "unambiguous safe text for ambiguous old event", func() bool {
 		for _, reply := range c.replies(root.ID) {
 			if strings.TrimSpace(reply.Message) == "New alerts arrived." {
@@ -179,7 +183,7 @@ func TestThreadPresentation(t *testing.T) {
 	})
 	h.exec(t, fmt.Sprintf(`INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at,event_data)
  SELECT org_id,delivery_id,alert_group_id,destination_id,event,ARRAY[event_seqs[2]],'quiet','{}',fingerprints,'pending',created_at,created_at,
- jsonb_build_object('%d',jsonb_set(event_data->'%d','{body}','"ready body"'))`, seq2, seq2)+waiting)
+ jsonb_build_object('%d',jsonb_set(event_data->'%d','{body}','"ready body"'))`, seq2, seq2)+waiting+wakeThreadDelivery)
 	eventually(t, "a saved body takes precedence", func() bool {
 		for _, reply := range c.replies(root.ID) {
 			if strings.TrimSpace(reply.Message) == "ready body" {
@@ -230,7 +234,8 @@ func TestLegacyThreadEvidence(t *testing.T) {
 			t.Fatal("missing Timeline entry")
 		}
 		before := len(c.replies(root.ID))
-		h.exec(t, `UPDATE thread_replies SET event_data=NULL,state='pending',sent_at=NULL,attempts=0,next_attempt_at=created_at`+filter)
+		h.exec(t, `UPDATE thread_replies SET event_data=NULL,state='pending',sent_at=NULL,attempts=0,next_attempt_at=created_at`+filter+
+			` AND state='sent' AND lease_owner IS NULL`+wakeThreadDelivery)
 		eventually(t, "old "+event, func() bool {
 			return h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent' AND event_data IS NULL`) == 1
 		})
@@ -264,10 +269,10 @@ func TestLegacyThreadEvidence(t *testing.T) {
 	// Hold the existing ingest claim, not the application clock. Both
 	// receipts must precede the event and the second write must follow it.
 	claim := ` WHERE integration_id=(SELECT id FROM integrations WHERE public_id='` + c.integration + `')`
-	eventually(t, "ingest claim released", func() bool {
-		return h.count(t, `SELECT count(*) FROM ingest_claims`+claim+` AND lease_owner IS NULL`) == 1
+	eventually(t, "hold the free ingest claim", func() bool {
+		return h.count(t, `WITH held AS (UPDATE ingest_claims SET lease_owner='test_hold',lease_until='2999-01-01T00:00:00Z'`+
+			claim+` AND lease_owner IS NULL RETURNING 1) SELECT count(*) FROM held`) == 1
 	})
-	h.exec(t, `UPDATE ingest_claims SET lease_owner='test_hold',lease_until='2999-01-01T00:00:00Z'`+claim)
 	h.exec(t, `UPDATE deliveries SET thread_batch_until=NULL WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
 	for _, value := range []string{"initial", "changed"} {
 		a := threadAlert("History", "queued", "queued", value, at)
@@ -281,7 +286,9 @@ func TestLegacyThreadEvidence(t *testing.T) {
 	if h.count(t, `SELECT count(*) FROM stored_snapshots WHERE state='pending'`) != 2 {
 		t.Fatal("missing simultaneous pending receipts")
 	}
-	h.exec(t, `UPDATE ingest_claims SET lease_owner=NULL,lease_until=NULL`+claim)
+	// Both receipt notifications could have arrived while the claim was held.
+	h.exec(t, `UPDATE ingest_claims SET lease_owner=NULL,lease_until=NULL`+claim+` AND lease_owner='test_hold'
+		RETURNING pg_notify('muster_snapshots',json_build_object('org_id',org_id,'integration_id',integration_id)::text)`)
 	eventually(t, "second update after the first event", func() bool {
 		return h.count(t, `SELECT count(*) FROM alerts a JOIN timeline_entries e ON a.org_id=e.org_id AND a.fingerprint=ANY(e.fingerprints)
 			WHERE a.fingerprint='queued' AND a.annotations->>'why'='changed' AND a.generator_url='https://prom.example.org/changed'
