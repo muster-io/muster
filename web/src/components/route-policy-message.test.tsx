@@ -53,7 +53,7 @@ test.each([
     </I18nextProvider>,
   );
   await expect.element(page.getByTestId("entry")).toBeInTheDocument();
-  const link = page.getByRole("link", { name: "Open Route profile" });
+  const link = page.getByRole("link", { name: "Open Message profile for this Route" });
   if (shown) {
     await expect
       .element(link)

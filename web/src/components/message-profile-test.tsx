@@ -2,7 +2,6 @@
 // Copyright The Muster Authors
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -12,7 +11,12 @@ import {
 } from "../api/gen/endpoints/destinations/destinations";
 import type { MessageProfileDraft } from "../api/gen/model";
 import { isStale } from "../lib/api";
-import { checkParents, type Parents, refreshParents } from "../lib/message-profile-requests";
+import {
+  checkParents,
+  type Parents,
+  refreshParents,
+  useProfileCheck,
+} from "../lib/message-profile-requests";
 import { profileUnsupported } from "../lib/message-profiles";
 import { TestResult } from "./destination-test-panel";
 import { sentText } from "./message-layout-test-message";
@@ -34,15 +38,13 @@ export function MessageProfileTest({
 }) {
   const { t } = useTranslation();
   const client = useQueryClient();
-  const checking = useRef<AbortController | null>(null);
-  useEffect(() => () => checking.current?.abort(), []);
+  const beginCheck = useProfileCheck();
   const send = useMutation({
+    networkMode: "always",
     retry: false,
-    mutationFn: async () => {
-      const controller = new AbortController();
-      checking.current = controller;
-      await checkParents(parents, controller.signal);
-      controller.signal.throwIfAborted();
+    mutationFn: async (signal: AbortSignal) => {
+      await checkParents(parents, signal);
+      signal.throwIfAborted();
       return testDestination(target.id, { profile_draft: draft });
     },
     onSuccess: () => {
@@ -62,7 +64,7 @@ export function MessageProfileTest({
         data-testid="profile-test"
         disabled={send.isPending || profileUnsupported(send.error) || isStale(send.error)}
         onClick={() =>
-          send.mutate(undefined, {
+          send.mutate(beginCheck(), {
             onError: (error) => {
               if (isStale(error)) {
                 refreshParents(client, parents);

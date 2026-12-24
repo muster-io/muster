@@ -50,7 +50,9 @@ export function MessageLayoutPage({
           })}
         >
           <ArrowLeftIcon aria-hidden="true" />
-          <span className="min-w-0 wrap-anywhere">{route?.name ?? t("routes.edit.title")}</span>
+          <span className="min-w-0 wrap-anywhere whitespace-normal">
+            {route?.name ?? t("routes.edit.title")}
+          </span>
         </Link>
         <PageTitle docs="page.message_layout" id={PAGE_TITLE_ID}>
           {route === undefined

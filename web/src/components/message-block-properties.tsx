@@ -20,11 +20,11 @@ function sourceName(t: TFunction, layer: ProfileLayer) {
   }
 }
 
-function sourceValue(t: TFunction, value: unknown) {
+function sourceValue(t: TFunction, value: unknown, labelSource: boolean) {
   if (value === true) return t("profileEditor.yes");
   if (value === false) return t("profileEditor.no");
-  if (value === "group") return t("messageProfiles.blocks.groupLabels");
-  if (value === "common") return t("messageProfiles.blocks.commonLabels");
+  if (labelSource && value === "group") return t("messageProfiles.blocks.groupLabels");
+  if (labelSource && value === "common") return t("messageProfiles.blocks.commonLabels");
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
@@ -64,7 +64,9 @@ export function MessageBlockProperties({
                 {sourceName(t, source.settings[key] ?? source.presence)}
               </span>
             </dt>
-            <dd className="whitespace-pre-wrap">{sourceValue(t, value)}</dd>
+            <dd className="whitespace-pre-wrap">
+              {sourceValue(t, value, block.kind === "labels" && key === "source")}
+            </dd>
           </div>
         ))}
       </dl>

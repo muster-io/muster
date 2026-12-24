@@ -9,7 +9,12 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import i18n from "../i18n";
-import { commonLabels, operations, profilePreview } from "../test/fixtures/message-profiles";
+import {
+  alerts,
+  commonLabels,
+  operations,
+  profilePreview,
+} from "../test/fixtures/message-profiles";
 import { reply } from "../test/fixtures/schedules";
 import { MessageProfilePreview, useProfilePreview } from "./message-profile-preview";
 
@@ -92,3 +97,55 @@ test("diagnostics select the exact occurrence and untrusted output never becomes
   await page.getByText("Technical output").click();
   await expect.element(page.getByTestId("profile-preview")).toMatchTextContent("&lt;img src=x&gt;");
 });
+
+test.each([
+  {
+    format: "markdown",
+    value: 'pod\\_name: "Bob\'s" & \\<img\\>',
+    start: "~~",
+    end: "~~",
+    link: "[More](https://example.org)",
+  },
+  {
+    format: "commonmark",
+    value: 'pod\\_name: "Bob\'s" \\& \\<img\\>',
+    start: "~~",
+    end: "~~",
+    link: "[More](https://example.org)",
+  },
+  {
+    format: "html",
+    value: "pod_name: &#34;Bob&#39;s&#34; &amp; &lt;img&gt;",
+    start: "<s>",
+    end: "</s>",
+    link: '<a href="https://example.org">More</a>',
+  },
+  {
+    format: "mrkdwn",
+    value: 'pod_\u200bname: "Bob\'s" &amp; &lt;img&gt;',
+    start: "~",
+    end: "~",
+    link: "<https://example.org|More>",
+  },
+] as const)(
+  "mixed Alert rows in $format preserve punctuation and strike only the resolved row",
+  async ({ format, value, start, end, link }) => {
+    const result = profilePreview();
+    result.format = format;
+    const output = "One " + value + "\n" + start + "Two " + value + end + "\n" + link;
+    result.sections = [
+      { id: alerts, status: "rendered", output, firing_count: 1, resolved_count: 1 },
+    ];
+    await render(
+      <I18nextProvider i18n={i18n}>
+        <MessageProfilePreview result={result} selected={alerts} onSelect={vi.fn()} />
+      </I18nextProvider>,
+    );
+    const content = page.getByRole("button", { name: "Alerts" }).element();
+    const label = 'pod_name: "Bob\'s" & <img>';
+    expect(content.textContent).toBe("One " + label + "\nTwo " + label + "\nMore");
+    expect(content.querySelectorAll("s")).toHaveLength(1);
+    expect(content.querySelector("s")?.textContent).toBe("Two " + label);
+    expect(content.querySelector("a, img")).toBeNull();
+  },
+);

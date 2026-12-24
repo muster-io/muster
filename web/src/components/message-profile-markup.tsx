@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+// Adapter output is untrusted. Only known formatting becomes React elements.
+// Links inside a selection button are labels. Entities are decoded once, after
+// recognising markup, so a quoted "<s>" in a label is still literal text.
+import type { ReactNode } from "react";
+
+import type { MessageProfilePreview } from "../api/gen/model";
+
+type Format = MessageProfilePreview["format"];
+type Tag = "strong" | "s" | "em" | "u" | "code";
+
+const tags = new Map<string, Tag>([
+  ["b", "strong"],
+  ["strong", "strong"],
+  ["i", "em"],
+  ["em", "em"],
+  ["u", "u"],
+  ["s", "s"],
+  ["del", "s"],
+  ["strike", "s"],
+  ["code", "code"],
+  ["pre", "code"],
+]);
+const htmlTokens = /<\/?(?:b|strong|i|em|u|s|del|strike|code|pre|a)(?: [^>]*)?>/gi;
+const markdownTokens = /\\[^\r\n]|\*\*|~~/g;
+const slackTokens = /[*_~`@]\u200b|~|\*/g;
+
+function textOnly(text: string, format: Format) {
+  if (format === "html") {
+    return text.replace(/&(?:quot|#34);/g, '"').replace(/&(?:apos|#39);/g, "'");
+  }
+  if (format === "mrkdwn") return text.replace(/<https?:\/\/[^>|]+\|([^>]+)>/g, "$1");
+  // Preserve escaped brackets in Alert values.
+  return text.replace(
+    /\\.|\[((?:\\.|[^\]\\])*)\]\(https?:\/\/[^)\s]*\)/g,
+    (match, label: string | undefined) => label ?? match,
+  );
+}
+
+function marker(token: string, format: Format): Tag | undefined {
+  if (format === "html") return tags.get(token.replace(/^<\/?|>$/g, "").toLowerCase());
+  if (token === "~~" || token === "~") return "s";
+  if (token === "**" || token === "*") return "strong";
+  return undefined;
+}
+
+interface Frame {
+  tag: Tag;
+  open: string;
+  nodes: ReactNode[];
+}
+
+export function profileText(format: Format, text: string): ReactNode[] {
+  const input = textOnly(text, format);
+  const tokens =
+    format === "html" ? htmlTokens : format === "mrkdwn" ? slackTokens : markdownTokens;
+  const out: ReactNode[] = [];
+  const stack: Frame[] = [];
+  const current = () => stack.at(-1)?.nodes ?? out;
+  const literal = (value: string) => {
+    if (!value) return;
+    current().push(
+      format === "html" || format === "mrkdwn"
+        ? value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&")
+        : value,
+    );
+  };
+  let start = 0;
+  for (const match of input.matchAll(tokens)) {
+    const token = match[0];
+    literal(input.slice(start, match.index));
+    start = match.index + token.length;
+    if (token.startsWith("\\")) {
+      literal(token.slice(1));
+      continue;
+    }
+    if (token.endsWith("\u200b")) {
+      literal(token.slice(0, -1));
+      continue;
+    }
+    const Tag = marker(token, format);
+    if (!Tag) continue;
+    const top = stack.at(-1);
+    const closing = format === "html" ? token.startsWith("</") : top?.tag === Tag;
+    if (!closing) {
+      stack.push({ tag: Tag, open: token, nodes: [] });
+    } else if (top?.tag === Tag) {
+      stack.pop();
+      current().push(<Tag key={start}>{top.nodes}</Tag>);
+    }
+  }
+  literal(input.slice(start));
+  // Keep unpaired delimiters visible, including literal template punctuation.
+  for (let top = stack.pop(); top; top = stack.pop()) {
+    current().push(top.open, ...top.nodes);
+  }
+  return out;
+}

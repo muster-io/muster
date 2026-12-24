@@ -188,11 +188,21 @@ function withOrder(layer: ProfileOverride | undefined, order?: string[]): Profil
 }
 
 export function resetOrder(draft: EditorDraft): EditorDraft {
-  return { ...draft, local: withOrder(draft.local) };
+  const local = withOrder(draft.local);
+  return { ...draft, local: Object.keys(local).length ? local : undefined };
 }
 
 export function hasOrder(layer?: ProfileOverride) {
   return !!layer?.order?.length || !!layer?.changes?.some((edit) => edit.before || edit.after);
+}
+
+// A shared move edits the document before any channel or Route layer.
+// A Route move starts from its inherited order for the selected channel,
+// excluding additions that cannot be referenced in a common order.
+export function editableBlocks(draft: EditorDraft, routeOrder: boolean, channel?: Channel) {
+  if (!routeOrder) return [...draft.document.blocks];
+  const ids = new Set([...draft.document.blocks, ...(draft.local?.blocks ?? [])].map((b) => b.id));
+  return structure(draft, undefined, channel).blocks.filter((b) => ids.has(b.id));
 }
 
 export function moveBlock(
@@ -200,8 +210,9 @@ export function moveBlock(
   routeOrder: boolean,
   id: string,
   offset: -1 | 1,
+  channel?: Channel,
 ): EditorDraft {
-  const blocks = routeOrder ? structure(draft).blocks : [...draft.document.blocks];
+  const blocks = editableBlocks(draft, routeOrder, channel);
   const from = blocks.findIndex((b) => b.id === id);
   const to = from + offset;
   const block = blocks[from];

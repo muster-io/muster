@@ -8,7 +8,7 @@ import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import i18n from "../i18n";
-import { editorDraft, movable, moveBlock, structure } from "../lib/message-profile-state";
+import { editorDraft, moveBlock, structure } from "../lib/message-profile-state";
 import { commonLabels, operations } from "../test/fixtures/message-profiles";
 import { MessageBlockTree } from "./message-block-tree";
 
@@ -28,7 +28,7 @@ function Structure({ editable }: { editable: boolean }) {
         blocks={blocks}
         selected={selected}
         editable={editable}
-        order={blocks.filter(movable).map((block) => block.id)}
+        preview={blocks}
         onSelect={select}
         onMove={(id, offset) => change(moveBlock(draft, false, id, offset))}
       />

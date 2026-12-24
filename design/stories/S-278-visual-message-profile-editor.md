@@ -16,6 +16,7 @@ files_touched:
   - web/src/components/message-block-properties.tsx
   - web/src/components/message-profile-preview.tsx
   - web/src/components/message-profile-preview.test.tsx
+  - web/src/components/message-profile-markup.tsx
   - web/src/components/message-profile-sample.tsx
   - web/src/components/message-profile-test.tsx
   - web/src/routes/message-profiles.$profileId.tsx
@@ -78,6 +79,8 @@ Use Playwright against `muster dev` in English and Russian at 1280 px and 360 px
 3. Select the Route as preview context. Verify both stored ETags, the untouched sparse differences and the order in the preview request. Check the same Root draft in a marked Destination test on Mattermost, Telegram, Slack and Bridge. Inspect all four fakes. Read the unchanged Route and profile before saving. Reload to discard the edit, repeat and save the equivalent change, reopen, and compare the four results with the saved version. Check the separate local order through the Route link. Clean up fixtures and restore changed defaults.
 4. Exercise the unchanged C-38 link and tests, including `route-message-layout.spec.ts` and `phone-width.spec.ts`. Keep the Message layout link used by the Routes and templates screenshot guide. Compare an older delayed response with the current result, and discard a test outcome after another edit.
 5. On the active Compact profile, check the Mattermost field order and values in the text of one Root message. Track its post ID, link and edits through a C-38 save, a change to the Alert list limit, a concurrent edit, an independent reset and removal of a template with an order change in one save. Check the fields hint in English and Russian. Run `TestRouteMessageLayoutRender` on its existing `legacyLayouts` fixture to verify the original field grid, order, limits and Quiet edits before activation.
+6. With a different order in a channel or the preview Route, compare the visible editable order, keyboard and pointer moves, preview and PUT. Keep channel-only IDs out of the common order. A move followed by an independent reset on a clean inheritor leaves nothing to save. Check literal Custom text, quoted labels, underscores and resolved lines beside firing ones in all four formats. Open both save targets with unbroken 90-character names at 360 px in both languages.
+7. Set the query client's online manager offline before clicking each action, change the sample or leave the editor, then reconnect. No discarded test or save may be queued for reconnect. Check that a fresh click online sends once.
 
 **Failure checks.** Viewing never sends or saves. Separate profile, Route, preview, sample, Link rule and Destination permissions. Exercise absent readiness, absent presentation and unsupported operations. Keep the draft on a failed write or stale parent, including a second session changing the Organization default without changing the old profile or the inheriting Route ETag. Recheck parents before testing and saving. Never automatically replay a write or confirm dependent effects.
 
@@ -92,6 +95,7 @@ None.
 - The Route form knows whether the saved read includes a presentation. Pass that availability to both instances of the Message section so an omitted field never becomes a link to an inferred default.
 - Use isolated live fixtures and the existing fake APIs. The built-in Detailed order can already put Common Labels before Alerts. Start with the reverse order so a move has a visible effect. Parameter and channel editing follow in S-279 and S-280. Impact confirmation belongs to S-281.
 - The original C-38 screen serves both generations of messages. A new Compact Root message puts Mattermost fields in its ordered text and links the count of remaining firing Alerts. Its attachment grid is empty. Keep the pre-activation grid assertions in the live Go fixture and describe both renderers in the existing fields hint. Legacy writes still update the original open Alert Group, while changes in the profile editor apply to future Alert Groups.
+- Structure shows the order being edited. Preview and Properties include later overrides. Keep noneditable occurrences selectable, separately from the common order. A small renderer for the four messenger formats preserves emphasis, escaped values and strikethrough without activating links or inserting user HTML inside a block button.
 - Suggested commit — `feat(web): edit structure beside a live Message profile preview`.
 
 ## Coverage

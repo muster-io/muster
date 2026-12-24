@@ -284,7 +284,9 @@ test("a server without the preview operation retains the Route link and never st
   await expect(page.getByTestId("profile-test")).toHaveCount(0);
   await page.getByRole("link", { name: "Open message layout" }).click();
   await expect(page.getByTestId("message-layout-hint")).toBeVisible();
-  await expect(page.getByRole("link", { name: "Open Route profile" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open Message profile for this Route" }),
+  ).toBeVisible();
   expect(previews).toBe(1);
   expect(effects).toEqual([]);
 });
@@ -409,7 +411,7 @@ test("Route saves only the local order, keeping both sparse layers and C-38 avai
   const before = await admin.call<MessageProfile>("GET", profilePath());
   const route = await admin.call<Route>("GET", routePath());
   await page.goto("/routes/" + seed.route.id);
-  await page.getByRole("link", { name: "Open Route profile" }).click();
+  await page.getByRole("link", { name: "Open Message profile for this Route" }).click();
   await expect(page.getByTestId("profile-scope")).toContainText("only");
   await order(result(page), moved);
   await occurrence(tree(page), common).click();
@@ -440,7 +442,9 @@ test("Route saves only the local order, keeping both sparse layers and C-38 avai
   expect(after.message_profile).toEqual({ ...route.message_profile, route_override: local });
   expect(await admin.call("GET", profilePath())).toEqual(before);
   await page.getByRole("link", { name: "Open message layout" }).click();
-  await expect(page.getByRole("link", { name: "Open Route profile" })).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Open Message profile for this Route" }),
+  ).toBeVisible();
 });
 
 test("a second session writes between preflight and If-Match, leaving the unsaved order intact", async ({
@@ -483,3 +487,61 @@ test("a second session writes between preflight and If-Match, leaving the unsave
       await admin.call("PUT", profilePath(), { name: before.name }, { "If-Match": after.etag });
   }
 });
+
+async function renameRoute(name: string) {
+  const { matchers, group_key, policy, etag } = await admin.call<Route>("GET", routePath());
+  await admin.call("PUT", routePath(), { name, matchers, group_key, policy }, { "If-Match": etag });
+}
+
+async function renameProfile(name: string) {
+  const { etag } = await admin.call<MessageProfile>("GET", profilePath());
+  await admin.call("PUT", profilePath(), { name }, { "If-Match": etag });
+}
+
+for (const language of ["en", "ru"]) {
+  test(
+    "long profile and Route names fit both save targets at 360 in " + language,
+    async ({ page }) => {
+      const login = "mp-long-" + language;
+      await ensureLocalUser(admin, login, "admin");
+      await signIn(page, login, TEAM_SPEC_PASSWORD);
+      if (language === "ru") {
+        await page.goto("/profile");
+        await page.getByLabel(/^(Language|Язык)$/).selectOption("ru");
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      }
+      const effects = sideEffects(page);
+      const longProfile = "W".repeat(90);
+      const longRoute = "M".repeat(90);
+      await page.setViewportSize({ width: 360, height: 740 });
+      await renameProfile(longProfile);
+      try {
+        await renameRoute(longRoute);
+        try {
+          await open(page);
+          await selectRoute(page);
+          const scope = page.getByTestId("profile-scope");
+          await expect(scope).toContainText(longProfile);
+          await expectNoHorizontalScroll(page);
+          await shot(page, "mp-long-profile-" + language);
+          await page
+            .getByRole("link", {
+              name:
+                language === "ru"
+                  ? "Открыть профиль сообщений для этого маршрута"
+                  : "Open Message profile for this Route",
+            })
+            .click();
+          await expect(scope).toContainText(longRoute);
+          await expectNoHorizontalScroll(page);
+          await shot(page, "mp-long-route-" + language);
+          expect(effects).toEqual([]);
+        } finally {
+          await renameRoute(seed.route.name);
+        }
+      } finally {
+        await renameProfile(seed.profile.name);
+      }
+    },
+  );
+}

@@ -12,13 +12,18 @@ import { useGetMessageProfile } from "../api/gen/endpoints/message-profiles/mess
 import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { Route } from "../api/gen/model";
 import { isApiError, isStale } from "../lib/api";
-import { type Parents, refreshParents, saveOrder } from "../lib/message-profile-requests";
+import {
+  type Parents,
+  refreshParents,
+  saveOrder,
+  useProfileCheck,
+} from "../lib/message-profile-requests";
 import {
   type Sample,
   assignedProfile,
+  editableBlocks,
   editorDraft,
   hasOrder,
-  movable,
   moveBlock,
   resetOrder,
   rootDraft,
@@ -155,18 +160,11 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
   const permitted = !needsRules || canReadRules;
   const editable =
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
-  const checking = useRef<AbortController | null>(null);
-  useEffect(() => {
-    if (!editable) return undefined;
-    return () => checking.current?.abort();
-  }, [editable]);
+  const beginCheck = useProfileCheck(editable);
   const save = useMutation({
+    networkMode: "always",
     retry: false,
-    mutationFn: () => {
-      const controller = new AbortController();
-      checking.current = controller;
-      return saveOrder(client, parents, draft, !!base.route, controller.signal);
-    },
+    mutationFn: (signal: AbortSignal) => saveOrder(client, parents, draft, !!base.route, signal),
     onSuccess: (updated) => {
       const savedRoute = base.route ? updated.route : undefined;
       setBase({ profile: updated.profile, route: savedRoute });
@@ -189,9 +187,7 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
   const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
   const source = effective.sources.find((s) => s.id === block?.id);
   const selected = block?.id ?? "";
-  const common = structure(draft)
-    .blocks.filter(movable)
-    .map((b) => b.id);
+  const common = editableBlocks(draft, !!route, sample.channel);
   const update = (next: typeof draft) => {
     if (save.isPending || !editable || held || outdated || next === draft) return;
     save.reset();
@@ -247,7 +243,10 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
             )}
             <ManagedByBadge tool={route ? route.managed_by : profile.managed_by} />
           </div>
-          <p className="text-sm text-muted-foreground" data-testid="profile-scope">
+          <p
+            className="min-w-0 text-sm wrap-anywhere text-muted-foreground"
+            data-testid="profile-scope"
+          >
             {route
               ? t("profileEditor.routeScope", { name: route.name })
               : t("profileEditor.profileScope", { name: profile.name })}
@@ -274,7 +273,7 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
               type="button"
               data-testid="profile-save"
               disabled={!dirty || disabled}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(beginCheck())}
             >
               {t("common.save")}
             </Button>
@@ -384,14 +383,14 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
             </Button>
           )}
           <MessageBlockTree
-            blocks={effective.blocks}
+            blocks={common}
             selected={selected}
-            order={common}
+            preview={effective.blocks}
             editable={editable && !disabled}
             onSelect={setSelection}
             onMove={(id, offset) => {
               setSelection(id);
-              update(moveBlock(draft, !!route, id, offset));
+              update(moveBlock(draft, !!route, id, offset, sample.channel));
             }}
           />
         </section>

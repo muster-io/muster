@@ -13,7 +13,9 @@ import type {
   ProfilePreviewSection,
 } from "../api/gen/model";
 import { fieldErrorText, isApiError, isStale } from "../lib/api";
+import { ProfileOffline } from "../lib/message-profile-requests";
 import { blockName, profileProblem, profileUnsupported } from "../lib/message-profiles";
+import { profileText } from "./message-profile-markup";
 import { PREVIEW_DELAY_MS, useDebounced } from "./template-preview";
 import { cn } from "./ui/utils";
 
@@ -47,7 +49,7 @@ export function ProfileIssues({ error }: { error: unknown }) {
   if (!isApiError(error) || !error.errors?.length) {
     return (
       <p role="alert" className="text-sm text-destructive">
-        {profileProblem(t, error)}
+        {error instanceof ProfileOffline ? t("profileEditor.offline") : profileProblem(t, error)}
       </p>
     );
   }
@@ -66,27 +68,6 @@ function unavailable(t: TFunction, section: ProfilePreviewSection) {
   if (section.status === "hidden") return t("messageProfiles.hidden");
   if (section.status === "empty") return t("profileEditor.empty");
   return t("profileEditor.unavailable");
-}
-
-// The adapter's result is untrusted. Draw text and inert buttons only. The
-// exact escaped strings remain available in the technical output.
-function visibleText(format: Result["format"], text: string) {
-  if (format === "html") {
-    return text
-      .replace(/<\/?(?:b|strong|i|em|u|s|del|strike|code|pre|a)(?: [^>]*)?>/gi, "")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&quot;", '"')
-      .replaceAll("&amp;", "&");
-  }
-  if (format === "mrkdwn") {
-    return text
-      .replace(/<https?:\/\/[^>|]+\|([^>]+)>/g, "$1")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&amp;", "&");
-  }
-  return text.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, "$1").replaceAll("**", "");
 }
 
 function budgetText(t: TFunction, result: Result) {
@@ -129,7 +110,7 @@ export function MessageProfilePreview({
           const block = result.blocks.find((b) => b.id === section.id);
           if (!block) return null;
           const active = selected === section.id;
-          const text = visibleText(result.format, section.output);
+          const text = profileText(result.format, section.output);
           return (
             <Fragment key={section.id}>
               {block.kind === "buttons" && notices}
@@ -143,7 +124,7 @@ export function MessageProfilePreview({
                   "min-w-0 rounded-md border border-transparent px-2 py-1.5 text-left wrap-anywhere whitespace-pre-wrap hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
                   active && "border-primary bg-primary/5",
                   section.heading && "font-semibold text-primary",
-                  !text && "text-xs text-muted-foreground",
+                  !text.length && "text-xs text-muted-foreground",
                 )}
               >
                 {section.buttons?.items.length ? (
@@ -154,8 +135,10 @@ export function MessageProfilePreview({
                       </span>
                     ))}
                   </span>
+                ) : text.length ? (
+                  text
                 ) : (
-                  text || blockName(t, block) + " · " + unavailable(t, section)
+                  blockName(t, block) + " · " + unavailable(t, section)
                 )}
               </button>
             </Fragment>

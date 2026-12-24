@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import type { QueryClient } from "@tanstack/react-query";
+import { onlineManager, type QueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useRef } from "react";
 
 import {
   getGetMessageProfileQueryKey,
@@ -25,6 +26,31 @@ export interface Parents {
   route?: Route;
 }
 
+export class ProfileOffline extends Error {}
+
+// Capture the lifetime at the click, before TanStack enters mutationFn.
+// A test belongs to one sample and a save to one mounted, writable editor.
+export function useProfileCheck(active = true) {
+  const checking = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    const unsubscribe = onlineManager.subscribe((online) => {
+      if (!online) checking.current?.abort(new ProfileOffline());
+    });
+    return () => {
+      unsubscribe();
+      checking.current?.abort();
+    };
+  }, [active]);
+  return () => {
+    checking.current?.abort();
+    const check = new AbortController();
+    checking.current = check;
+    if (!onlineManager.isOnline()) check.abort(new ProfileOffline());
+    return check.signal;
+  };
+}
+
 export function refreshParents(client: QueryClient, { profile, route }: Parents) {
   void client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
   void client.invalidateQueries({ queryKey: getGetMessageProfileQueryKey(profile.id) });
@@ -36,6 +62,7 @@ export function refreshParents(client: QueryClient, { profile, route }: Parents)
  * because the Organization chose a different default. Re-read that choice too.
  * Send the original ETags to the server even after these checks. */
 export async function checkParents(parents: Parents, signal: AbortSignal) {
+  signal.throwIfAborted();
   const { profile, route } = parents;
   const [current, latest, catalogue] = await Promise.all([
     getMessageProfile(profile.id, { signal }),

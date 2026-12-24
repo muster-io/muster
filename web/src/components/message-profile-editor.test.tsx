@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, onlineManager } from "@tanstack/react-query";
 import {
   RouterProvider,
   createMemoryHistory,
@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
@@ -61,6 +61,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.restoreAllMocks();
 });
 
@@ -131,14 +132,14 @@ async function show({
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  await render(
+  const view = await render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>
     </I18nextProvider>,
   );
-  return client;
+  return { client, view };
 }
 
 async function move() {
@@ -146,6 +147,209 @@ async function move() {
   await tree().getByRole("button", { name: "Move up" }).click();
   await expect.element(page.getByText("Unsaved changes")).toBeVisible();
 }
+
+test("reconnecting after an offline test never sends the previous sample", async () => {
+  const { client } = await show({ permissions: testers, route: opsRoute });
+  await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+  await expect.element(sendButton()).toBeEnabled();
+  onlineManager.setOnline(false);
+  await sendButton().click();
+  await expect.element(page.getByRole("alert")).toMatchTextContent("offline");
+  expect(client.isMutating()).toBe(0);
+  await page.getByLabelText("Language").selectOptions("ru");
+  onlineManager.setOnline(true);
+  await client.resumePausedMutations();
+  await expect.element(sendButton()).toBeEnabled();
+  expect(writes()).toEqual([]);
+  await sendButton().click();
+  await expect.element(page.getByText("Sent to Ops")).toBeVisible();
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0]).toMatchObject({
+    method: "POST",
+    path: send,
+    body: { profile_draft: { language: "ru" } },
+  });
+});
+
+test.each(["profile", "route"])(
+  "leaving after an offline %s save discards the action",
+  async (owner) => {
+    const options = { permissions: editors, route: owner === "route" ? opsRoute : undefined };
+    const { client, view } = await show(options);
+    await move();
+    onlineManager.setOnline(false);
+    await save().click();
+    await expect.element(page.getByRole("alert")).toMatchTextContent("offline");
+    expect(client.isMutating()).toBe(0);
+    await view.unmount();
+    onlineManager.setOnline(true);
+    await client.resumePausedMutations();
+    expect(writes()).toEqual([]);
+    await show(options);
+    await move();
+    await save().click();
+    await expect.poll(() => writes().length).toBe(1);
+    expect(writes()[0]).toMatchObject({
+      method: "PUT",
+      path: owner === "route" ? routeUrl : profileUrl,
+    });
+  },
+);
+
+test("an inheritor without Route differences becomes clean again after resetting the order", async () => {
+  await show({
+    permissions: editors,
+    route: { ...opsRoute, message_profile: { profile_id: null } },
+  });
+  await move();
+  await tree().getByRole("button", { name: "Inherit order" }).click();
+  await expect.element(save()).toBeDisabled();
+  await expect.element(page.getByText("Unsaved changes")).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+});
+
+test.each(["group", "common"])("Custom text preserves the literal %s", async (text) => {
+  const block = { id: "MB000000000070", kind: "custom_text", settings: { text } };
+  const blocks = [...operations.document.blocks];
+  blocks.splice(1, 0, block);
+  await show({ profile: { ...operations, document: { blocks } } });
+  await tree().getByRole("listitem").nth(1).getByRole("button").click();
+  await expect
+    .element(page.getByTestId("block-properties").getByText(text, { exact: true }))
+    .toBeVisible();
+});
+
+const reversed = [commonLabels, alerts, groupLabels];
+function documentOrder(ids: string[]) {
+  const blocks = operations.document.blocks;
+  return [
+    ...blocks.slice(0, 1),
+    ...ids.flatMap((id) => blocks.filter((block) => block.id === id)),
+    ...blocks.slice(-2),
+  ];
+}
+
+function middles(container: ReturnType<typeof tree>) {
+  return Array.from(container.element().querySelectorAll("[data-block]"), (item) =>
+    item.getAttribute("data-block"),
+  ).slice(1, 4);
+}
+
+const output = () => page.getByTestId("profile-preview");
+
+test.each(["profile channel", "preview Route"])(
+  "a %s override leaves the displayed profile order editable",
+  async (layer) => {
+    const channelOrder = layer === "profile channel";
+    const profile = {
+      ...operations,
+      document: {
+        ...operations.document,
+        ...(channelOrder && { profile_channels: { mattermost: { order: reversed } } }),
+      },
+    };
+    const route = {
+      ...opsRoute,
+      message_profile: { profile_id: profile.id, route_override: { order: reversed } },
+    };
+    const updated = {
+      ...profile.document,
+      blocks: documentOrder([alerts, groupLabels, commonLabels]),
+    };
+    await show({
+      profile,
+      permissions: testers,
+      respond: (path, method) => {
+        if (path === routes) return reply(200, { items: [route] });
+        if (path === routeUrl) return reply(200, route);
+        if (path === preview)
+          return reply(200, profilePreview("Reversed", documentOrder(reversed)));
+        if (path === profileUrl && method === "PUT")
+          return reply(200, { ...profile, document: updated, etag: '"4"' });
+        return undefined;
+      },
+    });
+    if (!channelOrder) await page.getByLabelText("Preview on Route").selectOptions(route.id);
+    await expect.element(output()).toBeVisible();
+    expect(middles(tree())).toEqual([groupLabels, alerts, commonLabels]);
+    expect(middles(output())).toEqual(reversed);
+    await tree().getByRole("button", { name: "Alerts" }).click();
+    if (channelOrder) await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    else await tree().getByRole("button", { name: "Move up" }).click();
+    await expect.element(output()).toBeVisible();
+    expect(middles(tree())).toEqual([alerts, groupLabels, commonLabels]);
+    expect(middles(output())).toEqual(reversed);
+    await expect.element(tree().getByRole("button", { name: "Move up" })).toBeDisabled();
+    await expect.element(tree().getByRole("status")).toMatchTextContent("different order");
+    const last = calls.filter((call) => call.path === preview).at(-1);
+    expect(last?.body).toEqual(
+      expect.objectContaining({
+        document: updated,
+        ...(!channelOrder && { route_override: route.message_profile.route_override }),
+      }),
+    );
+    await save().click();
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    expect(writes()).toEqual([
+      { method: "PUT", path: profileUrl, match: profile.etag, body: { document: updated } },
+    ]);
+  },
+);
+
+test("a Route move uses its displayed inherited order and omits channel additions from its common PUT", async () => {
+  const addition = { id: "MB000000000071", kind: "custom_text", settings: { text: "Only here" } };
+  const profile = {
+    ...operations,
+    document: {
+      ...operations.document,
+      profile_channels: {
+        mattermost: { order: reversed, blocks: [addition] },
+      },
+    },
+  };
+  const route = { ...opsRoute, message_profile: { profile_id: profile.id } };
+  const reordered = [alerts, commonLabels, groupLabels];
+  let selected = reversed;
+  await show({
+    profile,
+    permissions: testers,
+    route,
+    respond: (path) => {
+      if (path !== preview) return undefined;
+      const blocks = documentOrder(selected);
+      blocks.splice(4, 0, addition);
+      return reply(200, profilePreview("Channel", blocks));
+    },
+  });
+  await expect.element(output()).toBeVisible();
+  expect(middles(tree())).toEqual(reversed);
+  await expect.element(tree().getByText("Blocks from other layers")).toBeVisible();
+  const extra = tree()
+    .element()
+    .querySelector('[data-block="' + addition.id + '"]');
+  expect(extra?.hasAttribute("aria-keyshortcuts")).toBe(false);
+  await tree().getByRole("button", { name: "Alerts" }).click();
+  selected = reordered;
+  await tree().getByRole("button", { name: "Move up" }).click();
+  await expect.element(output()).toBeVisible();
+  expect(middles(tree())).toEqual(reordered);
+  expect(middles(output())).toEqual(reordered);
+  const local = { order: reordered };
+  expect(calls.filter((call) => call.path === preview).at(-1)?.body).toMatchObject({
+    document: profile.document,
+    route_override: local,
+  });
+  await save().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]).toMatchObject({
+    path: routeUrl,
+    method: "PUT",
+    match: route.etag,
+    body: {
+      message_profile: { route_override: local },
+    },
+  });
+});
 
 test.each([false, null])(
   "ready=%s blocks all profile requests even on a direct link",
