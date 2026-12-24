@@ -323,10 +323,12 @@ buttons follow the Destination and current status. Their preview has no executab
 
 ### Thread previews
 
-In `previewMessageProfile`, set `event` to preview a Thread reply. Add `alert_group_id` and a positive
-`event_seq` from its Timeline to preview just that queued event with the draft, even when batched.
-An event number requires both the Alert Group and the matching event name. A missing match gives
-404. The usual sample permissions and retention apply. For a pointer set `republication: true`
+In `previewMessageProfile`, set `event` to preview a Thread reply. Add `alert_group_id` and
+`timeline_entry_id` using the lifecycle entry's public `id` (`TE`) from that Alert Group's Timeline.
+This selects just that event even in a batch. The event name, entry and Alert Group must match.
+A missing match gives 404. The usual sample permissions and retention apply. A captured Page also
+requires `destinations:read` and uses a reply from the requested channel. With multiple matching
+Destinations, pass `destination_id` to select one. An ambiguous choice gives 422. For a pointer set `republication: true`
 without either event field. Conflicting inputs give 422. Omit all three fields for a Root message.
 The optional `thread_event` result carries the essential notice and inert actions. Read `output`
 for the full text and the Alerts and Links sections for visible detail. A degraded notice preserves

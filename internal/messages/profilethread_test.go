@@ -20,6 +20,8 @@ import (
 	"github.com/muster-io/muster/internal/messages/dbgen"
 )
 
+const threadEntry = "TE0000000000AB"
+
 func threadFixture(t *testing.T, g *Source, ch messageprofiles.Channel) (*Renderer, *fakeQueries) {
 	t.Helper()
 	f := &fakeQueries{group: g}
@@ -70,10 +72,10 @@ func TestProfileThreadCapturedEpisodes(t *testing.T) {
 			t.Fatalf("replay: %+v %v %s", got, err, got.Text())
 		}
 	}
-	in.Blocks, in.Thread, in.Event, in.EventSeq = in.Blocks[:2], style, EventAlertsAdded, 9
-	f.thread = dbgen.GetThreadPreviewRow{EventData: queued.EventData, RetentionAlertDetailsDays: 90}
+	in.Blocks, in.Thread, in.Event, in.TimelineEntryID = in.Blocks[:2], style, EventAlertsAdded, threadEntry
+	f.thread = dbgen.GetThreadPreviewRow{Seq: 9, EventData: queued.EventData, RetentionAlertDetailsDays: 90}
 	preview := mustLinkPreview(t, r, in)
-	if preview.ThreadEvent == nil || preview.ThreadEvent.Degraded || preview.ThreadEvent.EventSeq != 9 || !strings.Contains(preview.Output, "old-west") || strings.Contains(preview.Output, "old-east") || f.legacyReads != 0 || len(f.internal) != 0 {
+	if preview.ThreadEvent == nil || preview.ThreadEvent.Degraded || preview.ThreadEvent.TimelineEntryID != threadEntry || !strings.Contains(preview.Output, "old-west") || strings.Contains(preview.Output, "old-east") || f.legacyReads != 0 || len(f.internal) != 0 {
 		t.Fatalf("single preview %+v", preview)
 	}
 	f.fail["GetThreadPreview"] = pgx.ErrNoRows
@@ -116,6 +118,11 @@ func TestProfileThreadLegacyAndExpiry(t *testing.T) {
 		t.Fatalf("mixed: %q", got)
 	}
 	f.fail["ListLegacyThreadAlerts"] = errBoom
+	snooze := in
+	snooze.Event = EventSnoozeEnded
+	if got := run(snooze); got != "Snooze ended while alerts still fire." {
+		t.Fatalf("old Snooze attributed to a surviving Alert: %q", got)
+	}
 	old := one
 	old.Body = "rendered text"
 	if got := run(queuedEvents(t, old)); got != "rendered text" {
@@ -176,10 +183,10 @@ func TestProfileThreadLinks(t *testing.T) {
 	f := &fakeQueries{group: g}
 	r, store := linkRenderer(t, f)
 	in := linkRequest(g, "shared")
-	in.Event, in.EventSeq = EventAlertsAdded, 3
+	in.Event, in.TimelineEntryID = EventAlertsAdded, threadEntry
 	in.Blocks[2].Settings["rules"] = []string{firstRule}
 	in.Thread = map[string]any{"labels": []string{"pod"}, "format": "d", "order": "label", "order_label": "pod", "limit": 1}
-	f.thread = dbgen.GetThreadPreviewRow{EventData: queuedEvents(t, captured(in.Event, 3, g.Alerts...)).EventData, RetentionAlertDetailsDays: 90}
+	f.thread = dbgen.GetThreadPreviewRow{Seq: 3, EventData: queuedEvents(t, captured(in.Event, 3, g.Alerts...)).EventData, RetentionAlertDetailsDays: 90}
 	for _, placement := range []string{"shared", "beside_alert", "label"} {
 		in.Thread["placement"] = placement
 		out := mustLinkPreview(t, r, in)
@@ -227,8 +234,8 @@ func TestProfileThreadNotices(t *testing.T) {
 			if (event == EventAttached || event == EventDetached) && (!strings.Contains(got.Text(), "#29") || !strings.Contains(got.Text(), "zoe")) {
 				t.Fatalf("relationship %s", got.Text())
 			}
-			f.thread = dbgen.GetThreadPreviewRow{EventData: queued.EventData, Mentions: queued.Mentions, RetentionAlertDetailsDays: 1}
-			sample := mustLinkPreview(t, r, ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML}, Event: event, EventSeq: 6})
+			f.thread = dbgen.GetThreadPreviewRow{Seq: 6, EventData: queued.EventData, Mentions: queued.Mentions, RetentionAlertDetailsDays: 1}
+			sample := mustLinkPreview(t, r, ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML}, Event: event, TimelineEntryID: threadEntry})
 			if sample.ThreadEvent == nil || sample.ThreadEvent.Notice != got.Blocks[0].Text || (sample.ThreadEvent.Buttons != nil) != (event == EventReminder) {
 				t.Fatalf("preview %s: %+v", event, sample)
 			}
@@ -263,8 +270,8 @@ func TestProfileThreadNoticeInput(t *testing.T) {
 	f.notice = raw
 	g.Title, g.Alerts[1].Labels["pod"] = "later", "refire"
 	f.fail["ListRenderAlerts"] = errBoom
-	f.thread = dbgen.GetThreadPreviewRow{EventData: queuedEvents(t, e).EventData, RetentionAlertDetailsDays: 90}
-	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML}, Event: e.Event, EventSeq: e.Seq, AckTimeoutNotice: new(notice)}
+	f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queuedEvents(t, e).EventData, RetentionAlertDetailsDays: 90}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML}, Event: e.Event, TimelineEntryID: threadEntry, AckTimeoutNotice: new(notice)}
 	if got := mustLinkPreview(t, r, in); got.Output != "notice pod-2 PodDown" || f.noticeReads != 1 || got.ThreadEvent.Degraded {
 		t.Fatalf("notice preview %+v", got)
 	}
@@ -314,53 +321,58 @@ func TestProfileThreadLineGroupAtEvent(t *testing.T) {
 func TestProfileThreadBuiltinAckLinksAtEvent(t *testing.T) {
 	g := linkSample()
 	g.Alerts = g.Alerts[:1]
+	delete(g.CommonLabels, "environment")
 	a := &g.Alerts[0]
-	a.GeneratorURL = "https://source/old"
+	a.GeneratorURL = "https://source/old?g0.expr=up%7Bold%7D"
 	a.Annotations = map[string]string{"runbook_url": "https://runbook/old", "dashboard_url": "https://dash/old", "why": "large-secret"}
 	in := linkRequest(g, "shared")
-	in.Blocks[2].Settings["rules"] = []string{firstRule}
+	in.Blocks[2].Settings["rules"] = []string{firstRule, secondRule}
 	ch := messageprofiles.Channel{Blocks: in.Blocks}
 	r, f := threadFixture(t, g, ch)
 	preview, store := linkRenderer(t, f)
 	store.rules[0].ScopeType = links.ScopeAlertGroup
 	store.rules[0].ScopeLabel.Valid = false
-	store.rules[0].UrlTemplate = `{{ lookup "hosts" .Labels.cluster "address" }}/{{ .Status }}`
+	store.rules[0].UrlTemplate = links.ExploreTemplate
+	store.rules[1].UrlTemplate = `{{ lookup "hosts" .CommonLabels.cluster "address" }}/{{.Labels.node}}/{{.Value}}`
 	store.host = "https://lookup.example.org"
 	r.links = preview.links.(previewRuleService).Service
 	e := captured(EventAckTimeout, 4)
-	if raw, err := r.CaptureThread(t.Context(), nil, g, &e, MarkupHTML); err != nil || raw != nil || e.Notice {
-		t.Fatalf("extra input %s %v", raw, err)
+	input, err := r.CaptureThread(t.Context(), nil, g, &e, MarkupHTML)
+	if err != nil || !e.Notice || !e.LinksOnly || len(input) == 0 || strings.Contains(string(input), "large-secret") {
+		t.Fatalf("compact Ack input: %s %v", input, err)
 	}
+	f.notice = input
 	queued := queuedEvents(t, e)
 	if strings.Contains(string(queued.EventData), "large-secret") || strings.Contains(string(queued.EventData), `"alerts"`) {
 		t.Fatalf("stored Alert maps: %s", queued.EventData)
 	}
-	f.thread = dbgen.GetThreadPreviewRow{EventData: queued.EventData, RetentionAlertDetailsDays: 90}
+	f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queued.EventData, RetentionAlertDetailsDays: 90}
 	f.fail["ListRenderAlerts"] = errBoom
 	a.GeneratorURL = "https://source/refire"
 	a.Annotations["runbook_url"] = "https://runbook/refire"
 	a.Annotations["dashboard_url"] = "https://dash/refire"
 	a.Episode++
+	a.Labels["pod"], a.Labels["node"] = "refire", "refire"
 	g.CommonLabels["cluster"] = "later"
 	store.host = "https://changed.example.org"
 	got, err := r.Reply(t.Context(), nil, g.ID, queued)
-	if err != nil || len(got.Links) != 5 || f.noticeReads != 0 {
+	if err != nil || len(got.Links) != 6 || f.noticeReads != 1 {
 		t.Fatalf("built-in notice %+v, %v", got, err)
 	}
-	in.Event, in.EventSeq = e.Event, e.Seq
+	in.Event, in.TimelineEntryID = e.Event, threadEntry
 	sample := mustLinkPreview(t, preview, in)
 	for _, m := range []Message{got, sample.Message} {
 		raw, _ := json.Marshal(m.Links)
-		if strings.Contains(string(raw), "refire") || !strings.Contains(string(raw), "https://changed.example.org/firing") || strings.Count(string(raw), "/old") != 3 {
+		if strings.Contains(string(raw), "refire") || !strings.Contains(string(raw), "https://changed.example.org/east/pod-10") || !strings.Contains(string(raw), "https://changed.example.org/explore?") || !strings.Contains(string(raw), "up%7Bold%7D") || strings.Count(string(raw), "/old") != 3 {
 			t.Fatalf("incorrect notice URLs: %s", raw)
 		}
 	}
-	if sample.Sections[2].Links == nil || len(sample.Sections[2].Links.Items) != 4 {
+	if sample.Sections[2].Links == nil || len(sample.Sections[2].Links.Items) != 5 {
 		t.Fatalf("missing notice links: %+v", sample)
 	}
 	in.Blocks[0], in.Blocks[2] = in.Blocks[2], in.Blocks[0]
 	first := mustLinkPreview(t, preview, in)
-	if first.Sections[0].Links == nil || len(first.Sections[0].Links.Items) != 4 || first.Message.Blocks[0].Links[4].Kind != links.KindSource || first.ThreadEvent.Notice != sample.ThreadEvent.Notice {
+	if first.Sections[0].Links == nil || len(first.Sections[0].Links.Items) != 5 || first.Message.Blocks[0].Links[5].Kind != links.KindSource || first.ThreadEvent.Notice != sample.ThreadEvent.Notice {
 		t.Fatalf("lost links in first position: %+v", first)
 	}
 	// Removing a custom notice still uses its original source addresses.
@@ -377,11 +389,112 @@ func TestProfileThreadBuiltinAckLinksAtEvent(t *testing.T) {
 	old.presentation.AckTimeout = ""
 	got, err = r.Reply(t.Context(), nil, g.ID, queuedEvents(t, e))
 	after, _ := json.Marshal(got.Links)
-	if err != nil || !strings.Contains(string(after), "before-removal") || strings.Contains(string(after), "refire") || f.noticeReads != 1 {
+	if err != nil || !strings.Contains(string(after), "before-removal") || strings.Contains(string(after), "refire") || f.noticeReads != 4 {
 		t.Fatalf("notice removal: %s %v", after, err)
 	}
 	queued.EventData = nil
 	if got, err = r.Reply(t.Context(), nil, g.ID, queued); err != nil || len(got.Links) != 1 {
 		t.Fatalf("legacy URL guessed %+v %v", got, err)
+	}
+}
+
+func TestProfileThreadEventLinkIsolation(t *testing.T) {
+	g := linkSample()
+	in := linkRequest(g, "beside_alert")
+	in.Blocks[2].Settings["rules"] = []string{firstRule}
+	in.Thread = map[string]any{"format": "d", "labels": []string{"pod"}, "single": "all", "order": "label", "order_label": "pod"}
+	in.Event = EventAlertsAdded
+	ch := messageprofiles.Channel{Blocks: in.Blocks, Thread: in.Thread}
+	r, f := threadFixture(t, g, ch)
+	preview, store := linkRenderer(t, f)
+	store.prodOnly = true
+	r.links = preview.links.(previewRuleService).Service
+	prod, dev := captured(in.Event, 10, g.Alerts[0]), captured(in.Event, 11, g.Alerts[1])
+	for i, event := range []*ThreadEventData{&prod, &dev} {
+		cluster := []string{"prod", "dev"}[i]
+		event.Alerts[0].Labels["cluster"] = cluster
+		g.CommonLabels = map[string]string{"cluster": cluster}
+		if _, err := r.CaptureThread(t.Context(), nil, g, event, MarkupHTML); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, events := range [][]ThreadEventData{{prod, dev}, {dev, prod}} {
+		before := store.reads
+		got, err := r.Reply(t.Context(), nil, g.ID, queuedEvents(t, events...))
+		if err != nil || store.reads-before != 1 || !strings.Contains(got.Text(), "https://logs/east") || strings.Contains(got.Text(), "https://logs/west") || len(got.Blocks) != 2 || len(got.Blocks[1].Rows) != 2 || got.Blocks[1].Rows[0].AlertID != dev.Alerts[0].AlertID || len(got.Blocks[1].Rows[0].Links) != 0 || len(got.Blocks[1].Rows[1].Links) != 1 {
+			t.Fatalf("mixed event contexts: %+v err %v reads %d", got, err, store.reads-before)
+		}
+		for _, e := range events {
+			f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queuedEvents(t, events...).EventData, RetentionAlertDetailsDays: 10}
+			in.TimelineEntryID = threadEntry
+			out := mustLinkPreview(t, preview, in)
+			if strings.Contains(out.Output, "https://logs/east") != (e.Seq == prod.Seq) || strings.Contains(out.Output, "https://logs/west") {
+				t.Fatalf("wrong event Link: %s", out.Output)
+			}
+		}
+	}
+	// A missing older member cannot erase the sole remaining event's
+	// matcher input, even though its source is not first in the batch.
+	mixed := queuedEvents(t, prod)
+	mixed.EventSeqs = []int64{9, prod.Seq}
+	got, err := r.Reply(t.Context(), nil, g.ID, mixed)
+	if err != nil || !strings.Contains(got.Text(), "https://logs/east") || strings.Contains(got.Text(), "https://logs/west") {
+		t.Fatalf("lost the surviving event context: %s %v", got.Text(), err)
+	}
+}
+
+func TestProfileThreadCurrentSample(t *testing.T) {
+	g := source("firing", 1003)
+	for i := range g.Alerts {
+		a := &g.Alerts[i]
+		a.AlertID, a.IntegrationID, a.Episode, a.Firing = int64(i+1), "NT0000000000AB", 1, true
+	}
+	// Two old rows are hidden by a refire and a later move respectively.
+	g.Alerts[1001].AlertID, g.Alerts[1001].superseded, g.Alerts[1001].Firing = 1, true, false
+	g.Alerts[0].Episode = 2
+	g.Alerts[1002].superseded, g.Alerts[1002].Firing = true, false
+	g.Alerts[1000].Labels["node"] = "oldest"
+	f := &fakeQueries{group: g}
+	r, _ := linkRenderer(t, f)
+	in := linkRequest(g, "beside_alert")
+	in.Blocks[1].Settings = map[string]any{"order": "oldest", "format": "d", "labels": []string{"pod"}, "limit": 1}
+	in.Blocks[2].Settings["rules"] = []string{firstRule}
+	in.Thread = in.Blocks[1].Settings
+	root := mustLinkPreview(t, r, in)
+	in.Event = EventAlertsAdded
+	got := mustLinkPreview(t, r, in)
+	for _, result := range []ProfilePreview{root, got} {
+		list := result.Sections[1]
+		if list.Block.Firing != 1001 || list.Block.Resolved != 0 || len(list.Block.Rows) != 1 || list.Block.Rows[0].AlertID != 1001 || list.Block.Rows[0].IntegrationID != "NT0000000000AB" || list.Alerts.MoreFiring != 1000 || !strings.Contains(result.Output, "https://logs/oldest") {
+			t.Fatalf("limited or stale preview: %+v %s", list, result.Output)
+		}
+	}
+	if !strings.Contains(got.Output, "New alerts (1001)") {
+		t.Fatalf("wrong notice: %s", got.Output)
+	}
+}
+
+func TestProfileThreadPageSample(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		g := linkSample()
+		g.Route.Language = lang
+		r, f := threadFixture(t, g, messageprofiles.Channel{})
+		e := captured(EventPaged, 11)
+		e.Title = "original route"
+		e.Page = &PageInput{Source: PageSourceTeam, ChainTeam: "infra", OnCallTeam: "payments", Schedule: "Main", Step: 2, Importance: "important", AgainSeconds: 300, Messenger: "telegram", Unlinked: []string{"alex"}}
+		queue := queuedEvents(t, e)
+		queue.Page = &PageInput{Mentioned: true}
+		f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queue.EventData, RetentionAlertDetailsDays: 1, Matches: 2}
+		in := ProfileRequest{Event: e.Event, TimelineEntryID: threadEntry, PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML, Language: lang}}
+		if _, err := r.PreviewProfile(t.Context(), in); !errors.Is(err, ErrThreadDestination) {
+			t.Fatalf("ambiguous Page %v", err)
+		}
+		in.DestinationID = "DS0000000000AC"
+		f.thread.Matches = 1
+		preview := mustLinkPreview(t, r, in)
+		got, err := r.Reply(t.Context(), nil, g.ID, queue)
+		if err != nil || got.Lead == nil || preview.Message.Lead != nil || preview.ThreadEvent.Notice != got.Blocks[0].Text || got.Blocks[0].Text != strings.Join(PageMessage(lang, e.Title, g.TimeZone, g.Status, *e.Page).Lines, "\n") || !strings.Contains(preview.Output, "payments Main") || !strings.Contains(preview.Output, "infra") || !strings.Contains(preview.Output, "alex") {
+			t.Fatalf("page %s %+v %+v %v", lang, preview, got, err)
+		}
 	}
 }

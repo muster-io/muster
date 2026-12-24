@@ -36,11 +36,8 @@ export interface MessageProfileDraft {
   stored_snapshot_id?: PublicId;
   destination_id?: PublicId;
   event?: LifecycleEvent;
-  /**
-     * One queued event in alert_group_id matching event, including a member of a batch.
-     * @minimum 1
-     */
-  event_seq?: number;
-  /** Preview the pointer to a newer Publication. Excludes event and event_seq. */
+  /** The TE identifier of the matching lifecycle entry in this Alert Group's Timeline, even in a batch. */
+  timeline_entry_id?: PublicId;
+  /** Preview the pointer to a newer Publication. Excludes event and timeline_entry_id. */
   republication?: boolean;
 }

@@ -3,6 +3,7 @@
  * Do not edit manually.
  */
 import type { ButtonBlock } from './buttonBlock';
+import type { PublicId } from './publicId';
 
 /**
  * A Thread reply without a Root heading. The notice carries the mandatory event text.
@@ -12,7 +13,7 @@ import type { ButtonBlock } from './buttonBlock';
 export interface ThreadPresentation {
   /** The event name or republication for a pointer. */
   kind: string;
-  event_seq?: number;
+  timeline_entry_id?: PublicId;
   notice: string;
   /** Original Alert details were unavailable or could not be attributed safely. */
   degraded: boolean;

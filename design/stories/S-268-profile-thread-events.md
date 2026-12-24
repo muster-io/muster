@@ -18,6 +18,7 @@ files_touched:
   - internal/db/migrations/0093_thread_presentation_data.down.sql
   - internal/delivery/editwindow.go
   - internal/delivery/enqueue.go
+  - internal/delivery/pages.go
   - internal/delivery/query.sql
   - internal/delivery/render.go
   - internal/delivery/threads.go
@@ -32,7 +33,10 @@ files_touched:
   - internal/groups/query.sql
   - internal/groups/snooze.go
   - internal/groups/transitions.go
+  - internal/links/render.go
   - internal/messageprofiles/validate.go
+  - internal/messages/profilelinks.go
+  - internal/messages/profilelinks_test.go
   - internal/messages/profilepreview.go
   - internal/messages/profiletemplates.go
   - internal/messages/profiletemplates_test.go
@@ -44,6 +48,8 @@ files_touched:
   - internal/messages/replies.go
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
+  - test/e2e/pages_test.go
+  - test/e2e/profile_labels_and_annotations_test.go
   - test/e2e/thread_presentation_test.go
   - test/e2e/profile_thread_events_test.go
   - test/upgrade/migrations_test.go
@@ -94,7 +100,7 @@ replica, including all original event numbers and the notification and Mention d
 
 Use two Integrations with one fingerprint, distinct labels, annotations and Source URLs. Change a Static
 label, continue and resolve an Alert and refire it while a reply waits. Inspect exact identities and
-values on the queued events and compare delivery and preview by event number through the real handler.
+values on the queued events and compare delivery and preview by Timeline entry ID through the real handler.
 Exercise replacement, Reopen, Snooze end, common and separate Thread settings including link placement,
 the limit and exclusions. Check Alert links after the display order changes. Verify English and Russian
 bodies and semantic blocks for all supported replies, including Page by Mention, the separate pointer
@@ -112,6 +118,23 @@ the private data from ordinary Timeline reads, exports, webhook bodies and API r
 For a built-in Ack Timeout change the Alerts' Source, Runbook and Dashboard URLs before sending.
 Only the original addresses may appear. Check the pinned rule selection against live Lookup data,
 including missing prior details, without retaining a second template context.
+
+Select a real event by its public `TE` ID from the Timeline API. Reject mismatched events, groups
+and inaccessible Destinations. For a Page, use one authorized Destination in the requested channel.
+Require an explicit choice for an ambiguous match. Compare the inert English and Russian preview to
+Page delivery for a Team, Schedule, people, importance and repeat interval. Keep Mention delivery unchanged.
+Without a Timeline sample, compare a Thread with the equivalent Root over 1001 Alerts, including
+a refire, a later move, the oldest row, counts, Integration identity and Links. Extend
+`TestProfileLabelsAndAnnotations` so the same real membership feeds both renders.
+
+On both PostgreSQL versions queue a previous writer's Snooze end with an Alert that joined and resolved
+during the Snooze beside an older Alert with the same fingerprint. Also process two Snapshots received
+before the first event. A later update must not supply annotations or URLs even when the receipt time
+precedes the event. Exercise delivery and preview, including an unchanged control.
+Combine events with different common labels in both orders. Check matchers, owner labels, Explore
+expressions and updated Lookup data independently of display order. Read selected rules once per batch.
+Measure a built-in Ack Timeout with Links enabled against the same input with Links off. Only the former
+needs a compact shared context. Neither may retain unrelated annotation maps.
 
 **Failure check.** An old queued body remains usable. If only an ambiguous fingerprint survives and there is no body, deliver the safe event text without guessing a source or dropping the reply.
 
@@ -133,6 +156,15 @@ None.
 - Pass the optional Thread settings `placement` and `links_enabled` to S-279 and S-282. They inherit
   the Links block when absent and cannot add a Link rule ID. The public preview exposes only visible
   data and uses the usual permissions for a sample and all referenced resources.
+- The Timeline already supplies public entry IDs. Keep event sequences private and use those IDs in
+  drafts and previews. Page text varies by Destination. Reuse the Page display input and renderer
+  while retaining the original decision about who receives a Mention.
+- A built-in notice with Links needs the ordered original label owners and source expressions for
+  Explore and label rules. Reuse the private Timeline column for that smaller input. A template on
+  any real recipient requires the full input instead. Save only one input for the event.
+- Keep these corrections in the same review because the same captured data drives both preview and
+  delivery. The additional test and implementation paths cover Page composition and rule evaluation
+  in batches. Review storage and readers first, then composition and public samples.
 - Suggested commit — `feat(messages): render Thread replies from the correct Alert episode`.
 
 ## Coverage

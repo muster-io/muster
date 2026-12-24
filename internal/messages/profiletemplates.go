@@ -129,8 +129,8 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 			}
 			start := r.real.Now()
 			rowGroup := group
-			if a.threadGroup != nil {
-				rowGroup = *a.threadGroup
+			if a.threadValues != nil {
+				rowGroup = a.threadValues.Group
 			}
 			text, err := r.execute(TemplateLine, source, SafeLine(alertData(a, loc), rowGroup, in.Format))
 			if in.attempt != nil {

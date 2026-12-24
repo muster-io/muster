@@ -163,7 +163,6 @@ const ReadAlerts = 1000
 // button set of the Destination a test message or a preview is for, which TestRoot applies (C-16.FR-4); nil shows
 // every button. Delivery applies each Destination's set to the Root messages it stores (ShownButtons).
 type Source struct {
-	threadGroupOnly   bool
 	presentation      *Presentation
 	ID                int64
 	PublicID          string
@@ -279,9 +278,9 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
-	superseded  bool
-	sampleIndex int
-	threadGroup *templates.AlertGroup
+	superseded   bool
+	sampleIndex  int
+	threadValues *threadValues
 	// Only an Alert Group read for a profile supplies membership identity.
 	AlertID       int64             `json:"alert_id"`
 	IntegrationID string            `json:"integration_id"`
@@ -394,13 +393,7 @@ func (r *Renderer) withLinks(ctx context.Context, db DBTX, src *Source) error {
 
 // linkInput is src as its links are computed from: the values as received.
 func (r *Renderer) linkInput(src *Source) links.Input {
-	data := r.data(src)
-	if src.threadGroupOnly {
-		// The built-in Ack Timeout is firing. Its link context deliberately
-		// has no full Alert list from which to infer the status.
-		data.Status = templates.StatusFiring
-	}
-	return links.Input{Group: src.PublicID, Route: src.Route.PublicID, Data: data}
+	return links.Input{Group: src.PublicID, Route: src.Route.PublicID, Data: r.data(src)}
 }
 
 // Presentation is independent of its sources. The legacy column on the row

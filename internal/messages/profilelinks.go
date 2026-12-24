@@ -72,6 +72,9 @@ func linkBlock(blocks []messageprofiles.Block) int {
 // Keep the Link rule context independent of the user's display limit and
 // order. A live document always supplies a concrete list, even when empty.
 func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, labels profileLabels, blocks []messageprofiles.Block, preview bool) (*profileLinks, error) {
+	return r.readBatchLinks(ctx, db, labels, blocks, preview, nil)
+}
+func (r *Renderer) readBatchLinks(ctx context.Context, db DBTX, labels profileLabels, blocks []messageprofiles.Block, preview bool, batch *links.Batch) (*profileLinks, error) {
 	src := labels.src
 	index := linkBlock(blocks)
 	if index < 0 {
@@ -113,7 +116,7 @@ func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, labels profile
 		out.owners = append(out.owners, ownerOf(a))
 	}
 	in := r.linkInput(&sample)
-	selection := links.Selection{IDs: ids, Preview: preview}
+	selection := links.Selection{IDs: ids, Preview: preview, Batch: batch}
 	// Count before superseded and resolved filtering. A full read can
 	// leave fewer than 1000 eligible rows while still omitting others.
 	if len(tail) > 0 || src.ID != 0 && src.TotalAlerts > int64(len(src.Alerts)) {

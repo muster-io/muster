@@ -194,7 +194,7 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 
 // Reply renders a Thread reply of g, the reply of a Page from its PageInput.
 func (r MessageRenderer) Reply(ctx context.Context, db messages.DBTX, rv ReplyView, g GroupView) (Message, error) {
-	if rv.Page != nil {
+	if rv.Page != nil && (!r.UsesPinnedPresentations() || len(rv.EventData) == 0) {
 		m, err := r.Page(ctx, db, g.ID, *rv.Page)
 		if r.UsesPinnedPresentations() {
 			messages.StructureThread(&m, string(rv.Event))
@@ -206,7 +206,7 @@ func (r MessageRenderer) Reply(ctx context.Context, db messages.DBTX, rv ReplyVi
 		ms[i] = string(m)
 	}
 	return r.Renderer.Reply(ctx, db, g.ID, messages.ReplyInput{Event: string(rv.Event), Seq: rv.Seq,
-		EventSeqs: rv.EventSeqs, EventData: rv.EventData, DetailsSince: rv.DetailsSince, Fingerprints: rv.Fingerprints, Listed: rv.Listed, Mentions: ms, Markup: rv.Markup, After: rv.After,
+		Page: rv.Page, EventSeqs: rv.EventSeqs, EventData: rv.EventData, DetailsSince: rv.DetailsSince, Fingerprints: rv.Fingerprints, Listed: rv.Listed, Mentions: ms, Markup: rv.Markup, After: rv.After,
 		Fallback: rv.Fallback})
 }
 

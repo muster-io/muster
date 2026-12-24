@@ -21,12 +21,16 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/templates"
 )
 
 // Republication is a pointer under the previous Publication, never a lifecycle event.
 const Republication = "republication"
+
+// ErrThreadDestination requires a specific authorized Destination for a Page.
+var ErrThreadDestination = errors.New("multiple Page Destinations in this channel")
 
 // ThreadEventData is private to the queue. Each collecting batch keeps one
 // versioned value per sequence, even if the old fingerprint list coalesced.
@@ -41,7 +45,8 @@ type ThreadEventData struct {
 	Alerts        []SourceAlert `json:"alerts,omitempty"`
 	Values        *threadValues `json:"values,omitempty"`
 	Notice        bool          `json:"notice,omitempty"`
-	URLs          []threadURL   `json:"urls,omitempty"`
+	LinksOnly     bool          `json:"-"`
+	Page          *PageInput    `json:"page,omitempty"`
 	Title         string        `json:"title,omitempty"`
 	Reason        string        `json:"reason,omitempty"`
 	Cause         string        `json:"cause,omitempty"`
@@ -64,15 +69,8 @@ type threadValues struct {
 	CommonAnnotations map[string]string    `json:"common_annotations,omitempty"`
 }
 
-// A built-in notice needs the actual source addresses, not Alert maps.
-type threadURL struct {
-	AlertID int64  `json:"alert_id"`
-	Episode int64  `json:"episode"`
-	Kind    string `json:"kind"`
-	URL     string `json:"url"`
-}
-
 type threadNotice struct {
+	LinksOnly  bool          `json:"links_only,omitempty"`
 	Values     threadValues  `json:"values"`
 	Alerts     []SourceAlert `json:"alerts"`
 	Superseded []int         `json:"superseded,omitempty"`
@@ -104,22 +102,24 @@ func (r *Renderer) CaptureThread(ctx context.Context, db DBTX, src *Source, e *T
 			return nil, nil
 		}
 		ch := p.Channels[channelName(markup)]
-		if cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice)) == "" {
-			if e.Values == nil && linkBlock(ProfileRequest{Event: EventAckTimeout, Blocks: ch.Blocks, Thread: ch.Thread}.withThread().Blocks) >= 0 {
-				v := values()
-				v.CommonAnnotations = nil
-				e.Values = &v
-				e.URLs = noticeURLs(src.Alerts)
-			}
+		linksOnly := cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice)) == ""
+		if linksOnly && (e.Notice || linkBlock(ProfileRequest{Event: EventAckTimeout, Blocks: ch.Blocks, Thread: ch.Thread}.withThread().Blocks) < 0) {
 			return nil, nil
 		}
-		e.Values, e.URLs = nil, nil
-		input := threadNotice{Values: values(), Alerts: src.Alerts}
-		for i, a := range src.Alerts {
+		input := threadNotice{Values: values(), Alerts: src.Alerts, LinksOnly: linksOnly}
+		if linksOnly {
+			input.Alerts = slices.Clone(src.Alerts)
+			input.Values.CommonAnnotations = noticeAddresses(src.CommonAnnotations)
+		}
+		for i, a := range input.Alerts {
+			if linksOnly {
+				input.Alerts[i].Annotations = noticeAddresses(a.Annotations)
+			}
 			if a.superseded {
 				input.Superseded = append(input.Superseded, i)
 			}
 		}
+		e.LinksOnly = linksOnly
 		raw, err := json.Marshal(input)
 		if err != nil {
 			return nil, fmt.Errorf("encode Ack Timeout notice: %w", err)
@@ -145,26 +145,19 @@ func (r *Renderer) CaptureThread(ctx context.Context, db DBTX, src *Source, e *T
 	return nil, nil
 }
 
-func noticeURLs(alerts []SourceAlert) []threadURL {
-	var urls []threadURL
-	seen := map[string]bool{}
-	for _, a := range alerts {
-		if a.superseded {
-			continue
-		}
-		add := func(kind, raw string) {
-			if u := templates.SafeURL(raw); u != "" && !seen[u] {
-				seen[u] = true
-				urls = append(urls, threadURL{AlertID: a.AlertID, Episode: a.Episode, Kind: kind, URL: u})
+// Preserve only URL annotations for a built-in notice. Owner labels and
+// GeneratorURL are needed by current label rules and Explore at send time.
+func noticeAddresses(values map[string]string) map[string]string {
+	var m map[string]string
+	for _, key := range []string{"runbook_url", "dashboard_url"} {
+		if address := templates.SafeURL(values[key]); address != "" {
+			if m == nil {
+				m = make(map[string]string)
 			}
-		}
-		add(links.KindRunbook, a.Annotations["runbook_url"])
-		add(links.KindDashboard, a.Annotations["dashboard_url"])
-		if a.Firing {
-			add(links.KindSource, a.GeneratorURL)
+			m[key] = address
 		}
 	}
-	return urls
+	return m
 }
 
 func threadRows(event string) bool {
@@ -187,18 +180,20 @@ func ThreadSupported(event string) bool {
 // ThreadPresentation contains only display data. The actions remain on
 // Message and preview supplies labels without signing or executing them.
 type ThreadPresentation struct {
-	Kind, Notice string
-	EventSeq     int64
-	Degraded     bool
-	Buttons      *ButtonBlock
+	Kind, Notice    string
+	TimelineEntryID string
+	Degraded        bool
+	Buttons         *ButtonBlock
 }
 
 type threadInput struct {
+	current  bool
 	entry    dbgen.GetReplyEntryRow
 	bodies   []string
 	degraded bool
 	mentions []string
-	urls     []threadURL
+	page     *PageInput
+	count    int64
 }
 
 func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in ReplyInput, profile ProfileRequest) (threadInput, error) {
@@ -234,7 +229,7 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 		}
 		events[seq] = e
 	}
-	if len(missing) > 0 && threadRows(in.Event) && len(in.Fingerprints) > 0 {
+	if len(missing) > 0 && threadRows(in.Event) && in.Event != EventSnoozeEnded && len(in.Fingerprints) > 0 {
 		rows, err := q.ListLegacyThreadAlerts(ctx, dbgen.ListLegacyThreadAlertsParams{OrgID: r.orgID, AlertGroupID: src.ID, Since: in.DetailsSince, Seqs: missing,
 			Fingerprints: in.Fingerprints, Event: pgtype.Text{String: in.Event, Valid: true}})
 		if err != nil {
@@ -286,21 +281,20 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 			input.entry = dbgen.GetReplyEntryRow{OwnerName: e.Owner, ReplacedLabel: e.ReplacedLabel, FromStatus: e.FromStatus, Reason: e.Reason, Cause: e.Cause,
 				MissedCount: e.MissedCount, OtherNumber: e.OtherNumber, ActorKind: e.ActorKind, ActorLogin: e.ActorLogin}
 			src.FiringCount, src.Owner, src.ResolveReason, src.Title = e.FiringCount, e.Owner, e.Reason, e.Title
-			if in.Event == "paged" {
+			if in.Event == EventPaged {
 				src.Route.Name = e.Title
+				input.page = e.Page
+				if e.Page == nil {
+					input.degraded = true
+				}
 			}
 			if e.Values != nil {
 				e.Values.apply(src)
 			}
 		}
-		if in.Event == EventAckTimeout && !custom {
-			input.urls = e.URLs
-			src.threadGroupOnly = true
-		}
-		// Removing a notice before a queued delivery needs its original
-		// sources only if that channel still displays links. Another channel
-		// in the same transaction can also use the built-in notice.
-		if in.Event == EventAckTimeout && (custom || e.Notice && linkBlock(profile.withThread().Blocks) >= 0) {
+		// A custom notice and built-in Links share one entry. A newly
+		// configured template cannot run on the compact representation.
+		if in.Event == EventAckTimeout && (custom || linkBlock(profile.withThread().Blocks) >= 0) {
 			if !e.Notice {
 				input.degraded = true
 				continue
@@ -321,24 +315,20 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 					src.Alerts[i].superseded = true
 				}
 			}
-			if !custom {
-				input.urls = noticeURLs(src.Alerts)
-				src.Alerts = nil
-				src.CommonAnnotations = nil
+			if custom && notice.LinksOnly {
+				input.degraded = true
 			}
 			continue
+		}
+		if e.Values == nil {
+			e.Values = &threadValues{Group: templates.AlertGroup{Number: src.Number, URL: r.GroupURL(src.PublicID)}}
 		}
 		for _, a := range e.Alerts {
 			if a.AlertID <= 0 || a.Episode <= 0 || a.IntegrationID == "" || a.Fingerprint == "" || a.Labels == nil {
 				input.degraded = true
 				continue
 			}
-			if e.Values != nil {
-				a.threadGroup = &e.Values.Group
-			} else {
-				// Another event in this batch may have supplied its own title.
-				a.threadGroup = &templates.AlertGroup{Number: src.Number, URL: r.GroupURL(src.PublicID)}
-			}
+			a.threadValues = e.Values
 			src.Alerts = append(src.Alerts, a)
 		}
 	}
@@ -401,8 +391,8 @@ func (input threadInput) lines(src *Source, event, groupURL string) []string {
 			lines = append(lines, T(lang, "reply.newAlertsRemoveAck", Args{"owner": Value(e.OwnerName)}))
 		}
 		text = T(lang, "reply.alertsUnknown", nil)
-		if len(src.Alerts) > 0 && !input.degraded {
-			text = T(lang, "reply.alertsAdded", Args{"count": strconv.Itoa(len(src.Alerts))})
+		if input.count > 0 && !input.degraded {
+			text = T(lang, "reply.alertsAdded", Args{"count": strconv.FormatInt(input.count, 10)})
 		}
 	case EventAlertReplaced:
 		text = T(lang, "reply.replacedUnknown", nil)
@@ -439,21 +429,25 @@ func (input threadInput) lines(src *Source, event, groupURL string) []string {
 
 func (r *Renderer) previewThread(ctx context.Context, db DBTX, src *Source, in ProfileRequest, set settings, res ProfilePreview) (ProfilePreview, error) {
 	var input threadInput
-	if in.EventSeq > 0 {
-		row, err := r.q(db).GetThreadPreview(ctx, dbgen.GetThreadPreviewParams{OrgID: r.orgID, AlertGroupID: src.ID, Event: in.Event, EventSeq: in.EventSeq})
+	if in.TimelineEntryID != "" {
+		row, err := r.q(db).GetThreadPreview(ctx, dbgen.GetThreadPreviewParams{OrgID: r.orgID, AlertGroupID: src.ID, Event: in.Event, TimelineEntryID: in.TimelineEntryID, Destination: in.DestinationID, Channel: channelName(in.Format)})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return res, ErrNotFound
 		}
 		if err != nil {
 			return res, fmt.Errorf("read Thread sample: %w", err)
 		}
-		input, err = r.threadInput(ctx, db, src, ReplyInput{Event: in.Event, EventSeqs: []int64{in.EventSeq}, EventData: row.EventData,
+		if in.Event == EventPaged && row.Matches > 1 && in.DestinationID == "" {
+			return res, ErrThreadDestination
+		}
+		input, err = r.threadInput(ctx, db, src, ReplyInput{Event: in.Event, EventSeqs: []int64{row.Seq}, EventData: row.EventData,
 			DetailsSince: r.business.Now().UTC().Add(-time.Duration(row.RetentionAlertDetailsDays) * 24 * time.Hour), Mentions: row.Mentions, Fingerprints: row.Fingerprints}, in)
 		if err != nil {
 			return res, err
 		}
 	} else if in.Event == EventAckTimeout || threadRows(in.Event) {
-		if src.ID != 0 {
+		input.current = src.ID != 0
+		if src.ID != 0 && (in.Event == EventAckTimeout || linkBlock(in.withThread().Blocks) >= 0) {
 			if err := r.readRenderAlerts(ctx, db, src, true); err != nil {
 				return res, err
 			}
@@ -489,6 +483,15 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 	if err != nil {
 		return Message{}, err
 	}
+	if queued.Page != nil {
+		// Use the worker's actual Mention decision. An old Page already
+		// carries its target references in the previous queue columns.
+		if input.page == nil {
+			input.page = queued.Page
+		} else {
+			input.page.Mentioned = queued.Page.Mentioned
+		}
+	}
 	if p.Unreadable {
 		input.degraded = true
 		src.Alerts = nil
@@ -521,11 +524,12 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 // event's in-memory sample for both display order and Link rule ownership.
 func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview, src *Source, in ProfileRequest, input threadInput, set settings, m Message, preview bool) (ProfilePreview, error) {
 	event := in.Event
-	kind := &ThreadPresentation{Kind: event, EventSeq: in.EventSeq, Degraded: input.degraded}
+	kind := &ThreadPresentation{Kind: event, TimelineEntryID: in.TimelineEntryID, Degraded: input.degraded}
 	res.ThreadEvent = kind
 	m.Kind, m.Buttons = KindReply, []Button{}
 	notice := event == EventAckTimeout && len(input.bodies) == 0
-	rows := threadRows(event) && len(src.Alerts) > 0 && len(in.Blocks) > 0
+	current := input.current
+	rows := threadRows(event) && (current || len(src.Alerts) > 0) && len(in.Blocks) > 0
 	if notice || rows {
 		if rows {
 			in.Event = EventAlertsAdded
@@ -535,17 +539,23 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 			in.AckTimeoutNotice = nil
 		}
 		sample := *src
-		sample.ID = 0
-		for i := range sample.Alerts {
-			sample.Alerts[i].sampleIndex = i + 1
+		if !current {
+			sample.ID = 0
+			for i := range sample.Alerts {
+				sample.Alerts[i].sampleIndex = i + 1
+			}
 		}
 		var data profileData
+		var err error
 		if rows {
-			data = sampleProfileData(sample.Alerts, profileQuery(in.Blocks, sample.InstanceLabels, set.exclusions))
+			data, err = r.loadProfileData(ctx, r.q(db), &sample, in.Blocks, set.exclusions)
+			if err != nil {
+				return res, err
+			}
+			input.count = data.firing + data.resolved
 		}
 		if !input.degraded || rows {
-			var err error
-			in.links, err = r.readProfileLinks(ctx, db, profileLabels{src: &sample, data: data, exclusions: set.exclusions}, in.Blocks, preview)
+			in.links, err = r.threadLinks(ctx, db, profileLabels{src: &sample, data: data, exclusions: set.exclusions}, in.Blocks, preview)
 			if err != nil {
 				return res, err
 			}
@@ -574,14 +584,6 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 		m.Body = &Body{Text: section.Output, Markup: in.Format}
 		m.Links = []Link{{Text: T(m.Language, "link.open", nil), URL: r.GroupURL(src.PublicID)}}
 		if in.links != nil {
-			for _, hint := range input.urls {
-				if hint.AlertID <= 0 || hint.Episode <= 0 || !slices.Contains([]string{links.KindSource, links.KindRunbook, links.KindDashboard}, hint.Kind) {
-					continue
-				}
-				if address := templates.SafeURL(hint.URL); address != "" {
-					in.links.Links = append(in.links.Links, links.Candidate{Link: links.Link{Kind: hint.Kind, URL: address}, Index: -1})
-				}
-			}
 			shared := in.links.shared(src, in.Format)
 			more := linksOf(shared, m.Language)
 			m.Links = append(m.Links, more...)
@@ -604,9 +606,15 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 	} else {
 		if event == EventAlertsAdded && res.Output == "" {
 			// A hidden or unavailable list should not leave a dangling count.
-			src.Alerts = nil
+			input.count = 0
 		}
-		m.Lines = input.lines(src, event, r.GroupURL(src.PublicID))
+		if event == EventPaged && input.page != nil {
+			p := *input.page
+			p.Mentioned = p.Mentioned && !preview
+			m = PageMessage(m.Language, src.Route.Name, m.TimeZone, m.Colour, p)
+		} else {
+			m.Lines = input.lines(src, event, r.GroupURL(src.PublicID))
+		}
 		if event == EventReminder {
 			if preview {
 				for _, command := range []string{buttons.CommandStillOnIt, buttons.CommandUnacknowledge} {
@@ -637,4 +645,49 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 	}
 	res.Message = m
 	return res, nil
+}
+
+// A collected reply uses a single rule selection, but every event has its
+// own group matchers and Alert owners. Combine only the resulting candidates.
+// Candidate indices address the concatenated owner list before display sorting.
+func (r *Renderer) threadLinks(ctx context.Context, db DBTX, labels profileLabels, blocks []messageprofiles.Block, preview bool) (*profileLinks, error) {
+	alerts := labels.src.Alerts
+	if linkBlock(blocks) < 0 || len(alerts) == 0 || alerts[0].threadValues == nil {
+		return r.readProfileLinks(ctx, db, labels, blocks, preview)
+	}
+	var batch links.Batch
+	var set *profileLinks
+	for len(alerts) > 0 {
+		values := alerts[0].threadValues
+		n := 1
+		for n < len(alerts) && alerts[n].threadValues == values {
+			n++
+		}
+		src := *labels.src
+		values.apply(&src)
+		src.Alerts, alerts = alerts[:n], alerts[n:]
+		part := labels
+		part.src = &src
+		if set == nil && len(alerts) == 0 {
+			return r.readProfileLinks(ctx, db, part, blocks, preview)
+		}
+		part.data.rows = slices.DeleteFunc(slices.Clone(labels.data.rows), func(a SourceAlert) bool { return a.threadValues != values })
+		rules, err := r.readBatchLinks(ctx, db, part, blocks, preview, &batch)
+		if err != nil {
+			return nil, err
+		}
+		if set == nil {
+			set = rules
+			continue
+		}
+		for _, l := range rules.Links {
+			if l.Index >= 0 {
+				l.Index += len(set.owners)
+			}
+			set.Links = append(set.Links, l)
+		}
+		set.owners = append(set.owners, rules.owners...)
+		set.Failed = set.Failed || rules.Failed
+	}
+	return set, nil
 }

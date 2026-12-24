@@ -47,6 +47,17 @@ type pageOfReply struct {
 	page    MentionPage
 }
 
+// pageInput is the common presentation of a Page at enqueue and delivery.
+func pageInput(p dbgen.GetPageReplyRow, messenger, source string) *messages.PageInput {
+	in := &messages.PageInput{Step: int(p.StepNumber), Messenger: messenger, Source: source,
+		ChainTeam: p.ChainTeamName, Importance: p.Importance, AgainSeconds: int(p.AgainSeconds), Again: p.Again,
+		Team: p.TeamName, Everyone: p.Everyone != ""}
+	if p.OnCall {
+		in.OnCallTeam, in.Schedule = p.ScheduleTeamName, p.ScheduleName
+	}
+	return in
+}
+
 // pageReply is what the reply of a Page says and whom it mentions in the Destination d.
 func (w *Worker) pageReply(ctx context.Context, tx dbgen.DBTX, q queries, org int64, row dbgen.GetLeasedReplyRow,
 	d Destination) (pageOfReply, error) {
@@ -61,12 +72,7 @@ func (w *Worker) pageReply(ctx context.Context, tx dbgen.DBTX, q queries, org in
 		return pageOfReply{}, fmt.Errorf("read the people of the page of the thread reply: %w", err)
 	}
 	ids := make(map[int64]string, len(users))
-	in := &messages.PageInput{Step: int(p.StepNumber), Messenger: d.Type, Source: row.PageSource.String,
-		ChainTeam: p.ChainTeamName, Importance: p.Importance, AgainSeconds: int(p.AgainSeconds), Again: p.Again,
-		Team: p.TeamName, Everyone: p.Everyone != ""}
-	if p.OnCall {
-		in.OnCallTeam, in.Schedule = p.ScheduleTeamName, p.ScheduleName
-	}
+	in := pageInput(p, d.Type, row.PageSource.String)
 	var targets []mentions.Target
 	for _, u := range users {
 		ids[u.ID] = u.PublicID

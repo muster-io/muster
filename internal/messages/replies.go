@@ -54,6 +54,7 @@ var windowCauses = []string{"window_ended", "window_closed", "window_deleted"}
 // Fallback with its detail, and what to run once the transaction of the render committed — the counter and the log
 // line of a failure — is handed to After, or run at once when After is nil.
 type ReplyInput struct {
+	Page         *PageInput
 	EventSeqs    []int64
 	EventData    []byte
 	DetailsSince time.Time

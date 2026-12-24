@@ -9793,11 +9793,8 @@ type MessageProfileDraft struct {
 
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
-	Event *LifecycleEvent `json:"event,omitempty"`
-
-	// EventSeq One queued event in alert_group_id matching event, including a member of a batch.
-	EventSeq *int64    `json:"event_seq,omitempty"`
-	Language *Language `json:"language,omitempty"`
+	Event    *LifecycleEvent `json:"event,omitempty"`
+	Language *Language       `json:"language,omitempty"`
 
 	// ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
 	ProfileChannels *ProfileChannels `json:"profile_channels,omitempty"`
@@ -9806,7 +9803,7 @@ type MessageProfileDraft struct {
 	// ProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ProfileId *PublicId `json:"profile_id,omitempty"`
 
-	// Republication Preview the pointer to a newer Publication. Excludes event and event_seq.
+	// Republication Preview the pointer to a newer Publication. Excludes event and timeline_entry_id.
 	Republication *bool `json:"republication,omitempty"`
 
 	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
@@ -9826,6 +9823,9 @@ type MessageProfileDraft struct {
 	// StoredSnapshotId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	StoredSnapshotId *PublicId               `json:"stored_snapshot_id,omitempty"`
 	Thread           *map[string]interface{} `json:"thread,omitempty"`
+
+	// TimelineEntryId The TE identifier of the matching lifecycle entry in this Alert Group's Timeline, even in a batch.
+	TimelineEntryId *PublicId `json:"timeline_entry_id,omitempty"`
 }
 
 // MessageProfileDraftChannel defines model for MessageProfileDraft.Channel.
@@ -13497,12 +13497,14 @@ type ThreadPresentation struct {
 	Buttons *ButtonBlock `json:"buttons,omitempty"`
 
 	// Degraded Original Alert details were unavailable or could not be attributed safely.
-	Degraded bool   `json:"degraded"`
-	EventSeq *int64 `json:"event_seq,omitempty"`
+	Degraded bool `json:"degraded"`
 
 	// Kind The event name or republication for a pointer.
 	Kind   string `json:"kind"`
 	Notice string `json:"notice"`
+
+	// TimelineEntryId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	TimelineEntryId *PublicId `json:"timeline_entry_id,omitempty"`
 }
 
 // TimelineActor Who caused the entry. `system` entries carry the reason in `reason`.
@@ -19578,10 +19580,12 @@ type ClientInterface interface {
 	// link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 	// omits that rule and reports link_rule_failed on the Links section only. A preview never
 	// records a live template result, error or duration.
-	// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+	// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 	// Only a matching event in this Alert Group is available. A missing event returns 404.
 	// Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-	// republication alone instead of event and event_seq.
+	// republication alone instead of event and timeline_entry_id. A captured Page requires
+	// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+	// requested channel are eligible. For multiple matches select one with destination_id (422).
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -19610,10 +19614,12 @@ type ClientInterface interface {
 	// link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 	// omits that rule and reports link_rule_failed on the Links section only. A preview never
 	// records a live template result, error or duration.
-	// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+	// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 	// Only a matching event in this Alert Group is available. A missing event returns 404.
 	// Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-	// republication alone instead of event and event_seq.
+	// republication alone instead of event and timeline_entry_id. A captured Page requires
+	// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+	// requested channel are eligible. For multiple matches select one with destination_id (422).
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -23980,10 +23986,12 @@ func (c *Client) AnalyzeMessageProfileChange(ctx context.Context, params *Analyz
 // link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 // omits that rule and reports link_rule_failed on the Links section only. A preview never
 // records a live template result, error or duration.
-// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 // Only a matching event in this Alert Group is available. A missing event returns 404.
 // Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-// republication alone instead of event and event_seq.
+// republication alone instead of event and timeline_entry_id. A captured Page requires
+// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+// requested channel are eligible. For multiple matches select one with destination_id (422).
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -24022,10 +24030,12 @@ func (c *Client) PreviewMessageProfileWithBody(ctx context.Context, contentType 
 // link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 // omits that rule and reports link_rule_failed on the Links section only. A preview never
 // records a live template result, error or duration.
-// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 // Only a matching event in this Alert Group is available. A missing event returns 404.
 // Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-// republication alone instead of event and event_seq.
+// republication alone instead of event and timeline_entry_id. A captured Page requires
+// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+// requested channel are eligible. For multiple matches select one with destination_id (422).
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -39672,10 +39682,12 @@ type ClientWithResponsesInterface interface {
 	// link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 	// omits that rule and reports link_rule_failed on the Links section only. A preview never
 	// records a live template result, error or duration.
-	// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+	// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 	// Only a matching event in this Alert Group is available. A missing event returns 404.
 	// Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-	// republication alone instead of event and event_seq.
+	// republication alone instead of event and timeline_entry_id. A captured Page requires
+	// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+	// requested channel are eligible. For multiple matches select one with destination_id (422).
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -39704,10 +39716,12 @@ type ClientWithResponsesInterface interface {
 	// link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 	// omits that rule and reports link_rule_failed on the Links section only. A preview never
 	// records a live template result, error or duration.
-	// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+	// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 	// Only a matching event in this Alert Group is available. A missing event returns 404.
 	// Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-	// republication alone instead of event and event_seq.
+	// republication alone instead of event and timeline_entry_id. A captured Page requires
+	// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+	// requested channel are eligible. For multiple matches select one with destination_id (422).
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -63020,10 +63034,12 @@ func (c *ClientWithResponses) AnalyzeMessageProfileChangeWithResponse(ctx contex
 // link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 // omits that rule and reports link_rule_failed on the Links section only. A preview never
 // records a live template result, error or duration.
-// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 // Only a matching event in this Alert Group is available. A missing event returns 404.
 // Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-// republication alone instead of event and event_seq.
+// republication alone instead of event and timeline_entry_id. A captured Page requires
+// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+// requested channel are eligible. For multiple matches select one with destination_id (422).
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -63058,10 +63074,12 @@ func (c *ClientWithResponses) PreviewMessageProfileWithBodyWithResponse(ctx cont
 // link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
 // omits that rule and reports link_rule_failed on the Links section only. A preview never
 // records a live template result, error or duration.
-// A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+// A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
 // Only a matching event in this Alert Group is available. A missing event returns 404.
 // Expired or ambiguous Alert details give a safe notice. A republication pointer uses
-// republication alone instead of event and event_seq.
+// republication alone instead of event and timeline_entry_id. A captured Page requires
+// destinations:read even when destination_id is omitted. Only replies to a Destination in the
+// requested channel are eligible. For multiple matches select one with destination_id (422).
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.

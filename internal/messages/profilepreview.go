@@ -19,7 +19,7 @@ import (
 // ProfileRequest selects the same explicit samples as previewTemplate. A draft
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
-	EventSeq int64
+	TimelineEntryID, DestinationID string
 	PreviewRequest
 	Blocks           []messageprofiles.Block
 	Event            string

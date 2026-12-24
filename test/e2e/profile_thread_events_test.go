@@ -21,6 +21,7 @@ import (
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -54,17 +55,23 @@ func TestProfileThreadEvents(t *testing.T) {
 	const notice = "Notice {{ len .Alerts }} {{ (index .Alerts 0).Labels.pod }}"
 	doc["ack_timeout_notice"] = notice
 	profile = api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+	noLinks := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "No links", "source_id": compactProfile["id"]}), http.StatusCreated)
+	plain := noLinks["document"].(profileJSON)
+	plain["thread"] = profileJSON{"links_enabled": false}
+	noLinks = api.json(http.MethodPut, profileURL(noLinks), draftJSON(t, profileJSON{"document": plain}), http.StatusOK, "If-Match", noLinks["etag"].(string))
 	at := readClock(t, r).Now.UTC().Add(-time.Hour).Truncate(time.Second)
 	type sample struct {
 		name, id   string
 		recipients int
 		custom     bool
 	}
-	cases := []sample{{name: "Single", recipients: 1, custom: true}, {name: "Double", recipients: 2, custom: true}, {name: "Builtin", recipients: 2}}
+	cases := []sample{{name: "Single", recipients: 1, custom: true}, {name: "Double", recipients: 2, custom: true}, {name: "Builtin", recipients: 2}, {name: "Plain", recipients: 2}}
 	for i, v := range cases {
 		route := c.routeOf(v.name, v.name, []string{"alertname", "cluster"}, []string{first, second}[:v.recipients], "")
 		if v.custom {
 			savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+		} else if v.name == "Plain" {
+			savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": noLinks["id"]} })
 		}
 		c.settled()
 		alerts := make([]profileJSON, 1000)
@@ -81,7 +88,7 @@ func TestProfileThreadEvents(t *testing.T) {
 	}
 	advance(t, r, 901)
 	eventually(t, "all Ack Timeout recipients", func() bool {
-		return h.count(t, `SELECT count(*) FROM thread_replies WHERE event='ack_timeout' AND state='sent'`) == 5
+		return h.count(t, `SELECT count(*) FROM thread_replies WHERE event='ack_timeout' AND state='sent'`) == 7
 	})
 	var sizes []int64
 	cfg, err := pgxpool.ParseConfig(h.DatabaseURL)
@@ -101,28 +108,36 @@ func TestProfileThreadEvents(t *testing.T) {
 		filter := ` WHERE event='ack_timeout' AND alert_group_id=(SELECT id FROM alert_groups WHERE public_id='` + v.id + `')`
 		timeline := ` FROM timeline_entries` + filter
 		queue := ` FROM thread_replies` + filter
-		seq := h.count(t, `SELECT event_seq`+timeline)
+		entry := threadEntries(t, c.mm, v.id, "ack_timeout")[0]
 		if h.count(t, `SELECT count(*)`+queue+` AND event_data IS NOT NULL AND octet_length(event_data::text)<2048`) != int64(v.recipients) {
 			t.Fatalf("%s duplicated or missing data", v.name)
 		}
 		stored := h.count(t, `SELECT coalesce(pg_column_size(thread_notice),0)`+timeline)
 		raw := h.count(t, `SELECT coalesce(octet_length(thread_notice::text),0)`+timeline)
-		if v.custom {
+		switch {
+		case v.custom:
 			if raw < 1000*8192 || h.count(t, `SELECT jsonb_array_length(thread_notice->'alerts')`+timeline) != 1000 {
 				t.Fatalf("%s: input was limited to displayed rows", v.name)
 			}
 			sizes = append(sizes, raw)
-		} else if stored != 0 || raw != 0 {
+		case v.name == "Builtin":
+			if raw == 0 || raw >= 1000*1024 || h.count(t, `SELECT count(*)`+timeline+` AND thread_notice->>'links_only'='true' AND jsonb_array_length(thread_notice->'alerts')=1000 AND position('unselected' in thread_notice::text)=0`) != 1 {
+				t.Fatalf("missing or excessive Links input: %d", raw)
+			}
+		case stored != 0 || raw != 0:
 			t.Fatalf("stored unused notice: %d", stored)
 		}
 		a := api.do(http.MethodGet, "/api/v1/alert-groups/"+v.id+"/timeline?limit=200", "")
 		if a.status != http.StatusOK || strings.Contains(string(a.body), "unselected") || strings.Contains(string(a.body), "thread_notice") {
 			t.Fatalf("private notice in Timeline for %s", v.name)
 		}
-		in := messages.ProfileRequest{PreviewRequest: messages.PreviewRequest{AlertGroupID: v.id, Format: messages.MarkupMarkdown}, Event: messages.EventAckTimeout, EventSeq: seq}
+		in := messages.ProfileRequest{PreviewRequest: messages.PreviewRequest{AlertGroupID: v.id, Format: messages.MarkupMarkdown}, Event: messages.EventAckTimeout, TimelineEntryID: entry}
 		wantReads := int64(0)
 		if v.custom {
 			in.AckTimeoutNotice = new(notice)
+			wantReads = 1
+		} else if v.name == "Builtin" {
+			in.Blocks = []messageprofiles.Block{{ID: "links", Kind: "links"}}
 			wantReads = 1
 		}
 		before := reads.heavy.Load()

@@ -792,10 +792,12 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
  * link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
  * omits that rule and reports link_rule_failed on the Links section only. A preview never
  * records a live template result, error or duration.
- * A Thread preview uses event. To read one queued event set event_seq and alert_group_id.
+ * A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
  * Only a matching event in this Alert Group is available. A missing event returns 404.
  * Expired or ambiguous Alert details give a safe notice. A republication pointer uses
- * republication alone instead of event and event_seq.
+ * republication alone instead of event and timeline_entry_id. A captured Page requires
+ * destinations:read even when destination_id is omitted. Only replies to a Destination in the
+ * requested channel are eligible. For multiple matches select one with destination_id (422).
  * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
  * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
  * and its RouteMessageLayout remain independent.

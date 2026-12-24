@@ -2116,13 +2116,17 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Version 0.2.5 stores no reply body. Prefer a saved body when present in a document. Recover details
   of a previous event only with unique, unchanged evidence at its time and within
   `retention.alert_details`. Missing, expired or ambiguous details leave a safe notice.
-  A built-in Ack Timeout keeps its title and, for links, the group inputs and original URL references
-  by Alert and episode. It does not copy the template's Alert list or annotation maps.
+  A built-in Ack Timeout keeps its title and a reference to the optional shared input. A Page by
+  Mention carries its Destination's display values separately from the delivery targets. A draft
+  selects the public Timeline entry ID. The event numbers never leave the internal reader.
   The same limit applies to captured details while a pending reply outlives normal retention.
   Dropping the columns preserves the queue, its leases, delivery order and previous columns.
 - **`timeline_entries.thread_notice`** (0093) — nullable private JSON on the partitioned parent.
-  Only an Ack Timeout event with a configured template and a queued messenger recipient needs
-  its bounded input of up to 1000 Alerts. The dispatcher stores it once in this transaction.
+  An Ack Timeout with a queued messenger recipient can use one of two bounded inputs of up to
+  1000 Alerts. A configured template requires full template data. Otherwise enabled Links need
+  only the group values, ordered Alert identities and labels, times, status, generator URLs and
+  Runbook and Dashboard addresses. Other annotations are omitted. Without either need this column
+  stays null. The dispatcher stores at most one input after identifying all recipients in this transaction.
   Its replies reference it by Organization, Alert Group and event number. Only the specific notice
   read fetches it. Ordinary Timeline reads, exports, logs and webhook bodies omit it. Existing and
   future partitions follow Timeline retention. There is no extra retention task.

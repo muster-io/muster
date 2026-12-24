@@ -531,6 +531,15 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 			return err
 		}
 	}
+	// All actual recipients have now chosen the one input of this
+	// event. A custom notice takes precedence over a Links-only input.
+	for _, rp := range replies {
+		if rp.capture != nil && rp.capture.notice != nil {
+			if err := groups.SaveThreadNotice(ctx, tx, rp.event.Thread, rp.capture.notice); err != nil {
+				return err
+			}
+		}
+	}
 	if st != nil && created && !kept {
 		if summaries, err = s.withSummaries(ctx, q, st, dests); err != nil {
 			return err
@@ -896,10 +905,11 @@ type reply struct {
 // A built-in Ack Timeout on one channel need not preclude a configured
 // notice on another. Only the latter saves the large template input.
 type replyCapture struct {
-	data []byte
+	data, notice []byte
+	page         *dbgen.GetPageReplyRow
 }
 
-func (rp *reply) prepare(ctx context.Context, how enqueueing, d Destination) error {
+func (rp *reply) prepare(ctx context.Context, q queries, how enqueueing, d Destination) error {
 	if rp.capture == nil || sendsRequests(d.Type) {
 		return nil
 	}
@@ -914,8 +924,28 @@ func (rp *reply) prepare(ctx context.Context, how enqueueing, d Destination) err
 			return err
 		}
 		if len(notice) > 0 {
-			if err := groups.SaveThreadNotice(ctx, how.tx, e, notice); err != nil {
-				return err
+			rp.capture.notice = notice
+		}
+	}
+	if target, ok := pageOf(rp.event, d.ID); ok && rp.event.Event == groups.EventPaged {
+		if rp.capture.page == nil {
+			p, err := q.GetPageReply(ctx, dbgen.GetPageReplyParams{OrgID: e.OrgID, ID: rp.event.Page.ID})
+			if err != nil {
+				return fmt.Errorf("capture the Page of a Thread reply: %w", err)
+			}
+			rp.capture.page = &p
+		}
+		// The source and the people without an account vary by Destination.
+		// Keep their plain display values only. The worker decides Mentions.
+		e.Page = pageInput(*rp.capture.page, d.Type, target.Source)
+		users := slices.Clone(rp.event.Page.Users)
+		slices.SortFunc(users, func(a, b groups.PagedUser) int { return cmp.Compare(a.ID, b.ID) })
+		for _, user := range users {
+			if !rp.capture.page.OnCall {
+				e.Page.People = append(e.Page.People, user.Login)
+			}
+			if !slices.Contains(target.Linked, user.ID) && !slices.Contains(target.Named, user.ID) {
+				e.Page.Unlinked = append(e.Page.Unlinked, user.Login)
 			}
 		}
 	}
@@ -924,7 +954,7 @@ func (rp *reply) prepare(ctx context.Context, how enqueueing, d Destination) err
 		return fmt.Errorf("encode Thread event: %w", err)
 	}
 	rp.data = raw
-	if rp.event.Event != groups.EventAckTimeout || e.Notice {
+	if rp.event.Event != groups.EventPaged && (rp.event.Event != groups.EventAckTimeout || e.Notice && !e.LinksOnly) {
 		rp.capture.data = raw
 	}
 	return nil
@@ -1112,7 +1142,7 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			}
 			continue
 		}
-		if err := rp.prepare(ctx, how, d); err != nil {
+		if err := rp.prepare(ctx, q, how, d); err != nil {
 			return err
 		}
 		var err error
