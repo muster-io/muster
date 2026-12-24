@@ -7,7 +7,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createFileRoute } from "@tanstack/react-router";
-import { Controller, useWatch } from "react-hook-form";
+import { Controller, FormProvider, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
@@ -19,6 +19,13 @@ import { Label } from "../components/ui/label";
 import { DefaultNotificationRules } from "../components/default-notification-rules";
 import { ButtonSetEditor } from "../components/button-set-editor";
 import { LABEL_NAME } from "../components/labels-editor";
+import {
+  MessageProfileDefaults,
+  presentationFields,
+  presentationPatch,
+  presentationPaths,
+  presentationValues,
+} from "../components/message-profile-defaults";
 import { NetworkListEditor } from "../components/network-list-editor";
 import {
   OrganizationPage,
@@ -27,7 +34,13 @@ import {
   useOrganizationForm,
 } from "../components/organization-form";
 import { Card, CardContent } from "../components/ui/card";
+import { isApiError } from "../lib/api";
 import { itemErrors, organizationButtons, organizationButtonsInput } from "../lib/button-sets";
+import {
+  profileProblem,
+  useMessageProfilesReady,
+  useProfileCatalogue,
+} from "../lib/message-profiles";
 
 export const Route = createFileRoute("/admin/organization/alert-handling")({
   staticData: { shell: true },
@@ -39,6 +52,7 @@ const item = UpdateOrganizationBody.def.left.shape.buttons.unwrap().shape.items.
 
 const schema = z
   .object({
+    ...presentationFields,
     direct_messages: z.boolean(),
     instance_labels: z.array(z.string()),
     buttons: z.object({ follows: z.boolean(), items: z.array(item) }),
@@ -69,27 +83,53 @@ type AlertHandlingValues = z.infer<typeof schema>;
 function AlertHandlingForm({ organization }: { organization: Organization }) {
   const { t } = useTranslation();
   const canWrite = useCan("organization:write");
-  const { form, formRef, onSubmit, state, adopt } = useOrganizationForm<AlertHandlingValues>({
-    organization,
-    values: (org) => ({
-      direct_messages: org.direct_messages,
-      instance_labels: org.instance_labels,
-      buttons: organizationButtons(org.buttons),
-    }),
-    patch: (v) => ({
-      direct_messages: v.direct_messages,
-      instance_labels: v.instance_labels.map((l) => l.trim()),
-      buttons: organizationButtonsInput(v.buttons),
-    }),
-    fields: (v) => [
-      "direct_messages",
-      "instance_labels",
-      "buttons",
-      ...v.instance_labels.map((_, i) => `instance_labels.${i}` as const),
-    ],
-    resolver: zodResolver(schema),
-  });
-  const { errors } = form.formState;
+  const canReadProfiles = useCan("message-profiles:read");
+  const ready = useMessageProfilesReady();
+  const enabled =
+    canWrite &&
+    canReadProfiles &&
+    ready === true &&
+    organization.default_message_profile_id !== undefined &&
+    organization.message_status_styles !== undefined &&
+    organization.message_label_exclusions !== undefined;
+  const catalogue = useProfileCatalogue(enabled);
+  const { form, formRef, onSubmit, state, adopt, refused } =
+    useOrganizationForm<AlertHandlingValues>({
+      organization,
+      values: (org) => ({
+        ...presentationValues(org),
+        direct_messages: org.direct_messages,
+        instance_labels: org.instance_labels,
+        buttons: organizationButtons(org.buttons),
+      }),
+      patch: (v, base) => ({
+        ...(enabled && catalogue.isSuccess ? presentationPatch(v, base) : {}),
+        direct_messages: v.direct_messages,
+        instance_labels: v.instance_labels.map((l) => l.trim()),
+        buttons: organizationButtonsInput(v.buttons),
+      }),
+      fields: (v) => [
+        ...presentationPaths(v),
+        "direct_messages",
+        "instance_labels",
+        "buttons",
+        ...v.instance_labels.map((_, i) => `instance_labels.${i}` as const),
+      ],
+      resolver: zodResolver(schema),
+    });
+  const { errors, dirtyFields } = form.formState;
+  const choice = useWatch({ control: form.control, name: "default_message_profile_id" });
+  const changed = !!(
+    dirtyFields.default_message_profile_id ||
+    dirtyFields.message_status_styles ||
+    dirtyFields.message_label_exclusions
+  );
+  const impact = isApiError(state.error) && state.error.code === "profile_impact_required";
+  const unavailable = isApiError(state.error) && state.error.status === 501;
+  const held =
+    (impact && choice === refused?.default_message_profile_id) ||
+    (changed && (!enabled || !catalogue.isSuccess || unavailable));
+  const blocked = held || state.stale || state.pending || !canWrite;
   const labelErrors = useWatch({ control: form.control, name: "instance_labels" }).map((_, i) =>
     errorText(t, errors.instance_labels?.[i]),
   );
@@ -102,7 +142,22 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
   };
   return (
     <>
-      <form ref={formRef} noValidate className="flex flex-col gap-6" onSubmit={onSubmit}>
+      <form
+        ref={formRef}
+        noValidate
+        className="flex flex-col gap-6"
+        onSubmit={blocked ? (event) => event.preventDefault() : onSubmit}
+      >
+        {enabled && catalogue.isSuccess && (
+          <FormProvider {...form}>
+            <MessageProfileDefaults profiles={catalogue.data.items} />
+          </FormProvider>
+        )}
+        {enabled && catalogue.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            {profileProblem(t, catalogue.error)}
+          </p>
+        )}
         <Card>
           <CardContent>
             <Controller
@@ -173,7 +228,16 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
           </CardContent>
         </Card>
         <p className="text-sm text-muted-foreground">{t("organization.evaluationNote")}</p>
-        <SaveBar state={state} testId="alert-handling-status" />
+        {held && (
+          <p role="alert" className="text-sm text-destructive">
+            {impact ? t("messageProfiles.impact") : t("messageProfiles.unavailable")}
+          </p>
+        )}
+        <SaveBar
+          state={impact || unavailable ? { ...state, error: undefined } : state}
+          disabled={blocked}
+          testId="alert-handling-status"
+        />
       </form>
       {/* Outside the form: the rules save on their own, and Enter in their fields submits nothing. */}
       <DefaultNotificationRules organization={organization} onSaved={rulesSaved} />

@@ -33,12 +33,7 @@ import {
   updateOrganization,
   useGetOrganization,
 } from "../api/gen/endpoints/organization/organization";
-import type {
-  Organization,
-  OrganizationBase,
-  OrganizationInput,
-  Permission,
-} from "../api/gen/model";
+import type { Organization, OrganizationInput, Permission } from "../api/gen/model";
 import { applyFieldErrors, fieldErrorText, isApiError, isStale, problemText } from "../lib/api";
 import { RequirePermission } from "./app-shell";
 import { PageTitle } from "./docs-link";
@@ -49,9 +44,7 @@ import { Button } from "./ui/button";
 import { Label } from "./ui/label";
 
 /** What a page changes of the Organization; every other field is sent as it was read. */
-export type OrganizationPatch = Partial<OrganizationBase> & {
-  outgoing_heartbeat?: OrganizationInput["outgoing_heartbeat"];
-};
+export type OrganizationPatch = Partial<OrganizationInput>;
 
 /** The Organization as an update: everything as read but the mark, the stored Secrets kept, the patch applied. */
 export function organizationInput(
@@ -62,6 +55,10 @@ export function organizationInput(
     id: _id,
     etag: _etag,
     critical_is_urgent: _criticalIsUrgent,
+    // Presentation inputs are opt-in. A legacy save needs only its original Permissions.
+    default_message_profile_id: _defaultProfile,
+    message_status_styles: _styles,
+    message_label_exclusions: _exclusions,
     // The mark is left out, which keeps it (C-33.FR-11): a save from the web UI never writes it.
     managed_by: _managedBy,
     outgoing_heartbeat: heartbeat,
@@ -99,6 +96,8 @@ export interface OrganizationFormOptions<V extends FieldValues> {
 
 export interface OrganizationForm<V extends FieldValues> {
   form: UseFormReturn<V>;
+  /** The values sent with a refused save, so a page can hold a proposal for review. */
+  refused?: V;
   /** The version the form was read at. */
   base: Organization;
   formRef: RefObject<HTMLFormElement | null>;
@@ -186,6 +185,7 @@ export function useOrganizationForm<V extends FieldValues>(
   const fieldErrors = isApiError(save.error) && (save.error.errors?.length ?? 0) > 0;
   return {
     form,
+    refused: save.isError ? save.variables : undefined,
     base,
     formRef,
     onSubmit,
@@ -213,7 +213,15 @@ export function errorText(
 }
 
 /** The end of a settings form: the conflict with its Reload, a refusal, Save and "Saved.". */
-export function SaveBar({ state, testId }: { state: SaveState; testId: string }) {
+export function SaveBar({
+  state,
+  testId,
+  disabled = false,
+}: {
+  state: SaveState;
+  testId: string;
+  disabled?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <div className="flex flex-col gap-3">
@@ -242,7 +250,7 @@ export function SaveBar({ state, testId }: { state: SaveState; testId: string })
         </ul>
       )}
       <div className="flex items-center gap-3">
-        <Button type="submit" disabled={state.pending}>
+        <Button type="submit" disabled={state.pending || disabled}>
           {t("common.save")}
         </Button>
         <span role="status" className="text-sm text-muted-foreground" data-testid={testId}>

@@ -36,6 +36,7 @@ import { Route as EscalationChainsNewRouteImport } from './routes/escalation-cha
 import { Route as IntegrationsIndexRouteImport } from './routes/integrations.index'
 import { Route as IntegrationsNewRouteImport } from './routes/integrations.new'
 import { Route as MaintenanceWindowsIndexRouteImport } from './routes/maintenance-windows.index'
+import { Route as MessageProfilesIndexRouteImport } from './routes/message-profiles.index'
 import { Route as RoutesIndexRouteImport } from './routes/routes.index'
 import { Route as RoutesRouteIdRouteImport } from './routes/routes.$routeId'
 import { Route as RoutesNewRouteImport } from './routes/routes.new'
@@ -204,6 +205,11 @@ const IntegrationsNewRoute = IntegrationsNewRouteImport.update({
 const MaintenanceWindowsIndexRoute = MaintenanceWindowsIndexRouteImport.update({
   id: '/maintenance-windows/',
   path: '/maintenance-windows/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MessageProfilesIndexRoute = MessageProfilesIndexRouteImport.update({
+  id: '/message-profiles/',
+  path: '/message-profiles/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RoutesIndexRoute = RoutesIndexRouteImport.update({
@@ -427,6 +433,7 @@ export interface FileRoutesByFullPath {
   '/escalation-chains/': typeof EscalationChainsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
   '/maintenance-windows/': typeof MaintenanceWindowsIndexRoute
+  '/message-profiles/': typeof MessageProfilesIndexRoute
   '/routes/': typeof RoutesIndexRoute
   '/schedules/': typeof SchedulesIndexRoute
   '/teams/': typeof TeamsIndexRoute
@@ -486,6 +493,7 @@ export interface FileRoutesByTo {
   '/escalation-chains': typeof EscalationChainsIndexRoute
   '/integrations': typeof IntegrationsIndexRoute
   '/maintenance-windows': typeof MaintenanceWindowsIndexRoute
+  '/message-profiles': typeof MessageProfilesIndexRoute
   '/routes': typeof RoutesIndexRoute
   '/schedules': typeof SchedulesIndexRoute
   '/teams': typeof TeamsIndexRoute
@@ -549,6 +557,7 @@ export interface FileRoutesById {
   '/escalation-chains/': typeof EscalationChainsIndexRoute
   '/integrations/': typeof IntegrationsIndexRoute
   '/maintenance-windows/': typeof MaintenanceWindowsIndexRoute
+  '/message-profiles/': typeof MessageProfilesIndexRoute
   '/routes/': typeof RoutesIndexRoute
   '/schedules/': typeof SchedulesIndexRoute
   '/teams/': typeof TeamsIndexRoute
@@ -613,6 +622,7 @@ export interface FileRouteTypes {
     | '/escalation-chains/'
     | '/integrations/'
     | '/maintenance-windows/'
+    | '/message-profiles/'
     | '/routes/'
     | '/schedules/'
     | '/teams/'
@@ -672,6 +682,7 @@ export interface FileRouteTypes {
     | '/escalation-chains'
     | '/integrations'
     | '/maintenance-windows'
+    | '/message-profiles'
     | '/routes'
     | '/schedules'
     | '/teams'
@@ -734,6 +745,7 @@ export interface FileRouteTypes {
     | '/escalation-chains/'
     | '/integrations/'
     | '/maintenance-windows/'
+    | '/message-profiles/'
     | '/routes/'
     | '/schedules/'
     | '/teams/'
@@ -796,6 +808,7 @@ export interface RootRouteChildren {
   EscalationChainsIndexRoute: typeof EscalationChainsIndexRoute
   IntegrationsIndexRoute: typeof IntegrationsIndexRoute
   MaintenanceWindowsIndexRoute: typeof MaintenanceWindowsIndexRoute
+  MessageProfilesIndexRoute: typeof MessageProfilesIndexRoute
   RoutesIndexRoute: typeof RoutesIndexRoute
   SchedulesIndexRoute: typeof SchedulesIndexRoute
   TeamsIndexRoute: typeof TeamsIndexRoute
@@ -994,6 +1007,13 @@ declare module '@tanstack/react-router' {
       path: '/maintenance-windows'
       fullPath: '/maintenance-windows/'
       preLoaderRoute: typeof MaintenanceWindowsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/message-profiles/': {
+      id: '/message-profiles/'
+      path: '/message-profiles'
+      fullPath: '/message-profiles/'
+      preLoaderRoute: typeof MessageProfilesIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/routes/': {
@@ -1346,6 +1366,7 @@ const rootRouteChildren: RootRouteChildren = {
   EscalationChainsIndexRoute: EscalationChainsIndexRoute,
   IntegrationsIndexRoute: IntegrationsIndexRoute,
   MaintenanceWindowsIndexRoute: MaintenanceWindowsIndexRoute,
+  MessageProfilesIndexRoute: MessageProfilesIndexRoute,
   RoutesIndexRoute: RoutesIndexRoute,
   SchedulesIndexRoute: SchedulesIndexRoute,
   TeamsIndexRoute: TeamsIndexRoute,

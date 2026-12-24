@@ -22,12 +22,21 @@ import { getGetOrganizationResponseMock } from "../api/gen/endpoints/organizatio
 import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
 import type { Organization } from "../api/gen/model";
 import i18n from "../i18n";
+import { defaults } from "../test/fixtures/message-profiles";
 import { type RulesApi, installRulesApi, newRulesApi } from "../test/fixtures/notification-rules";
 import { PETR, hasText, seedSession } from "../test/fixtures/schedules";
 import { DefaultNotificationRules } from "./default-notification-rules";
 import { SaveBar, organizationInput, useOrganizationForm } from "./organization-form";
 
 describe("organizationInput", () => {
+  test("only sends presentation settings a page explicitly changes", () => {
+    const org = { ...getGetOrganizationResponseMock(), ...defaults };
+    const input = organizationInput(org, { message_label_exclusions: [] });
+    expect(input).not.toHaveProperty("default_message_profile_id");
+    expect(input).not.toHaveProperty("message_status_styles");
+    expect(input.message_label_exclusions).toEqual([]);
+  });
+
   test("leaves the mark out of the update of a marked Organization", () => {
     const marked = { ...getGetOrganizationResponseMock(), managed_by: "terraform" };
     const input = organizationInput(marked);
