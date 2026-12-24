@@ -259,6 +259,85 @@ test.each(["profile", "route"])(
   },
 );
 
+test.each(["profile", "route"])(
+  "a Telegram-only Description on the %s points back to Show block without preview access",
+  async (owner) => {
+    const heading = { id: "MB000000000011", kind: "heading", settings: {} };
+    const list = { id: alerts, kind: "alerts", settings: { enabled: false, format: "d" } };
+    const overrides = {
+      telegram: {
+        changes: [{ id: alerts, settings: { format: "a" } }],
+        blocks: [
+          { id: "MB000000000042", kind: "description", settings: { differences: "per_alert" } },
+        ],
+      },
+    };
+    const profile = {
+      ...operations,
+      document: {
+        blocks: [heading, list],
+        ...(owner === "profile" && { profile_channels: overrides }),
+      },
+    };
+    const route =
+      owner === "route"
+        ? { ...opsRoute, message_profile: { profile_id: profile.id, route_channels: overrides } }
+        : undefined;
+    const edit = { id: heading.id, settings: { show_number: false } };
+    const local = { changes: [edit, { id: alerts, settings: { enabled: false } }] };
+    const document = { ...profile.document, blocks: [{ ...heading, ...edit }, list] };
+    const updated = route
+      ? { ...route, message_profile: { ...route.message_profile, route_override: local } }
+      : { ...profile, document };
+    await show({
+      permissions: editors,
+      profile,
+      route,
+      respond: (_path, method) =>
+        method === "PUT" ? reply(200, { ...updated, etag: '"7"' }) : undefined,
+    });
+    await property("Show Alert Group number").selectOptions("no");
+    await expect.element(save()).toBeEnabled();
+    await alertsButton().click();
+    await property("Show block").selectOptions("yes");
+    await expect
+      .element(inlineIssue())
+      .toMatchTextContent(
+        route ? "Telegram · Route channel · Format A" : "Telegram · Profile channel · Format A",
+      );
+    await expect.element(property("Show block")).toHaveAttribute("aria-invalid", "true");
+    await expect.element(property("Alert format")).toHaveValue("d");
+    await expect.element(property("Alert format")).toHaveAttribute("aria-invalid", "false");
+    await tree().getByRole("button", { name: "Heading" }).click();
+    await expect.element(save()).toBeDisabled();
+    await page.getByRole("button", { name: "Check Alerts" }).click();
+    await expect.element(property("Show block")).toHaveFocus();
+    expect(writes()).toEqual([]);
+    await property("Show block").selectOptions("no");
+    await expect.element(inlineIssue()).not.toBeInTheDocument();
+    await expect.element(save()).toBeEnabled();
+    await save().click();
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    expect(calls.some((call) => call.path === preview)).toBe(false);
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: route ? routeUrl : profileUrl,
+        match: route?.etag ?? profile.etag,
+        body: route
+          ? {
+              name: route.name,
+              matchers: route.matchers,
+              group_key: route.group_key,
+              policy: route.policy,
+              message_profile: { route_override: local },
+            }
+          : { document },
+      },
+    ]);
+  },
+);
+
 test.each([true, false])(
   "Thread A prevents an incompatible save with preview permission %s",
   async (canPreview) => {

@@ -4,6 +4,7 @@
 import type { TFunction } from "i18next";
 
 import type {
+  BlockSource,
   MessageBlock,
   MessageProfileDraft,
   ProfileLayer,
@@ -226,6 +227,14 @@ export function validateBlocks(blocks: MessageBlock[]): BlockIssue | undefined {
   return undefined;
 }
 
+// A Route can override a profile channel's setting on a shared block.
+// Neither common editor can edit a block added only in a channel.
+function canChange(source: BlockSource | undefined, field: string, owner: ProfileLayer) {
+  if (!source || (source.presence !== "profile" && source.presence !== owner)) return false;
+  const origin = source.settings[field];
+  return owner === "route" ? origin !== "route_channel" : !origin || origin === owner;
+}
+
 function scopeIssue(
   draft: EditorDraft,
   owner: ProfileLayer,
@@ -240,14 +249,19 @@ function scopeIssue(
     if (root.code === "compact" && alerts && source?.settings.format !== owner) {
       const description = perAlertDescription(blocks);
       const field = compactConflict(alerts.settings, description);
-      if (field)
+      if (field) {
+        const target = field === "differences" && description ? description : alerts;
+        const conflict = sources.find((entry) => entry.id === target.id);
+        const visibility =
+          !canChange(conflict, field, owner) && canChange(source, "enabled", owner);
         return {
-          id: field === "differences" && description ? description.id : alerts.id,
-          field,
+          id: visibility ? alerts.id : target.id,
+          field: visibility ? "enabled" : field,
           code: "compact_inherited",
           channel,
           source: source?.settings.format,
         };
+      }
     }
     return channel
       ? {

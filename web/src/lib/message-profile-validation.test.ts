@@ -46,6 +46,27 @@ test("an enabled per-Alert Description is incompatible with A regardless of bloc
   ).toBeUndefined();
 });
 
+test("a shared Description is a correction target only if the channel inherits its setting", () => {
+  const description = {
+    id: "MB000000000050",
+    kind: "description",
+    settings: { differences: "per_alert" },
+  };
+  const blocks = [list({ enabled: true, format: "d" }), description];
+  const format = { id, settings: { format: "a" } };
+  const pin = { id: description.id, settings: description.settings };
+  const inherited = { telegram: { changes: [format] } };
+  const pinned = { telegram: { changes: [format, pin] } };
+  expect(draftIssue({ document: { blocks, profile_channels: inherited } })).toMatchObject({
+    id: description.id,
+    field: "differences",
+  });
+  expect(draftIssue({ document: { blocks, profile_channels: pinned } })).toMatchObject({
+    id,
+    field: "enabled",
+  });
+});
+
 test("a sparse override can invalidate just one channel", () => {
   const document = { blocks: [list({ labels: ["pod", "instance"] })] };
   const changes = [{ id, settings: { format: "a" } }];
