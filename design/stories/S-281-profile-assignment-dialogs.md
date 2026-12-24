@@ -74,6 +74,8 @@ Exercise a required replacement default in the same transfer, an owner removal w
 
 Delay the Route read after confirmation and edit its own labels in a second session. The first form must keep its draft and show a conflict. Also check that removing the last label or the whole list survives a compatible owner change and a separate save. Navigate between two cached Routes with equal ETags, including with an open dialog. After a conflict makes one replacement obsolete, retain every applicable choice and confirm a fresh analysis. Delay or degrade the comparison of an updated template target after a refused assignment. Check the Organization default with and without permission to read the Default route.
 
+On Compact, set the Route's own labels to `pod` and override the Labels block with `zone`. The impact still reports `pod` from the stored column. A compatible owner change must leave the draft reset available for a separate save only while the reread Route retains the original projection. Repeat with a second session restoring `pod` in the block before that read and verify that the draft cannot overwrite the concurrent change.
+
 **Failure check.** Cancelling keeps every previous value. A concurrent assignment invalidates the old confirmation and displays a new analysis. Team deletion remains blocked until even unused profiles have been moved or deleted.
 
 ## Open questions

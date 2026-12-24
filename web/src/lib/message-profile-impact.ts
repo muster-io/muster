@@ -21,7 +21,7 @@ import {
   getRoute,
 } from "../api/gen/endpoints/routes/routes";
 import type {
-  ImpactRouteState,
+  ImpactedRoute,
   MessageProfile,
   Organization,
   ProfileChange,
@@ -96,7 +96,7 @@ export async function reviewChange(change: ProfileChange, signal: AbortSignal) {
 
 export interface AppliedChange {
   route?: Route;
-  expectedRoute?: ImpactRouteState;
+  expectedRoute?: ImpactedRoute;
   organization?: Organization;
   profile?: MessageProfile;
 }
@@ -157,7 +157,7 @@ export async function readApplied(
     if (action === "change_default") fresh.organization = await getOrganization();
     else if (action === "assign_route" || action === "change_route_owner") {
       fresh.route = await getRoute(id);
-      fresh.expectedRoute = result.routes.find((row) => row.id === id)?.after;
+      fresh.expectedRoute = result.routes.find((row) => row.id === id);
     } else if (action !== "delete_profile") fresh.profile = await getMessageProfile(id);
     const current = fresh.organization ?? fresh.route ?? fresh.profile;
     if (current && current.id === id) {

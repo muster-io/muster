@@ -736,23 +736,35 @@ export function RouteForm({
           onApplied={({ route: fresh, expectedRoute }) => {
             setImpact(undefined);
             setApplied(true);
-            if (!fresh || fresh.id !== route.id || !expectedRoute) {
+            if (
+              !fresh ||
+              fresh.id !== route.id ||
+              !expectedRoute?.after ||
+              expectedRoute.id !== route.id ||
+              expectedRoute.etag !== route.etag
+            ) {
               setAdoptionConflict(true);
               return;
             }
+            const { after, effect } = expectedRoute;
             const updated = formValues(fresh, fresh);
-            // Only the confirmed result can tell us whether the operation
-            // reset the Route's own labels. A later GET may include another edit.
+            // Impact carries the legacy column. Both form and GET project the
+            // Labels block, so keep the saved projection unless reassigned.
+            const reset = effect === "replace" || effect === "reset";
+            const expectedProfile = reset
+              ? { profile_id: after.profile_id }
+              : route.message_profile;
             const expected = {
               ...defaultValues,
-              owning_team_id: expectedRoute.owning_team_id ?? "",
-              labels: {
-                own: expectedRoute.message_labels !== undefined,
-                names: expectedRoute.message_labels ?? [],
-              },
+              owning_team_id: after.owning_team_id ?? "",
+              labels: reset ? { own: false, names: [] } : defaultValues.labels,
             };
             if (
-              fresh.message_profile?.profile_id !== expectedRoute.profile_id ||
+              fresh.message_profile?.profile_id !== after.profile_id ||
+              hashKey([fresh.message_profile]) !== hashKey([expectedProfile]) ||
+              fresh.own_message_labels !== (after.message_labels !== undefined) ||
+              fresh.own_message_layout !== (after.message_layout !== undefined) ||
+              (!reset && hashKey([fresh.message_layout]) !== hashKey([route.message_layout])) ||
               hashKey([inputOf(base, expected, "", isDefault)]) !==
                 hashKey([inputOf(fresh, updated, "", isDefault)])
             ) {

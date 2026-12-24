@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Request } from "@playwright/test";
 
-import type { ProfileImpact, Route } from "../src/api/gen/model";
-import { routes } from "./message-block-fixtures";
+import type {
+  MessageProfile,
+  MessageProfileList,
+  ProfileImpact,
+  Route,
+} from "../src/api/gen/model";
+import { profiles, routes } from "./message-block-fixtures";
 import { apply, assignments, changes, teamX } from "./profile-assignment-fixtures";
 import {
   type Api,
@@ -348,15 +353,14 @@ for (const clear of [false, true]) {
   );
 }
 
-test("a second label save before the delayed owner read leaves the first draft stale", async ({
-  page,
-}) => {
-  const route = await ownLabels(await seed.add("Label race", null, { profile_id: seed.original }), [
-    "pod",
-    "cluster",
-  ]);
+async function changeOwnerWithDraftReset(
+  page: Page,
+  route: Route,
+  concurrentEdit?: (current: Route) => Promise<Route>,
+) {
   await signInAdmin(page);
   await openRoute(page, route);
+  await expect(page.getByTestId("message-label")).toHaveText(route.message_labels);
   await page
     .getByTestId("message-labels")
     .getByRole("button", { name: "Reset to default" })
@@ -369,28 +373,122 @@ test("a second label save before the delayed owner read leaves the first draft s
     (res) => res.url().endsWith(changes) && res.request().method() === "POST",
   );
   let second: Promise<Route> | undefined;
-  const puts: string[] = [];
+  const puts: Request[] = [];
   await page.route("**" + routes + "/" + route.id, async (request) => {
-    if (request.request().method() === "GET") {
+    if (concurrentEdit && request.request().method() === "GET") {
       await applied;
-      second ??= seed.read(route).then((fresh) => ownLabels(fresh, ["zone"]));
+      second ??= seed.read(route).then(concurrentEdit);
       await second;
-    } else if (request.request().method() === "PUT") puts.push(request.request().url());
+    } else if (request.request().method() === "PUT") puts.push(request.request());
     await request.continue();
   });
-  await commit(page);
-  await expect(page.getByText("This route was changed elsewhere.", { exact: true })).toBeVisible();
+  const result: ProfileImpact = await (await commit(page)).json();
   await expect(page.locator("#route-description")).toHaveValue("Unsaved draft");
   await expect(page.getByTestId("message-labels-unknown")).toBeVisible();
-  await expect(button(page, "Save")).toBeDisabled();
-  await page.locator("#route-name").press("Enter");
+  const conflict = page.getByText("This route was changed elsewhere.", { exact: true });
+  if (concurrentEdit) {
+    await expect(conflict).toBeVisible();
+    await expect(button(page, "Save")).toBeDisabled();
+    await page.locator("#route-name").press("Enter");
+  } else {
+    await expect(button(page, "Save")).toBeEnabled();
+    await expect(conflict).toHaveCount(0);
+  }
   expect(puts).toEqual([]);
+  return { result, puts, second: await second };
+}
+
+test("a second label save before the delayed owner read leaves the first draft stale", async ({
+  page,
+}) => {
+  const route = await ownLabels(await seed.add("Label race", null, { profile_id: seed.original }), [
+    "pod",
+    "cluster",
+  ]);
+  await changeOwnerWithDraftReset(page, route, (fresh) => ownLabels(fresh, ["zone"]));
   expect(await seed.read(route)).toMatchObject({
     owning_team: { id: seed.x },
     own_message_labels: true,
     message_labels: ["zone"],
   });
 });
+
+function overrideLabels(route: Route, id: string, label: string) {
+  const { name, matchers, group_key, policy, etag } = route;
+  return admin.call<Route>(
+    "PUT",
+    routes + "/" + route.id,
+    {
+      name,
+      matchers,
+      group_key,
+      policy,
+      owning_team_id: route.owning_team?.id ?? null,
+      message_profile: { route_override: { changes: [{ id, settings: { labels: [label] } }] } },
+    },
+    { "If-Match": etag },
+  );
+}
+
+for (const concurrent of [false, true]) {
+  test(
+    "Compact projected labels after a compatible owner change, concurrent edit " + concurrent,
+    async ({ page }) => {
+      const list = await admin.call<MessageProfileList>("GET", profiles + "?limit=500");
+      const preset = list.items.find((item) => item.system_key === "compact");
+      if (!preset) throw new Error("Missing Compact");
+      const compact = await admin.call<MessageProfile>("GET", profiles + "/" + preset.id);
+      const labels = compact.document.blocks.find((block) => block.kind === "labels");
+      if (!labels) throw new Error("Missing Labels");
+      const initial = await ownLabels(
+        await seed.add("Projected", null, { profile_id: compact.id }),
+        ["pod"],
+      );
+      await overrideLabels(initial, labels.id, "zone");
+      const route = await seed.read(initial);
+      expect(route).toMatchObject({ own_message_labels: true, message_labels: ["zone"] });
+      const { result, puts, second } = await changeOwnerWithDraftReset(
+        page,
+        route,
+        concurrent ? (fresh) => overrideLabels(fresh, labels.id, "pod") : undefined,
+      );
+      expect(result.routes.find((row) => row.id === route.id)).toMatchObject({
+        effect: "owner",
+        etag: route.etag,
+        before: { message_labels: ["pod"] },
+        after: {
+          message_labels: ["pod"],
+          route_override: { changes: [{ id: labels.id, settings: { labels: ["zone"] } }] },
+        },
+      });
+      const fresh = await seed.read(route);
+      expect(fresh).toMatchObject({
+        owning_team: { id: seed.x },
+        own_message_labels: true,
+        message_labels: [concurrent ? "pod" : "zone"],
+      });
+      expect(fresh.description).toBe(route.description);
+      if (concurrent) {
+        expect(fresh.etag).toBe(second?.etag);
+        expect(puts).toHaveLength(0);
+        return;
+      }
+      await button(page, "Save").click();
+      await expect(page).toHaveURL(/\/routes$/);
+      expect(puts).toHaveLength(1);
+      expect(await puts[0]?.headerValue("If-Match")).toBe(fresh.etag);
+      expect(puts[0]?.postDataJSON()).toMatchObject({
+        own_message_labels: false,
+        description: "Unsaved draft",
+      });
+      expect(puts[0]?.postDataJSON()).not.toHaveProperty("message_labels");
+      expect(await seed.read(route)).toMatchObject({
+        own_message_labels: false,
+        description: "Unsaved draft",
+      });
+    },
+  );
+}
 
 test("Route owner removal and replacement are atomic, only the next Save writes the description", async ({
   page,
