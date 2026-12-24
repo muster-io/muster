@@ -21940,6 +21940,13 @@ components:
         outer route_id and message_layout, including null. The original source variant keeps
         its permissions and semantics. Sending a draft without source prevents an earlier
         server from accidentally sending an ordinary test.
+      oneOf:
+      - $ref: '#/components/schemas/DestinationSourceTest'
+      - $ref: '#/components/schemas/DestinationProfileTest'
+    DestinationProfileTest:
+      type: object
+      additionalProperties: false
+      required: [profile_draft]
       properties:
         profile_draft:
           description: |
@@ -21947,6 +21954,11 @@ components:
             and republication. If supplied, destination_id must match the path. The same sample
             and parent ETag checks apply. Incompatible input returns 422.
           $ref: '#/components/schemas/MessageProfileDraft'
+    DestinationSourceTest:
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
         source:
           $ref: '#/components/schemas/TestSource'
         message_layout:

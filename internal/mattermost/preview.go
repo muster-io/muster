@@ -43,12 +43,22 @@ func ProfilePayload(version, publicURL, chat string, test bool) func(messages.Pr
 		l := previewLook(version, publicURL)
 		var wire post
 		if test {
-			wire = testPost(p.Message, l, "")
+			wire = testProfilePost(p.Message, l, "")
 		} else {
 			wire = profilePost(p.Message, l, nil)
 		}
 		wire.ChannelID = chat
 		return measuredPost(wire)
+	}
+}
+
+// DeliveryProfilePayload measures the Quiet post in the Destination's
+// identity space. Previews and tests never select Account links.
+func DeliveryProfilePayload(version, publicURL, space string) func(messages.ProfilePreview) messages.ProfilePayload {
+	l := previewLook(version, publicURL)
+	l.space = space
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		return measuredPost(profilePost(p.Message, l, nil))
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -429,5 +430,76 @@ func TestMattermostProfileTest(t *testing.T) {
 	draft.Check = func(context.Context) error { return errors.New("revoked") }
 	if _, err := run(); err == nil || len(e.fake.Posts()) != 2 {
 		t.Fatal("published after revocation")
+	}
+}
+
+// Stored profile fixtures contain only signed-frame data and the reusable
+// blocks. The same input can be published and edited on different servers.
+func TestMattermostProfileAccountLinks(t *testing.T) {
+	const start = `{"kind":"root","language":"en","blocks":[{"id":"h","kind":"heading","heading":{"text":"#7 Fire","url":"https://example.org/7"}},
+ {"id":"s","kind":"service","service":{"items":[`
+	const owner = start + `{"field":"owner","text":"Acknowledged by Ada"}]}}],
+ "_profile":{"Version":1,"Format":"markdown","Number":7,"Checksum":2954035366}}`
+	const assignees = start + `{"field":"assignees","text":"Assignees: Ada (ops), Bob"}]}}],
+ "_profile":{"Version":1,"Format":"markdown","Number":7,"Checksum":2927959651}}`
+	for _, input := range []string{owner, assignees} {
+		e := newAdapter(t)
+		other := e.targets.byID[1]
+		other.ConnectionID, other.ChannelID = 4, fakemattermost.ChannelAlertsProd
+		e.targets.byID[2] = other
+		m, err := messages.ReadStoredMessage([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Footers = map[string]string{}
+		m.FooterUsers = map[string]messages.FooterUser{}
+		m.FooterPeople = map[string][]messages.FooterUser{}
+		for space, handle := range map[string]string{"mattermost:3": "ada_red", "mattermost:4": "ada_blue"} {
+			u := messages.FooterUser{Name: "Ada", Username: handle}
+			if input == owner {
+				m.Footers[space] = "Acknowledged by " + messages.FooterToken(0)
+				m.FooterUsers[space] = u
+			} else {
+				m.Footers[space] = "Assignees: " + messages.FooterToken(0) + " (ops), Bob"
+				m.FooterPeople[space] = []messages.FooterUser{u, {}}
+			}
+		}
+		for id, want := range map[int64]string{1: "@ada_red", 2: "@ada_blue"} {
+			c := call(id)
+			space := mentions.IdentitySpace(delivery.TypeMattermost, new(e.targets.byID[id].ConnectionID))
+			native := mattermost.DeliveryProfilePayload("v1.2.3", "http://localhost:8080", space)
+			shown, _, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: native})
+			if err != nil {
+				t.Fatal(err)
+			}
+			measured := native(messages.ProfilePreview{Message: shown})
+			if strings.Count(measured.Body, "@") != 1 || !strings.Contains(measured.Body, want) {
+				t.Fatalf("selected %q for %s", measured.Body, space)
+			}
+			pub := e.adapter.Publish(t.Context(), c, shown)
+			if pub.Kind != delivery.OutcomeOK {
+				t.Fatalf("publish %+v", pub)
+			}
+			check := func() {
+				t.Helper()
+				att := attachmentOf(t, postByID(t, e.fake, pub.MessageID))
+				if att["text"] != measured.Body {
+					t.Fatalf("got %q, expected %q", att["text"], measured.Body)
+				}
+			}
+			check()
+			m, err = messages.ReadStoredMessage(shown.StoredMessage())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := e.adapter.Update(t.Context(), c, pub.MessageID, m); out.Kind != delivery.OutcomeOK {
+				t.Fatalf("edit %+v", out)
+			}
+			check()
+			draft := mattermost.ProfilePayload("v1.2.3", "http://localhost:8080", "ch-alerts", true)(messages.ProfilePreview{Message: m})
+			if strings.Contains(string(draft.Request), "@ada_") || !strings.Contains(draft.Body, "Ada") {
+				t.Fatalf("test message mentioned a linked user: %q", draft.Body)
+			}
+		}
 	}
 }

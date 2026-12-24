@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 // A plan is compiled once per markup, while the exact comparison set and
@@ -138,12 +139,31 @@ func (f *profileFit) shortAssignees(minimum bool) string {
 // actual frame at projection time.
 func (f *profileFit) prepareProfile() {
 	plan := &profilePlan{Version: 1, Format: f.in.Format, Number: f.src.Number}
+	// Internal tokens can be longer than their native replacement (or
+	// disappear). A linked person's handle can also be shorter than their
+	// display name. Leave both costs to the exact target measurement.
+	lowerBound := func(s string) string {
+		return templates.ReplaceTokens(s, func(token templates.Token) string {
+			if plan.Format == MarkupMarkdown {
+				// Mattermost keeps the neutral text in the body on every post.
+				// The extra line of a Loud post is counted only by the adapter.
+				return Neutralize(tokenText(token))
+			}
+			return ""
+		})
+	}
+	linked := len(f.frame.Footers) > 0
 	f.in.NativePayload = func(v ProfilePreview) ProfilePayload {
-		payload := ProfilePayload{Body: v.Message.ProfileBody(plan.Format)}
+		m := v.Message
+		if linked {
+			m.RequiredService = nil
+			m.Blocks = slices.DeleteFunc(slices.Clone(m.Blocks), func(b ProfileBlock) bool { return b.Service != nil })
+		}
+		payload := ProfilePayload{Body: lowerBound(m.ProfileBody(plan.Format))}
 		if plan.Format == MarkupMrkdwn {
 			for _, s := range v.Sections {
-				if s.Block.Header == nil && s.Block.Buttons == nil {
-					payload.Sections = append(payload.Sections, s.Output)
+				if s.Block.Header == nil && s.Block.Buttons == nil && (!linked || s.Block.Service == nil) {
+					payload.Sections = append(payload.Sections, lowerBound(s.Output))
 				}
 			}
 		}
@@ -217,8 +237,9 @@ func (m Message) ProjectProfile(in ProfileRequest) (Message, ProfileRenderBudget
 	}
 	if m.Kind == KindRoot {
 		m.Fields, m.Links, m.Order = nil, nil, nil
-		// Drop the transitional C-38 footer once the target consumes blocks.
-		m.Footer, m.Footers, m.FooterPeople, m.FooterUsers = "", nil, nil, nil
+		// Service carries the display names. Keep the trusted tokens and
+		// Account links for a retry in the Connection's current identity space.
+		m.Footer = ""
 		m.Owner, m.Assignees, m.ChainsStopped = "", nil, false
 	}
 	blocks := slices.Clone(p.first)

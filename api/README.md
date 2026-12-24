@@ -278,6 +278,10 @@ The request cannot override a channel limit. The same read permissions apply, in
 
 ### Send a draft to a Destination
 
+`DestinationTestRequest` has two closed variants. In the generated Go client use
+`FromDestinationSourceTest` for the existing source and optional layout, or
+`FromDestinationProfileTest` for a draft. Existing clients can keep sending the original JSON.
+
 Send `POST /destinations/{destination_id}/tests` with the body
 `{"profile_draft":{"channel":"mattermost","profile_id":"MP0000000000AA"}}`, substituting a real profile ID.
 The nested object accepts the same Root message sample, document, differences and parent ETags as

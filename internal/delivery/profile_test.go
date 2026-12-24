@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -93,14 +96,14 @@ func TestProfileDesiredHash(t *testing.T) {
 	if err != nil || narrow.Body.Text != "" || len(narrow.Buttons) != 0 || !narrow.HasProfile() {
 		t.Fatalf("narrow %v %+v", err, narrow)
 	}
-	stored := dbgen.GetDesiredMessageRow{DesiredPayload: a.payload, Shown: true}
-	if due, refresh := storedNeeds(stored, a); due || refresh {
+	stored := dbgen.GetDesiredMessageRow{DesiredPayload: a.payload, Shown: true, DestinationType: TypeMattermost}
+	if due, refresh := svc.compareStored(stored, a, small); due || refresh {
 		t.Fatal("identical payload changed")
 	}
 	m.TimeZone = "UTC"
 	roots.Messages[messages.MarkupMarkdown] = messages.Rendered{Message: m}
 	fresh := render(small)
-	if due, refresh := storedNeeds(stored, fresh); due || !refresh || !bytes.Equal(a.hash, fresh.hash) {
+	if due, refresh := svc.compareStored(stored, fresh, small); due || !refresh || !bytes.Equal(a.hash, fresh.hash) {
 		t.Fatal("invisible state caused an edit")
 	}
 	reserved = 0
@@ -110,5 +113,54 @@ func TestProfileDesiredHash(t *testing.T) {
 	reserved = 16384
 	if _, err := svc.desiredOf(t.Context(), nil, small, roots); err == nil {
 		t.Fatal("unusable minimum accepted")
+	}
+}
+
+// A restart may see a queued post projected for A and a Destination now
+// bound to B. The worker selects B even before the rerender locks the row.
+func TestProfileAccountLinkHash(t *testing.T) {
+	const input = `{"kind":"root","language":"en","blocks":[{"id":"h","kind":"heading","heading":{"text":"#7 Fire","url":"https://example.org/7"}},
+ {"id":"s","kind":"service","service":{"items":[{"field":"owner","text":"Acknowledged by Ada"}]}}],
+ "_profile":{"Version":1,"Format":"markdown","Number":7,"Checksum":2954035366}}`
+	m, err := decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Destination{ID: 1, Type: TypeMattermost, Connection: new(int64(1))}
+	b := Destination{ID: 2, Type: TypeMattermost, Connection: new(int64(2))}
+	m.Footers = map[string]string{}
+	m.FooterUsers = map[string]messages.FooterUser{}
+	for _, name := range []string{"mattermost:1", "mattermost:2"} {
+		m.Footers[name] = "Acknowledged by " + messages.FooterToken(0)
+		m.FooterUsers[name] = messages.FooterUser{Name: "Ada", Username: "ada" + name[len(name)-1:]}
+	}
+	svc := New(Config{ProfileTarget: func(d Destination) messages.ProfileRequest {
+		space := mentions.IdentitySpace(d.Type, d.Connection)
+		return messages.ProfileRequest{NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
+			linked := p.Message.WithFooterIn(space, func(u mentions.User) string { return "@" + u.Username })
+			return messages.ProfilePayload{Body: linked.ProfileBody(messages.MarkupMarkdown)}
+		}}
+	}})
+	render := func(d Destination) encoded {
+		t.Helper()
+		v, err := svc.desiredOf(t.Context(), nil, d, Roots{Messages: map[messages.Markup]messages.Rendered{messages.MarkupMarkdown: {Message: m}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	oldA, oldB := render(a), render(b)
+	m.FooterUsers["mattermost:2"] = messages.FooterUser{Name: "Ada", Username: "relinked"}
+	newA, newB := render(a), render(b)
+	if bytes.Equal(oldA.hash, oldB.hash) || !bytes.Equal(oldA.hash, newA.hash) || bytes.Equal(oldB.hash, newB.hash) {
+		t.Fatal("an Account link must affect only its own Connection")
+	}
+	row := dbgen.GetDesiredMessageRow{DesiredPayload: oldA.payload, Shown: true, DestinationType: a.Type, ConnectionID: pgtype.Int8{Int64: *a.Connection, Valid: true}}
+	if due, refresh := svc.compareStored(row, newA, a); due || !refresh {
+		t.Fatal("unrelated Account link scheduled an edit")
+	}
+	row.ConnectionID.Int64 = *b.Connection
+	if due, refresh := svc.compareStored(row, newA, a); !due || refresh {
+		t.Fatal("stale new-space Mention did not schedule a repair")
 	}
 }

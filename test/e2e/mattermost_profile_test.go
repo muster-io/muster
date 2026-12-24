@@ -169,6 +169,9 @@ func TestMattermostProfile(t *testing.T) {
 	if len(entries) < 6 {
 		t.Fatalf("audit entries %d", len(entries))
 	}
+	if roots := c.roots(c.number(group)); len(roots) != 1 {
+		t.Fatalf("a draft counted as a Root message: %d posts", len(roots))
+	}
 	details := draftJSON(t, entries[0].(profileJSON)["details"])
 	if !strings.Contains(details, "profile_draft") || strings.Contains(details, "document") || strings.Contains(details, "xxxx") {
 		t.Fatalf("audit %s", details)

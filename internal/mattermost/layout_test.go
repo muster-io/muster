@@ -16,6 +16,7 @@ import (
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
@@ -679,5 +680,63 @@ func TestMattermostProfilePayload(t *testing.T) {
 				t.Fatalf("post %+v", budget)
 			}
 		}
+	}
+}
+
+func TestOldProfileBlocksRetry(t *testing.T) {
+	// Older rows had the ordinary body and notices as well as the blocks
+	// that supplied them. They have no private profile to project again.
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", TimeZone: "UTC", Colour: messages.ColourFiring, Heading: &messages.Heading{Title: "Disk", Number: 7, URL: groupURL},
+		Body:    &messages.Body{Markup: messages.MarkupMarkdown, Text: "summary\n" + strings.Repeat("x", LengthLimit-20)},
+		Notices: []string{"Unclaimed"}}
+	m.Blocks = []messages.ProfileBlock{
+		{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Disk", URL: groupURL}},
+		{ID: "d", Kind: "custom_text", Text: m.Body.Text},
+		{ID: "s", Kind: "service", Service: &messages.ServiceBlock{Items: []messages.ProfileNotice{{Field: "unclaimed", Required: true, Text: "Unclaimed"}}}},
+	}
+	data, _ := json.Marshal(m)
+	old, err := messages.ReadStoredMessage(data)
+	if err != nil || old.HasProfile() {
+		t.Fatalf("old value: %v", err)
+	}
+	at := time.Date(2026, 11, 5, 8, 0, 0, 0, time.UTC)
+	old = messages.LateNote(old, at, at.Add(time.Hour))
+	p, fail := new(Adapter).messagePost(old, delivery.Call{}, testLook(), "alerts", "")
+	if fail != nil {
+		t.Fatalf("retry: %+v", fail)
+	}
+	text := p.Props.Attachments[0].Text
+	if utf8.RuneCountInString(text) > LengthLimit || !strings.Contains(text, "summary") || strings.Count(text, "Unclaimed") != 1 || strings.Count(text, messages.Escaper(messages.MarkupMarkdown)(old.Notices[1])) != 1 {
+		t.Fatalf("retry length %d, text %.250s", utf8.RuneCountInString(text), text)
+	}
+}
+
+func TestMattermostProfileTokenLimit(t *testing.T) {
+	token := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops"})
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Blocks: []messages.ProfileBlock{
+		{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Fire", URL: groupURL}},
+		{ID: "rows", Kind: "alerts", Format: "d", Firing: 1, Rows: []messages.ProfileRow{{Line: strings.Repeat("x", 16378) + token}}},
+	}}
+	for _, test := range []bool{false, true} {
+		payload := ProfilePayload("test", "https://muster.example.org", "alerts", test)(messages.ProfilePreview{Message: m})
+		b := messages.MeasureProfile(messages.MarkupMarkdown, 0, payload)
+		if b.Used != LengthLimit || !b.Fits || !strings.HasSuffix(payload.Body, "@\u200bops") || mentionPattern.MatchString(payload.Body) {
+			t.Fatalf("token in Quiet post: %+v", b)
+		}
+	}
+}
+
+func TestMattermostProfileLongHandle(t *testing.T) {
+	const space = "mattermost:3"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Footers: map[string]string{space: "Acknowledged by " + messages.FooterToken(0)},
+		FooterUsers: map[string]messages.FooterUser{space: {Name: "Ada", Username: "longaccountname"}},
+		Blocks: []messages.ProfileBlock{
+			{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Fire", URL: groupURL}},
+			{ID: "text", Kind: "custom_text", Text: strings.Repeat("x", LengthLimit-len("Acknowledged by Ada")-1)},
+			{ID: "s", Kind: "service", Service: &messages.ServiceBlock{Items: []messages.ProfileNotice{{Field: "owner", Text: "Acknowledged by Ada"}}}},
+		}}
+	payload := DeliveryProfilePayload("test", "https://muster.example.org", space)(messages.ProfilePreview{Message: m})
+	if utf8.RuneCountInString(payload.Body) != LengthLimit || !strings.HasSuffix(payload.Body, "Acknowledged by Ada") {
+		t.Fatal("a long handle displaced the display name")
 	}
 }

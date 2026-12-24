@@ -13,7 +13,9 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 )
@@ -95,6 +97,81 @@ func TestIntegrationProfileProjection(t *testing.T) {
 		l.round(t, l.a)
 		if after, m := read(narrow); after != v+1 || !strings.Contains(m.Body.Text, "revised") || l.rec.Count(deliverytest.MethodUpdate) != 1 {
 			t.Fatalf("one changed budget: %+v %d", m, after)
+		}
+	})
+}
+
+// An Account link replacement goes through the normal open_group_updates
+// worker. Both stored messages learn the new name for retries, but only
+// the post whose native Service item changed is edited.
+func TestIntegrationProfileAccountLinks(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		f := setupFooterLive(t, s)
+		f.fresh(t, 1000, 1)
+		f.attach(t, f.dests...)
+		a, b := f.dests[0], f.dests[1]
+		other := f.count(t, `INSERT INTO connections (org_id,public_id,type,name,mattermost_server_url,
+   bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+   VALUES ($1,'CNAAAAAAAAAAB2','mattermost','second','https://mm-b.example.org','\x00','k1',$2,1000,1,$2,$2)
+   RETURNING id`, f.orgID, t0)
+		f.exec(t, `UPDATE destinations SET connection_id=$1 WHERE org_id=$2 AND id=$3`, other, f.orgID, b)
+		f.exec(t, `INSERT INTO account_links (org_id,public_id,user_id,messenger,connection_id,external_id,username,created_at)
+   VALUES ($1,'AKAAAAAAAAAAB2',$2,'mattermost',$3,'mm-b','alice_b',$4)`, f.orgID, f.aliceID, other, t0)
+		f.linkMattermost(t, "alice_a")
+		updates := f.updates()
+		run := func() {
+			t.Helper()
+			if _, err := updates.Round(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run()
+		blocks := []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "service", Kind: "service"}}
+		f.renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) {
+			return &messages.Presentation{Language: "en", TimeZone: "UTC", Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: blocks}}}, nil
+		})
+		target := func(d delivery.Destination) messages.ProfileRequest {
+			return messages.ProfileRequest{NativePayload: mattermost.DeliveryProfilePayload("test", "https://example.org", mentions.IdentitySpace(d.Type, d.Connection))}
+		}
+		f.svc = delivery.New(delivery.Config{OrgID: f.orgID, Store: delivery.NewStore(f.d.Pool, f.d.Pool), Business: f.business, Log: f.logger, Renderer: delivery.MessageRenderer{Renderer: f.renderer}, ProfileTarget: target})
+		f.groups.SetRerender(f.svc.Enqueue)
+		f.fire(t, "profile", "ProfileOwner/a")
+		if _, err := f.groups.Acknowledge(t.Context(), f.snooze, f.group(t, "ProfileOwner")); err != nil {
+			t.Fatal(err)
+		}
+		f.round(t, f.a)
+		check := func(method string, want map[int64]string) {
+			t.Helper()
+			calls := f.rec.Calls()
+			if len(calls) != len(want) {
+				t.Fatalf("got %s, want %v", methods(calls), want)
+			}
+			for _, c := range calls {
+				handle := want[c.Destination.ID]
+				body := target(c.Destination).NativePayload(messages.ProfilePreview{Message: c.Message}).Body
+				if handle == "" || c.Method != method || !c.Message.HasProfile() || !strings.Contains(body, handle) || method == deliverytest.MethodUpdate && c.Loudness != groups.Quiet {
+					t.Fatalf("%s %d: %s, want %s %s", c.Method, c.Destination.ID, body, method, handle)
+				}
+				delete(want, c.Destination.ID)
+			}
+			f.rec.Reset()
+		}
+		check(deliverytest.MethodPublish, map[int64]string{a: "@alice_a", b: "@alice_b"})
+		stable := func() int64 {
+			return f.count(t, `SELECT desired_version FROM deliveries WHERE org_id=$1 AND destination_id=$2`, f.orgID, b)
+		}
+		before := stable()
+		f.linkMattermost(t, "alice_new")
+		run()
+		f.round(t, f.worker("after-restart"))
+		check(deliverytest.MethodUpdate, map[int64]string{a: "@alice_new"})
+		var payload []byte
+		if err := f.d.Pool.QueryRow(t.Context(), `SELECT desired_payload FROM deliveries WHERE org_id=$1 AND destination_id=$2`, f.orgID, b).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		m, err := messages.ReadStoredMessage(payload)
+		if err != nil || stable() != before || m.FooterUsers[mentions.IdentitySpace(delivery.TypeMattermost, &f.conn)].Username != "alice_new" {
+			t.Fatalf("unrelated post lost retry data or scheduled an edit: %v %+v", err, m.FooterUsers)
 		}
 	})
 }

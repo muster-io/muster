@@ -338,24 +338,13 @@ func (s *Service) desiredOf(ctx context.Context, db dbgen.DBTX, d Destination, r
 					}
 					target.BridgeLimit = int(limit)
 				}
-				native := target.NativePayload
-				var wire messages.ProfilePayload
-				target.NativePayload = func(v messages.ProfilePreview) messages.ProfilePayload {
-					wire = native(v)
-					return wire
-				}
-				shown, _, err := m.ProjectProfile(target)
+				shown, hash, err := projectProfile(m, target)
 				if err != nil {
 					return encoded{}, err
 				}
 				e := encode(shown)
 				e.keyID = buttonKeyOf(shown)
-				// The adapter owns the visible projection. No block IDs, private
-				// state, alternate palettes or other identity spaces enter the hash.
-
-				data, _ := json.Marshal(wire)
-				sum := sha256.Sum256(data)
-				e.hash = sum[:]
+				e.hash = hash
 				return e, nil
 			}
 		}
@@ -369,7 +358,26 @@ func (s *Service) desiredOf(ctx context.Context, db dbgen.DBTX, d Destination, r
 	return s.encodeRequest(ctx, db, d.ID, RequestState{Language: roots.Language, Group: roots.Data})
 }
 
-// storedNeeds is what the stored Desired state of a Root message, stored, needs from a rendering msg whose hash is the
+// The adapter owns the visible projection. No block IDs, private state,
+// alternate palettes or other identity spaces enter the hash. Reuse this
+// comparison after the lock without repeating SQL or running a template.
+func projectProfile(m Message, target messages.ProfileRequest) (Message, []byte, error) {
+	native := target.NativePayload
+	var wire messages.ProfilePayload
+	target.NativePayload = func(v messages.ProfilePreview) messages.ProfilePayload {
+		wire = native(v)
+		return wire
+	}
+	shown, _, err := m.ProjectProfile(target)
+	if err != nil {
+		return Message{}, nil, err
+	}
+	data, _ := json.Marshal(wire)
+	sum := sha256.Sum256(data)
+	return shown, sum[:], nil
+}
+
+// compareStored is what the stored Desired state of a Root message, stored, needs from a rendering msg whose hash is the
 // stored one or its repair hash (sameHash, C-12.FR-12). The hash covers the footer of the identity space the
 // Destination had when the state was stored, while the adapter writes the footer of its space at the time of the send,
 // so after a change of the Connection a send may have shown the stored footer of the new space, which a link changed or
@@ -380,21 +388,38 @@ func (s *Service) desiredOf(ctx context.Context, db dbgen.DBTX, d Destination, r
 // edited into msg; when only what it keeps for other spaces differs, or the Root message was never shown, msg replaces
 // it without a send (refresh), so that a later send writes the footer of its space as it is now; when they are the
 // same, nothing. A stored message that may have been shown and cannot be read is due again.
-func storedNeeds(stored dbgen.GetDesiredMessageRow, msg encoded) (due, refresh bool) {
+func (s *Service) compareStored(stored dbgen.GetDesiredMessageRow, msg encoded, d Destination) (due, refresh bool) {
 	m, err := decode(stored.DesiredPayload)
 	switch {
 	case err != nil:
 		return stored.Shown, !stored.Shown
 	case bytes.Equal(encode(m).payload, msg.payload):
 		return false, false
-	case msg.profile, !stored.Shown:
+	case !stored.Shown:
 		return false, true
 	}
 	fresh, err := decode(msg.payload)
 	if err != nil {
 		return true, false
 	}
-	space := mentions.IdentitySpace(stored.DestinationType, int8Of(stored.ConnectionID))
+	d.Type, d.Connection = stored.DestinationType, int8Of(stored.ConnectionID)
+	if msg.profile && s.profileTarget != nil {
+		target := s.profileTarget(d)
+		if target.NativePayload != nil {
+			// The original hash may name another Connection. Decide whether
+			// its retry showed a stale Account link using the actual two posts.
+			_, oldHash, oldErr := projectProfile(m, target)
+			_, newHash, newErr := projectProfile(fresh, target)
+			differs := oldErr != nil || newErr != nil || !bytes.Equal(oldHash, newHash)
+			return differs, !differs
+		}
+	}
+	if msg.profile {
+		// An adapter that has not switched to the native projection yet
+		// still hashes the legacy visible fields in desiredOf.
+		return false, true
+	}
+	space := mentions.IdentitySpace(d.Type, d.Connection)
 	differs := !bytes.Equal(encode(m.OnlyFooterIn(space)).payload, encode(fresh.OnlyFooterIn(space)).payload)
 	return differs, !differs
 }

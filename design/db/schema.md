@@ -1962,13 +1962,18 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 - **`deliveries`** — the desired state per Alert Group × Destination (or Storm summary × Destination: exactly one of
   `alert_group_id`, `storm_id`), the main delivery table:
   - A Message profile on the development reader can add a private `_profile` object, version 1, to
-    `desired_payload`. The outer fields remain the visible message for this Destination. The object contains
+    `desired_payload`. The outer fields keep the selected blocks and the existing footer data by
+    identity space. The adapter renders Account links only in the selected Service items, using the
+    Connection at send time. A change in another space refreshes retry data without editing a post.
+    The object contains
     the markup, group number, changes from those fields to the widest viable blocks, subsequent optional
     removals and changed occurrences, and the short forms of protected notices. Unchanged blocks refer to
     the outer fields. Shorter Alert lists retain their original counts and use prefix lengths. No template
     source, original sample, credentials or editor diagnostics are stored there. The number of reductions
     cannot exceed the number of optional occurrences plus the selected rows (at most 20 per Alert list).
-    Skip candidates already too large for the channel before adding any envelope. The ceilings are 16,383
+    Skip a candidate before adding the envelope only when its minimum native size exceeds the channel
+    ceiling. Internal Mention tokens are never measured as displayed characters. Account links can shorten
+    the Service text, so count that text in the final per-Connection fit. The ceilings are 16,383
     code points for Mattermost, 4,096 UTF-16 units after HTML for Telegram, Slack's section limits and at
     most 100,000 CommonMark characters for a Bridge. A Bridge request has its own inclusive 4 MiB limit.
     The serialized private data is never part of that request, the visible hash or the public API.

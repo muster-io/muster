@@ -151,7 +151,11 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 			// tokens produced by the sandbox for the live adapter, which
 			// decides whether the post is Loud or Quiet.
 			if in.attempt == nil {
-				text = templates.StripTokens(text)
+				if in.Format == MarkupMarkdown {
+					text = templates.ReplaceTokens(text, tokenText)
+				} else {
+					text = templates.StripTokens(text)
+				}
 			}
 			line := Neutralize(text)
 			if section.lines == nil {

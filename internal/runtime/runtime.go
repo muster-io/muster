@@ -1084,7 +1084,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		ProfileTarget: func(d delivery.Destination) messages.ProfileRequest {
 			var in messages.ProfileRequest
 			if p.opts.Development && d.Type == delivery.TypeMattermost {
-				in.NativePayload = mattermost.ProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), "", false)
+				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
 			}
 			return in
 		},

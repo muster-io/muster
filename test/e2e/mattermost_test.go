@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/messages"
 )
 
 // mm drives one Muster replica and the fake Alertmanager and Mattermost servers of a harness: an Admin's Personal
@@ -392,9 +393,27 @@ func (e *mm) post(id string) mmPost {
 func (e *mm) roots(n int) []mmPost {
 	e.t.Helper()
 	var out []mmPost
+	var link string
 	for _, p := range e.posts() {
-		if p.RootID == "" && strings.HasPrefix(p.title()+" ", fmt.Sprintf("#%d ", n)) {
-			out = append(out, p)
+		if p.RootID != "" || len(p.Attachments) == 0 || strings.HasPrefix(p.title(), messages.TestMark("en")) || strings.HasPrefix(p.title(), messages.TestMark("ru")) {
+			continue
+		}
+		if strings.HasPrefix(p.title(), "#") {
+			if strings.HasPrefix(p.title()+" ", fmt.Sprintf("#%d ", n)) {
+				out = append(out, p)
+			}
+			continue
+		}
+		// A profile can prefix the number with an emoji or omit it. Its
+		// heading always links to the Alert Group, even after deletion.
+		if url := p.Attachments[0].TitleLink; strings.Contains(url, "/alert-groups/") {
+			if link == "" {
+				id := e.h.text(e.t, fmt.Sprintf("SELECT coalesce(max(public_id), '') FROM alert_groups WHERE number = %d", n))
+				link = "/alert-groups/" + id
+			}
+			if link != "/alert-groups/" && strings.HasSuffix(url, link) {
+				out = append(out, p)
+			}
 		}
 	}
 	return out

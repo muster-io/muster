@@ -17,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	spec "github.com/muster-io/muster/api"
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
@@ -31,6 +34,7 @@ import (
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/webhooks"
+	"github.com/muster-io/muster/pkg/apiclient"
 )
 
 const (
@@ -2361,5 +2365,43 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 	}
 	if err := p.Check(t.Context()); err != nil || profiles.access == nil || len(profiles.access.Required) != 3 || len(profiles.created)+len(profiles.updated) > 0 {
 		t.Fatalf("access %+v %v", profiles.access, err)
+	}
+}
+func TestDestinationTestSchema(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(spec.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := doc.Components.Schemas["DestinationTestRequest"].Value
+	const legacy = `{"source":{"kind":"example"}}`
+	const draft = `{"profile_draft":{"channel":"mattermost","profile_id":"MP0000000000AA"}}`
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{legacy, true}, {draft, true}, {`{}`, false}, {legacy[:len(legacy)-1] + "," + draft[1:], false},
+		{`{"source":{"kind":"example"},"message_layout":null,"route_id":null}`, true},
+		{`{"route_id":null,` + draft[1:], false},
+	} {
+		var value any
+		if err := json.Unmarshal([]byte(tc.body), &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.VisitJSON(value); (err == nil) != tc.valid {
+			t.Errorf("schema %s: %v", tc.body, err)
+		}
+	}
+	var req apiclient.DestinationTestRequest
+	if err := req.FromDestinationSourceTest(apiclient.DestinationSourceTest{Source: apiclient.TestSource{Kind: "example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if wire, err := json.Marshal(req); err != nil || string(wire) != legacy {
+		t.Fatalf("old client: %s %v", wire, err)
+	}
+	if err := req.FromDestinationProfileTest(apiclient.DestinationProfileTest{ProfileDraft: apiclient.MessageProfileDraft{Channel: "mattermost", ProfileId: new("MP0000000000AA")}}); err != nil {
+		t.Fatal(err)
+	}
+	if wire, err := json.Marshal(req); err != nil || string(wire) != draft {
+		t.Fatalf("draft: %s %v", wire, err)
 	}
 }

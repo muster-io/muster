@@ -47,6 +47,9 @@ files_touched:
   - internal/mattermost/testmsg_test.go
   - internal/runtime/runtime.go
   - test/e2e/mattermost_profile_test.go
+  - test/e2e/mattermost_test.go
+  - web/orval.config.ts
+  - web/src/components/message-layout-test-message.test.tsx
 acceptance:
   - "[C-44.FR-16, C-44.AC-16] The test post and preview agree on section order, linked heading, button visibility, named links and the strike on every resolved line. Its test marker is visible and its controls are inert."
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-16] Reject missing combined permissions before sending. Never commit the draft. A successful C-38 send clears Broken as before, a failure does not. Neither changes the Alert Group."
@@ -91,11 +94,25 @@ Exercise the original source with the original permissions. On 0.2.5 send only t
 
 On PostgreSQL 14 and 17 check two Destinations of one markup with different limits and button sets, a change to one only, a private refresh with no version increment and a restart. Compare the stored visible result, a late note and a final edit. Run the original layout and step-by-step suites alongside these checks.
 
+Check both the OpenAPI schema and the generated validator with source alone, draft alone, both and neither.
+Round-trip the original client request, including omitted and nullable fields. Use the linked Alert Group to
+locate a live Mattermost post with a custom heading or a hidden number. Exclude test posts. Run
+`TestMessageProfileTemplateRecovery`, `TestMessageProfileLegacyLine` and `TestProfileLinkRules`.
+Check two Connections with different Account links for the Owner and the Assignees. Verify Publication,
+a Quiet edit, restart and a change of just one handle. A test must still use display names. Verify a trusted
+group token fitting exactly in 16,383 code points after native replacement. Retry an old message carrying
+blocks but no private extension, with the Unclaimed notice and a late note, within the same limit.
+
 ## Open questions
 
 None.
 
 ## Notes
+
+- The schema now uses two closed request variants. Orval generated a non-strict Zod union for these,
+  which stripped the other variant's key. Enable strict body validation for this operation only and
+  exercise the generated validator in the existing client test. The shared Mattermost fixture uses
+  the linked Alert Group even if the number is omitted or a status emoji comes first.
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): send a C-38 test of a Message profile to Mattermost`.

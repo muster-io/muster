@@ -382,7 +382,7 @@ func (m Message) ProfileText(b ProfileBlock, format Markup) string {
 		_, text := profileAlertText(b, m.Language, format, resolved)
 		return text
 	case b.Service != nil:
-		return b.Service.output(format)
+		return m.profileServiceText(*b.Service, format)
 	case b.Kind == "links":
 		return namedProfileLinks(b.Links, format)
 	case b.Format != "" && b.Format == string(format):
@@ -390,6 +390,45 @@ func (m Message) ProfileText(b ProfileBlock, format Markup) string {
 	default:
 		return Escaper(format)(b.Text)
 	}
+}
+
+// Only a Service item naming the same people as the trusted frame can
+// carry their native Mentions. Never search a Team, title or template for
+// display names. An omitted or shortened line cannot restore the full list.
+func (m Message) profileServiceText(service ServiceBlock, format Markup) string {
+	if m.FooterMention == "" {
+		return service.output(format)
+	}
+	esc := Escaper(format)
+	var lines []string
+	for _, item := range service.Items {
+		line := esc(profileWithIcon(item.Icon, item.Text))
+		person := m
+		suffix := ""
+		switch item.Field {
+		case "owner":
+			// The profile has a separate field for stopped Escalation chains.
+			person.Footer = T(m.Language, "footer.acknowledged", Args{"user": FooterToken(0)})
+		case "snooze":
+			if item.Text != person.FooterNamed() {
+				person.Footer = T(m.Language, "service.snoozedBy", Args{"user": FooterToken(0)})
+			}
+		case "resolution":
+			// Only the reason can follow the localized footer.
+			if rest, ok := strings.CutPrefix(item.Text, person.FooterNamed()); ok && strings.HasPrefix(rest, " · ") {
+				suffix = rest
+			}
+		case "assignees":
+		default:
+			lines = append(lines, line)
+			continue
+		}
+		if person.FooterNamed()+suffix == item.Text {
+			line = profileWithIcon(esc(item.Icon), person.FooterText(esc)+esc(suffix))
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ProfileBody is the ordered text between the linked heading and the
@@ -411,7 +450,7 @@ func (m Message) ProfileBody(format Markup) string {
 		}
 	}
 	if m.RequiredService != nil {
-		add(m.RequiredService.output(format))
+		add(m.profileServiceText(*m.RequiredService, format))
 	}
 	for _, n := range m.Notices {
 		add(Escaper(format)(n))

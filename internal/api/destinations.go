@@ -283,8 +283,8 @@ func sourceOf(src gen.TestSource) destinations.Source {
 
 // testSourceOf is the source of a test with the unsaved message layout of the message layout editor and its Route
 // (C-38.FR-17); the domain checks both.
-func testSourceOf(b gen.DestinationTestRequest) destinations.Source {
-	out := sourceOf(*b.Source)
+func testSourceOf(b gen.DestinationSourceTest) destinations.Source {
+	out := sourceOf(b.Source)
 	if l, err := b.MessageLayout.Get(); err == nil {
 		layout := routeMessageLayoutIn(l)
 		out.Layout, out.RouteID = &layout, value(b.RouteId)
@@ -305,16 +305,20 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	b := req.Body
-	if (b.Source == nil) == (b.ProfileDraft == nil) {
+	// The schema checks the closed union. The generated As methods decode
+	// their own fields but ignore siblings, so also require exactly one
+	// discriminator (source.kind or profile_draft.channel) here.
+	b, legacyErr := req.Body.AsDestinationSourceTest()
+	input, draftErr := req.Body.AsDestinationProfileTest()
+	if legacyErr != nil || draftErr != nil || (b.Source.Kind == "") == (input.ProfileDraft.Channel == "") {
 		return nil, fieldProblem(http.StatusBadRequest, "/source", fieldInvalidFormat, "Supply exactly one of source and profile_draft.")
 	}
 	var source destinations.Source
-	if b.ProfileDraft != nil {
+	if input.ProfileDraft.Channel != "" {
 		if b.MessageLayout.IsSpecified() || b.RouteId.IsSpecified() {
 			return nil, fieldProblem(http.StatusBadRequest, "/profile_draft", fieldInvalidFormat, "Omit the outer message_layout and route_id for a draft.")
 		}
-		draft, err := s.renderDraft(ctx, b.ProfileDraft, req.DestinationId)
+		draft, err := s.renderDraft(ctx, &input.ProfileDraft, req.DestinationId)
 		if err != nil {
 			p := *s.problemFor(ctx, "testDestination", err)
 			p.Errors = slices.Clone(p.Errors)
@@ -333,7 +337,7 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 			Check: func(ctx context.Context) error { return s.messageProfiles.CheckDraft(ctx, a) },
 		}}
 	} else {
-		source = testSourceOf(*b)
+		source = testSourceOf(b)
 	}
 	res, err := s.destinations.Test(ctx, r, req.DestinationId, source)
 	if errors.Is(err, destinations.ErrNoTester) {

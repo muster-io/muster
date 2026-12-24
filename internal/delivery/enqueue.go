@@ -1193,7 +1193,7 @@ func (s *Service) storedNeeds(ctx context.Context, q queries, id int64, d Destin
 	if err != nil {
 		return false, false, err
 	}
-	due, refresh = storedNeeds(stored, msg)
+	due, refresh = s.compareStored(stored, msg, d)
 	return due, refresh, nil
 }
 

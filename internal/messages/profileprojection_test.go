@@ -11,7 +11,9 @@ import (
 	"testing"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 func restoreProfile(t *testing.T, m Message) Message {
@@ -181,6 +183,78 @@ func TestProfileStorageCompatibility(t *testing.T) {
 	for _, bad := range []string{`{"_profile":null}`, `{"_profile":{}}`, `{"_profile":{"Version":2}}`, `{"_profile":{"Version":1,"Reset":[{"ID":"x","Keep":1}]}}`} {
 		if _, err := ReadStoredMessage([]byte(bad)); err == nil {
 			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func profileMarkdown(t *testing.T, g *Source, blocks []messageprofiles.Block) Message {
+	t.Helper()
+	r := withFake(t, &fakeQueries{group: g})
+	g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: blocks}}})
+	a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+	rd, err := r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+	if err != nil || !rd.Message.HasProfile() {
+		t.Fatalf("render %v %+v", err, rd)
+	}
+	return rd.Message
+}
+
+func TestProfileProjectionNativeTokenSize(t *testing.T) {
+	blocks := []messageprofiles.Block{{ID: "h", Kind: "heading"}}
+	// Exactly 16,378 code points including separators. The actual Quiet
+	// group name needs five more, the internal token would need eleven.
+	for i, n := range []int{3300, 3300, 3300, 3300, 3173} {
+		blocks = append(blocks, optionalText(string(rune('a'+i)), "low", strings.Repeat("x", n)))
+	}
+	blocks = append(blocks, messageprofiles.Block{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": `{{ mention "group" "ops" }}`}})
+	m := profileMarkdown(t, source(ColourFiring, 1), blocks)
+	var body string
+	in := ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+		body = Neutralize(templates.ReplaceTokens(p.Message.ProfileBody(MarkupMarkdown), tokenText))
+		return ProfilePayload{Body: body}
+	}}
+	for range 2 {
+		got, b, err := m.ProjectProfile(in)
+		if err != nil || !b.Fits || b.Used != 16383 || strings.Count(body, "x") != 16373 || !strings.HasSuffix(body, "@\u200bops") {
+			t.Fatalf("Quiet body at the native limit: %v %+v tail %q", err, b, body[max(len(body)-60, 0):])
+		}
+		m = restoreProfile(t, got)
+	}
+}
+
+func TestProfileProjectionPeople(t *testing.T) {
+	const first, second = "mattermost:1", "mattermost:2"
+	links := map[string]mentions.User{first: {Name: "Ada", Username: "account1"}, second: {Name: "Ada", Username: "account2"}}
+	for _, status := range []string{ColourAcknowledged, ColourFiring, ColourSnoozed, ColourResolved} {
+		g := source(status, 1)
+		g.ChainsStopped = status == ColourAcknowledged
+		g.Owner, g.SnoozedBy, g.ResolvedBy, g.ResolvedByKind, g.ResolveReasonText = "Ada", "Ada", "Ada", "user", "fixed"
+		g.FooterUsers = links
+		blocks := []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "service", Kind: "service", Settings: map[string]any{"show_time": false}}}
+		if status == ColourFiring {
+			g.FooterUsers = nil
+			g.Assignees = []SourceAssignee{{Name: "Ada", Team: "Ada", Links: links}, {Name: "Bob", Team: "ops"}}
+			// Assignees remain mandatory even without a Service occurrence.
+			blocks = blocks[:1]
+		}
+		m := profileMarkdown(t, g, blocks)
+		for _, space := range []string{first, second, "mattermost:3"} {
+			var text string
+			got, _, err := m.ProjectProfile(ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+				text = p.Message.WithFooterIn(space, func(u mentions.User) string { return "@" + u.Username }).ProfileBody(MarkupMarkdown)
+				return ProfilePayload{Body: text}
+			}})
+			expected := "Ada"
+			if u, ok := links[space]; ok {
+				expected = "@" + u.Username
+			}
+			if err != nil || !strings.Contains(text, expected) || strings.Count(text, "@") != strings.Count(expected, "@") || status == ColourFiring && (!strings.Contains(text, "Bob") || !strings.Contains(text, "Ada")) || status == ColourResolved && !strings.Contains(text, "fixed") {
+				t.Fatalf("%s %s: %v %q, want %s", status, space, err, text, expected)
+			}
+			if strings.Contains(got.Body.Text, "@account") {
+				t.Fatal("native handle escaped the adapter")
+			}
+			m = restoreProfile(t, got)
 		}
 	}
 }

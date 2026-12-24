@@ -39,7 +39,13 @@ export default defineConfig({
       client: "zod",
       fileExtension: ".zod.ts",
       clean: true,
-      override: { header },
+      override: {
+        header,
+        operations: {
+          // Both source and profile_draft must fail, even when one variant is complete.
+          testDestination: { zod: { strict: { body: true } } },
+        },
+      },
     },
   },
 });
