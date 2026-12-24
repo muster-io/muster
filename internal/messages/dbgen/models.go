@@ -28,15 +28,16 @@ type ProfileTemplateFailure struct {
 }
 
 type ProfileTemplateResult struct {
-	OrgID           int64
-	Attempt         int64
-	AlertGroupID    int64
-	RouteID         int64
-	ProfileID       string
-	ContentRevision int64
-	Legacy          bool
-	Revision        int64
-	DocumentHash    []byte
-	RenderedAt      time.Time
-	Outcomes        []byte
+	OrgID              int64
+	Attempt            int64
+	AlertGroupID       int64
+	RouteID            int64
+	ProfileID          string
+	ContentRevision    int64
+	Legacy             bool
+	Revision           int64
+	DocumentHash       []byte
+	ObservedGeneration pgtype.Int8
+	RenderedAt         time.Time
+	Outcomes           []byte
 }

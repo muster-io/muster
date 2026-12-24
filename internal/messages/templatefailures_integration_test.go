@@ -181,6 +181,23 @@ func (f *profileFixture) finish(a *ProfileAttempt, entries int) {
 	f.drain(entries)
 }
 
+func (f *profileFixture) templateEvents(status string) int64 {
+	f.t.Helper()
+	return f.number(`SELECT count(*) FROM stored_snapshots s JOIN snapshot_bodies b
+        ON b.org_id=s.org_id AND b.body_sha256=s.body_sha256 AND b.body_day=s.body_day
+        WHERE s.org_id=$1 AND convert_from(b.body,'UTF8')::jsonb->>'status'=$2`, f.org, status)
+}
+
+func (f *profileFixture) previousWarning(tx pgx.Tx, slot string, since time.Time) error {
+	ctx := f.t.Context()
+	if _, err := tx.Exec(ctx, `UPDATE routes SET template_error_since=$2,template_error='template_execution_failed',
+        template_error_template=$3 WHERE org_id=$1 AND id=$4`, f.org, since, slot, f.route); err != nil {
+		return err
+	}
+	return f.r.internal.Raise(ctx, f.r.q(tx), t0, internalalerts.TemplateError,
+		internalalerts.Entity{ID: f.src.Route.PublicID, Name: "profile"}, map[string]string{"template": slot})
+}
+
 func TestIntegrationProfileTemplateRecovery(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		f := newProfileFixture(t, s)
@@ -325,9 +342,14 @@ func TestIntegrationProfileMigratedNotice(t *testing.T) {
 				}
 				// An earlier binary can write the same diagnostic text.
 				since := t0.Add(-time.Hour)
-				f.exec("UPDATE routes SET template_error_since=$2,template_error='template_execution_failed',template_error_template='ack_timeout_notice' WHERE org_id=$1 AND id=$3", f.org, since, f.route)
-				if err := f.r.internal.Raise(ctx, f.r.q(f.pool), t0, internalalerts.TemplateError, internalalerts.Entity{ID: f.src.Route.PublicID, Name: "profile"}, map[string]string{"template": TemplateAckTimeoutNotice}); err != nil {
+				if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+					return f.previousWarning(tx, TemplateAckTimeoutNotice, since)
+				}); err != nil {
 					t.Fatal(err)
+				}
+				if order == "root-success-only" {
+					// The row inherited at expansion has no generation yet.
+					f.exec("UPDATE routes SET template_error_generation=NULL WHERE org_id=$1 AND id=$2", f.org, f.route)
 				}
 				success := func(slot string) {
 					t.Helper()
@@ -336,10 +358,7 @@ func TestIntegrationProfileMigratedNotice(t *testing.T) {
 					a.record(k, f.pin.sources()[k], false)
 					f.finish(a, 0)
 				}
-				resolved := func() int64 {
-					return f.number(`SELECT count(*) FROM stored_snapshots s JOIN snapshot_bodies b ON b.org_id=s.org_id AND b.body_sha256=s.body_sha256 AND b.body_day=s.body_day
-            WHERE s.org_id=$1 AND convert_from(b.body,'UTF8')::jsonb->>'status'='resolved'`, f.org)
-				}
+				resolved := func() int64 { return f.templateEvents("resolved") }
 				inherited := func() {
 					t.Helper()
 					if f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_template='ack_timeout_notice' AND template_error_since=$2", f.org, since) != 1 || markers() != 0 || resolved() != 0 {
@@ -438,6 +457,150 @@ func TestIntegrationProfileLegacyIdentity(t *testing.T) {
 		f.finish(old, 0)
 		if f.number("SELECT count(*) FROM profile_template_failures WHERE org_id=$1", f.org) != 0 {
 			t.Fatal("stale legacy render accepted")
+		}
+	})
+}
+
+func TestIntegrationProfileObservedWarning(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, start := range []string{"no-warning", "same-warning"} {
+			t.Run(start, func(t *testing.T) {
+				f := newProfileFixture(t, s)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				const slot = TemplateAckTimeoutNotice
+				if start == "same-warning" {
+					if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+						return f.previousWarning(tx, slot, t0)
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				success := func() *ProfileAttempt {
+					a := f.start()
+					a.record(templatePart{"mattermost", "", slot}, f.pin.AckTimeout, false)
+					return a
+				}
+				generation := func() int64 {
+					return f.number("SELECT coalesce(template_error_generation,0) FROM routes WHERE org_id=$1 AND id=$2", f.org, f.route)
+				}
+				a := success()
+				first := generation()
+				if a.observed.Valid != (start == "same-warning") || a.observed.Valid && a.observed.Int64 != first {
+					t.Fatalf("observed %+v, generation %d", a.observed, first)
+				}
+				f.queue(a)
+				// Block application behind an old writer. In the replacement case
+				// even the business time, template kind and diagnostic are identical.
+				tx := f.transaction(ctx)
+				if err := f.previousWarning(tx, slot, t0); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() {
+					n, err := f.r.ApplyProfileResults(ctx, 1, nil)
+					if n != 1 && err == nil {
+						err = errors.New("expected one queued success")
+					}
+					done <- err
+				}()
+				waitProfileLock(ctx, t, tx, 0)
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				second := generation()
+				if second <= first || f.templateEvents("resolved") != 0 ||
+					f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_template=$2 AND template_error_since=$3", f.org, slot, t0) != 1 {
+					t.Fatal("delayed success cleared a later warning")
+				}
+				f.queue(success())
+				f.exec("UPDATE routes SET description='unrelated',version=version+1 WHERE org_id=$1 AND id=$2", f.org, f.route)
+				if generation() != second {
+					t.Fatal("configuration edit replaced the warning")
+				}
+				f.drain(0)
+				if generation() != 0 || f.templateEvents("resolved") != 1 {
+					t.Fatal("the next successful notice did not resolve the warning")
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationProfileRetireInheritedRoot(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		f := newProfileFixture(t, s)
+		ctx := t.Context()
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "UPDATE routes SET template_root_message=$3 WHERE org_id=$1 AND id=$2", f.org, f.route, f.pin.Root); err != nil {
+				return err
+			}
+			return f.previousWarning(tx, TemplateRootMessage, t0.Add(-time.Hour))
+		}); err != nil {
+			t.Fatal(err)
+		}
+		part := templatePart{"mattermost", "MB0000000000AA", "custom_text"}
+		f.finish(f.start(part), 1)
+		markers := func() int64 {
+			return f.number("SELECT count(*) FROM profile_template_projections WHERE org_id=$1", f.org)
+		}
+		if markers() != 0 {
+			t.Fatal("lost the earlier Root warning")
+		}
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "UPDATE routes SET template_root_message=NULL WHERE org_id=$1 AND id=$2", f.org, f.route); err != nil {
+				return err
+			}
+			return f.r.TemplateSaved(ctx, tx, f.route, f.src.Route.PublicID, []string{TemplateRootMessage})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if markers() != 1 || f.templateEvents("resolved") != 0 || f.templateEvents("firing") != 1 ||
+			f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_since=$2 AND template_error_template='root_message'", f.org, t0) != 1 {
+			t.Fatal("retiring Root dropped Custom text or left the inherited warning")
+		}
+		f.pin.Root = ""
+		f.savePin()
+		a := f.start()
+		a.record(part, f.pin.sources()[part], false)
+		f.finish(a, 0)
+		if markers() != 0 || f.templateEvents("resolved") != 1 ||
+			f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_since IS NOT NULL", f.org) != 0 {
+			t.Fatal("last recovery left the old Root warning")
+		}
+	})
+}
+
+func TestIntegrationProfileRestoreProjection(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		f := newProfileFixture(t, s)
+		ctx := t.Context()
+		part := templatePart{"mattermost", "MB0000000000AA", "custom_text"}
+		f.finish(f.start(part), 1)
+		// The preceding binary clears only the legacy fields and resolves
+		// the Internal alert. Its transaction cannot see the per-slot cause.
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE routes SET template_error_since=NULL,template_error=NULL,template_error_template=NULL
+                WHERE org_id=$1 AND id=$2 AND template_error_template='root_message'`, f.org, f.route); err != nil {
+				return err
+			}
+			return f.r.internal.Resolve(ctx, f.r.q(tx), t0, internalalerts.TemplateError, f.src.Route.PublicID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if f.number("SELECT count(*) FROM profile_template_projections WHERE org_id=$1", f.org) != 0 || f.templateEvents("resolved") != 1 {
+			t.Fatal("legacy clear did not remove projection")
+		}
+		for range 2 {
+			f.finish(f.start(part), 0)
+			if f.number(`SELECT count(*) FROM profile_template_projections p JOIN routes r ON r.org_id=p.org_id AND r.id=p.route_id
+                WHERE p.org_id=$1 AND r.template_error_since=$2 AND r.template_error_template='root_message'`, f.org, t0) != 1 ||
+				f.templateEvents("firing") != 2 || f.templateEvents("resolved") != 1 {
+				t.Fatal("missing or repeated warning restoration")
+			}
 		}
 	})
 }

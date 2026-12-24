@@ -169,44 +169,41 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 	return section
 }
 
-// profileCompatibility protects the C-38 frame and default body even
-// after removal of the final template and its tracking row. Keep the
-// template input intact. Filter only automatic label selection.
-func (src *Source) profileCompatibility(markup Markup) (*Source, bool) {
+// The Compact view has one place per block kind. An opt-in belongs
+// only to that kind. If several occurrences share it, do not expose a
+// label excluded by one of them through a different occurrence.
+func (src *Source) profileLabelAllowed(markup Markup, kind, key string) bool {
 	p := src.presentation
-	ch := p.Channels[channelName(markup)]
-	buttons := profileButtons(ch)
-	if len(p.Exclusions) == 0 {
-		return src, buttons
+	if p == nil {
+		return true
 	}
 	labels := profileLabels{exclusions: p.Exclusions}
-	hidden := func(key string) bool { return !labels.allowed(nil, key) }
-	out := *src
-	layout := src.Route.layout()
-	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
-		return f.Field == routing.FieldLabel && hidden(f.Label)
-	})
-	out.Route.Layout = &layout
-	out.Route.MessageLabels = slices.DeleteFunc(slices.Clone(src.Route.MessageLabels), hidden)
-	if src.Route.RootMessage == nil && src.Route.Line == nil && layout.ShowAlerts {
-		// The compact identifier can fall back to any differing key.
-		out.Alerts = slices.Clone(src.Alerts)
-		for i, a := range out.Alerts {
-			var filtered map[string]string
-			for k := range a.Labels {
-				if hidden(k) {
-					if filtered == nil {
-						filtered = maps.Clone(a.Labels)
-					}
-					delete(filtered, k)
-				}
-			}
-			if filtered != nil {
-				out.Alerts[i].Labels = filtered
+	matched := false
+	for _, b := range p.Channels[channelName(markup)].Blocks {
+		if b.Kind == kind && b.Settings["enabled"] != false {
+			matched = true
+			if !labels.allowed(b.Settings, key) {
+				return false
 			}
 		}
 	}
-	return &out, buttons
+	return matched || labels.allowed(nil, key)
+}
+
+// Keep the template input and the Alerts used by other blocks intact.
+// Each automatic selector consults its own exclusions.
+func (src *Source) profileCompatibility(markup Markup) (*Source, bool) {
+	ch := src.presentation.Channels[channelName(markup)]
+	out := *src
+	layout := src.Route.layout()
+	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
+		return f.Field == routing.FieldLabel && !src.profileLabelAllowed(markup, "information", f.Label)
+	})
+	out.Route.Layout = &layout
+	out.Route.MessageLabels = slices.DeleteFunc(slices.Clone(src.Route.MessageLabels), func(key string) bool {
+		return !src.profileLabelAllowed(markup, "labels", key)
+	})
+	return &out, profileButtons(ch)
 }
 
 func profileButtons(ch messageprofiles.Channel) bool {

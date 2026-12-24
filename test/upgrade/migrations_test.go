@@ -87,12 +87,17 @@ func TestUpgradeMigrations(t *testing.T) {
 				t.Fatalf("schema %d guards=%d metadata=%d", want, guards, metadata)
 			}
 			checkPresentationChanges(t, d.Pool, want)
-			var causes, attempts, results, projections bool
+			var causes, attempts, results, projections, generation, observed bool
 			if err := d.Pool.QueryRow(t.Context(), `SELECT to_regclass('profile_template_failures') IS NOT NULL,
                 to_regclass('profile_template_attempt') IS NOT NULL, to_regclass('profile_template_results') IS NOT NULL,
-                to_regclass('profile_template_projections') IS NOT NULL`).Scan(&causes, &attempts, &results, &projections); err != nil ||
-				causes != (want >= 92) || attempts != (want >= 92) || results != (want >= 92) || projections != (want >= 92) {
-				t.Fatalf("schema %d template causes=%t attempts=%t results=%t projections=%t: %v", want, causes, attempts, results, projections, err)
+                to_regclass('profile_template_projections') IS NOT NULL,
+                EXISTS(SELECT FROM pg_attribute WHERE attrelid='routes'::regclass AND attname='template_error_generation'
+                    AND atttypid='bigint'::regtype AND NOT attnotnull AND NOT attisdropped),
+                EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('profile_template_results')
+                    AND attname='observed_generation' AND NOT attisdropped)`).Scan(&causes, &attempts, &results, &projections, &generation, &observed); err != nil ||
+				causes != (want >= 92) || attempts != (want >= 92) || results != (want >= 92) || projections != (want >= 92) ||
+				generation != (want >= 92) || observed != (want >= 92) {
+				t.Fatalf("schema %d template causes=%t attempts=%t results=%t projections=%t generation=%t observed=%t: %v", want, causes, attempts, results, projections, generation, observed, err)
 			}
 			expected := 2 * (min(want, 89) - baselineSchema)
 			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {

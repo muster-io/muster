@@ -240,7 +240,7 @@ func TestAlertsLine(t *testing.T) {
 	if a := r.Root(inst, MarkupMarkdown).Message.AlertsLine; a.Label != "a" {
 		t.Errorf("by name %+v", a)
 	}
-	if got := distinguishingLabel(inst.Alerts[:1], nil); got != "" {
+	if got := distinguishingLabel(inst.Alerts[:1], nil, func(string) bool { return true }); got != "" {
 		t.Errorf("one alert %q", got)
 	}
 	// An Alert without the label counts in K, after the others.

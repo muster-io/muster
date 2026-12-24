@@ -15,6 +15,9 @@ files_touched:
   - internal/db/migrations/0092_profile_template_failures.up.sql
   - internal/db/migrations/0092_profile_template_failures.down.sql
   - test/upgrade/migrations_test.go
+  - test/upgrade/legacy_test.go
+  - internal/messages/default.go
+  - internal/messages/default_test.go
   - internal/messages/profiletemplates.go
   - internal/messages/profiletemplates_test.go
   - internal/messages/texts/en.json
@@ -131,6 +134,15 @@ Keep later results for a blocked group behind its earliest attempt. Compare a mu
 on the Compact profile with its original output. Compare the Ack timeout preview with the live
 context at a displayed Alert limit of one. Check separate fallback wording in English and Russian.
 
+Queue a successful Ack timeout before the previous writer sets or replaces its warning. Repeat with
+identical kind, time and diagnostic. Only a later success that observed that warning may clear it.
+Check that an unrelated Route edit preserves the warning generation and that writing the warning
+preserves the configuration version and ETag. Read and update the expanded Route with the previous
+executable. Check generation and marker cleanup through downgrade. Retire an inherited Root message
+through the legacy API while Custom text still fails. Restore a projection cleared by a previous
+writer on the next repeated failure with no second Timeline entry. After removing templates check
+the individual Labels and Alerts exclusions and opt-ins on both the first and the next render.
+
 **Failure check.** A preview failure is local to the editor. A stale successful render cannot clear a newer error. A broken root never calls itself recursively or publishes all excluded labels.
 
 ## Open questions
@@ -139,8 +151,16 @@ None.
 
 ## Notes
 
+- Repeated warnings can have identical times, kinds and diagnostics. Reuse the attempt sequence
+  in migration 0092 for a nullable Route warning generation. Capture the inherited generation at the
+  start of a render and compare it under the Route lock. The original warning predating expansion
+  reads as generation zero. This identity is separate from the configuration version and ETag.
+  Reconcile the projection independently of starting a Timeline entry, including when a legacy save
+  removes the inherited template. The Compact identifier must consult the Alerts block separately
+  from the Labels block so an exception in one cannot expose a key in the other.
+
 - An inherited Route warning has no Alert Group or channel identity. Keep it on the Route until
-  its own slot recovers. A marker in the unapplied migration 0092 identifies only warnings projected
+  its own slot recovers or is retired. A marker in the unapplied migration 0092 identifies only warnings projected
   by the profile renderer. This keeps the transition compatible with older writers even when their
   diagnostic text matches a profile code. Record delayed Timeline entries at application time while
   retaining the original failure time on the cause. The protected fallback needs its own translations.

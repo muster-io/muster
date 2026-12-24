@@ -13,7 +13,7 @@ import (
 )
 
 const claimProfileAttempt = `-- name: ClaimProfileAttempt :one
-SELECT t.org_id, t.attempt, t.alert_group_id, t.route_id, t.profile_id, t.content_revision, t.legacy, t.revision, t.document_hash, t.rendered_at, t.outcomes FROM profile_template_results t
+SELECT t.org_id, t.attempt, t.alert_group_id, t.route_id, t.profile_id, t.content_revision, t.legacy, t.revision, t.document_hash, t.observed_generation, t.rendered_at, t.outcomes FROM profile_template_results t
 WHERE t.org_id = $1 AND t.attempt > $2 AND NOT EXISTS (
     SELECT FROM profile_template_results earlier
     WHERE earlier.org_id = $1 AND earlier.alert_group_id = t.alert_group_id
@@ -40,6 +40,7 @@ func (q *Queries) ClaimProfileAttempt(ctx context.Context, arg ClaimProfileAttem
 		&i.Legacy,
 		&i.Revision,
 		&i.DocumentHash,
+		&i.ObservedGeneration,
 		&i.RenderedAt,
 		&i.Outcomes,
 	)
@@ -1054,6 +1055,7 @@ func (q *Queries) LockProfilePin(ctx context.Context, arg LockProfilePinParams) 
 
 const lockProfileRoutes = `-- name: LockProfileRoutes :many
 SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous,
+       coalesce(template_error_generation, 0)::bigint AS generation,
        (deleted_at IS NOT NULL)::boolean AS deleted
 FROM routes r WHERE r.org_id = $1 AND (r.id = ANY($2::bigint[]) OR r.id IN (
     SELECT f.route_id FROM profile_template_failures f
@@ -1068,11 +1070,12 @@ type LockProfileRoutesParams struct {
 }
 
 type LockProfileRoutesRow struct {
-	ID       int64
-	PublicID string
-	Name     string
-	Previous string
-	Deleted  bool
+	ID         int64
+	PublicID   string
+	Name       string
+	Previous   string
+	Generation int64
+	Deleted    bool
 }
 
 // Lock the affected Routes in the same order on every replica, before taking
@@ -1091,6 +1094,7 @@ func (q *Queries) LockProfileRoutes(ctx context.Context, arg LockProfileRoutesPa
 			&i.PublicID,
 			&i.Name,
 			&i.Previous,
+			&i.Generation,
 			&i.Deleted,
 		); err != nil {
 			return nil, err
@@ -1118,14 +1122,31 @@ func (q *Queries) MarkProfileProjection(ctx context.Context, arg MarkProfileProj
 }
 
 const nextProfileAttempt = `-- name: NextProfileAttempt :one
-SELECT nextval('profile_template_attempt')::bigint AS attempt
+SELECT nextval('profile_template_attempt')::bigint AS attempt,
+       CASE WHEN r.template_error_since IS NOT NULL AND NOT EXISTS (
+           SELECT FROM profile_template_projections p
+           WHERE p.org_id = $1 AND p.route_id = r.id)
+           THEN coalesce(r.template_error_generation, 0) ELSE -1 END::bigint AS observed_generation
+FROM routes r WHERE r.org_id = $1 AND r.id = $2
 `
 
-func (q *Queries) NextProfileAttempt(ctx context.Context) (int64, error) {
-	row := q.db.QueryRow(ctx, nextProfileAttempt)
-	var attempt int64
-	err := row.Scan(&attempt)
-	return attempt, err
+type NextProfileAttemptParams struct {
+	OrgID   int64
+	RouteID int64
+}
+
+type NextProfileAttemptRow struct {
+	Attempt            int64
+	ObservedGeneration int64
+}
+
+// Capture only an inherited warning, before executing any template.
+// No lock upgrade in the caller's delivery transaction.
+func (q *Queries) NextProfileAttempt(ctx context.Context, arg NextProfileAttemptParams) (NextProfileAttemptRow, error) {
+	row := q.db.QueryRow(ctx, nextProfileAttempt, arg.OrgID, arg.RouteID)
+	var i NextProfileAttemptRow
+	err := row.Scan(&i.Attempt, &i.ObservedGeneration)
+	return i, err
 }
 
 const profileAttempts = `-- name: ProfileAttempts :many
@@ -1205,24 +1226,25 @@ func (q *Queries) ProjectProfileCause(ctx context.Context, arg ProjectProfileCau
 
 const queueProfileAttempt = `-- name: QueueProfileAttempt :exec
 INSERT INTO profile_template_results (org_id, attempt, alert_group_id, route_id, profile_id,
-        content_revision, legacy, revision, document_hash, rendered_at, outcomes)
+        content_revision, legacy, revision, document_hash, observed_generation, rendered_at, outcomes)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7, $8, $9, $10, $11)
+        $6, $7, $8, $9, $10, $11, $12)
 ON CONFLICT (org_id, attempt) DO NOTHING
 `
 
 type QueueProfileAttemptParams struct {
-	OrgID           int64
-	Attempt         int64
-	AlertGroupID    int64
-	RouteID         int64
-	ProfileID       string
-	ContentRevision int64
-	Legacy          bool
-	Revision        int64
-	DocumentHash    []byte
-	RenderedAt      time.Time
-	Outcomes        []byte
+	OrgID              int64
+	Attempt            int64
+	AlertGroupID       int64
+	RouteID            int64
+	ProfileID          string
+	ContentRevision    int64
+	Legacy             bool
+	Revision           int64
+	DocumentHash       []byte
+	ObservedGeneration pgtype.Int8
+	RenderedAt         time.Time
+	Outcomes           []byte
 }
 
 func (q *Queries) QueueProfileAttempt(ctx context.Context, arg QueueProfileAttemptParams) error {
@@ -1236,6 +1258,7 @@ func (q *Queries) QueueProfileAttempt(ctx context.Context, arg QueueProfileAttem
 		arg.Legacy,
 		arg.Revision,
 		arg.DocumentHash,
+		arg.ObservedGeneration,
 		arg.RenderedAt,
 		arg.Outcomes,
 	)

@@ -2887,9 +2887,19 @@ remains ahead of every later attempt.
 
 `profile_template_projections` holds only the Organization and Route IDs of a currently installed
 profile projection. An unmarked Route warning belongs to the previous writer even if its diagnostic
-matches a profile code. Preserve its kind and time until its own template succeeds. Updating the warning
-or deleting the Route removes the marker. Only the worker that installs a profile warning inserts the
-marker again under the same Route lock in the same transaction. A hard deletion cascades.
+matches a profile code. Preserve its kind and time until its own template succeeds or is retired.
+Updating the warning or deleting the Route removes the marker. Installing a profile warning inserts
+the marker again under the same Route lock in the same transaction. A hard deletion cascades.
+
+Expansion 0092 adds nullable bigint `routes.template_error_generation`. The trigger allocates a
+new generation from `profile_template_attempt` on a warning write, even if its kind, time and
+diagnostic repeat. A warning predating expansion reads as generation zero. Clearing the warning
+sets the generation to null. Ordinary configuration edits leave the generation untouched, and
+warning changes do not change the configuration version or ETag. The result carries the inherited
+generation observed when reserving its attempt. A successful slot can clear that warning only if
+its kind and generation still match under the Route lock. On retirement by a compatibility save,
+project remaining causes immediately. A missing projection can be restored on a repeated failure
+without recording a second Timeline entry. Downgrade removes the generation and leaves the warning.
 Cleanup processes bounded batches. No delivery transaction upgrades its shared Route lock.
 A null `since` records a successful slot's last accepted attempt to reject late failures.
 Retire a removed slot after validating the effective pin revision.

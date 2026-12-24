@@ -314,14 +314,21 @@ SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        coalesce((SELECT jsonb_agg(d ORDER BY d.pos) FROM displayed d), '[]'::jsonb)::jsonb AS alerts
 FROM eligible;
 
+-- Capture only an inherited warning, before executing any template.
+-- No lock upgrade in the caller's delivery transaction.
 -- name: NextProfileAttempt :one
-SELECT nextval('profile_template_attempt')::bigint AS attempt;
+SELECT nextval('profile_template_attempt')::bigint AS attempt,
+       CASE WHEN r.template_error_since IS NOT NULL AND NOT EXISTS (
+           SELECT FROM profile_template_projections p
+           WHERE p.org_id = @org_id AND p.route_id = r.id)
+           THEN coalesce(r.template_error_generation, 0) ELSE -1 END::bigint AS observed_generation
+FROM routes r WHERE r.org_id = @org_id AND r.id = @route_id;
 
 -- name: QueueProfileAttempt :exec
 INSERT INTO profile_template_results (org_id, attempt, alert_group_id, route_id, profile_id,
-        content_revision, legacy, revision, document_hash, rendered_at, outcomes)
+        content_revision, legacy, revision, document_hash, observed_generation, rendered_at, outcomes)
 VALUES (@org_id, @attempt, @alert_group_id, @route_id, @profile_id,
-        @content_revision, @legacy, @revision, @document_hash, @rendered_at, @outcomes)
+        @content_revision, @legacy, @revision, @document_hash, sqlc.narg('observed_generation'), @rendered_at, @outcomes)
 ON CONFLICT (org_id, attempt) DO NOTHING;
 
 -- Skip an entire group while its oldest committed attempt is in flight.
@@ -390,6 +397,7 @@ WHERE org_id = @org_id AND alert_group_id = @alert_group_id
 -- the fresh READ COMMITTED snapshot for each oldest outstanding cause.
 -- name: LockProfileRoutes :many
 SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous,
+       coalesce(template_error_generation, 0)::bigint AS generation,
        (deleted_at IS NOT NULL)::boolean AS deleted
 FROM routes r WHERE r.org_id = @org_id AND (r.id = ANY(@route_ids::bigint[]) OR r.id IN (
     SELECT f.route_id FROM profile_template_failures f

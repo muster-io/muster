@@ -10,6 +10,10 @@ SET LOCAL statement_timeout = '5min';
 -- no known Alert Group or channel and is reconciled on the next live render.
 CREATE SEQUENCE profile_template_attempt AS bigint;
 
+-- A null generation with an existing warning denotes generation zero.
+-- Configuration writes leave this value and the Route's ETag independent.
+ALTER TABLE routes ADD COLUMN template_error_generation bigint;
+
 -- A warning installed by an earlier writer has no known group or slot.
 -- Keep that warning intact while individual causes accumulate behind it.
 CREATE TABLE profile_template_projections (
@@ -26,11 +30,16 @@ CREATE FUNCTION forget_profile_template_projection() RETURNS trigger
 BEGIN
     DELETE FROM profile_template_projections
     WHERE org_id = NEW.org_id AND route_id = NEW.id;
-    RETURN NULL;
+    IF NEW.template_error_since IS NULL OR NEW.deleted_at IS NOT NULL THEN
+        NEW.template_error_generation := NULL;
+    ELSE
+        NEW.template_error_generation := nextval('profile_template_attempt');
+    END IF;
+    RETURN NEW;
 END;
 $$;
 CREATE TRIGGER reset_profile_template_projection
-    AFTER UPDATE OF template_error, template_error_since, template_error_template, deleted_at ON routes
+    BEFORE UPDATE OF template_error, template_error_since, template_error_template, deleted_at ON routes
     FOR EACH ROW EXECUTE FUNCTION forget_profile_template_projection();
 
 -- A delivery only appends its outcomes. Do not couple its commit or group
@@ -45,6 +54,7 @@ CREATE TABLE profile_template_results (
     legacy boolean NOT NULL,
     revision bigint NOT NULL CHECK (revision >= 0),
     document_hash bytea NOT NULL CHECK (octet_length(document_hash) = 32),
+    observed_generation bigint CHECK (observed_generation >= 0),
     rendered_at timestamptz NOT NULL,
     outcomes jsonb NOT NULL CHECK (jsonb_typeof(outcomes) = 'array'),
     PRIMARY KEY (org_id, attempt)

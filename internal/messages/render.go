@@ -836,6 +836,9 @@ func (r *Renderer) Settle(ctx context.Context, db DBTX, src *Source, failures []
 // TemplateSaved clears the template error of the Route routeID and resolves MusterTemplateError, in the transaction
 // db that saved a new template of the kind the error is about (C-12.FR-6).
 func (r *Renderer) TemplateSaved(ctx context.Context, db DBTX, routeID int64, publicID string, kinds []string) error {
+	if r.pinned != nil {
+		return r.retireInheritedTemplate(ctx, db, routeID, kinds)
+	}
 	q := r.q(db)
 	for _, kind := range kinds {
 		ids, err := q.ClearTemplateError(ctx, dbgen.ClearTemplateErrorParams{OrgID: r.orgID, ID: routeID,

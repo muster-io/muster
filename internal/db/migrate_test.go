@@ -8049,6 +8049,7 @@ func TestIntegrationProfileTemplateFailuresMigration(t *testing.T) {
 		e.exec(t, `UPDATE routes SET template_error='old', template_error_since=created_at, template_error_template='line' WHERE name='r'`)
 		for pass := range 2 {
 			if e.count(t, `SELECT count(*) FROM pg_class WHERE relname IN ('profile_template_failures','profile_template_attempt','profile_template_results','profile_template_projections')`) != 0 ||
+				e.count(t, `SELECT count(*) FROM pg_attribute WHERE attrelid='routes'::regclass AND attname='template_error_generation' AND NOT attisdropped`) != 0 ||
 				e.count(t, `SELECT count(*) FROM pg_proc WHERE proname='forget_profile_template_projection'`) != 0 ||
 				e.count(t, `SELECT count(*) FROM pg_trigger WHERE tgname='reset_profile_template_projection'`) != 0 {
 				t.Fatal("left profile error objects")
@@ -8059,7 +8060,7 @@ func TestIntegrationProfileTemplateFailuresMigration(t *testing.T) {
 				e.count(t, `SELECT count(*) FROM pg_trigger WHERE tgrelid='routes'::regclass
                     AND tgname='reset_profile_template_projection' AND tgenabled='O'
                     AND tgfoid='forget_profile_template_projection()'::regprocedure`) != 1 ||
-				e.count(t, `SELECT count(*) FROM routes WHERE template_error='old' AND template_error_template='line'`) != 1 {
+				e.count(t, `SELECT count(*) FROM routes WHERE template_error='old' AND template_error_template='line' AND template_error_generation IS NULL`) != 1 {
 				t.Fatal("lost a pre-existing Route warning or invented a cause")
 			}
 			if pass == 0 {

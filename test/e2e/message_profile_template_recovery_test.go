@@ -129,6 +129,30 @@ func TestMessageProfileTemplateRecovery(t *testing.T) {
 	if metric() != before || traffic.sends() != sends || h.count(t, "SELECT count(*) FROM deliveries") != deliveries {
 		t.Fatal("preview changed a counter, messenger or queue")
 	}
+	// An old client changes the Route body without changing the three
+	// failing Custom text slots. Simulate its writer taking ownership
+	// of the warning, including the exact same diagnostic and timestamp.
+	editRoot := func(value any) {
+		t.Helper()
+		savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) {
+			delete(o, "message_profile")
+			o["policy"].(profileJSON)["templates"].(profileJSON)["root_message"] = value
+		})
+		c.settled()
+		status(failures...)
+	}
+	editRoot("legacy {{ .AlertGroup.Title }}")
+	h.exec(t, "UPDATE routes SET template_error=template_error WHERE public_id='"+route+"'")
+	marker := func() int64 {
+		return h.count(t, "SELECT count(*) FROM profile_template_projections p JOIN routes r ON r.org_id=p.org_id AND r.id=p.route_id WHERE r.public_id='"+route+"'")
+	}
+	if marker() != 0 {
+		t.Fatal("previous writer left the projection marked")
+	}
+	editRoot(nil)
+	if marker() != 1 {
+		t.Fatal("retiring the inherited Root template did not project remaining causes")
+	}
 	add("pod-2", "new alerts added")
 	status("mattermost/" + two)
 	add("pod-3", "new alerts added")

@@ -86,3 +86,57 @@ func TestLegacyPresentationUpgrade(t *testing.T) {
 		}
 	})
 }
+
+// The retiring executable must still scan, report and clear Route warnings
+// after expansion, without treating them as configuration changes.
+func TestLegacyTemplateWarningUpgrade(t *testing.T) {
+	forEachServer(t, func(t *testing.T, server dbtest.Server) {
+		f := openFixture(t, server)
+		old, _ := f.start(previous, true)
+		f.org = scalar[int64](f, "SELECT id FROM organizations")
+		a := login(t, old)
+		id := a.route(t, "warning", f.destination(a))
+		path := "/api/v1/routes/" + id
+		set := func(source any) string {
+			t.Helper()
+			read := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+			for _, k := range []string{"id", "etag", "position"} {
+				delete(read.body, k)
+			}
+			read.body["policy"].(object)["templates"].(object)["root_message"] = source
+			saved := a.call(t.Context(), http.MethodPut, path, read.body, read.etag)
+			if saved.err != nil || saved.status != http.StatusOK {
+				t.Fatalf("previous template save: %d %v", saved.status, saved.err)
+			}
+			return saved.etag
+		}
+		tag := set("second {{ (index .Alerts 1).Labels.disk }}")
+		f.until("previous settings saved", func() bool { return f.updates() == 0 })
+		migrate(t, candidate, f.h.DatabaseURL)
+		checkSchema(t, f.pool, schemaTip(t))
+		if err := devmode.RegisterReceiver(f.h.InProcess.Alertmanager, old.Ingest); err != nil {
+			t.Fatal(err)
+		}
+		f.notify("PreviousTemplate", "warning", 1)
+		const generation = "SELECT coalesce(template_error_generation,0) FROM routes WHERE org_id=$1 AND public_id=$2"
+		f.until("previous writer sets warning", func() bool {
+			return scalar[int64](f, generation, f.org, id) > 0
+		})
+		before := scalar[int64](f, generation, f.org, id)
+		read := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+		if read.etag != tag || read.body["template_error"] == nil {
+			t.Fatalf("previous read lost its warning or changed ETag: %s -> %s", tag, read.etag)
+		}
+		a.request(t, http.MethodGet, "/api/v1/routes", nil, http.StatusOK)
+		w := f.write(a, id, "")
+		if res := <-w.done; res.status != http.StatusOK || res.err != nil || scalar[int64](f, generation, f.org, id) != before {
+			t.Fatalf("unrelated previous edit: %d %v", res.status, res.err)
+		}
+		f.until("previous layout edit drained", func() bool { return f.updates() == 0 })
+		set(nil)
+		if read := a.request(t, http.MethodGet, path, nil, http.StatusOK); read.body["template_error"] != nil ||
+			!scalar[bool](f, "SELECT template_error_generation IS NULL FROM routes WHERE org_id=$1 AND public_id=$2", f.org, id) {
+			t.Fatal("previous writer could not clear its warning")
+		}
+	})
+}

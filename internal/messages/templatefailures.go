@@ -50,9 +50,10 @@ type templateResult struct {
 // ProfileAttempt spans all distinct messenger channels of one live render.
 // A missing result means the part did not run, never that it succeeded.
 type ProfileAttempt struct {
-	src     *Source
-	serial  int64
-	results map[templatePart]templateResult
+	src      *Source
+	serial   int64
+	observed pgtype.Int8 // inherited warning at the start of this render
+	results  map[templatePart]templateResult
 }
 
 func (a *ProfileAttempt) record(part templatePart, source string, failed bool) {
@@ -118,11 +119,12 @@ func (r *Renderer) BeginProfileAttempt(ctx context.Context, db DBTX, src *Source
 	if p == nil || !p.Unreadable && !p.Tracked && len(p.sources()) == 0 {
 		return nil, nil
 	}
-	n, err := dbgen.New(db).NextProfileAttempt(ctx)
+	n, err := dbgen.New(db).NextProfileAttempt(ctx, dbgen.NextProfileAttemptParams{OrgID: r.orgID, RouteID: src.Route.ID})
 	if err != nil {
 		return nil, fmt.Errorf("start profile render: %w", err)
 	}
-	return &ProfileAttempt{src: src, serial: n, results: map[templatePart]templateResult{}}, nil
+	observed := pgtype.Int8{Int64: n.ObservedGeneration, Valid: n.ObservedGeneration >= 0}
+	return &ProfileAttempt{src: src, serial: n.Attempt, observed: observed, results: map[templatePart]templateResult{}}, nil
 }
 
 func (a *ProfileAttempt) current(v dbgen.CurrentProfileAttemptRow) bool {
@@ -208,8 +210,8 @@ func (a *ProfileAttempt) changes(orgID int64, now time.Time, prior []dbgen.Profi
 		if row.Since.Valid && (row.RouteID != route || !res.failed) {
 			out.routes = append(out.routes, row.RouteID, route)
 		}
-		// A warning from before expansion has no occurrence ID. Only its own
-		// kind rendering successfully reconciles that old flag.
+		// ErrorTemplate identifies only the inherited generation this
+		// attempt observed. A block with the same projected kind is unrelated.
 		if !res.failed && a.src.Route.ErrorTemplate == key.slot && key.block == "" {
 			out.recoveredRoute = route
 			out.routes = append(out.routes, route)
@@ -266,7 +268,8 @@ func (r *Renderer) QueueProfileAttempt(ctx context.Context, db DBTX, a *ProfileA
 	}
 	return dbgen.New(db).QueueProfileAttempt(ctx, dbgen.QueueProfileAttemptParams{
 		OrgID: r.orgID, Attempt: a.serial, AlertGroupID: a.src.ID, RouteID: a.src.Route.ID, ProfileID: p.ProfileID, ContentRevision: p.ContentRevision,
-		Legacy: p.Legacy, Revision: p.Revision, DocumentHash: p.DocumentHash, RenderedAt: r.business.Now().UTC(), Outcomes: raw})
+		Legacy: p.Legacy, Revision: p.Revision, DocumentHash: p.DocumentHash, ObservedGeneration: a.observed,
+		RenderedAt: r.business.Now().UTC(), Outcomes: raw})
 }
 
 // ProfileTimeline delegates the single Timeline write to groups in the
@@ -358,7 +361,12 @@ func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen
 	}
 	for _, rt := range routes {
 		if rt.ID == result.RouteID {
-			src.Route.PublicID, src.Route.ErrorTemplate = rt.PublicID, rt.Previous
+			src.Route.PublicID = rt.PublicID
+			// A previous writer can replace a warning between execution and
+			// application with the very same kind, diagnostic and timestamp.
+			if result.ObservedGeneration.Valid && rt.Generation == result.ObservedGeneration.Int64 {
+				src.Route.ErrorTemplate = rt.Previous
+			}
 		}
 	}
 	if src.Route.PublicID == "" {
@@ -380,6 +388,16 @@ func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen
 		return nil, fmt.Errorf("read profile attempts: %w", err)
 	}
 	changes := a.changes(r.orgID, result.RenderedAt, prior)
+	// A legacy writer may have cleared the Route while these causes
+	// remained active. Repair that projection independently of whether
+	// the current attempt started a new failure and needs a Timeline entry.
+	for _, rt := range routes {
+		if rt.Previous == "" && !rt.Deleted && slices.ContainsFunc(prior, func(row dbgen.ProfileTemplateFailure) bool {
+			return row.RouteID == rt.ID && row.Since.Valid
+		}) {
+			changes.routes = append(changes.routes, rt.ID)
+		}
+	}
 	if err := changes.write(ctx, q); err != nil {
 		return nil, fmt.Errorf("record profile attempts: %w", err)
 	}
@@ -400,6 +418,25 @@ func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen
 		}
 		recovered(ctx)
 	}, nil
+}
+
+// The compatibility writer already holds this Route lock and names only
+// changed slots. Retire an inherited slot immediately, including when it
+// was removed and there can never be a subsequent successful render.
+// A profile projection remains owned by the individual pinned causes.
+func (r *Renderer) retireInheritedTemplate(ctx context.Context, db DBTX, routeID int64, kinds []string) error {
+	q := dbgen.New(db)
+	ids := []int64{routeID}
+	routes, err := q.LockProfileRoutes(ctx, dbgen.LockProfileRoutesParams{OrgID: r.orgID, RouteIds: ids})
+	if err != nil || len(routes) == 0 || !slices.Contains(kinds, routes[0].Previous) {
+		return err
+	}
+	ours, err := q.HasProfileProjection(ctx, dbgen.HasProfileProjectionParams{OrgID: r.orgID, RouteID: routeID})
+	if err != nil || ours {
+		return err
+	}
+	_, err = r.projectCauses(ctx, db, routes, ids, routeID, r.business.Now().UTC())
+	return err
 }
 
 func (r *Renderer) projectCauses(ctx context.Context, db DBTX, routes []dbgen.LockProfileRoutesRow, ids []int64, recoveredRoute int64, now time.Time) (func(context.Context), error) {

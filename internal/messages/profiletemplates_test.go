@@ -239,6 +239,53 @@ func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
 			t.Fatal("mutated Alert input")
 		}
 	}
+
+	p.Exclusions = nil
+	p.Labels = []string{"private_note"}
+	for _, allow := range []string{"neither", "labels", "alerts"} {
+		t.Run(allow, func(t *testing.T) {
+			filter := func(kind string) map[string]any {
+				settings := map[string]any{"exclude": []any{"private_*"}}
+				if kind == allow {
+					settings["allow"] = []any{"private_note"}
+				}
+				return settings
+			}
+			p.Channels["mattermost"] = messageprofiles.Channel{Blocks: []messageprofiles.Block{
+				{ID: "h", Kind: "heading"}, {ID: "l", Kind: "labels", Settings: filter("labels")},
+				{ID: "a", Kind: "alerts", Settings: filter("alerts")}, {ID: "b", Kind: "buttons", Settings: map[string]any{"enabled": false}},
+			}}
+			for _, tracked := range []bool{true, false} {
+				p.Tracked = tracked
+				src := source("firing", 2)
+				src.Alerts[1].Firing = true
+				for _, a := range src.Alerts {
+					a.Labels["private_note"] = "note-" + a.Labels["pod"]
+					delete(a.Labels, "pod")
+				}
+				src.usePresentation(p)
+				r := withFake(t, &fakeQueries{group: src})
+				var got Rendered
+				if tracked {
+					a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+					var err error
+					got, err = r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					got = r.Root(src, MarkupMarkdown)
+				}
+				m := got.Message
+				if (len(m.KeyLabels) > 0) != (allow == "labels") || (m.AlertsLine != nil) != (allow == "alerts") ||
+					(allow == "labels" && (m.KeyLabels[0].Name != "private_note" || m.KeyLabels[0].Count != 2)) ||
+					(allow == "alerts" && (m.AlertsLine.Label != "private_note" || len(m.AlertsLine.Values) != 2)) ||
+					strings.Contains(m.Text(), "note-p1") != (allow == "alerts") || len(m.Buttons) != 0 || got.KeyID != "" {
+					t.Fatalf("tracked=%t: %+v", tracked, got)
+				}
+			}
+		})
+	}
 }
 
 func TestProfileNoticeUsesDeliveryAlerts(t *testing.T) {
