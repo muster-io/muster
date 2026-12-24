@@ -153,7 +153,7 @@ func TestProfileThreadAddedIdentifier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, text := range []string{preview.Output, Layout(got, MarkupHTML)} {
+			for _, text := range []string{preview.Output, got.ProfileBody(MarkupHTML)} {
 				if !strings.Contains(text, tc.want) || strings.Contains(text, "private") || strings.Contains(text, "refired") {
 					t.Fatalf("want %q in %q", tc.want, text)
 				}
@@ -163,8 +163,8 @@ func TestProfileThreadAddedIdentifier(t *testing.T) {
 			}
 			if count == 2 {
 				rows := preview.Sections[1]
-				if rows.Alerts == nil || rows.Alerts.MoreFiring != 1 || rows.Block.Firing != 2 || len(rows.Block.Rows) != 1 || !strings.Contains(Layout(got, MarkupHTML), "New alerts (2)") {
-					t.Fatalf("limited before comparing: %+v %s", rows, Layout(got, MarkupHTML))
+				if rows.Alerts == nil || rows.Alerts.MoreFiring != 1 || rows.Block.Firing != 2 || len(rows.Block.Rows) != 1 || !strings.Contains(got.ProfileBody(MarkupHTML), "New alerts (2)") {
+					t.Fatalf("limited before comparing: %+v %s", rows, got.ProfileBody(MarkupHTML))
 				}
 			}
 		})

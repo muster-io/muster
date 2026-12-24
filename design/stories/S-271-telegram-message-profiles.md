@@ -47,6 +47,9 @@ files_touched:
   - internal/messageprofiles/impact_store.go
   - internal/messageprofiles/query.sql
   - internal/messages/profilealerts.go
+  - internal/messages/profiledata.go
+  - internal/messages/profilethread.go
+  - internal/messages/profilethread_test.go
   - internal/messages/profilehtml.go
   - internal/messages/profilebudget.go
   - internal/messages/profileprojection.go
@@ -107,6 +110,12 @@ Verify that a shortened resolved Alert in format B retains the label and value a
 inline Link rule. With 100 long Mentions retain whole user links in order after reserving the minimum,
 report the people left out and send the next Alert Group normally. Validate the returned message ID
 and numeric chat of each send, preserving username addressing.
+In `TestTelegramThreads` and `TestTelegram` verify that the first reply identifies the added
+Alert by `b.example.org` even though its cluster is shared. In delivery and Timeline preview
+check the original event after a refire, multiple differing keys, exclusions, explicit selection,
+the ordinary fallback and a multi-Alert batch limited to one visible row. Use the existing event
+data without a new membership read. Retain the aggregate counts before applying the display limit.
+
 Check Publication, edit with the full replacement keyboard, retry, plain fallback and actual
 Thread replies to the discussion copy. The same numeric message ID in two chats is not sufficient
 to match a copy. Before and after the Publication response, accept a correct copy after an unrelated
@@ -143,6 +152,11 @@ None.
   together so no reader treats an unverified number as a current address. Only the proposed numbers
   for S-287, S-288 and S-295 move one place. S-287 follows S-271 through S-283 and S-276, S-288
   follows S-287 and S-295 follows S-288 through S-291, S-290, S-302 and S-289.
+
+- A Thread reply can have just one new Alert in a larger Alert Group. The shared renderer
+  needs the common labels saved at that event to identify the added Alert in automatic mode.
+  Reuse those pairs only for the single eligible row. Keep the ordinary Instance labels first
+  and respect explicit selection. This also covers the path used after a new Publication.
 
 - The actual adapter, test sender, shared draft checks, post-template projection and runtime wiring
   own this path. The copy buffer lives in delivery. Correct its scoped queries and the saved-address
