@@ -651,7 +651,7 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 		res.Output = text
 	}
 	res.Message = m
-	res.fitProfile(src, in, data, set, m)
+	res.fitProfile(src, in, data, set, m, &input)
 	return res, nil
 }
 

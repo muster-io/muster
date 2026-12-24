@@ -23,6 +23,7 @@ files_touched:
   - internal/messages/profilelinks_test.go
   - internal/messages/profiletemplates.go
   - internal/messages/profilethread.go
+  - internal/messages/profilethread_test.go
   - internal/messages/profilealerts.go
   - internal/messages/profilelinks.go
   - internal/messages/profileservice.go
@@ -74,6 +75,10 @@ POST a Unicode draft to `previewMessageProfile` with a real group and with the e
 Verify all six reductions, stable ties, the first fit, an omitted or disabled Service, assignment and warning protection, Thread event text and button restrictions. Compare diagnostics by occurrence, released label and annotation pairs, original Alert ownership, remaining links and both eligible counts after each cut in English and Russian. Exercise composite emoji, combining marks, markup and the 4 KiB value cap. Check that two faulty templates execute once per occurrence, survive shortening as independent causes and never mutate live state from preview. Run `TestMessageProfileTemplateRecovery` alongside `TestMessageProfileSizeBudgets`. Corrupt the pinned fixture on an isolated test database and verify one independent minimum without filtered values, unrelated actions or extra sends.
 
 Keep the earlier byte-cap and original-pair regression checks on Telegram with three-byte characters. This crosses the 4 KiB input cap while keeping the combined output within Telegram's limit. Test the corresponding whole-message overflow separately.
+
+Under tight budgets check that a Page still identifies failed Mentions and an Alerts added reply still names the previous Owner and explains acknowledgement removal, in both languages. Keep recipients and the Page Lead unchanged. First check the original individual warning with an oversized schedule. When the warnings themselves overflow, check the shared reason with every login, then a shorter prefix of whole logins and the exact number omitted. Verify a long single assignment with and without Service, a two-unit Telegram title and a final escaped character on an attached line.
+
+Once optional content has been reduced, dropping a link must not revive its suppressed annotation. Test the longest fitting prefix and the next candidate with 1000 Alerts carrying three distinct URLs each. Bound the number of full measurements, check visible rows and both exact remainders, and run `go test ./internal/messages -run '^$' -bench '^BenchmarkProfileBudgetSharedLinks1000x3$' -benchmem` in the lab.
 
 **Failure check.** No split grapheme, open markup, broken link, accidental mention or partial strike survives. Never restore hidden buttons, disclose excluded labels or emit a second message to fit content.
 

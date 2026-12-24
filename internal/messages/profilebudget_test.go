@@ -6,11 +6,14 @@ package messages
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
 
@@ -158,6 +161,22 @@ func TestProfileBudgetTitleAndHiddenButtons(t *testing.T) {
 	}
 }
 
+func TestProfileBudgetTitleLastUnit(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Title = "A😀"
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: g.PublicID}, Blocks: []messageprofiles.Block{
+		{ID: "title", Kind: "heading", Settings: map[string]any{"show_number": false}},
+	}}
+	in.NativePayload = func(out ProfilePreview) ProfilePayload {
+		return ProfilePayload{Body: strings.Repeat("x", 4094) + out.Sections[0].Block.Header.Text}
+	}
+	got := mustLinkPreview(t, r, in)
+	if !got.Budget.Fits || got.Budget.Used != 4096 || got.Sections[0].Block.Header.Text != "A…" {
+		t.Fatalf("unused UTF-16 unit: %+v %s", got.Budget, got.Output)
+	}
+}
+
 func TestProfileBudgetTwoFailures(t *testing.T) {
 	g := source(ColourFiring, 1)
 	g.Unclaimed = true
@@ -263,6 +282,17 @@ func TestProfileBudgetLongMandatoryContent(t *testing.T) {
 		t.Fatalf("long minimum: %+v %q", got.Budget, got.Output)
 	}
 	mustKeep(t, got.Output, "42", "ops", T("en", "notice.unclaimed", nil), FullTime(t0, "UTC"))
+	for _, id := range []string{"footer", "required_service"} {
+		if id == "footer" {
+			in.Blocks[1].Settings["enabled"] = true
+		} else {
+			in.Blocks = slices.Delete(in.Blocks, 1, 2)
+		}
+		got = mustLinkPreview(t, r, in)
+		if !got.Budget.Fits || !got.Budget.Minimum || !slices.Contains(got.Diagnostics, BlockDiagnostic{id, "minimum", "assignee_shortened"}) {
+			t.Fatalf("missing assignment reduction on %s: %+v %+v", id, got.Budget, got.Diagnostics)
+		}
+	}
 }
 
 type profileLineClock struct{ reads int }
@@ -293,5 +323,154 @@ func TestProfileBudgetPreservesExecutedLines(t *testing.T) {
 	mustKeep(t, got.Output, "ok pod-2", `<a href="https://logs/east">pod-10</a>`, `<a href="https://graph/east">Graph</a>`, "<s>note: first</s>\n<s>second @\u200bchannel</s>")
 	if strings.Count(got.Output, "<s>") != 3 || strings.Count(got.Output, "</s>") != 3 || strings.Contains(got.Output, "@channel") {
 		t.Fatalf("unbalanced or active: %s", got.Output)
+	}
+}
+
+func TestProfileBudgetDoesNotRestoreLinkedAnnotation(t *testing.T) {
+	g := source(ColourFiring, 1)
+	address := "https://manual/" + strings.Repeat("a", 550)
+	g.Alerts[0].Annotations["runbook_url"], g.CommonAnnotations["runbook_url"] = address, address
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "shared")
+	in.Format = MarkupCommonMark
+	in.Blocks[1] = messageprofiles.Block{ID: "urls", Kind: "annotations", Settings: map[string]any{"annotations": []string{"runbook_url"}}}
+	in.Blocks[2].Settings["rules"] = []string{}
+	// Prove that the annotation would otherwise have been displayed.
+	in.Blocks[2].Settings["enabled"] = false
+	in.BridgeLimit = 1000
+	if got := mustLinkPreview(t, r, in); !strings.Contains(got.Sections[1].Output, address) {
+		t.Fatalf("missing control annotation: %s", got.Output)
+	}
+	in.Blocks[2].Settings["enabled"], in.BridgeLimit = true, 500
+	got := mustLinkPreview(t, r, in)
+	if !got.Budget.Fits || got.Budget.Minimum || got.Sections[0].Block.Header.Text != "#12 PodDown" ||
+		got.Sections[1].Output != "" || got.Sections[2].Output != "" || strings.Contains(got.Output, address) ||
+		!slices.Equal(got.Diagnostics, []BlockDiagnostic{{"links", "links", "link_removed"}}) {
+		t.Fatalf("restored annotation: %+v %+v %.160s", got.Budget, got.Diagnostics, got.Output)
+	}
+}
+
+func sharedLinkSample() (*Source, ProfileRequest) {
+	g := source(ColourFiring, 1000)
+	for i := range g.Alerts {
+		a := &g.Alerts[i]
+		a.Firing = true
+		a.AlertID, a.Episode = int64(i+1), 1
+		a.Annotations["runbook_url"] = "https://runbook/" + strconv.Itoa(i)
+		a.Annotations["dashboard_url"] = "https://dashboard/" + strconv.Itoa(i)
+		a.GeneratorURL = "https://source/" + strconv.Itoa(i)
+	}
+	in := linkRequest(g, "shared")
+	in.Blocks[2].Settings["rules"] = []string{}
+	in.Blocks = []messageprofiles.Block{in.Blocks[0], in.Blocks[2]}
+	return g, in
+}
+
+func TestProfileBudgetSharedLinks1000x3(t *testing.T) {
+	g, in := sharedLinkSample()
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	var full []ProfileLink
+	measures := 0
+	in.NativePayload = func(out ProfilePreview) ProfilePayload {
+		part := out.Sections[1]
+		measures++
+		if measures == 1 {
+			full = slices.Clone(part.Block.Links)
+		}
+		if len(part.Links.Items) != len(part.Block.Links) {
+			t.Fatalf("targets %d, visible %d", len(part.Links.Items), len(part.Block.Links))
+		}
+		return ProfilePayload{Body: out.Output}
+	}
+	got := mustLinkPreview(t, r, in)
+	kept := got.Sections[1].Block.Links
+	n := len(kept)
+	if len(full) != 3000 || measures > 15 || store.reads != 0 || !got.Budget.Fits || n == 0 || n == len(full) ||
+		!slices.Equal(kept, full[:n]) || !slices.Equal(got.Message.Blocks[1].Links, kept) ||
+		!slices.Equal(got.Diagnostics, []BlockDiagnostic{{"links", "links", "link_removed"}}) {
+		t.Fatalf("links %d/%d, reads %d, measures %d, %+v %+v", n, len(full), store.reads, measures, got.Budget, got.Diagnostics)
+	}
+	next := got.Sections[0].Output + "\n" + namedProfileLinks(full[:n+1], in.Format)
+	if MeasureProfile(in.Format, 0, ProfilePayload{Body: next}).Fits {
+		t.Fatalf("dropped a fitting link after %d", n)
+	}
+	delivery := sharedLinkDelivery(t)()
+	if delivery.Output != got.Output || delivery.Budget.Used != got.Budget.Used || !slices.Equal(delivery.Sections[1].Block.Links, kept) {
+		t.Fatalf("delivery selected a different prefix: %+v", delivery.Budget)
+	}
+}
+
+func TestProfileBudgetAckLinkPrefix(t *testing.T) {
+	g := linkSample()
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "shared")
+	in.Event = EventAckTimeout
+	for keep := range 4 {
+		in.NativePayload = func(out ProfilePreview) ProfilePayload {
+			visible := len(out.Sections[2].Links.Items)
+			if len(out.Message.Links) != visible+1 || len(out.Message.Blocks[0].Links) != visible+1 {
+				t.Fatalf("stale Ack Timeout targets with %d surviving links", visible)
+			}
+			if visible > keep {
+				return ProfilePayload{Body: strings.Repeat("x", 4097)}
+			}
+			return ProfilePayload{Body: out.Output}
+		}
+		got := mustLinkPreview(t, r, in)
+		if !got.Budget.Fits || len(got.Message.Links) != keep+1 || got.Message.Links[0].URL != r.GroupURL(g.PublicID) ||
+			!slices.Equal(got.Message.Blocks[0].Links[1:], got.Sections[2].Block.Links) || len(got.Message.Blocks) != 1 {
+			t.Fatalf("wanted %d extra links: %+v %+v", keep, got.Message.Links, got.Diagnostics)
+		}
+	}
+}
+
+func TestProfileBudgetLinkPrefixWithRemainders(t *testing.T) {
+	g := linkSample()
+	g.Alerts[1].Firing = false
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "shared")
+	in.NativePayload = func(out ProfilePreview) ProfilePayload {
+		list := out.Sections[1].Alerts
+		if len(list.Rows) == 0 && (list.MoreFiring != 1 || list.MoreResolved != 1) {
+			t.Fatalf("stale remainder in measured candidate: %+v", list)
+		}
+		if len(list.Rows) > 0 || len(out.Sections[2].Links.Items) > 2 {
+			return ProfilePayload{Body: strings.Repeat("x", 4097)}
+		}
+		return ProfilePayload{Body: out.Output}
+	}
+	got := mustLinkPreview(t, r, in)
+	if !got.Budget.Fits || len(got.Sections[2].Links.Items) != 2 || strings.Contains(got.Output, "https://graph/") {
+		t.Fatalf("shared links %+v %s", got.Diagnostics, got.Output)
+	}
+	mustKeep(t, got.Output, profileRemainder("en", 1, 1), "https://logs/east", "https://logs/west")
+}
+
+// Exercise rule evaluation, binding and fitting together. The source is
+// already read, as it would be inside delivery's transaction.
+func sharedLinkDelivery(t testing.TB) func() ProfilePreview {
+	g, in := sharedLinkSample()
+	manual := clock.NewManual(t0)
+	r := New(Config{OrgID: 1, PublicURL: "https://muster.example.org/", Business: manual, Real: manual})
+	r.links = links.New(links.Config{OrgID: 1, Store: &profileRuleStore{}, Business: manual, Real: manual})
+	frame, _ := r.frame(g, "en", false, LayoutSettings{})
+	return func() ProfilePreview {
+		set, err := r.readProfileLinks(t.Context(), nil, profileLabels{src: g}, in.Blocks, false)
+		if err != nil || len(set.Links) != 3000 {
+			t.Fatalf("expected 3000 candidates: %v", err)
+		}
+		in.links = set
+		return r.renderProfile(ProfilePreview{}, g, in, profileData{}, settings{}, frame)
+	}
+}
+
+func BenchmarkProfileBudgetSharedLinks1000x3(b *testing.B) {
+	render := sharedLinkDelivery(b)
+	b.ReportAllocs()
+	for b.Loop() {
+		got := render()
+		if !got.Budget.Fits || len(got.Sections[1].Block.Links) == 0 {
+			b.Fatalf("budget %+v", got.Budget)
+		}
 	}
 }

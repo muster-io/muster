@@ -140,6 +140,7 @@
   "page.leadBefore": "Step {step}: ",
   "page.normal": "normal",
   "page.notDelivered": "Page not delivered: {login} has no linked {messenger} account",
+  "page.notDeliveredMany": "Page not delivered (no linked {messenger} account): {people}",
   "page.onCall": "On-call of {team} {schedule}",
   "page.team": "Team {team}",
   "press.did.acknowledge": "Acknowledged",

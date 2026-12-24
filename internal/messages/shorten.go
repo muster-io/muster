@@ -241,19 +241,30 @@ func FitAttached(m Message, fits func(Message) bool) Message {
 		return m
 	}
 	prefix := strings.TrimSuffix(*line, title)
+	*line = prefix + fitShorterTitle(title, func(short string) bool {
+		*line = prefix + short
+		return fits(m)
+	})
+	return m
+}
+
+// Replacing even a single final rune with an ellipsis can save units
+// after escaping or UTF-16 encoding. Force truncation also at the original
+// rune count, since shortNeutral includes the ellipsis in its cap.
+func fitShorterTitle(title string, fits func(string) bool) string {
 	size := utf8.RuneCountInString(title)
-	best := prefix + ellipsis
-	for lo, hi := 1, size-1; lo <= hi; {
+	text := title + ellipsis
+	best := ellipsis
+	for lo, hi := 1, size; lo <= hi; {
 		mid := (lo + hi) / 2
-		*line = prefix + shortNeutral(title, mid)
-		if fits(m) {
-			best, lo = *line, mid+1
+		short := shortNeutral(text, mid)
+		if fits(short) {
+			best, lo = short, mid+1
 		} else {
 			hi = mid - 1
 		}
 	}
-	*line = best
-	return m
+	return best
 }
 
 // cutEnd removes at least over characters from the end of s, at a character boundary, ending it with "…".

@@ -261,4 +261,11 @@ func TestShortenNeutralGraphemes(t *testing.T) {
 	if got.Links[0].Text != "Attached to #42 A…" || m.Links[0].Text == "Attached to #42 A…" {
 		t.Fatalf("partial accent or input changed: %+v", got)
 	}
+	m.Links[0].Text = "Attached to #42 A&"
+	got = FitAttached(m, func(candidate Message) bool {
+		return len(EscapeHTML(candidate.Links[0].Text)) <= len("Attached to #42 A…")
+	})
+	if got.Links[0].Text != "Attached to #42 A…" || m.Links[0].Text != "Attached to #42 A&" {
+		t.Fatalf("discarded a fitting prefix: %+v", got)
+	}
 }

@@ -6,9 +6,9 @@ package messages
 import (
 	"cmp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
@@ -23,15 +23,16 @@ type BlockDiagnostic struct {
 // Fitting makes no calls to the database, sandbox or delivery.
 type profileFit struct {
 	*ProfilePreview
-	src   *Source
-	in    ProfileRequest
-	data  profileData
-	set   settings
-	frame Message
-	event ProfileBlock
+	src    *Source
+	in     ProfileRequest
+	data   profileData
+	set    settings
+	frame  Message
+	event  ProfileBlock
+	thread *threadInput
 }
 
-func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profileData, set settings, frame Message) {
+func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profileData, set settings, frame Message, thread *threadInput) {
 	for _, section := range p.Sections {
 		if section.Diagnostic != "" {
 			id := section.ID
@@ -46,7 +47,7 @@ func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profile
 		return
 	}
 	in.Blocks = slices.Clone(in.Blocks)
-	f := profileFit{ProfilePreview: p, src: src, in: in, data: data, set: set, frame: frame}
+	f := profileFit{ProfilePreview: p, src: src, in: in, data: data, set: set, frame: frame, thread: thread}
 	if p.ThreadEvent != nil {
 		f.event = p.Message.Blocks[0]
 	}
@@ -184,27 +185,38 @@ func (f *profileFit) links() bool {
 		return false
 	}
 	part := &f.Sections[i]
-	for part.Links != nil && len(part.Links.Items) > 0 {
-		if f.ThreadEvent != nil && f.ThreadEvent.Kind == EventAckTimeout {
-			n := len(part.Links.Items) - 1
-			part.Links.Items = part.Links.Items[:n]
-			part.Block.Links = part.Block.Links[:n]
-			part.Output = namedProfileLinks(part.Block.Links, f.in.Format)
-			if n == 0 {
-				part.Status = "empty"
-			}
+	// The optional stage has already removed every visible row and value.
+	// Keep its remainder counts, annotations and URL owners frozen. Rebinding
+	// after dropping a shared link would release its URL into Annotations.
+	links := part.Block.Links
+	if len(links) == 0 {
+		return false
+	}
+	items := part.Links.Items
+	apply := func(n int) {
+		part.Links.Items = items[:n]
+		part.Block.Links = links[:n]
+		part.Output = namedProfileLinks(part.Block.Links, f.in.Format)
+		part.Status = "rendered"
+		if n == 0 {
+			part.Status = "empty"
+		}
+		if f.event.Source == EventAckTimeout {
+			// The Alert Group link is mandatory and outside Links.
 			f.event.Links = f.event.Links[:n+1]
 			f.Message.Links = f.Message.Links[:n+1]
-		} else {
-			set := f.in.links
-			set.Links = set.Links[:len(set.Links)-1]
-			f.rebuild()
-		}
-		if f.changed(part.ID, "links", "link_removed") {
-			return true
 		}
 	}
-	return false
+	// Only whole links and their separators vary, so prefix size is
+	// monotonic. The full list already failed. Measure the real candidate,
+	// including its envelope, at most logarithmically many times.
+	keep := sort.Search(len(links)-1, func(i int) bool {
+		apply(i + 1)
+		f.compose()
+		return !f.Budget.Fits
+	})
+	apply(keep)
+	return f.changed(part.ID, "links", "link_removed")
 }
 
 func (f *profileFit) assignees() bool {
@@ -226,6 +238,9 @@ func (f *profileFit) notices() bool {
 	if t := f.ThreadEvent; t != nil {
 		// A preformatted notice is atomic. Never cut a template's tags,
 		// link, Mention token or strike to make a shorter notice.
+		if t.Kind == EventPaged && f.thread.page != nil {
+			return f.briefPage(*f.thread.page)
+		}
 		text := f.essentialEvent()
 		if text == f.event.Text {
 			return false
@@ -275,7 +290,59 @@ func (f *profileFit) essentialEvent() string {
 	}
 	// Do not borrow names, times or labels from a later episode.
 	sample := &Source{Number: f.src.Number, Route: RouteRef{Language: lang}}
-	return strings.Join((threadInput{degraded: true}).lines(sample, f.event.Source, f.frameURL()), "\n")
+	input := threadInput{degraded: true}
+	if f.event.Source == EventAlertsAdded {
+		input = *f.thread
+		input.bodies = nil
+		input.entry.OwnerName, _ = fitGraphemes(input.entry.OwnerName, 32, 0)
+	}
+	return strings.Join(input.lines(sample, f.event.Source, f.frameURL()), "\n")
+}
+
+// The Page and its Route come from the same saved event. Keep the step,
+// source and failure reason, then as many whole logins as fit. The Lead
+// still belongs to delivery, independently of this plain text.
+func (f *profileFit) briefPage(page PageInput) bool {
+	lang := f.Message.Language
+	route, _ := fitGraphemes(f.src.Route.Name, 32, 0)
+	page.ChainTeam, _ = fitGraphemes(page.ChainTeam, 32, 0)
+	// Drop verbose targets first. Where possible, retain each person's
+	// original warning and the chain's importance and repeat interval.
+	lines := PageMessage(lang, route, "", "", PageInput{Source: page.Source, ChainTeam: page.ChainTeam,
+		Unlinked: page.Unlinked, Messenger: page.Messenger, Importance: page.Importance, Again: page.Again, AgainSeconds: page.AgainSeconds}).Lines
+	step := T(lang, "page.leadBefore", Args{"step": strconv.Itoa(page.Step)}) + lines[len(lines)-1]
+	lines[len(lines)-1] = step
+	f.setEvent(strings.Join(lines, "\n"))
+	f.compose()
+	if f.Budget.Fits || len(page.Unlinked) == 0 {
+		return f.changed("thread_event", "notices", "event_shortened")
+	}
+
+	names := make([]string, len(page.Unlinked))
+	for i, login := range page.Unlinked {
+		names[i] = Value("@" + login)
+	}
+	messenger := cmp.Or(messengerNames[page.Messenger], page.Messenger)
+	apply := func(n int) {
+		people := strings.Join(names[:n], ", ")
+		if n < len(names) {
+			people = strings.TrimSpace(people + " " + T(lang, "alerts.more", Args{"count": strconv.Itoa(len(names) - n)}))
+		}
+		f.setEvent(T(lang, "page.notDeliveredMany", Args{"people": people, "messenger": messenger}) + "\n" + step)
+	}
+	// Showing everyone avoids the count and can cost less than omitting
+	// just one short login. Check the complete list separately.
+	apply(len(names))
+	f.compose()
+	if !f.Budget.Fits {
+		keep := sort.Search(len(names)-1, func(i int) bool {
+			apply(i + 1)
+			f.compose()
+			return !f.Budget.Fits
+		})
+		apply(keep)
+	}
+	return f.changed("thread_event", "notices", "event_shortened")
 }
 
 func (f *profileFit) setEvent(text string) {
@@ -308,23 +375,15 @@ func (f *profileFit) title() bool {
 		if !ok {
 			continue
 		}
-		n := utf8.RuneCountInString(title)
-		if n <= 1 {
+		if title == "" {
 			return false
 		}
-		best := ellipsis
-		for lo, hi := 1, n-1; lo <= hi; {
-			mid := (lo + hi) / 2
-			short := shortNeutral(title, mid)
+		best := fitShorterTitle(title, func(short string) bool {
 			h.Text = prefix + short
 			s.Output = h.output(f.in.Format)
 			f.compose()
-			if f.Budget.Fits {
-				best, lo = short, mid+1
-			} else {
-				hi = mid - 1
-			}
-		}
+			return f.Budget.Fits
+		})
 		h.Text = prefix + best
 		s.Output = h.output(f.in.Format)
 		return f.changed(s.ID, "title", "title_shortened")
@@ -336,9 +395,6 @@ func (f *profileFit) title() bool {
 // button set. Preserve the already restricted controls and required areas.
 func (f *profileFit) minimum() {
 	id := "thread_event"
-	if f.ThreadEvent != nil {
-		f.setEvent(f.essentialEvent())
-	}
 	for i := range f.Sections {
 		s := &f.Sections[i]
 		switch {
@@ -357,10 +413,13 @@ func (f *profileFit) minimum() {
 			s.Output, s.Status, s.Alerts, s.Links, s.Block = "", "hidden", nil, nil, ProfileBlock{}
 		}
 	}
-	if s, _ := f.serviceArea(); s != nil {
+	if s, serviceID := f.serviceArea(); s != nil {
 		for i, item := range s.Items {
 			if item.Field == "assignees" {
-				s.Items[i].Text = briefAssignees(f.src, true)
+				if text := briefAssignees(f.src, true); text != item.Text {
+					s.Items[i].Text = text
+					f.Diagnostics = append(f.Diagnostics, BlockDiagnostic{serviceID, "minimum", "assignee_shortened"})
+				}
 			}
 		}
 		f.refreshService(f.in.Format)

@@ -172,7 +172,7 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 	}
 	res.compose(in, m)
 	if res.ThreadEvent == nil {
-		res.fitProfile(src, in, data, set, m)
+		res.fitProfile(src, in, data, set, m, nil)
 	}
 	return res
 }
