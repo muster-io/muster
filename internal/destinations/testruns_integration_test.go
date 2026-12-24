@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/accountlinks"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/buttons"
@@ -27,6 +29,7 @@ import (
 	destinationsdb "github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	profilesdb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
@@ -626,4 +629,72 @@ type pressDuringStart struct {
 func (q *pressDuringStart) LockTestRunStart(ctx context.Context, arg destinationsdb.LockTestRunStartParams) error {
 	q.before(arg)
 	return q.Queries.LockTestRunStart(ctx, arg)
+}
+
+// Both boundaries of a draft test must reject a replacement, even if it
+// reused the channel ID. A late success must never authorize recovery.
+func TestIntegrationSlackDraftBinding(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
+		d, err := db.Open(ctx, conn, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Close)
+		now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		if err := organization.Ensure(ctx, organization.NewStore(d.Pool), logging.New(&bytes.Buffer{}, logging.LevelInfo), now); err != nil {
+			t.Fatal(err)
+		}
+		var ref profilesdb.CheckDraftReferencesParams
+		if err := d.Pool.QueryRow(ctx, "SELECT id, version FROM organizations").Scan(&ref.OrgID, &ref.OrganizationVersion); err != nil {
+			t.Fatal(err)
+		}
+		ref.Channel, ref.Chat, ref.Now, ref.Rules = "slack", "C0ALERTS", now, []byte("{}")
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO connections (org_id, public_id, type, name, slack_event_mode,
+			slack_app_token_ciphertext, slack_app_token_key_id, slack_app_token_updated_at, bot_token_ciphertext,
+			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
+			VALUES ($1, 'CN0000000000S1', 'slack', 'workspace', 'socket', '\x01', 'k1', $2, '\x02', 'k1', $2, 1, 1, $2, $2)
+			RETURNING id, version`, ref.OrgID, now).Scan(&ref.ConnectionID, &ref.ConnectionVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Pool.QueryRow(ctx, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+			slack_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+			VALUES ($1, 'DS0000000000S1', 'slack', 'alerts', $2, $3, '{}', 1, 1, 'healthy', $4, $4)
+			RETURNING id, version`, ref.OrgID, ref.ConnectionID, ref.Chat, now).Scan(&ref.DestinationID, &ref.DestinationVersion); err != nil {
+			t.Fatal(err)
+		}
+		check := func(want bool) {
+			t.Helper()
+			ok, err := profilesdb.New(d.Pool).CheckDraftReferences(ctx, ref)
+			if err != nil || ok != want {
+				t.Fatalf("draft check = %t, want %t: %v", ok, want, err)
+			}
+			id, err := destinationsdb.New(d.Pool).LockTestBinding(ctx, destinationsdb.LockTestBindingParams{
+				OrgID: ref.OrgID, DestinationID: ref.DestinationID, DestinationVersion: ref.DestinationVersion,
+				ConnectionID: ref.ConnectionID, ConnectionVersion: ref.ConnectionVersion, Channel: ref.Channel, Chat: ref.Chat,
+			})
+			if want && (err != nil || id != ref.DestinationID) || !want && !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("recovery lock = %d, want match %t: %v", id, want, err)
+			}
+		}
+		check(true)
+		ref.Chat = "C0OTHER"
+		check(false)
+		ref.Chat = "C0ALERTS"
+		if _, err := d.Pool.Exec(ctx, "UPDATE destinations SET slack_channel_id='C0OTHER', version=version+1 WHERE org_id=$1 AND id=$2", ref.OrgID, ref.DestinationID); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		ref.Chat = "C0OTHER"
+		check(false)
+		ref.DestinationVersion++
+		check(true)
+		if _, err := d.Pool.Exec(ctx, "UPDATE connections SET version=version+1 WHERE org_id=$1 AND id=$2", ref.OrgID, ref.ConnectionID); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		ref.ConnectionVersion++
+		check(true)
+	})
 }

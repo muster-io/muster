@@ -173,10 +173,44 @@ func profileResolved(text, style, emoji string, format Markup) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			if format == MarkupMrkdwn {
+				trimmed = slackStrikeContent(trimmed)
+			}
 			lines[i] = struck(format, trimmed)
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// In a resolved Line, the outer strike owns the line boundaries. Remove
+// template emphasis there, preserving the complete link token, punctuation
+// inside a word and characters escaped by EscapeMrkdwn in Alert data.
+func slackStrikeContent(line string) string {
+	const emphasis = "*_~`"
+	if !strings.ContainsAny(line, emphasis) {
+		return line
+	}
+	var plain strings.Builder
+	boundary := func(i int) bool {
+		return i < 0 || i >= len(line) || strings.IndexByte(" \t.,!?;:()[]"+emphasis, line[i]) >= 0
+	}
+	for i := 0; i < len(line); i++ {
+		if line[i] == '<' {
+			if end := strings.IndexByte(line[i:], '>'); end >= 0 {
+				plain.WriteString(line[i : i+end+1])
+				i += end
+				continue
+			}
+			plain.WriteString(line[i:])
+			break
+		}
+		if strings.IndexByte(emphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
+			(boundary(i-1) || boundary(i+1)) {
+			continue
+		}
+		plain.WriteByte(line[i])
+	}
+	return plain.String()
 }
 
 // profileAlertText derives the one remainder from the rows that still

@@ -385,3 +385,47 @@ func TestTelegramProfileDraftRetryBudget(t *testing.T) {
 		t.Fatalf("plain %v %+v %.150s", err, b, body)
 	}
 }
+
+// The two fields together exceed one section's text limit, yet each field
+// and the accessible notification fit. Preserve both across a restart.
+func TestSlackProfileFieldProjection(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Teams = []string{strings.Repeat("t", 1580)}
+	g.Route.Name = strings.Repeat("r", 1580)
+	blocks := []messageprofiles.Block{
+		{ID: "h", Kind: "heading"},
+		{ID: "fields", Kind: "information", Settings: map[string]any{"fields": []string{"teams", "route"}}},
+		{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": "visible {{ .Labels.pod }}"}},
+		{ID: "buttons", Kind: "buttons", Settings: map[string]any{"enabled": false}},
+	}
+	g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"slack": {Blocks: blocks}}})
+	r := withFake(t, &fakeQueries{group: g})
+	a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+	rd, err := r.ProfileRoot(t.Context(), nil, a, MarkupMrkdwn)
+	if err != nil || !rd.Message.HasProfile() {
+		t.Fatalf("render: %v %+v", err, rd)
+	}
+	in := ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+		wire := ProfilePayload{StoredTextBytes: len(p.Output)}
+		for _, part := range p.Message.Blocks {
+			if info := part.Information; info != nil {
+				caption, fields := info.Parts(MarkupMrkdwn)
+				wire.Sections = append(wire.Sections, caption)
+				wire.Fields = append(wire.Fields, fields...)
+			} else {
+				wire.Sections = append(wire.Sections, p.Message.ProfileText(part, MarkupMrkdwn))
+			}
+		}
+		return wire
+	}}
+	m := rd.Message
+	for range 2 {
+		shown, budget, err := m.ProjectProfile(in)
+		if err != nil || !budget.Fits || len(shown.Buttons) != 0 || shown.Body == nil ||
+			!strings.Contains(shown.Body.Text, g.Route.Name) || !strings.Contains(shown.Body.Text, g.Teams[0]) ||
+			!strings.Contains(shown.Body.Text, "visible") {
+			t.Fatalf("projection: %v %+v %+v", err, budget, shown.Body)
+		}
+		m = restoreProfile(t, shown)
+	}
+}

@@ -7,25 +7,40 @@ layer: L2
 depends_on: [S-270, S-232, S-249]
 covers: [C-44.FR-18, C-44.FR-30, C-44.FR-34, C-44.AC-18, C-16.FR-1]
 files_touched:
+  - api/README.md
   - internal/slack/layout.go
   - internal/slack/layout_test.go
-  - internal/slack/preview.go
-  - internal/slack/preview_test.go
+  - internal/slack/profile.go
+  - internal/slack/profile_test.go
   - internal/slack/adapter.go
   - internal/slack/adapter_test.go
-  - internal/delivery/destinationtest.go
-  - internal/delivery/destinationtest_test.go
-  - internal/destinations/preview.go
-  - internal/api/destinations.go
+  - internal/slack/testmsg.go
+  - internal/slack/testmsg_test.go
+  - internal/messages/profilepreview.go
+  - internal/messages/profileservice.go
+  - internal/messages/profiletemplates.go
+  - internal/messages/profilemeasure.go
+  - internal/messages/profilemeasure_test.go
+  - internal/messages/profilealerts.go
+  - internal/messages/profilealerts_test.go
+  - internal/messages/profileprojection.go
+  - internal/messages/profileprojection_test.go
+  - internal/messageprofiles/query.sql
+  - internal/destinations/test.go
+  - internal/destinations/test_test.go
+  - internal/destinations/query.sql
+  - internal/destinations/testruns_integration_test.go
+  - internal/api/messageprofiles.go
   - internal/api/destinations_test.go
-  - internal/fakes/fakeslack/fakeslack.go
-  - internal/fakes/fakeslack/fakeslack_test.go
+  - internal/runtime/runtime.go
   - internal/fakes/fakeslack/messages.go
+  - internal/fakes/fakeslack/fakeslack_test.go
+  - test/e2e/mattermost_profile_test.go
   - test/e2e/slack_message_profiles_test.go
 acceptance:
   - "[C-44.FR-18, C-44.AC-18] A section at 3000 characters and a payload at 50 blocks fit. One unit above either limit triggers explained shortening and still produces a single valid message."
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-18] Text resembling a mention stays literal, a resolved multiline Alert retains each strike, and hidden controls cannot be reintroduced by shortening or fallback."
-verify: "make ci e2e-go"
+verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: 1001
 ---
@@ -52,15 +67,30 @@ issue: 1001
 
 1. Capture a failing fixture for the acceptance case and a control on the existing path. Confirm only the intended assertion fails.
 2. Map block budgets to both section fields and action elements, then compare plain notification text and escaped markup. Exercise absent optional scopes and validate the final payload against the fake.
-3. Prove the successful and refused or degraded cases in `test/e2e/slack_message_profiles_test.go`. Compare observed side effects with the acceptance statements. Finish with `make ci e2e-go`.
+3. Prove the successful and refused or degraded cases in `test/e2e/slack_message_profiles_test.go`. Compare observed side effects with the acceptance statements. Finish with `make ci test-integration e2e-go`.
 
 ## Verification
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-Send a boundary draft and an over-budget draft to the dev Slack Destination via C-38. Read port 18097 /_fake/requests. Check channel, fallback text, block counts, button set and one chat.postMessage per test.
-
-**Failure check.** Text resembling a mention stays literal, a resolved multiline Alert retains each strike, and hidden controls cannot be reintroduced by shortening or fallback.
+1. Run `TestBlockLimits` and `TestUpdateTooLong` in the Slack fake, then `TestTesterSendsOneMessage` and
+   `TestTesterPlainAfterRejection` in the Slack adapter as controls. Before changing the renderer, run
+   `TestSlackProfileWireLimits`. Post once, edit the same message and compare the measured budget with Slack's
+   answer around 3,000 section code points, 50 blocks and 4,000 stored bytes of notification text. The current
+   measurement alone rejects the valid edit at exactly 4,000 bytes. Capture that failure and repeat after the fix.
+2. Check the final blocks and attachments together on post and update, including escaped entities, emoji, links
+   and grapheme boundaries. Cover 10 fields per section of 2,000 code points each, 25 actions, unique block and
+   action IDs, 255-character action IDs, 75-character labels and button and option values of 2,000 and 150
+   characters respectively (F-076, F-078, F-149). Check the accessible text follows the same semantic order.
+   Exercise missing `usergroups:read`, a rejected markup retry and a multiline resolved Alert. Each resolved line
+   keeps its strike in mrkdwn, including links and literal formatting characters from Alert data. Neither shortening nor the text retry restores hidden buttons or creates a Mention.
+3. In `TestSlackMessageProfiles` preview and test boundary and over-budget Root drafts on the dev Slack Destination.
+   Inspect `/_fake/requests` on port 18097 for the channel, marker, notification, blocks and buttons. Compare
+   normalized content, the shortening explanation and a single accepted `chat.postMessage`. Press a test button
+   and check the Alert Group, Timeline and delivery rows stay unchanged. Check the sanitized Audit log.
+4. Refuse stale or unauthorized drafts without sending. Check the legacy source form separately. On PostgreSQL
+   14 and 17 check the authorized Connection and Slack channel again after the limiter and ensure a late test
+   result cannot recover a replaced Destination. Run the end-to-end suite with one and two replicas.
 
 ## Open questions
 
@@ -68,6 +98,14 @@ None.
 
 ## Notes
 
+- Preserve the Route’s Snooze durations in the unsigned preview and use the same escaped information fields
+  for the preview, notification and native sections. A multiline value remains a single field.
+- S-270 supplies the shared draft checks and projection. Slack needs the channel in both SQL checks, before
+  sending and before recording recovery. Regenerate the two query packages on the verification host.
+  The independent wire fixture uses the Slack fake and needs neither database query.
+- The native projection is used by the draft API, the Slack test sender and development delivery. Keep the
+  previous source path and its controls. A Slack draft for a Mattermost Destination now fails the channel
+  check. Keep the unavailable-adapter check with a Bridge draft.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): render Slack profile blocks and notification text`.
 

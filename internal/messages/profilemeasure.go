@@ -29,6 +29,53 @@ type ProfilePayload struct {
 	Request                                      []byte
 	Sections, Fields, ButtonLabels, ButtonValues []string
 	Blocks, StoredTextBytes                      int
+	Slack                                        *SlackControls `json:",omitempty"`
+}
+
+// SlackControls preserves block boundaries. Action IDs may repeat in another
+// block, and a menu option and a button have different value limits (F-076).
+type SlackControls struct {
+	BlockIDs                   []string
+	ActionIDs                  [][]string
+	FieldCounts, ContextCounts []int
+	OptionCounts               []int
+	OptionLabels, OptionValues []string
+}
+
+func slackStrings(items []string, limit int, unique bool) bool {
+	seen := make(map[string]bool)
+	for _, s := range items {
+		if s == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > limit || seen[s] {
+			return false
+		}
+		if unique {
+			seen[s] = true
+		}
+	}
+	return true
+}
+
+func slackCounts(counts []int, limit int) bool {
+	for _, n := range counts {
+		if n < 1 || n > limit {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *SlackControls) fits() bool {
+	if s == nil {
+		return true
+	}
+	for _, ids := range s.ActionIDs {
+		if len(ids) == 0 || len(ids) > 25 || !slackStrings(ids, 255, true) {
+			return false
+		}
+	}
+	return slackStrings(s.BlockIDs, 255, true) && slackCounts(s.FieldCounts, 10) &&
+		slackCounts(s.ContextCounts, 10) && slackCounts(s.OptionCounts, 100) &&
+		slackStrings(s.OptionLabels, 75, false) && slackStrings(s.OptionValues, 150, false)
 }
 
 const (
@@ -51,18 +98,11 @@ func MeasureProfile(format Markup, bridgeLimit int, p ProfilePayload) ProfileRen
 		}
 	case MarkupMrkdwn:
 		b.Unit, b.Limit, b.Blocks = "longest_section", 3000, p.Blocks
-		b.Fits = b.Blocks <= 50 && p.StoredTextBytes < 4000
+		b.Fits = b.Blocks <= 50 && p.StoredTextBytes <= 4000 && p.Slack.fits() &&
+			slackStrings(p.Fields, 2000, false) && slackStrings(p.ButtonLabels, 75, false) &&
+			slackStrings(p.ButtonValues, 2000, false)
 		for _, text := range p.Sections {
 			b.Used = max(b.Used, utf8.RuneCountInString(text))
-		}
-		for _, f := range p.Fields {
-			b.Fits = b.Fits && utf8.RuneCountInString(f) <= 2000
-		}
-		for _, label := range p.ButtonLabels {
-			b.Fits = b.Fits && utf8.RuneCountInString(label) <= 75
-		}
-		for _, value := range p.ButtonValues {
-			b.Fits = b.Fits && len(value) <= 150
 		}
 	case MarkupCommonMark:
 		b.Limit = min(max(bridgeLimit, bridgeMinimum), bridgeMaximum)

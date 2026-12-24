@@ -2334,7 +2334,8 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 		{strings.Replace(request, `"channel"`, `"event":"ack_timeout","channel"`, 1), 422},
 		{strings.Replace(request, `"channel"`, `"destination_id":"`+telegramID+`","channel"`, 1), 422},
 		{strings.Replace(request, "mattermost", "telegram", 1), 422},
-		{strings.Replace(request, "mattermost", "slack", 1), 501},
+		{strings.Replace(request, "mattermost", "slack", 1), 422},
+		{strings.Replace(request, "mattermost", "bridge", 1), 501},
 	} {
 		if a := post(c.body); a.status != c.status {
 			t.Errorf("%s returned %d %s", c.body, a.status, a.body)
@@ -2431,5 +2432,40 @@ func TestDestinationTestSchema(t *testing.T) {
 	}
 	if wire, err := json.Marshal(req); err != nil || string(wire) != draft {
 		t.Fatalf("draft: %s %v", wire, err)
+	}
+}
+
+func TestSlackDestinationProfileDraft(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	fd.test.Health.State = "healthy"
+	const dest, connection = "DSAAAAAAAAAAA5", "CNAAAAAAAAAAA5"
+	fd.list = append(fd.list, destinations.Destination{ID: 5, PublicID: dest, Type: destinations.TypeSlack,
+		Name: "alerts", Connection: ptr(connection), Version: 9, Health: destinations.Health{State: "healthy"}})
+	const route = "/api/v1/destinations/" + dest + "/tests"
+	const request = `{"profile_draft":{"channel":"slack","document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"buttons","settings":{}}]}}}`
+	render := &budgetProfileRenderer{}
+	profiles := &fakeProfiles{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = render, profiles, newFakeOrganization()
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 17, Version: 4, PublicID: connection, Type: connections.TypeSlack}}}
+	token := x.srv.tokens.(*fakeTokens).idents[fullToken]
+	token.Permissions = []auth.Permission{"destinations:read", "templates:preview"}
+	if a := x.as(t, fullToken, http.MethodPost, route, request); a.status != 403 || len(fd.sources) != 0 {
+		t.Fatalf("missing destinations:test %d %s", a.status, a.body)
+	}
+	token.Permissions = append(token.Permissions, "destinations:test")
+	if a := x.as(t, fullToken, http.MethodPost, route, request); a.status != 422 || len(render.profiles)+len(fd.sources) != 0 {
+		t.Fatalf("missing channel %d %s", a.status, a.body)
+	}
+	fd.list[len(fd.list)-1].SlackChannelID = ptr("C0ALERTS")
+	if a := x.as(t, fullToken, http.MethodPost, route, request); a.status != 200 || len(render.profiles) != 1 || len(fd.sources) != 1 {
+		t.Fatalf("slack draft %d %s", a.status, a.body)
+	}
+	p, in := fd.sources[0].Profile, render.profiles[0]
+	if p == nil || p.ConnectionID != 17 || p.ConnectionVersion != 4 || p.DestinationVersion != 9 || p.Chat != "C0ALERTS" || p.Discussion != "" ||
+		!in.Test || in.Format != messages.MarkupMrkdwn || in.NativePayload == nil || in.DestinationID != dest {
+		t.Fatalf("binding %+v %+v", p, in)
+	}
+	if err := p.Check(t.Context()); err != nil || profiles.access == nil || profiles.access.Chat != p.Chat || profiles.access.Channel != "slack" {
+		t.Fatalf("check %+v %v", profiles.access, err)
 	}
 }

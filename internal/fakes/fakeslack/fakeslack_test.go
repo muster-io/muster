@@ -995,10 +995,12 @@ func TestUpdateTooLong(t *testing.T) {
 		return chat(t, f, "chat.update", botB, map[string]any{"channel": alerts, "ts": ts, "text": text})
 	}
 	for _, text := range []string{strings.Repeat("x", 4000), strings.Repeat("&", 800), strings.Repeat("&amp;", 800),
+		strings.Repeat("🔥", 666) + "xxxx", strings.Repeat("✅", 222) + "xxxx", strings.Repeat("水", 1333) + "x",
 		strings.Repeat("🔴", 333) + "xxxx", strings.Repeat("<", 1000)} {
 		ok(t, update(text))
 	}
 	for _, text := range []string{strings.Repeat("x", 4001), strings.Repeat("&", 801), strings.Repeat("🔴", 334),
+		strings.Repeat("🔥", 666) + "xxxxx", strings.Repeat("✅", 222) + "xxxxx", strings.Repeat("水", 1333) + "xx",
 		strings.Repeat(">", 1001)} {
 		slackError(t, update(text), "msg_too_long")
 	}

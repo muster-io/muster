@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
@@ -26,7 +27,7 @@ import (
 // of (F-098). Not kept, since Muster relies on none of them: splitting a long `text` into several messages (F-077),
 // emoji answered as shortcodes (F-079), an attachment's text cut at 8,000 characters (F-080) and a `markdown` block
 // turned into `rich_text` (F-081). The stored form of F-078 is an approximation: an entity as it is, a bare `&`, `<` or
-// `>` as its entity, and a code point from U+2190 on — arrows, symbols, emoji — as a 12-byte shortcode.
+// `>` as its entity, the common status emoji as their shortcodes and other symbols from U+2190 as 12 bytes.
 
 // chatScope is the scope the chat methods need (F-070).
 const chatScope = "chat:write"
@@ -42,8 +43,7 @@ const (
 	shortcodeBytes = 12
 )
 
-// The limits of Block Kit the fake checks (F-074, F-076), in code points; those of a section's fields are Block Kit's
-// documented ones.
+// The limits of Block Kit the fake checks (F-074, F-076, F-149), in code points.
 const (
 	maxBlocks         = 50
 	maxSectionText    = 3000
@@ -544,7 +544,7 @@ func (v *validator) actions(b map[string]any, p string) {
 }
 
 // storedSize is the size of a text in Slack's stored form, approximated (F-078, F-079): an entity as it is, a bare
-// `&`, `<` or `>` as its entity, a code point from U+2190 on as a shortcode, and any other in UTF-8.
+// `&`, `<` or `>` as its entity, an emoji as its shortcode and ordinary letters in UTF-8.
 func storedSize(s string) int {
 	n := 0
 	for i := 0; i < len(s); {
@@ -557,7 +557,13 @@ func storedSize(s string) int {
 			n += len("&amp;")
 		case r == '<' || r == '>':
 			n += len("&lt;")
-		case r >= '←':
+		case r == '🔥':
+			n += len(":fire:")
+		case r == '✅':
+			n += len(":white_check_mark:")
+		case r == '🧪':
+			n += len(":test_tube:")
+		case r >= '←' && !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.Z):
 			n += shortcodeBytes
 		default:
 			n += w

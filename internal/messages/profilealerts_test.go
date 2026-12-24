@@ -355,3 +355,16 @@ func TestProfileAlertEmptyIdentifier(t *testing.T) {
 		t.Error("no allowed identifier must not use the value at an empty key")
 	}
 }
+
+func TestSlackProfileResolvedMarkup(t *testing.T) {
+	const link = "<https://example.org/a_b/~user?x=1&amp;y=2|logs>"
+	value := EscapeMrkdwn("~pod_name~ *note*")
+	text := "*" + link + "*\r\n\x60line two\x60\n~already struck~\n" + value + "\nraw_name"
+	want := "~" + link + "~\n~line two~\n~already struck~\n~" + value + "~\n~raw_name~"
+	if got := profileResolved(text, "strike", "✅", MarkupMrkdwn); got != want {
+		t.Fatalf("resolved Lines %q, want %q", got, want)
+	}
+	if got := profileResolved("_first_\nsecond", "emoji", "🌿", MarkupMrkdwn); got != "🌿 _first_\nsecond" {
+		t.Fatalf("explicit emoji %q", got)
+	}
+}

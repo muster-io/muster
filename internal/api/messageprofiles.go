@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/slack"
 	"github.com/muster-io/muster/internal/telegram"
 	"github.com/muster-io/muster/internal/templates"
 )
@@ -357,7 +358,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		if b.DestinationId != nil && publicid.Normalize(*b.DestinationId) != publicid.Normalize(sendTo) {
 			return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select the Destination in the request path.")
 		}
-		if b.Channel != "mattermost" && b.Channel != "telegram" {
+		if b.Channel != "mattermost" && b.Channel != "telegram" && b.Channel != "slack" {
 			return nil, errNoTester
 		}
 	}
@@ -446,6 +447,9 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	if b.Channel == "telegram" {
 		input.NativePayload = telegram.ProfilePayload(deref(d.TelegramChannelChatID), send)
 	}
+	if b.Channel == "slack" {
+		input.NativePayload = slack.ProfilePayload(buildinfo.Version, deref(d.SlackChannelID), send)
+	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
 	if errors.Is(err, messages.ErrThreadDestination) {
 		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select one Destination for this Page.")
@@ -468,7 +472,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 
-	if b.Channel == "telegram" && !send {
+	if (b.Channel == "telegram" || b.Channel == "slack") && !send {
 		preview.Output = input.NativePayload(preview).Body
 	}
 	return &renderedDraft{out, resolved, preview, format, access}, nil

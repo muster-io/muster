@@ -132,16 +132,27 @@ func profileWithIcon(icon, text string) string {
 	return text
 }
 
-func (b InformationBlock) output(format Markup) string {
+// Parts returns the caption and each escaped field independently. A newline
+// in the value is content, never a separator between native Slack fields.
+func (b InformationBlock) Parts(format Markup) (string, []string) {
 	escape := Escaper(format)
-	var lines []string
+	var caption string
 	if b.Caption != "" && len(b.Fields) > 0 {
-		lines = append(lines, profileBold(escape(b.Caption), format))
+		caption = profileBold(escape(b.Caption), format)
 	}
+	fields := make([]string, 0, len(b.Fields))
 	for _, field := range b.Fields {
-		lines = append(lines, escape(profileWithIcon(field.Icon, field.Caption+": "+field.Value)))
+		fields = append(fields, escape(profileWithIcon(field.Icon, field.Caption+": "+field.Value)))
 	}
-	return strings.Join(lines, "\n")
+	return caption, fields
+}
+
+func (b InformationBlock) output(format Markup) string {
+	caption, fields := b.Parts(format)
+	if caption != "" {
+		fields = append([]string{caption}, fields...)
+	}
+	return strings.Join(fields, "\n")
 }
 
 func profileService(src *Source, s map[string]any, enabled bool) *ServiceBlock {

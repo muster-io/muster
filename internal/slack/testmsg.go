@@ -14,6 +14,7 @@ import (
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -110,17 +111,36 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 		return []delivery.TestStep{st}, err
 	}
 	d.Connection = &tg.ConnectionID
-	m := t.Renderer.TestRoot(in.Source, messages.MarkupMrkdwn, d.PublicID).Message
+	var m messages.Message
 	l := t.Adapter.look(delivery.Call{Destination: d}, tg)
-	pub := &testPublisher{target: tg, out: testRequest(m, l)}
-	l.plain = true
-	pub.plain, pub.sent = testRequest(m, l), pub.out
+	pub := &testPublisher{target: tg}
+	path := t.Path
+	if draft := in.Profile; draft != nil {
+		if draft.ConnectionID != tg.ConnectionID || tg.ChannelID == "" || draft.Chat != tg.ChannelID {
+			return nil, messageprofiles.ErrVersionMismatch
+		}
+		path = draft.Guard(path)
+		m = draft.Message
+		l.space, l.mark = "", messages.EscapeMrkdwn(messages.TestMark(m.Language))
+		pub.out = profileRequest(m, l, nil)
+		if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, measuredProfile(pub.out)).Fits {
+			return nil, errors.New("the Message profile cannot fit this Slack test")
+		}
+		l.plain = true
+		pub.plain = profileRequest(m, l, nil)
+	} else {
+		m = t.Renderer.TestRoot(in.Source, messages.MarkupMrkdwn, d.PublicID).Message
+		pub.out = testRequest(m, l)
+		l.plain = true
+		pub.plain = testRequest(m, l)
+	}
+	pub.sent = pub.out
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
-	out, err := t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
+	out, err := path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
 	if err == nil && out.Kind == delivery.OutcomeMarkupRejected {
-		out, err = t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(plainPublisher{pub}, m))
+		out, err = path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(plainPublisher{pub}, m))
 	}
 	st, err := delivery.Step(StepMessage, out, err, t.real().Now().Sub(start))
 	if err != nil {

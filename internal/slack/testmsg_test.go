@@ -284,3 +284,83 @@ func TestPreviewIsTheRequestBody(t *testing.T) {
 		t.Error("no target")
 	}
 }
+
+func TestSlackProfileTest(t *testing.T) {
+	e := newTesterEnv(t)
+	m := slackProfile()
+	signed := e.tester.Renderer.TestRoot(e.src, messages.MarkupMrkdwn, testerDest.PublicID).Message
+	m.Buttons, m.SnoozeSeconds = signed.Buttons, signed.SnoozeSeconds
+	checks := 0
+	binding := delivery.ProfileTest{Message: m, ConnectionID: adapterConnection, Chat: fakeslack.ChannelAlerts,
+		Check: func(context.Context) error { checks++; return nil }}
+	run := func(p delivery.ProfileTest) ([]delivery.TestStep, error) {
+		return e.tester.Test(t.Context(), delivery.TestInput{Destination: testerDest, Profile: &p})
+	}
+	for _, change := range []func(*delivery.ProfileTest){
+		func(p *delivery.ProfileTest) { p.ConnectionID++ },
+		func(p *delivery.ProfileTest) { p.Chat = fakeslack.ChannelOther },
+		func(p *delivery.ProfileTest) {
+			p.Check = func(context.Context) error { return errors.New("access revoked") }
+		},
+		func(p *delivery.ProfileTest) {
+			p.Message.Buttons = []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Ack"}}
+		},
+	} {
+		stale := binding
+		change(&stale)
+		if _, err := run(stale); err == nil || len(e.paths()) != 0 {
+			t.Fatalf("invalid test reached Slack: %v %v", err, e.paths())
+		}
+	}
+	path := e.tester.Path
+	e.tester.Path = limitedPath{}
+	if steps, err := run(binding); err != nil || len(steps) != 1 || steps[0].ErrorClass != delivery.ClassLimited || checks != 0 {
+		t.Fatalf("limited %+v %v checks %d", steps, err, checks)
+	}
+	e.tester.Path = path
+	steps, err := run(binding)
+	if err != nil || len(steps) != 1 || !steps[0].OK() || checks != 1 || len(e.messages()) != 1 {
+		t.Fatalf("test %+v %v checks %d", steps, err, checks)
+	}
+	got := e.messages()[0]
+	preview := ProfilePayload(e.adapter.Version, binding.Chat, false)(messages.ProfilePreview{Message: m})
+	wire := ProfilePayload(e.adapter.Version, binding.Chat, true)(messages.ProfilePreview{Message: m})
+	if got.Text != messages.TestMark("en")+"\n"+preview.Body || string(wire.Request) != *steps[0].Request.Body ||
+		strings.Contains(got.Text, "<!") || strings.Contains(got.Text, "<@") || len(got.Replies) != 0 {
+		t.Fatalf("draft %+v step %+v", got, steps[0])
+	}
+	values := slices.Concat(wire.ButtonValues, wire.Slack.OptionValues)
+	if len(values) != len(m.Buttons) || len(values) == 0 {
+		t.Fatalf("test actions %v", values)
+	}
+	for _, v := range values {
+		action, err := buttons.Verify(e.render.keys, v, "")
+		if err != nil || action.Subject != buttons.SubjectTest || action.PublicID != testerDest.PublicID {
+			t.Fatalf("test action %+v %v", action, err)
+		}
+	}
+
+	binding.Message.Buttons = nil
+	const reject = `{"ok":false,"error":"invalid_blocks"}`
+	e.fault(t, "chat.postMessage", http.StatusOK, 0, reject)
+	steps, err = run(binding)
+	if err != nil || len(steps) != 1 || !steps[0].OK() || checks != 3 || len(e.messages()) != 2 {
+		t.Fatalf("plain retry %+v %v checks %d", steps, err, checks)
+	}
+	plain := e.messages()[1]
+	if string(plain.Blocks) != "[]" || string(plain.Attachments) != "[]" || !strings.Contains(plain.Text, "~second line~") ||
+		!strings.HasPrefix(plain.Text, messages.TestMark("en")+"\n") || strings.Contains(plain.Text, "Ack") {
+		t.Fatalf("plain retry %+v", plain)
+	}
+	binding.Check = func(context.Context) error {
+		checks++
+		if checks == 5 {
+			return errors.New("the channel changed")
+		}
+		return nil
+	}
+	e.fault(t, "chat.postMessage", http.StatusOK, 0, reject)
+	if _, err := run(binding); err == nil || checks != 5 || len(e.messages()) != 2 || len(e.bodies(t, "chat.postMessage")) != 4 {
+		t.Fatalf("stale retry %v checks %d, requests %v", err, checks, e.paths())
+	}
+}

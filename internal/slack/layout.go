@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/clipperhouse/uax29/v2/graphemes"
+
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
@@ -51,7 +53,7 @@ const (
 	textTitleLimit = 60
 	// textMentionsBytes is the most bytes of Mentions a `text` carries; the others stay in the top section.
 	textMentionsBytes = 1000
-	// storedTextLimit is the size of `text` in Slack's stored form at which an edit is refused (F-078).
+	// storedTextLimit is the largest editable `text` in Slack's stored form (F-078).
 	storedTextLimit = 4000
 	// shortcodeBytes stands for a symbol in Slack's stored form: longer than the shortcode of any emoji (F-079).
 	shortcodeBytes = 48
@@ -87,8 +89,7 @@ const (
 	blockNotices  = "muster_notices"
 )
 
-// The limits of a section's `fields` in Block Kit: at most ten, each at most 2,000 code points, as Slack documents them;
-// unlike the limits of F-076 they were not measured, and the fake server checks them as documented.
+// A section takes at most ten fields, each at most 2,000 code points (F-149).
 const (
 	maxFields  = 10
 	fieldLimit = 2000
@@ -722,6 +723,12 @@ func actionsBlock(m messages.Message) (block, bool) {
 	usable := slices.DeleteFunc(slices.Clone(m.Buttons), func(b messages.Button) bool {
 		return b.ActionID == "" || len(b.ActionID) > valueLimit || actionIDs[b.Command] == ""
 	})
+	return actionElements(m, usable, false)
+}
+
+// The profile renderer measures each signed value on the final request.
+// Keep long buttons independent of the shorter menu option limit.
+func actionElements(m messages.Message, usable []messages.Button, profile bool) (block, bool) {
 	primary := primaryIndex(usable)
 	var elements []any
 	var menu *staticSelect
@@ -749,8 +756,11 @@ func actionsBlock(m messages.Message) (block, bool) {
 		elements = append(elements, bt)
 	}
 	if menu != nil {
-		presets = presets[:min(len(presets), maxOptions)]
-		menu.Options = slices.Concat(durations[:min(len(durations), maxOptions-len(presets))], presets)
+		if !profile {
+			presets = presets[:min(len(presets), maxOptions)]
+			durations = durations[:min(len(durations), maxOptions-len(presets))]
+		}
+		menu.Options = slices.Concat(durations, presets)
 	}
 	if len(elements) == 0 {
 		return block{}, false
@@ -793,7 +803,15 @@ func cutRunes(s string, n int) string {
 	if n < 1 {
 		return ""
 	}
-	return string([]rune(s)[:n-1]) + ellipsis
+	end := 0
+	for it := graphemes.FromString(s); it.Next(); {
+		n -= utf8.RuneCountInString(it.Value())
+		if n <= 0 {
+			break
+		}
+		end = it.End()
+	}
+	return s[:end] + ellipsis
 }
 
 // cutText cuts the mrkdwn s to fit b, ending it with "…" when it was cut: never inside an entity or `<…>`, nor
@@ -847,7 +865,11 @@ func safeCuts(s string) []int {
 // storedBytes is the size of the mrkdwn s in Slack's stored form, from above (F-078, F-079): an entity as it is, a
 // bare `&`, `<` or `>` as its entity, a letter, a digit, a mark, a punctuation mark or a space in UTF-8, and any other
 // character — an emoji, a symbol, a format character — as the longest shortcode.
-func storedBytes(s string) int {
+func storedBytes(s string) int { return storedTextBytes(s, false) }
+
+// Keep the original layout's conservative bound. The profile notification
+// also uses the measured shortcodes of F-079 for common status emoji.
+func storedTextBytes(s string, profile bool) int {
 	n := 0
 	for i := 0; i < len(s); {
 		r, w := utf8.DecodeRuneInString(s[i:])
@@ -859,6 +881,14 @@ func storedBytes(s string) int {
 			n += len("&amp;")
 		case r == '<' || r == '>':
 			n += len("&lt;")
+		case profile && r == '🔥':
+			n += len(":fire:")
+		case profile && r == '✅':
+			n += len(":white_check_mark:")
+		case profile && r == '🔴':
+			n += len(":red_circle:")
+		case profile && r == '🧪':
+			n += len(":test_tube:")
 		case r < utf8.RuneSelf || s[i:i+w] == zeroWidthSpace:
 			n += w
 		case unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.Z):
