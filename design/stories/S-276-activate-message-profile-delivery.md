@@ -44,6 +44,7 @@ files_touched:
   - test/e2e/thread_presentation_test.go
   - web/e2e/statistics.spec.ts
   - web/e2e/route-message.spec.ts
+  - web/e2e/route-message-layout.spec.ts
   - web/e2e/alert-group-page.spec.ts
   - web/e2e/support.ts
   - test/load/dashboard.go
@@ -206,6 +207,8 @@ issue: 1005
 
 ## Verification
 
+Run `web/e2e/route-message-layout.spec.ts` on a fresh active server. Check the exact Compact block order in the fake Mattermost attachment text, the linked count of remaining firing Alerts and the empty field grid. Verify one Quiet edit of the same Root message per layout change, including the concurrent save and reset. A successful Root message template restores the grid on that post. Removing it restores the ordered text. Keep `TestRouteMessageLayoutRender` on `legacyLayouts` to verify the original grid during backfill.
+
 Check TestSlackProfileFallback, TestSlack, TestSlackAccountLinks and TestMentionKinds for C-24.FR-4 and C-24.AC-15. Decode the posted JSON including escaped angle brackets. A Loud Root carries the exact chosen recipients once each in the top section and once each in the accessible text. Its attachment, including its fallback, carries none. A test keeps its marker in the fallback. Keep Quiet edits, Service names and retries unchanged.
 
 Run TestMattermost, TestMattermostMessages, TestTelegram, TestSlack, TestBridgeBodyLimit, TestAccountLinks, TestBridgeAccountLinks, TestSlackAccountLinks, TestSeveralConnectionsTelegramSameChat, TestMentionKinds and TestAssignees on a fresh active server. Repeat each with its Legacy suffix on an isolated server in backfill. Compare native headings, fields, escaping, dates, links, accessibility text, edits, fallback and omitted Alert counts, including the 600-Alert case. Verify the exact identity and position of each Account link, Loud and Quiet recipients, the note after deletion and a second Telegram bot. Check Slack group and everyone Mentions in the native Root and Thread sections and accessibility text, including withdrawal of access. Exercise a Bridge without structured blocks and a separate Service block for Assignees with their Teams and linked identity.
@@ -243,6 +246,8 @@ In dev compare a draft with two independently configured Labels blocks, an Alert
 None.
 
 ## Notes
+
+- Activation already changes what the existing Route editor delivers. Mattermost always draws its grid below the attachment text, so `profilePost` renders Compact fields in the text to preserve block order. The Playwright check belongs here even before the new editor ships.
 
 - A completed compatibility walk can leave a Root edit pending after a rate limit. The original button format only identifies an index. For a historical Root with no revision for that choice, use the current publication's confirmed button and the frozen meaning together. Neither a pending edit nor an older Bridge publication proves what that Root displays. Keep this check in the existing binding queries. Keep the retained-lease scan time even when a missing presentation starts a repair sweep.
 

@@ -8,7 +8,7 @@
 // total" and the label cluster, offered with its example value; a chip is removed; the Alert list moves up with "Move
 // up" from the keyboard and by its drag handle; the description and the other links are hidden; "Apply to the Route"
 // saves it, which the API reads back and the Root message shows. Ten fields make "+ field" unavailable with the limit
-// named; "Up to {N} values" refuses 21 before a save and lists three values and "…and 9 more" at 3. A save elsewhere
+// named; "Up to {N} values" refuses 21 before a save and lists three values and "9 more firing" at 3. A save elsewhere
 // makes "Apply" a 412 with "Reload the Route", which drops the draft; leaving with changes asks first. "Reset to
 // default" goes back to Muster's default and keeps "Labels in the message". On a Route with a Root message template the
 // blocks it renders say so and link to its editor, and "Remove the template" goes in one save with the layout, one
@@ -21,6 +21,7 @@ import {
   FMM,
   TEAM_SPEC_PASSWORD,
   adminApi,
+  alertGroupOf,
   dropRouting,
   createRoutingRoute,
   ensureLocalUser,
@@ -46,33 +47,85 @@ const RU_ADMIN = "msglay-ru";
 let seed: RoutingSeed;
 let routeId = "";
 let alertname = "";
+let original: MattermostPost;
+let groupLink = "";
+let started = "";
 
-interface MattermostField {
+interface Attachment {
   title: string;
-  value: string;
+  title_link: string;
+  text: string;
+  fields?: { title: string; value: string }[];
 }
 
 interface MattermostPost {
   id: string;
   channel_id: string;
-  props?: { attachments?: { text?: string; fields?: MattermostField[] }[] };
+  root_id: string;
+  message: string;
+  props?: { attachments?: Attachment[] };
+  edits: unknown[];
 }
 
-/** The Root message of the Alert Group in the fake Mattermost server. */
-async function rootPost(): Promise<MattermostPost | undefined> {
+/** All roots, so a replacement post cannot pass as an edit of the first. */
+async function roots(): Promise<MattermostPost[]> {
   const res = await fetch(`${FMM}/posts`);
   expect(res.ok).toBe(true);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fake's own list of posts
   const posts = (await res.json()) as MattermostPost[];
-  return posts.find(
-    (p) => p.channel_id === CHANNEL && JSON.stringify(p.props ?? {}).includes(alertname),
+  return posts.filter(
+    (p) =>
+      p.channel_id === CHANNEL && !p.root_id && JSON.stringify(p.props ?? {}).includes(alertname),
   );
 }
 
-/** The fields of the Root message's attachment, as "title=value". */
-async function rootFields(): Promise<string[]> {
-  const fields = (await rootPost())?.props?.attachments?.[0]?.fields ?? [];
-  return fields.map((f) => `${f.title}=${f.value}`);
+// Active Compact keeps information in block order in the attachment text.
+// TestRouteMessageLayoutRender uses legacyLayouts to exercise the older grid.
+const summary = "**Container restarted for lack of memory**";
+const description = "A container went over its memory limit.";
+
+function alerts(limit: number) {
+  const pods = Array.from(
+    { length: limit },
+    (_, i) => "checkout-api-" + String(i + 1).padStart(2, "0"),
+  );
+  return ["pod: " + pods.join(", "), `[${12 - limit} more firing](${groupLink})`];
+}
+
+function defaultFields() {
+  return ["Severity: warning", "Route: " + ROUTE, "Teams: " + seed.slugs.pay, started];
+}
+
+/** One Quiet edit of the same Root message for each separately observed change. */
+async function edited(count: number, expected: string[]) {
+  await expect
+    .poll(
+      async () =>
+        (await roots()).map((post) => {
+          const attachment = post.props?.attachments?.[0];
+          return {
+            id: post.id,
+            edits: post.edits.length,
+            mentions: post.message,
+            title: attachment?.title,
+            link: attachment?.title_link,
+            grid: attachment?.fields ?? [],
+            lines: attachment?.text.split("\n"),
+          };
+        }),
+      { timeout: 15_000 },
+    )
+    .toEqual([
+      {
+        id: original.id,
+        edits: original.edits.length + count,
+        mentions: "",
+        title: original.props?.attachments?.[0]?.title,
+        link: groupLink,
+        grid: [],
+        lines: expected,
+      },
+    ]);
 }
 
 interface RouteRead {
@@ -170,7 +223,25 @@ test.beforeAll(async () => {
     });
   }
   await notify(seed.integrationId, `${PREFIX}-routing`, { reason: "first notification" });
-  await expect.poll(async () => (await rootPost())?.id ?? "", { timeout: 30_000 }).not.toBe("");
+  const groupId = await alertGroupOf(seed.integrationId, alertname);
+  await expect.poll(roots, { timeout: 30_000 }).toHaveLength(1);
+  const [post] = await roots();
+  const attachment = post?.props?.attachments?.[0];
+  if (!post || !attachment) throw new Error("Missing Compact Root message");
+  original = post;
+  groupLink = attachment.title_link;
+  expect(groupLink).toMatch(new RegExp("/alert-groups/" + groupId + "$"));
+  expect(attachment.title).toContain(alertname);
+  const first = attachment.text.split("\n");
+  expect(first.slice(0, 3)).toEqual([summary, description, expect.stringMatching(/^Started: .+/)]);
+  started = first[2] ?? "";
+  expect(first).toEqual([
+    summary,
+    description,
+    started,
+    `system: kubernetes · team: ${seed.slugs.pay} · namespace: checkout`,
+    ...alerts(5),
+  ]);
 });
 
 test.afterAll(async () => {
@@ -289,19 +360,20 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
     d: saved.message_layout.show_description,
   }).toEqual({ o: true, order: ["fields", "alerts", "text", "labels"], d: false });
   expect(saved.message_layout.show_links).toBe(false);
-  await expect
-    .poll(rootFields, { timeout: 15_000 })
-    .toEqual([
-      "Severity=warning",
-      `Route=${ROUTE}`,
-      expect.stringMatching(/^Started=/),
-      "Firing / total=12 / 12",
-      "cluster=prod",
-    ]);
-  const attachment = (await rootPost())?.props?.attachments?.[0];
-  // The Alert list above the text, no description and no other links.
-  expect(attachment?.text ?? "").toMatch(/^pod: checkout-api-01, .*\nContainer restarted/);
-  expect(attachment?.text ?? "").not.toContain("A container went over its memory limit.");
+  const fields = [
+    "Severity: warning",
+    "Route: " + ROUTE,
+    started,
+    "Firing / total: 12 / 12",
+    "cluster: prod",
+  ];
+  // The Alert list precedes the summary. No description or other links.
+  await edited(1, [
+    ...fields,
+    ...alerts(5),
+    summary,
+    `system: kubernetes · team: ${seed.slugs.pay} · namespace: checkout`,
+  ]);
 
   // 4. Ten fields: "+ field" unavailable with the limit named. "Up to 21" is refused before a save; 3 lists three.
   await page.getByRole("button", { name: "+ field", exact: true }).click();
@@ -332,10 +404,15 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   await expect(page.getByRole("spinbutton", { name: "Up to 3 values", exact: true })).toBeVisible();
   await applied(page);
   expect((await readRoute()).message_layout.alerts_listed).toBe(3);
-  await expect
-    .poll(async () => (await rootPost())?.props?.attachments?.[0]?.text ?? "", { timeout: 15_000 })
-    .toContain("…and 9 more");
-  expect(await rootFields()).toHaveLength(10);
+  const tenFields = [
+    ...fields,
+    "Teams: " + seed.slugs.pay,
+    "pod: 12 values",
+    "namespace: checkout",
+    "system: kubernetes",
+    "team: " + seed.slugs.pay,
+  ];
+  await edited(2, [...tenFields, ...alerts(3), summary]);
 
   // 5. A save elsewhere, then "Apply" here: 412, "Reload the Route" drops the draft and shows the other layout.
   await page.getByRole("switch", { name: "Other links" }).click();
@@ -351,6 +428,7 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   await stale.getByRole("button", { name: "Reload the Route" }).click();
   await expect(stale).toHaveCount(0);
   await expect(page.getByTestId("layout-alerts-listed-input")).toHaveValue("4");
+  await edited(3, [...tenFields, ...alerts(4), summary]);
   await expect(page.getByRole("switch", { name: "Other links" })).not.toBeChecked();
   await expect(page.getByTestId("layout-unsaved")).toHaveCount(0);
   // Leaving with changes asks first.
@@ -374,14 +452,13 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
   expect(reset.own_message_layout).toBe(false);
   expect(reset.own_message_labels).toBe(false);
   expect(reset.message_labels).toEqual(labelsBefore);
-  await expect
-    .poll(rootFields, { timeout: 15_000 })
-    .toEqual([
-      "Severity=warning",
-      `Route=${ROUTE}`,
-      `Teams=${seed.slugs.pay}`,
-      expect.stringMatching(/^Started=/),
-    ]);
+  await edited(4, [
+    ...defaultFields(),
+    summary,
+    description,
+    "system: kubernetes · namespace: checkout",
+    ...alerts(5),
+  ]);
   await shot(page, "message-layout-reset");
   expect(csp).toEqual([]);
 });
@@ -397,6 +474,29 @@ test("a Route with a Root message template: the blocks it renders, and its remov
       templates: { ...r.policy.templates, root_message: "Custom body for {{ .AlertGroup.Title }}" },
     },
   }));
+  // A successful legacy Root template still uses Mattermost's field grid.
+  await expect
+    .poll(
+      async () =>
+        (await roots()).map((post) => {
+          const attachment = post.props?.attachments?.[0];
+          return {
+            id: post.id,
+            edits: post.edits.length,
+            body: attachment?.text,
+            fields: attachment?.fields?.map((field) => field.title + ": " + field.value),
+          };
+        }),
+      { timeout: 15_000 },
+    )
+    .toEqual([
+      {
+        id: original.id,
+        edits: original.edits.length + 5,
+        body: expect.stringContaining("Custom body for " + alertname),
+        fields: defaultFields(),
+      },
+    ]);
   await signInAdmin(page);
   await page.goto(`/routes/${routeId}/message-layout`);
   await expect(page.getByTestId("layout-blocks")).toBeVisible();
@@ -431,6 +531,13 @@ test("a Route with a Root message template: the blocks it renders, and its remov
   expect(route.policy.templates.root_message).toBeNull();
   expect(route.own_message_layout).toBe(true);
   expect(route.message_layout.order).toEqual(["fields", "text", "alerts", "labels"]);
+  await edited(6, [
+    ...defaultFields(),
+    summary,
+    description,
+    ...alerts(5),
+    "system: kubernetes · namespace: checkout",
+  ]);
 
   // One Audit log row names both.
   const admin = await adminApi();
