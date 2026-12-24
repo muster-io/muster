@@ -5,6 +5,7 @@ package messages
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -494,6 +495,61 @@ func TestProfileLinksDesiredState(t *testing.T) {
 	store.rules[1].Name = "Visible"
 	if next := state("Hidden"); next == old || !strings.Contains(next, "Visible") {
 		t.Fatal("a visible rename did not change the payload")
+	}
+}
+
+func TestProfileLinkPositionDesiredState(t *testing.T) {
+	g := linkSample()
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	r.links = r.links.(previewRuleService).Service
+	store.rules[0].ScopeType = links.ScopeAlertGroup
+	store.rules[0].UrlTemplate = "https://inspect.example.org/group"
+	var doc messageprofiles.Document
+	for i, kind := range []string{"heading", "summary", "description", "information", "labels", "annotations", "links", "alerts", "service", "buttons"} {
+		b := messageprofiles.Block{ID: fmt.Sprintf("MB%012d", i), Kind: kind}
+		switch kind {
+		case "annotations":
+			b.Settings = map[string]any{"enabled": false}
+		case "links":
+			b.Settings = map[string]any{"placement": "beside_alert"}
+		case "alerts":
+			b.Settings = map[string]any{"labels": []string{"pod"}}
+		}
+		doc.Blocks = append(doc.Blocks, b)
+	}
+	pins, err := messageprofiles.Freeze(doc, messageprofiles.Differences{}, []string{firstRule})
+	if err != nil || pins["telegram"].LinkPosition == nil {
+		t.Fatalf("missing private link position: %v", err)
+	}
+	p := &Presentation{Language: "en", Channels: pins}
+	r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return p, nil })
+	render := func() []byte {
+		t.Helper()
+		src, err := r.Load(t.Context(), nil, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.RootWithoutAttempt(t.Context(), nil, src, MarkupHTML)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := out.Message.Text()
+		link := strings.Index(body, "https://inspect.example.org/group")
+		if link < 0 || strings.Index(body, "pod-2") <= link {
+			t.Fatalf("group link outside its block: %s", body)
+		}
+		raw, err := json.Marshal(out.Message)
+		if err != nil || strings.Contains(string(raw), "link_position") {
+			t.Fatalf("position leaked: %s %v", raw, err)
+		}
+		return raw
+	}
+	with := render()
+	channel := pins["telegram"]
+	channel.LinkPosition = nil
+	pins["telegram"] = channel
+	if without := render(); !slices.Equal(with, without) || sha256.Sum256(with) != sha256.Sum256(without) {
+		t.Fatal("the private binding changed Desired state")
 	}
 }
 

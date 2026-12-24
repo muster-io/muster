@@ -9,6 +9,7 @@ covers: [C-44.FR-13, C-44.FR-33, C-44.AC-13]
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - design/db/schema.md
   - internal/api/messageprofiles.go
   - internal/api/messageprofiles_test.go
   - internal/links/render.go
@@ -19,6 +20,7 @@ files_touched:
   - internal/messageprofiles/profiles.go
   - internal/messageprofiles/projection.go
   - internal/messageprofiles/projection_test.go
+  - internal/messageprofiles/upgrade.go
   - internal/messages/message.go
   - internal/messages/profilelinkowners.go
   - internal/messages/profilelinks.go
@@ -124,6 +126,13 @@ the preceding edit without changing the original order.
 In a copy of Compact put Telegram Links before Alerts, with Annotations before both. Through the
 preceding editor swap just Information and Text, then reset. Compare the position of a group link
 on an existing recipient and a newly frozen channel at each step. Check the unaffected channels too.
+Then move Alerts ahead of Labels so that Links temporarily comes last. Open another Alert Group,
+reset the order and compare the group link on both recipients and a third opened after the reset.
+Exercise all 24 orders, repeat the write and reset across the profile, profile channel, Route
+and Route channel layers. Round-trip the private documents, including one without the optional
+position binding. Change the parent separately and check that a legacy edit never imports the
+new link position or settings into an existing group. Check the ordinary Compact document stays
+unchanged and the position binding alone has no effect on the rendered payload or its hash.
 For Information below ten fields try a repeated pod field and a label named `service name`. Compare
 preview and delivery for the complete ordered list, including both occurrences of pod where selected.
 
@@ -145,6 +154,10 @@ None.
   Its compatibility view can fall back to a different field list, so the view alone cannot prove that
   a channel can use this renderer. Preserve the position of Links among the four movable parts on
   every channel when merging an order written by the preceding editor.
+- A legacy edit can put a profile link last temporarily. Preserve its original placement in the
+  private channel document even for a recipient created during the edit. Reuse the saved Route
+  positions when freezing it. This keeps repeated legacy saves and resets independent of later
+  parent edits. The public API and the schema of the database tables stay unchanged.
 - Keep the C-12 template context bounded independently of the profile display order. A displayed row
   supplies its own annotation and Source links. Beyond that context, use one scoped read in the same
   transaction for missing original pairs of matching rules on eligible rows and displayed aggregates.

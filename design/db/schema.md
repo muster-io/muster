@@ -1537,6 +1537,13 @@ An explicit empty selection stays empty. The saved profile identity and revision
 There is no foreign key to a profile or its history. The guard checks the Organization of the Alert
 Group. Removing its summary cascades to its presentation. A later Destination and Reopen reuse the row.
 
+A channel can carry an optional private `link_position` binding by block ID. It records the position
+before a legacy layout edit so a line temporarily at the end keeps its original placement on the
+next edit or reset. A channel frozen during that edit derives the binding from `legacy_positions`.
+The default trailing link line of Compact needs no binding. Existing documents without the field
+remain readable. The binding belongs only to the private channel and its cumulative changes. It
+is absent from the rendered message and the Desired state hash.
+
 During `backfill`, an existing Alert Group has a provisional `legacy` document with the computed or
 explicit 0.2.5 layout, both independent flags and the old palette and heading semantics. Links keep
 their shared line after all four movable parts, even when Text follows Alerts. Only provisional

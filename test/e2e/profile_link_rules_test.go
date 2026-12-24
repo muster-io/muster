@@ -354,32 +354,41 @@ func TestProfileLinkChannelOrderReset(t *testing.T) {
 		c.tgText(n)
 		return n
 	}
-	check := func(n int, fieldsFirst bool) {
+	check := func(n int, fieldsFirst, linkFirst bool) {
 		t.Helper()
 		body := c.tgText(n)
 		summary, fields := strings.Index(body, "Check order"), strings.Index(body, "Started:")
 		link, pod := strings.Index(body, "https://inspect.example.org/group"), strings.Index(body, "pod-a")
-		if summary < 0 || fields < 0 || (fields < summary) != fieldsFirst || link <= max(fields, summary) || pod <= link {
-			t.Fatalf("Telegram #%d fields first %t: %s", n, fieldsFirst, body)
+		if summary < 0 || fields < 0 || (fields < summary) != fieldsFirst || min(link, pod) <= max(fields, summary) ||
+			(link < pod) != linkFirst || strings.Count(body, "https://inspect.example.org/group") != 1 {
+			t.Fatalf("Telegram #%d fields first %t link before Alerts %t: %s", n, fieldsFirst, linkFirst, body)
 		}
 	}
+	reorder := func(order ...string) {
+		t.Helper()
+		savedProfileRoute(rt, func(m profileJSON) {
+			delete(m, "message_profile")
+			m["own_message_layout"] = true
+			m["message_layout"].(profileJSON)["order"] = order
+		})
+		c.settled()
+	}
 	first := open("BeforeOrder")
-	check(first, false)
-	savedProfileRoute(rt, func(m profileJSON) {
-		delete(m, "message_profile")
-		m["own_message_layout"] = true
-		m["message_layout"].(profileJSON)["order"] = []string{"fields", "text", "labels", "alerts"}
-	})
-	c.settled()
-	check(first, true)
+	check(first, false, true)
+	reorder("fields", "text", "labels", "alerts")
+	check(first, true, true)
+	// Links follows Labels to the end. An Alert Group opened here must
+	// retain the same binding as the recipient from before either edit.
+	reorder("text", "fields", "alerts", "labels")
+	check(first, false, false)
 	second := open("AfterOrder")
-	check(second, true)
+	check(second, false, false)
 	savedProfileRoute(rt, func(m profileJSON) {
 		delete(m, "message_profile")
 		m["own_message_layout"] = false
 	})
 	c.settled()
-	check(first, false)
-	check(second, false)
-	check(open("AfterReset"), false)
+	check(first, false, true)
+	check(second, false, true)
+	check(open("AfterReset"), false, true)
 }
