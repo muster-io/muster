@@ -60,6 +60,18 @@ type SnoozeOffer struct {
 	calendar  groups.SnoozeCalendar
 	revisions map[int]uint64
 	set       *buttons.Set
+	legacy    bool
+	confirmed *publishedSnooze
+}
+
+// The published payload is known only when the current message and
+// its applied version, hash and button key all agree with the Desired state.
+type publishedSnooze struct {
+	KeyID    string            `json:"key_id"`
+	Language string            `json:"language"`
+	TimeZone string            `json:"time_zone"`
+	Buttons  []messages.Button `json:"buttons"`
+	Seconds  []int64           `json:"snooze_seconds"`
 }
 
 func rootSnooze(raw []byte, previous []int64) (*SnoozeOffer, []int64) {
@@ -68,17 +80,19 @@ func rootSnooze(raw []byte, previous []int64) (*SnoozeOffer, []int64) {
 	}
 	var pin struct {
 		groups.SnoozeCalendar
-		Seconds             []int64         `json:"seconds"`
-		Revisions           map[int]uint64  `json:"revisions"`
-		Visible             bool            `json:"visible"`
-		Buttons             json.RawMessage `json:"buttons"`
-		OrganizationButtons json.RawMessage `json:"organization_buttons"`
+		Seconds             []int64          `json:"seconds"`
+		Revisions           map[int]uint64   `json:"revisions"`
+		Legacy              bool             `json:"legacy"`
+		Confirmed           *publishedSnooze `json:"confirmed"`
+		Visible             bool             `json:"visible"`
+		Buttons             json.RawMessage  `json:"buttons"`
+		OrganizationButtons json.RawMessage  `json:"organization_buttons"`
 	}
 	// A missing or damaged active pin must never select the live Route.
 	if json.Unmarshal(raw, &pin) != nil || pin.TimeZone == "" || pin.WorkdayStart == "" || pin.WeekStart == "" {
 		return &SnoozeOffer{}, nil
 	}
-	offer := &SnoozeOffer{calendar: pin.SnoozeCalendar, revisions: pin.Revisions}
+	offer := &SnoozeOffer{calendar: pin.SnoozeCalendar, revisions: pin.Revisions, legacy: pin.Legacy, confirmed: pin.Confirmed}
 	if pin.Visible && len(pin.Buttons) != 0 && len(pin.OrganizationButtons) != 0 {
 		offer.set = buttonSetOf(pin.Buttons, pin.OrganizationButtons)
 	}
@@ -92,9 +106,39 @@ func (o *SnoozeOffer) Accepts(a buttons.Action, seconds []int64) bool {
 		return a.Revision == 0
 	}
 	valid := a.Argument >= 0 && a.Argument < min(buttons.MaxSnoozeDurations, len(seconds)) || buttons.IsPreset(a.Argument) && len(seconds) > 0
-	return valid && a.Subject == buttons.SubjectRoot && a.Command == buttons.CommandSnooze &&
-		o.set != nil && a.Revision == o.revisions[a.Argument] &&
-		o.set.Shows(buttons.Button{Command: a.Command, Argument: a.Argument}, seconds)
+	b := buttons.Button{Command: a.Command, Argument: a.Argument}
+	if !valid || a.Subject != buttons.SubjectRoot || a.Command != buttons.CommandSnooze ||
+		o.set == nil || a.Revision != o.revisions[a.Argument] || !o.set.Shows(b, seconds) {
+		return false
+	}
+	// The old writer signed only an index. Its last edit can still be
+	// waiting for a retry when the compatibility walk has finished.
+	return !o.legacy || a.Revision != 0 || o.confirmed.matches(b, seconds, o.calendar)
+}
+
+func (p *publishedSnooze) matches(b buttons.Button, seconds []int64, calendar groups.SnoozeCalendar) bool {
+	if p == nil || p.KeyID == "" || p.Language != messages.LanguageEnglish && p.Language != messages.LanguageRussian {
+		return false
+	}
+	if buttons.IsPreset(b.Argument) {
+		if p.TimeZone != calendar.TimeZone {
+			return false
+		}
+	} else if p.Seconds != nil && (b.Argument >= len(p.Seconds) || p.Seconds[b.Argument] != seconds[b.Argument]) {
+		// Slack and Bridge also store the durations for menus and commands.
+		return false
+	}
+	label := messages.RootButtonLabel(p.Language, b, seconds, calendar.WorkdayStart, calendar.WeekStart)
+	found := false
+	for _, shown := range p.Buttons {
+		if shown.Command == b.Command && shown.Argument == b.Argument {
+			if found || shown.ActionID == "" || shown.KeyID != p.KeyID || shown.Label != label {
+				return false
+			}
+			found = true
+		}
+	}
+	return found
 }
 
 // Calendar supplies only the Organization fallback for a preset.

@@ -9,12 +9,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/bridge"
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
@@ -494,6 +497,112 @@ func TestIntegrationProfileQueueActivation(t *testing.T) {
 		}
 		if l.count(t, "SELECT count(*) FROM alert_group_presentations WHERE org_id=$1", l.orgID) != 0 {
 			t.Fatal("retention left the presentation behind")
+		}
+	})
+}
+
+// Use buttons signed and published in backfill. Proof belongs to the
+// particular Root, even when the same group and argument occur elsewhere.
+func TestIntegrationProfileLegacyButtons(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), newProfileQueue(t, s)
+		tg := l.telegramChannel(t)
+		tgConn := l.count(t, "SELECT connection_id FROM destinations WHERE org_id=$1 AND id=$2", l.orgID, tg)
+		l.exec(t, "UPDATE destinations SET name='telegram-alerts' WHERE org_id=$1 AND id=$2", l.orgID, tg)
+		brConn, br := l.bridgeDestination(t)
+		slConn := l.count(t, `INSERT INTO connections (org_id,public_id,type,name,slack_event_mode,
+			bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,slack_signing_secret_ciphertext,
+			slack_signing_secret_key_id,slack_signing_secret_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+			VALUES ($1,'CNAAAAAAAAAAP1','slack','slack','http','\x00','k1',$2,'\x00','k1',$2,1000,1,$2,$2) RETURNING id`, l.orgID, t0)
+		sl := l.count(t, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,slack_channel_id,
+			mentions,limiter_limit,limiter_per_seconds,health,created_at,updated_at)
+			VALUES ($1,'DSAAAAAAAAAAP1','slack','slack',$2,'C0FAKEALERTS','{}',1000,1,'healthy',$3,$3) RETURNING id`, l.orgID, slConn, t0)
+		mm, uncertain := l.dests[0], l.dests[1]
+		const original = `[{"button":"snooze","snooze_seconds":3600}]`
+		l.exec(t, "UPDATE destinations SET buttons=$2::jsonb WHERE id=$1", uncertain, original)
+		l.attach(t, mm, uncertain, tg, sl, br)
+		for _, channel := range []string{delivery.TypeTelegram, delivery.TypeSlack, delivery.TypeBridge} {
+			l.a.Adapters[channel] = l.rec
+		}
+		for i := range 5 {
+			l.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{
+				Kind: delivery.OutcomeOK, MessageID: strconv.Itoa(501 + i)}})
+		}
+		l.fire(t, "buttons", "Legacy/a")
+		l.round(t, l.a)
+		group := l.group(t, "Legacy")
+		ids := map[int64]string{}
+		var action buttons.Action
+		for _, post := range only(l.rec.Calls(), deliverytest.MethodPublish) {
+			for _, b := range post.Message.Buttons {
+				if b.Command != buttons.CommandSnooze || b.Argument != 0 {
+					continue
+				}
+				a, err := buttons.Verify(l.keys, b.ActionID, b.KeyID)
+				if err != nil || a != (buttons.Action{Subject: buttons.SubjectRoot, PublicID: group, Command: buttons.CommandSnooze}) ||
+					b.Label != "Snooze 1 h" {
+					t.Fatalf("legacy offer %s: %v", b.Label, err)
+				}
+				ids[post.Destination.ID], action = post.Answered.MessageID, a
+			}
+		}
+		if len(ids) != 5 {
+			t.Fatalf("missing offers: %v", ids)
+		}
+		postID, err := strconv.ParseInt(ids[tg], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const channel, discussion = -1001000000011, -1001000000012
+		if err := l.svc.LearnCopy(ctx, delivery.Copy{ConnectionID: tgConn, ChannelChatID: channel, PostID: postID,
+			DiscussionChatID: discussion, CopyID: postID, LearnedFrom: delivery.LearnedFromAutomaticForward}); err != nil {
+			t.Fatal(err)
+		}
+		l.exec(t, "UPDATE deliveries SET superseded_message_ids='{earlier}' WHERE org_id=$1 AND destination_id=$2", l.orgID, br)
+
+		// A -> B -> A after a lost answer. MarkDelivered observes the
+		// original hash, but the intervening edit might have landed.
+		updates := l.updates()
+		l.rerender(t, updates, uncertain, `[]`)
+		lost := deliverytest.Failure(delivery.OutcomeTransient, "lost answer")
+		lost.Outcome.Unanswered = true
+		l.rec.Script(deliverytest.MethodUpdate, lost)
+		l.round(t, l.a)
+		l.rerender(t, updates, uncertain, original)
+		l.business.Advance(time.Hour)
+		l.round(t, l.a)
+		if l.rec.Count(deliverytest.MethodUpdate) != 1 || l.count(t, `SELECT count(*) FROM deliveries
+			WHERE org_id=$1 AND destination_id=$2 AND state='delivered' AND actual_hash=desired_hash
+			AND actual_version<desired_version`, l.orgID, uncertain) != 1 {
+			t.Fatal("did not exercise the uncertain edit")
+		}
+		finishProfileBackfill(t, l)
+		if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active {
+			t.Fatalf("activation %t %v", active, err)
+		}
+		check := func(name string, o *delivery.SnoozeOffer, seconds []int64, err error, want bool) {
+			t.Helper()
+			if err != nil || o == nil || len(seconds) == 0 || seconds[0] != 3600 || o.Accepts(action, seconds) != want {
+				t.Fatalf("%s: expected accepted=%t for the published index, got durations %v: %v", name, want, seconds, err)
+			}
+		}
+		for _, dest := range []int64{mm, uncertain} {
+			b, err := l.svc.PressBinding(ctx, l.conn, group, ids[dest])
+			check("Mattermost", b.Snooze, b.SnoozeSeconds, err, dest == mm)
+		}
+		tb, err := l.svc.TelegramPressBinding(ctx, tgConn, group, channel, postID)
+		check("Telegram", tb.Snooze, tb.SnoozeSeconds, err, true)
+		if _, err := l.svc.TelegramPressBinding(ctx, tgConn, group, discussion, postID); !errors.Is(err, delivery.ErrNotBound) {
+			t.Fatalf("discussion copy accepted as the channel post: %v", err)
+		}
+		sb, err := l.svc.SlackPressBinding(ctx, slConn, "C0FAKEALERTS", ids[sl])
+		check("Slack", sb.Snooze, sb.SnoozeSeconds, err, true)
+		if _, err := l.svc.SlackPressBinding(ctx, slConn, "C0FAKEOTHER", ids[sl]); !errors.Is(err, delivery.ErrNotBound) {
+			t.Fatalf("ts accepted in a different channel: %v", err)
+		}
+		for _, id := range []string{ids[br], "earlier"} {
+			b, err := l.svc.BridgePressBinding(ctx, brConn, id)
+			check("Bridge", b.Snooze, b.SnoozeSeconds, err, id == ids[br])
 		}
 	})
 }

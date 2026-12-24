@@ -221,10 +221,12 @@ func (s *Service) activatePresentations(ctx context.Context, replica string, sca
 		if candidate.ClaimRevision != scan.revision || start.Before(scan.last) {
 			*scan = activationScan{}
 		}
+		// A gap repair can commit the scan without reaching the lock.
+		// Keep its time before any return that can retain the deadlines.
+		scan.last = start
 		if !candidate.Eligible {
 			// A large batch can take multiple transactions. No lease
 			// evidence or absence of dirty work authorizes this attempt.
-			scan.last = start
 			active = candidate.Phase == "active"
 			return nil
 		}
@@ -243,7 +245,6 @@ func (s *Service) activatePresentations(ctx context.Context, replica string, sca
 			}
 			scan.gapChecked = true
 		}
-		scan.last = start
 		if _, err := q.LockPresentationActivation(ctx, s.orgID); errors.Is(err, pgx.ErrNoRows) {
 			*scan = activationScan{}
 			return nil

@@ -900,4 +900,41 @@ func TestRootSnoozeOffer(t *testing.T) {
 	if !o.Accepts(a, s) {
 		t.Fatal("unchanged action refused")
 	}
+
+	const legacy = base + `"buttons":null,"visible":true,"legacy":true,`
+	const shown = `"confirmed":{"language":"en","time_zone":"UTC","key_id":"k","buttons":[` +
+		`{"command":"snooze","label":"Snooze 5 min","key_id":"k","action_id":"duration"},` +
+		`{"command":"snooze","argument":254,"label":"Until tomorrow 09:00","key_id":"k","action_id":"day"},` +
+		`{"command":"snooze","argument":255,"label":"Until Monday 09:00","key_id":"k","action_id":"week"}]}}`
+	check := func(raw string, arg int, revision uint64, want bool) {
+		t.Helper()
+		o, seconds := rootSnooze([]byte(raw), live)
+		if !slices.Equal(seconds, []int64{300, 900}) {
+			t.Fatal("lost durations for Text commands")
+		}
+		a.Argument, a.Revision = arg, revision
+		if o.Accepts(a, seconds) != want {
+			t.Fatalf("legacy argument %d revision %d: want accepted=%v for %s", arg, revision, want, raw)
+		}
+	}
+	check(legacy+`"confirmed":null}`, 0, 0, false)
+	check(legacy+`"revisions":{"0":7}}`, 0, 7, true)
+	check(legacy+shown, 0, 0, true)
+	check(legacy+shown, 1, 0, false)
+	check(legacy+shown, buttons.ArgumentTomorrow, 0, true)
+	check(legacy+shown, buttons.ArgumentWeekStart, 0, true)
+	for _, old := range []string{
+		strings.Replace(shown, "5 min", "1 h", 1),
+		strings.Replace(shown, `"key_id":"k"`, `"key_id":"old"`, 1),
+		strings.Replace(shown, "duration", "", 1),
+		strings.Replace(shown, `"buttons":`, `"snooze_seconds":[3600],"buttons":`, 1),
+		strings.Replace(shown, `"argument":254`, `"argument":0`, 1),
+	} {
+		check(legacy+old, 0, 0, false)
+	}
+	ru := strings.NewReplacer(`"en"`, `"ru"`, "Snooze 5 min", "Отложить на 5 мин").Replace(shown)
+	check(legacy+ru, 0, 0, true)
+	check(legacy+strings.Replace(shown, "UTC", "Asia/Tokyo", 1), buttons.ArgumentTomorrow, 0, false)
+	check(legacy+strings.Replace(shown, "09:00", "10:00", 1), buttons.ArgumentTomorrow, 0, false)
+	check(legacy+strings.Replace(shown, "Monday", "Sunday", 1), buttons.ArgumentWeekStart, 0, false)
 }

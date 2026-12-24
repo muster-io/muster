@@ -537,6 +537,63 @@ func TestIntegrationPresentationSwitchOrder(t *testing.T) {
 	})
 }
 
+func retainedClaimDestination(t *testing.T, e *pruneEnv) int64 {
+	t.Helper()
+	c := e.count(t, `INSERT INTO connections (org_id,public_id,type,name,mattermost_server_url,
+            bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+            VALUES ($1,'CNAAAAAAAAAAA1','mattermost','bot','https://mm.example.org',
+            'x','k1',$2,1000,1,$2,$2) RETURNING id`, e.orgID, t0)
+	return e.count(t, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,mattermost_team_id,
+            mattermost_channel_id,mentions,limiter_limit,limiter_per_seconds,health,created_at,updated_at)
+            VALUES ($1,'DSAAAAAAAAAAA1','mattermost','ops',$2,'team','ch','{}',1000,1,'healthy',$3,$3) RETURNING id`, e.orgID, c, t0)
+}
+
+func TestIntegrationPresentationGapRewind(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, e := t.Context(), setupPrune(t, s)
+		pool := e.d.Pool
+		registerPresentationReplica(t, e.env, "current", 2)
+		if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		g := e.group(t, e.orgID, "Gap", nil)
+		dest := retainedClaimDestination(t, e)
+		until := e.real.Now().Add(2 * time.Second)
+		if _, err := pool.Exec(ctx, `INSERT INTO deliveries(org_id,destination_id,alert_group_id,state,next_attempt_at,created_at,
+            updated_at,lease_owner,lease_until) VALUES($1,$2,$3,'withheld',$4,$4,$4,'missing',$5)`, e.orgID, dest, g, t0, until); err != nil {
+			t.Fatal(err)
+		}
+		reconcilePresentations(t, e.env)
+		// A gap without a checkpoint can survive from an earlier writer.
+		for _, stmt := range []string{"DELETE FROM alert_group_presentations WHERE org_id=$1", "DELETE FROM message_profile_dirty WHERE org_id=$1"} {
+			if _, err := pool.Exec(ctx, stmt, e.orgID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		attempt := e.groups.ActivationAttempts("current")
+		revision := e.count(t, "SELECT claim_revision FROM message_profile_upgrade WHERE org_id=$1", e.orgID)
+		check := func(offset time.Duration, want bool) {
+			t.Helper()
+			e.real.Set(until.Add(offset))
+			if active, err := attempt(ctx); err != nil || active != want {
+				t.Fatalf("lease deadline %v: active %v, want %v: %v", offset, active, want, err)
+			}
+			if ready, err := profiledb.New(pool).ProfilesReady(ctx, e.orgID); err != nil || ready != want ||
+				e.count(t, "SELECT claim_revision FROM message_profile_upgrade WHERE org_id=$1", e.orgID) != revision {
+				t.Fatalf("unexpected readiness or claim revision at %v: %v %v", offset, ready, err)
+			}
+		}
+		check(time.Second, false)
+		if e.count(t, "SELECT count(*) FROM message_profile_dirty WHERE org_id=$1 AND source='organization'", e.orgID) != 1 {
+			t.Fatal("first attempt did not restart the missing presentation sweep")
+		}
+		reconcilePresentations(t, e.env)
+		check(-time.Second, false)
+		check(-time.Microsecond, false)
+		check(0, true)
+	})
+}
+
 // A lease survives some state changes. Check the snapshot taken outside
 // the lock against a second connection that changes the queue or removes
 // a previously supporting owner before the final statement.
@@ -557,13 +614,7 @@ func TestIntegrationPresentationRetainedClaims(t *testing.T) {
 		}
 		g := e.group(t, e.orgID, "Retained", nil)
 		reconcilePresentations(t, e.env)
-		c := e.count(t, `INSERT INTO connections (org_id,public_id,type,name,mattermost_server_url,
-            bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
-            VALUES ($1,'CNAAAAAAAAAAA1','mattermost','bot','https://mm.example.org',
-            'x','k1',$2,1000,1,$2,$2) RETURNING id`, e.orgID, t0)
-		dest := e.count(t, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,mattermost_team_id,
-            mattermost_channel_id,mentions,limiter_limit,limiter_per_seconds,health,created_at,updated_at)
-            VALUES ($1,'DSAAAAAAAAAAA1','mattermost','ops',$2,'team','ch','{}',1000,1,'healthy',$3,$3) RETURNING id`, e.orgID, c, t0)
+		dest := retainedClaimDestination(t, e)
 		until := t0.Add(time.Minute)
 		id := e.count(t, `INSERT INTO deliveries(org_id,destination_id,alert_group_id,state,next_attempt_at,created_at,
             updated_at,lease_owner,lease_until) VALUES($1,$2,$3,'pending',$4,$4,$4,'missing',$5) RETURNING id`, e.orgID, dest, g, t0, until)

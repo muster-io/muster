@@ -21,6 +21,7 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/fakealertmanager"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/keyring"
 )
 
@@ -48,15 +49,13 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 		if err := devmode.RegisterReceiver(f.h.InProcess.Alertmanager, old.Ingest); err != nil {
 			t.Fatal(err)
 		}
-		f.exec(`INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username, created_at)
-			SELECT u.org_id,'AK0000000000B1',u.id,'mattermost',c.id,'u-bob','bob',u.created_at FROM users u
-			JOIN connections c ON c.org_id=u.org_id WHERE u.org_id=$1 AND u.source='bootstrap' AND c.name='upgrade'`, f.org)
+		f.linkPreviousAccount()
 		f.notifyWithLabels("Activation", "activation", 1, map[string]string{"region": "displaybeta"})
 		f.until("previous Root", func() bool {
 			return scalar[int](f, "SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='delivered'", f.org) == 1
 		})
 		root := scalar[string](f, "SELECT message_id FROM deliveries WHERE org_id=$1", f.org)
-		button := f.previousSnooze(root)
+		button := f.publishedSnooze(root, "Snooze 1 h")
 		current, id := f.start(candidate, false)
 		next := a
 		next.base = current.App
@@ -132,22 +131,7 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 			t.Fatalf("lost old registration: %v %v", drain, status)
 		}
 		t.Logf("after 0.2.5 exit drain=%v, status=%v", drain, status)
-		// This database is disposable. Age just the two real-clock
-		// timestamps. Keep an ordinary lock, all work and all leases.
-		barrier := f.hold("SELECT org_id FROM message_profile_upgrade WHERE org_id=$1 FOR KEY SHARE", f.org)
-		seconds := int(keyring.LiveExpiry.Seconds()) + 1
-		f.exec("UPDATE message_profile_upgrade SET writer_since=writer_since-make_interval(secs=>$2) WHERE org_id=$1", f.org, seconds)
-		if got := f.profileStatus(next); got["draining"] != float64(1) || got["phase"] != "backfill" {
-			t.Fatalf("writer age bypassed old drain: %v", got)
-		}
-		f.exec("UPDATE message_profile_drain SET refreshed_at=refreshed_at-make_interval(secs=>$1) WHERE registered", seconds)
-		status = f.profileStatus(next)
-		if status["phase"] != "backfill" || status["draining"] != float64(0) || status["legacy_leases"] != float64(0) {
-			t.Fatalf("barrier after expiry: %v", status)
-		}
-		t.Logf("aged only writer_since and drain by %d real seconds, KEY SHARE held, status=%v", seconds, status)
-		barrier.release()
-		f.until("candidate worker to commit activation", func() bool { return f.profileStatus(next)["phase"] == "active" })
+		f.finishActivationDrain(next)
 		_, err := stale.tx.Exec(t.Context(), "UPDATE routes SET name='lost' WHERE org_id=$1 AND public_id=$2", f.org, route)
 		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != "message_profile_writer_check" {
 			t.Fatalf("late old write: %v", err)
@@ -173,6 +157,90 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 		}
 		f.changeActivationGroup(root, version, resumed.Internal)
 		f.resetPreviousLabels(next, route, root, resumed.Ingest, button)
+	})
+}
+
+// The compatibility walk has finished but the messenger is still showing
+// the old duration. Both actions carry the same unversioned index.
+func TestPresentationDeferredSnoozeUpgrade(t *testing.T) {
+	forEachServer(t, func(t *testing.T, server dbtest.Server) {
+		f := openFixture(t, server)
+		old, _ := f.start(previous, true)
+		f.org = scalar[int64](f, "SELECT id FROM organizations")
+		a := login(t, old)
+		path := "/api/v1/routes/" + a.route(t, "deferred", f.destination(a))
+		f.linkPreviousAccount()
+		duration := func(seconds int) {
+			t.Helper()
+			r := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+			for _, field := range []string{"id", "position", "etag"} {
+				delete(r.body, field)
+			}
+			r.body["policy"].(object)["snooze_durations_seconds"] = []int{seconds}
+			if res := a.call(t.Context(), http.MethodPut, path, r.body, r.etag); res.err != nil || res.status != http.StatusOK {
+				t.Fatalf("0.2.5 duration %d: %d %v", seconds, res.status, res.err)
+			}
+		}
+		duration(300)
+		f.until("initial Route settings", func() bool { return f.updates() == 0 })
+		if err := devmode.RegisterReceiver(f.h.InProcess.Alertmanager, old.Ingest); err != nil {
+			t.Fatal(err)
+		}
+		f.notify("Deferred", "deferred", 1)
+		f.until("previous publication", func() bool {
+			return scalar[int](f, "SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='delivered'", f.org) == 1
+		})
+		root := scalar[string](f, "SELECT message_id FROM deliveries WHERE org_id=$1", f.org)
+		button := f.publishedSnooze(root, "Snooze 5 min")
+		current, _ := f.start(candidate, false)
+		next := a
+		next.base = current.App
+		f.waitForPresentations(next)
+		if err := f.h.InProcess.Mattermost.SetFault(fakeserver.Fault{Path: postsPath + "/" + root + "/patch",
+			Status: http.StatusTooManyRequests, Times: 1, RetryAfterSeconds: 120, Body: "held"}); err != nil {
+			t.Fatal(err)
+		}
+		duration(3600)
+		deferred := func() bool {
+			return scalar[bool](f, `SELECT d.message_id=$2 AND d.state='pending' AND d.lease_owner IS NULL
+				AND d.lease_until IS NULL AND d.desired_version>d.actual_version AND d.desired_hash<>d.actual_hash
+				AND d.desired_payload->'buttons' @> '[{"command":"snooze","label":"Snooze 1 h"}]'::jsonb
+				FROM deliveries d WHERE d.org_id=$1`, f.org, root)
+		}
+		f.until("old walk finished, edit deferred", func() bool {
+			return f.updates() == 0 && slices.Equal(f.sends(), []int{201, 429}) && deferred()
+		})
+		f.waitForPresentations(next)
+		old.Interrupt(t)
+		old.WaitExit(t)
+		f.finishActivationDrain(next)
+		if !deferred() || !slices.Equal(f.sends(), []int{201, 429}) ||
+			!scalar[bool](f, `SELECT legacy AND document->'snooze_durations_seconds'='[3600]'::jsonb
+				AND NOT (coalesce(document->'snooze_button_revisions','{}'::jsonb) ? '0')
+				FROM alert_group_presentations WHERE org_id=$1`, f.org) ||
+			!reflect.DeepEqual(button, f.publishedSnooze(root, "Snooze 5 min")) {
+			t.Fatal("activation changed the deferred edit, pinned duration or original offer")
+		}
+		f.pressSnooze(current.Ingest, root, button)
+		line, _ := current.WaitLogLine(t, "mattermost_press")
+		if line["command"] != "snooze" || line["outcome"] != "not_verified" || !deferred() ||
+			!scalar[bool](f, "SELECT status='firing' AND snooze_until IS NULL FROM alert_groups WHERE org_id=$1", f.org) {
+			t.Fatalf("old five-minute press during retry: %v", line["outcome"])
+		}
+		(api{base: current.Internal}).request(t, http.MethodPost, devmode.ClockPath, object{"advance_seconds": 125}, http.StatusOK)
+		f.until("confirmed edit of the same Root", func() bool {
+			return scalar[bool](f, `SELECT state='delivered' AND message_id=$2 AND publications=1
+				AND actual_version=desired_version AND actual_hash=desired_hash FROM deliveries WHERE org_id=$1`, f.org, root)
+		})
+		edited := f.publishedSnooze(root, "Snooze 1 h")
+		if len(f.pressSnooze(current.Ingest, root, edited)) != 0 {
+			t.Fatal("confirmed Snooze was refused")
+		}
+		f.until("one hour from the confirmed button", func() bool {
+			return scalar[bool](f, `SELECT status='snoozed' AND abs(extract(epoch FROM (snooze_until-last_changed_at))-3600)<2
+				FROM alert_groups WHERE org_id=$1`, f.org) && f.pending() == 0
+		})
+		t.Logf("Root=%s previous 300s rejected after 429, confirmed 3600s applied, HTTP=%v", root, f.sends())
 	})
 }
 
@@ -213,7 +281,43 @@ func (f *fixture) changeActivationGroup(root string, version int64, internal str
 	f.t.Logf("0.2.5 Root=%s final desired=actual=%d HTTP=%v", root, version, f.sends())
 }
 
-func (f *fixture) previousSnooze(root string) object {
+func (f *fixture) linkPreviousAccount() {
+	f.t.Helper()
+	f.exec(`INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username, created_at)
+		SELECT u.org_id,'AK0000000000B1',u.id,'mattermost',c.id,'u-bob','bob',u.created_at FROM users u
+		JOIN connections c ON c.org_id=u.org_id WHERE u.org_id=$1 AND u.source='bootstrap' AND c.name='upgrade'`, f.org)
+}
+
+func (f *fixture) finishActivationDrain(next api) {
+	t := f.t
+	t.Helper()
+	// This database is disposable. Age just the two real-clock
+	// timestamps. Keep an ordinary lock, all work and all leases.
+	barrier := f.hold("SELECT org_id FROM message_profile_upgrade WHERE org_id=$1 FOR KEY SHARE", f.org)
+	seconds := int(keyring.LiveExpiry.Seconds()) + 1
+	f.exec("UPDATE message_profile_upgrade SET writer_since=writer_since-make_interval(secs=>$2) WHERE org_id=$1", f.org, seconds)
+	if got := f.profileStatus(next); got["draining"] != float64(1) || got["phase"] != "backfill" {
+		t.Fatalf("writer age bypassed old drain: %v", got)
+	}
+	f.exec("UPDATE message_profile_drain SET refreshed_at=refreshed_at-make_interval(secs=>$1) WHERE registered", seconds)
+	status := f.profileStatus(next)
+	if status["phase"] != "backfill" || status["draining"] != float64(0) || status["legacy_leases"] != float64(0) {
+		t.Fatalf("barrier after expiry: %v", status)
+	}
+	t.Logf("aged only writer_since and drain by %d real seconds, KEY SHARE held, status=%v", seconds, status)
+	barrier.release()
+	f.until("candidate worker to commit activation", func() bool { return f.profileStatus(next)["phase"] == "active" })
+}
+
+func (f *fixture) pressSnooze(ingest, root string, button object) object {
+	f.t.Helper()
+	conn := scalar[string](f, "SELECT public_id FROM connections WHERE org_id=$1 AND name='upgrade'", f.org)
+	press := (api{base: ingest}).request(f.t, http.MethodPost, "/api/v1/callbacks/mattermost/"+conn,
+		object{"post_id": root, "channel_id": "ch-alerts", "user_id": "u-bob", "context": button}, http.StatusOK)
+	return press.body
+}
+
+func (f *fixture) publishedSnooze(root, label string) object {
 	f.t.Helper()
 	for _, post := range f.h.InProcess.Mattermost.Posts() {
 		if post.ID != root {
@@ -222,7 +326,7 @@ func (f *fixture) previousSnooze(root string) object {
 		var props struct {
 			Attachments []struct {
 				Actions []struct {
-					ID          string
+					ID, Name    string
 					Integration struct{ Context object }
 				}
 			}
@@ -232,13 +336,13 @@ func (f *fixture) previousSnooze(root string) object {
 		}
 		for _, a := range props.Attachments {
 			for _, b := range a.Actions {
-				if b.ID == "snooze0" && b.Integration.Context != nil {
+				if b.ID == "snooze0" && b.Name == label && b.Integration.Context != nil {
 					return b.Integration.Context
 				}
 			}
 		}
 	}
-	f.t.Fatal("no 0.2.5 Snooze button")
+	f.t.Fatalf("missing Snooze button %q on %s", label, root)
 	return nil
 }
 
@@ -380,10 +484,7 @@ func (f *fixture) resetPreviousLabels(a api, route, root, ingest string, button 
 		WHERE p.org_id=$1`, f.org) {
 		t.Fatal("missing committed parent labels for the previous Root")
 	}
-	conn := scalar[string](f, "SELECT public_id FROM connections WHERE org_id=$1 AND name='upgrade'", f.org)
-	press := (api{base: ingest}).request(t, http.MethodPost, "/api/v1/callbacks/mattermost/"+conn,
-		object{"post_id": root, "channel_id": "ch-alerts", "user_id": "u-bob", "context": button}, http.StatusOK)
-	if len(press.body) != 0 {
+	if len(f.pressSnooze(ingest, root, button)) != 0 {
 		t.Fatal("0.2.5 action refused")
 	}
 	f.until("old Snooze before the queue", func() bool {

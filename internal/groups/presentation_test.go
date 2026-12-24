@@ -303,6 +303,15 @@ func TestPresentationActivation(t *testing.T) {
 	}
 }
 
+// ActivationAttempts gives the external PostgreSQL tests successive passes
+// of one worker with the same private scan and a controlled real clock.
+func (s *Service) ActivationAttempts(replica string) func(context.Context) (bool, error) {
+	var scan activationScan
+	return func(ctx context.Context) (bool, error) {
+		return s.activatePresentations(ctx, replica, &scan)
+	}
+}
+
 func TestPresentationActivationTail(t *testing.T) {
 	h := newHarness(t)
 	d := &presentationDB{real: clock.NewManual(t0)}
@@ -317,6 +326,11 @@ func TestPresentationActivationTail(t *testing.T) {
 			t.Fatalf("%s: active %v, calls %v, error %v", fail, got, d.calls, err)
 		}
 	}
+	check("gap", false, true, false)
+	if scan.retained == nil || !scan.last.Equal(d.real.Now()) || scan.gapChecked {
+		t.Fatal("lost the retained scan time on the first gap repair")
+	}
+	d.real.Advance(-2 * time.Second)
 	check("long", false, true, false)
 	scan.gapChecked = false
 	d.calls, d.fail = nil, "gap"

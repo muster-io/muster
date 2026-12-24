@@ -2839,6 +2839,9 @@ ORDER BY id;
 -- to (C-13.FR-4): the delivery of that Alert Group to a Mattermost Destination of the Connection that is not deleted
 -- and whose Root message is message_id, with the Destination's channel, the Route's language and Snooze durations, and
 -- the Alert Group's internal id for the Request log.
+-- In each current Root binding, a historical, unversioned Snooze can
+-- rely only on this delivery's applied buttons. MarkDelivered can leave
+-- unequal versions with equal hashes after an edit with a lost answer.
 -- name: GetPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        coalesce(ds.mattermost_channel_id, '')::text AS channel_id, r.language, r.snooze_durations_seconds,
@@ -2853,6 +2856,14 @@ SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name A
                   'visible', coalesce(c.document, p.document)#>'{channels,mattermost,blocks}' @> '[{"kind":"buttons"}]'::jsonb
                        AND NOT (coalesce(c.document, p.document)#>'{channels,mattermost,blocks}'
                                 @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
                   'buttons', ds.buttons, 'organization_buttons', o.buttons)
              ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
@@ -2885,6 +2896,14 @@ SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name A
                   'visible', coalesce(c.document, p.document)#>'{channels,telegram,blocks}' @> '[{"kind":"buttons"}]'::jsonb
                        AND NOT (coalesce(c.document, p.document)#>'{channels,telegram,blocks}'
                                 @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
                   'buttons', ds.buttons, 'organization_buttons', o.buttons)
              ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
@@ -2981,6 +3000,14 @@ SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o
                   'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
                        AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
                                 @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
                   'buttons', ds.buttons, 'organization_buttons', o.buttons)
              ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
@@ -3011,6 +3038,7 @@ SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o
                   'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
                        AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
                                 @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy, -- An older Root has no confirmed payload of its own.
                   'buttons', ds.buttons, 'organization_buttons', o.buttons)
              ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
@@ -3081,6 +3109,14 @@ SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name A
                   'visible', coalesce(c.document, p.document)#>'{channels,slack,blocks}' @> '[{"kind":"buttons"}]'::jsonb
                        AND NOT (coalesce(c.document, p.document)#>'{channels,slack,blocks}'
                                 @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
                   'buttons', ds.buttons, 'organization_buttons', o.buttons)
              ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds

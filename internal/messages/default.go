@@ -57,12 +57,7 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 	}
 	keyID := ""
 	for _, b := range buttons.ForStatus(src.Status, len(src.Route.SnoozeDurations)) {
-		var label string
-		if b.Command == buttons.CommandSnooze && buttons.IsPreset(b.Argument) {
-			label = PresetLabel(lang, b.Argument, src.WorkdayStart, src.WeekStart)
-		} else {
-			label = buttonLabel(lang, b, src.Route.SnoozeDurations)
-		}
+		label := RootButtonLabel(lang, b, src.Route.SnoozeDurations, src.WorkdayStart, src.WeekStart)
 		btn := Button{Command: b.Command, Argument: b.Argument, Label: label}
 		if sign && r.keys != nil {
 			action := buttons.Action{Subject: buttons.SubjectRoot, PublicID: src.PublicID,
@@ -125,6 +120,15 @@ func linksOf(ls []links.Link, lang string) []Link {
 		out = append(out, Link{Text: text, URL: l.URL})
 	}
 	return out
+}
+
+// RootButtonLabel is also used to check an applied 0.2.5 button against
+// the pinned duration or calendar without parsing translated text.
+func RootButtonLabel(lang string, b buttons.Button, durations []int64, workdayStart, weekStart string) string {
+	if b.Command == buttons.CommandSnooze && buttons.IsPreset(b.Argument) {
+		return PresetLabel(lang, b.Argument, workdayStart, weekStart)
+	}
+	return buttonLabel(lang, b, durations)
 }
 
 // buttonLabel is the label of a button: "Ack", "Resolve", "Snooze 1 h" …
