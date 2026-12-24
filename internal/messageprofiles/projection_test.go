@@ -676,6 +676,12 @@ func TestProfileCompactCompatibility(t *testing.T) {
 	legacy.OwnLabels, legacy.OwnLayout = true, true
 	legacy.Order = []string{"alerts", "labels", "text", "fields"}
 	legacy.Fields, legacy.Limit = []string{"started_at", "label:pod", "firing_total"}, 12
+	fields := []string{"severity", "route", "teams", "started_at", "firing_total", "label:pod", "label:node", "label:zone", "label:env", "label:owner"}
+	// Routing validates the catalogue. This fixture accepts only the
+	// three exact lists selected in the compatible cases below.
+	canShowFields := func(names []string) bool {
+		return slices.Equal(names, []string{"started_at"}) || slices.Equal(names, legacy.Fields) || slices.Equal(names, fields)
+	}
 	changes, err := ApplyLegacy(doc, Differences{}, Differences{}, legacy.Changes(Legacy{}, true, nil))
 	if err != nil {
 		t.Fatal(err)
@@ -691,11 +697,11 @@ func TestProfileCompactCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, pin := range got {
-			if !pin.CanProjectCompact(10) {
+			if !pin.CanProjectCompact(canShowFields) {
 				t.Fatalf("%s: %s", name, raw)
 			}
 			if err := pin.ApplyPinned([]LegacyChange{{Field: orderField, Value: legacy.Order}}, nil); err != nil ||
-				!pin.CanProjectCompact(10) || !slices.Equal(legacyOrder(Resolved{Blocks: pin.Blocks}), legacy.Order) {
+				!pin.CanProjectCompact(canShowFields) || !slices.Equal(legacyOrder(Resolved{Blocks: pin.Blocks}), legacy.Order) {
 				t.Fatalf("%s moved the pinned link line: %+v %v", name, pin.Blocks, err)
 			}
 		}
@@ -712,13 +718,13 @@ func TestProfileCompactCompatibility(t *testing.T) {
 		c := Channel{Blocks: builtin(Compact).Blocks}
 		b, _ := one(Resolved{Blocks: c.Blocks}, edit.kind)
 		b.Settings[edit.key] = edit.value
-		if c.CanProjectCompact(10) {
+		if c.CanProjectCompact(canShowFields) {
 			t.Errorf("lost %s.%s", edit.kind, edit.key)
 		}
 	}
 	c := Channel{Blocks: builtin(Compact).Blocks}
 	c.Blocks[1], c.Blocks[2] = c.Blocks[2], c.Blocks[1]
-	if c.CanProjectCompact(10) {
+	if c.CanProjectCompact(canShowFields) {
 		t.Error("projected reversed text")
 	}
 	c = Channel{Blocks: builtin(Compact).Blocks}
@@ -727,25 +733,86 @@ func TestProfileCompactCompatibility(t *testing.T) {
 		moved := slices.Clone(c.Blocks)
 		link := moved[linkIndex]
 		moved = slices.Insert(slices.Delete(moved, linkIndex, linkIndex+1), i, link)
-		if (Channel{Blocks: moved}).CanProjectCompact(10) {
+		if (Channel{Blocks: moved}).CanProjectCompact(canShowFields) {
 			t.Errorf("moved Links from position %d to end", i)
 		}
 	}
 	info, _ := one(Resolved{Blocks: c.Blocks}, "information")
-	fields := []string{"severity", "route", "teams", "started_at", "firing_total", "label:pod", "label:node", "label:zone", "label:env", "label:owner"}
 	info.Settings["fields"] = fields
-	if !c.CanProjectCompact(10) {
+	if !c.CanProjectCompact(canShowFields) {
 		t.Fatal("refused ten representable fields")
 	}
 	info.Settings["fields"] = append(fields, "label:cluster")
-	if c.CanProjectCompact(10) {
+	if c.CanProjectCompact(canShowFields) {
 		t.Fatal("replaced eleven fields with the preceding layout")
 	}
 	for _, kind := range []string{"custom_text", "labels"} {
 		c := Channel{Blocks: builtin(Compact).Blocks}
 		c.Blocks[5] = Block{ID: c.Blocks[5].ID, Kind: kind}
-		if c.CanProjectCompact(10) {
+		if c.CanProjectCompact(canShowFields) {
 			t.Errorf("lost %s", kind)
+		}
+	}
+}
+
+// The common layout ends with Links, but Telegram puts Links between
+// Annotations and Alerts. Editing two unrelated positions in C-38 must
+// have the same result on a pinned group and on the next new group.
+func TestLegacyOrderPreservesChannelLinkPosition(t *testing.T) {
+	doc := builtin(Compact)
+	id := func(kind string) string {
+		b, _ := one(Resolved{Blocks: doc.Blocks}, kind)
+		return b.ID
+	}
+	doc.ProfileChannels = map[string]Override{"telegram": {Changes: []Change{{ID: id("links"), Before: id("alerts")}}}}
+	rules := []string{"KR0000000000AA"}
+	freeze := func(d Differences) map[string]Channel {
+		t.Helper()
+		got, err := Freeze(doc, d, rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	previous := Differences{}
+	initial := freeze(previous)
+	pins := freeze(previous)
+	for _, change := range []LegacyChange{
+		{Field: orderField, Value: []string{"fields", "text", "labels", "alerts"}},
+		{Field: orderField, Reset: true},
+	} {
+		saved, err := ApplyLegacy(doc, previous, previous, []LegacyChange{change})
+		if err != nil {
+			t.Fatal(err)
+		}
+		previous = storedPositions(t, saved)
+		if slices.Contains(previous.Channels["telegram"].Order, id("annotations")) {
+			t.Error("order pinned the unrelated Annotations block")
+		}
+		fresh := freeze(previous)
+		edits, err := ResolveLegacyEdits(fresh, []LegacyChange{change}, oldLayout(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, pin := range pins {
+			if err := pin.ApplyPinned(edits[name], nil); err != nil {
+				t.Fatal(err)
+			}
+			parts := func(ch Channel) []string {
+				var out []string
+				for _, b := range ch.Blocks {
+					out = append(out, b.Kind)
+				}
+				return out
+			}
+			want, got := parts(pin), parts(fresh[name])
+			if !reflect.DeepEqual(pin, fresh[name]) || change.Reset && !reflect.DeepEqual(initial[name], fresh[name]) {
+				t.Errorf("%s reset %v: pinned %v fresh %v original %v", name, change.Reset, want, got, parts(initial[name]))
+			}
+			if (slices.Index(got, "links") < slices.Index(got, "alerts")) != (name == "telegram") {
+				t.Errorf("%s reset %v: wrong link position %v", name, change.Reset, got)
+			}
+			pins[name] = pin
 		}
 	}
 }

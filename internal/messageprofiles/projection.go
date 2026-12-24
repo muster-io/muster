@@ -536,25 +536,16 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 		}
 		return nil
 	}
-	extras := middleIDs(original, ids, false)
-	matches := func() bool {
-		draft := d.draft(doc)
-		draft.ProfileChannels = doc.ProfileChannels
-		draft.Thread = doc.Thread
-		r, err := resolveChannel(draft, ch)
-		return err == nil && ordered(r, ids) && slices.Equal(middleIDs(r, ids, false), extras)
-	}
-	if !force && !pinned && matches() {
-		return nil
-	}
+	// Compute the target before testing the common merge. Two extra
+	// blocks can keep their relative order even though Links crossed
+	// Alerts. Use the same position as ApplyPinned for a free link line.
+	// A line with a local anchor is absent from full and applyMoves
+	// places it from its own anchor instead.
 	if saved {
 		state.restore(&layer)
 	} else {
-		if d.LegacyPositions == nil {
-			d.LegacyPositions = map[string]orderState{}
-		}
 		state = saveOrder(layer)
-		d.LegacyPositions[ch] = state
+		layer.Changes = slices.Clone(layer.Changes)
 	}
 	clearMoves(&layer, ids)
 	parts := compactOrder(original, ids, layer)
@@ -562,16 +553,42 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 	if err != nil {
 		return err
 	}
-	// Prefer the existing sparse pins. If the parent merge would reverse
-	// extras, constrain the remaining free positions in this layer as well.
-	layer.Order = nil
-	for _, id := range full {
-		if slices.Contains(parts, id) || slices.Contains(state.Order, id) {
-			layer.Order = append(layer.Order, id)
-		}
+	want := ids
+	if line, ok := one(original, "links"); ok && slices.Contains(full, line.ID) {
+		want = slices.DeleteFunc(slices.Clone(full), func(id string) bool {
+			return id != line.ID && !slices.Contains(ids, id)
+		})
 	}
-	save()
-	if matches() {
+	extras := middleIDs(original, ids, false)
+	matches := func() bool {
+		draft := d.draft(doc)
+		draft.ProfileChannels = doc.ProfileChannels
+		draft.Thread = doc.Thread
+		r, err := resolveChannel(draft, ch)
+		return err == nil && ordered(r, want) && slices.Equal(middleIDs(r, ids, false), extras)
+	}
+	if !force && !pinned && matches() {
+		return nil
+	}
+	if !saved {
+		if d.LegacyPositions == nil {
+			d.LegacyPositions = map[string]orderState{}
+		}
+		d.LegacyPositions[ch] = state
+	}
+	// Keep sparse pins. If the common order displaced a channel's Links,
+	// try pinning that line before constraining unrelated occurrences.
+	tryOrder := func(include []string) bool {
+		layer.Order = nil
+		for _, id := range full {
+			if slices.Contains(include, id) || slices.Contains(state.Order, id) {
+				layer.Order = append(layer.Order, id)
+			}
+		}
+		save()
+		return matches()
+	}
+	if tryOrder(parts) || !slices.Equal(parts, want) && tryOrder(want) {
 		return nil
 	}
 	layer.Order = full
@@ -863,7 +880,7 @@ func compactOrder(r Resolved, ids []string, layer Override) []string {
 // CanProjectCompact is the temporary delivery boundary before S-276.
 // The old layout accepts only Compact's blocks and the fields its editor
 // can change. Check the frozen channel, never the availability of a URL.
-func (c Channel) CanProjectCompact(maxFields int) bool {
+func (c Channel) CanProjectCompact(canShowFields func([]string) bool) bool {
 	if len(c.Blocks) != len(compactRoot.Blocks) {
 		return false
 	}
@@ -891,7 +908,7 @@ func (c Channel) CanProjectCompact(maxFields int) bool {
 			switch (slot{original.Kind, key}) {
 			case slots[fieldsField]:
 				fields, ok := stringList(settings[key])
-				if !ok || len(fields) > maxFields || slices.Contains(fields, "duration") || slices.Contains(fields, "resolved_at") {
+				if !ok || !canShowFields(fields) {
 					return false
 				}
 			case slots[limitField], slot{"links", "rules"}, slot{"buttons", "enabled"}:

@@ -307,3 +307,28 @@ func TestRouteLegacyEditsAtCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileInformationLayoutCompatibility(t *testing.T) {
+	ten := []string{"severity", "route", "teams", "started_at", "firing_total", "label:pod", "label:node", "label:zone", "label:app-name", "label:k8s.app"}
+	for _, tc := range []struct {
+		names []string
+		ok    bool
+	}{
+		{ten, true}, {append(ten, "label:cluster"), false}, {[]string{}, true},
+		{[]string{"label:pod", "label:node", "label:pod"}, false},
+		{[]string{"label:pod", "label:service name"}, false},
+		{[]string{"label:pod", "duration"}, false}, {[]string{"resolved_at"}, false},
+	} {
+		fallback := DefaultMessageLayout()
+		v := Route{MessageLayout: fallback}.legacy()
+		v.Fields = tc.names
+		layout := layoutFromLegacy(v, fallback)
+		before := layout.clone()
+		if layout.CanShowProfileFields(tc.names) != tc.ok || !before.Equal(layout) {
+			t.Errorf("projection changed the decision or layout for %v: %+v", tc.names, layout)
+		}
+		if tc.ok && !slices.Equal(Route{MessageLayout: layout}.legacy().Fields, tc.names) {
+			t.Errorf("lost fields %v in %+v", tc.names, layout)
+		}
+	}
+}

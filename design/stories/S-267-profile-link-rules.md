@@ -34,6 +34,8 @@ files_touched:
   - internal/messages/profilelabels.go
   - internal/messages/profilealerts.go
   - internal/messages/profileannotations.go
+  - internal/routing/messageprofiles.go
+  - internal/routing/messageprofiles_test.go
   - internal/delivery/render.go
   - test/e2e/message_settings_test.go
   - test/e2e/profile_labels_and_annotations_test.go
@@ -119,6 +121,12 @@ Reorder all four parts of a compatible Compact layout through the preceding edit
 after pinning. Keep its trailing Links line at the end. Preserve explicit profile moves and reset
 the preceding edit without changing the original order.
 
+In a copy of Compact put Telegram Links before Alerts, with Annotations before both. Through the
+preceding editor swap just Information and Text, then reset. Compare the position of a group link
+on an existing recipient and a newly frozen channel at each step. Check the unaffected channels too.
+For Information below ten fields try a repeated pod field and a label named `service name`. Compare
+preview and delivery for the complete ordered list, including both occurrences of pod where selected.
+
 **Failure check.** When two URLs match one displayed value, the first links the value and the other remains named beside it. Removing the label or shortening its row never moves either URL to a different Alert.
 
 ## Open questions
@@ -133,6 +141,10 @@ None.
   settings that the old layout can represent. A rule match or a Lookup result never chooses a renderer.
   At S-276 remove this temporary Compact boundary for new groups. Preview already uses the actual placement.
   Preserve the preceding compatibility checks independently of the new profile cases.
+- Reuse the Route layout's field conversion and validation before choosing the preceding renderer.
+  Its compatibility view can fall back to a different field list, so the view alone cannot prove that
+  a channel can use this renderer. Preserve the position of Links among the four movable parts on
+  every channel when merging an order written by the preceding editor.
 - Keep the C-12 template context bounded independently of the profile display order. A displayed row
   supplies its own annotation and Source links. Beyond that context, use one scoped read in the same
   transaction for missing original pairs of matching rules on eligible rows and displayed aggregates.

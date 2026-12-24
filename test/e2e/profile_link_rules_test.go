@@ -271,8 +271,8 @@ func TestProfileBesideAlertLookupRerender(t *testing.T) {
 	}
 }
 
-// Neither case can pass through a C-38 projection. Its Links line is
-// fixed at the end and it can only store ten Information fields.
+// These profiles cannot pass through a C-38 projection. Its Links line
+// is fixed at the end and its field list has stricter validation.
 func TestProfileLinkCompactOrder(t *testing.T) {
 	h := Start(t, DevProcess)
 	c, dests := newCompact(t, h, h.Replicas[0])
@@ -282,21 +282,30 @@ func TestProfileLinkCompactOrder(t *testing.T) {
 		"url_template":"https://inspect.example.org/group"}`, http.StatusCreated)
 	const link = "[Inspect](https://inspect.example.org/group)"
 	const summary = "Check placement"
-	for _, name := range []string{"BeforeText", "AllFields"} {
+	for _, name := range []string{"BeforeText", "AllFields", "RepeatedFields", "LabelWithSpace"} {
 		profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": name, "source_id": compact["id"]}), http.StatusCreated)
 		doc := profile["document"].(profileJSON)
 		category := strings.ToLower(name)
 		labels := map[string]string{"category": category}
-		var fields []string
+		var lines []string
 		if name == "BeforeText" {
 			i, links := profileBlock(t, doc, "links")
 			blocks := slices.Delete(doc["blocks"].([]any), i, i+1)
 			doc["blocks"] = slices.Insert(blocks, 1, any(links))
 		} else {
 			_, info := profileBlock(t, doc, "information")
-			for _, key := range strings.Fields("a b c d e f g h i j k") {
+			keys := strings.Fields("a b c d e f g h i j k")
+			switch name {
+			case "RepeatedFields":
+				keys = []string{"pod", "node", "pod"}
+			case "LabelWithSpace":
+				keys = []string{"pod", "service name"}
+			}
+			var fields []string
+			for _, key := range keys {
 				fields = append(fields, "label:"+key)
 				labels[key] = "original-" + key
+				lines = append(lines, key+": "+labels[key])
 			}
 			info["settings"].(profileJSON)["fields"] = fields
 		}
@@ -314,12 +323,63 @@ func TestProfileLinkCompactOrder(t *testing.T) {
 				(strings.Index(text, link) < strings.Index(text, summary)) != (name == "BeforeText") {
 				t.Fatalf("%s misplaced group link: %s", name, text)
 			}
-			for _, field := range fields {
-				key := strings.TrimPrefix(field, "label:")
-				if !strings.Contains(text, key+": "+labels[key]) {
-					t.Fatalf("%s lost field %s: %s", name, key, text)
-				}
+			if len(lines) > 0 && !strings.Contains(text, strings.Join(lines, "\n")) {
+				t.Fatalf("%s lost the ordered Information fields: %s", name, text)
 			}
 		}
 	}
+}
+
+func TestProfileLinkChannelOrderReset(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Inspect","matchers":[],"scope":{"type":"alert_group"},
+		"url_template":"https://inspect.example.org/group"}`, http.StatusCreated)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Channel order", "source_id": compact["id"]}), http.StatusCreated)
+	doc := profile["document"].(profileJSON)
+	_, links := profileBlock(t, doc, "links")
+	_, alerts := profileBlock(t, doc, "alerts")
+	doc["profile_channels"] = profileJSON{"telegram": profileJSON{"changes": []profileJSON{{"id": links["id"], "before": alerts["id"]}}}}
+	api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+	rt := impactRoute(t, h, api, c.routeOf("Channel order", "order", []string{"alertname"}, dests[1:2], ""))
+	savedProfileRoute(rt, func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+	c.settled()
+	open := func(name string) int {
+		t.Helper()
+		group := c.fire(strings.ToLower(name), name, map[string]string{"summary": "Check order"},
+			map[string]string{"category": "order", "pod": "pod-a"}, map[string]string{"category": "order", "pod": "pod-b"})
+		n := c.number(group)
+		c.tgText(n)
+		return n
+	}
+	check := func(n int, fieldsFirst bool) {
+		t.Helper()
+		body := c.tgText(n)
+		summary, fields := strings.Index(body, "Check order"), strings.Index(body, "Started:")
+		link, pod := strings.Index(body, "https://inspect.example.org/group"), strings.Index(body, "pod-a")
+		if summary < 0 || fields < 0 || (fields < summary) != fieldsFirst || link <= max(fields, summary) || pod <= link {
+			t.Fatalf("Telegram #%d fields first %t: %s", n, fieldsFirst, body)
+		}
+	}
+	first := open("BeforeOrder")
+	check(first, false)
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["order"] = []string{"fields", "text", "labels", "alerts"}
+	})
+	c.settled()
+	check(first, true)
+	second := open("AfterOrder")
+	check(second, true)
+	savedProfileRoute(rt, func(m profileJSON) {
+		delete(m, "message_profile")
+		m["own_message_layout"] = false
+	})
+	c.settled()
+	check(first, false)
+	check(second, false)
+	check(open("AfterReset"), false)
 }

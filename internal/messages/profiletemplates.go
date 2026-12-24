@@ -238,8 +238,8 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	}
 	ch := p.Channels[channel]
 	buttons := profileButtons(ch)
-	_, layout := p.Layouts[channel]
-	project := p.Legacy || layout && ch.CanProjectCompact(routing.LayoutFields)
+	layout, ok := p.Layouts[channel]
+	project := p.Legacy || ok && ch.CanProjectCompact(layout.CanShowProfileFields)
 	// Select the layout from the pin alone. Compute links once, after
 	// a successful legacy Root or with the actual displayed rows below.
 	if p.Root != "" || project && p.Line == "" {
