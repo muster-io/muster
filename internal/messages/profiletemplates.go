@@ -239,7 +239,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	ch := p.Channels[channel]
 	buttons := profileButtons(ch)
 	_, layout := p.Layouts[channel]
-	project := p.Legacy || layout && ch.CanProjectCompact()
+	project := p.Legacy || layout && ch.CanProjectCompact(routing.LayoutFields)
 	// Select the layout from the pin alone. Compute links once, after
 	// a successful legacy Root or with the actual displayed rows below.
 	if p.Root != "" || project && p.Line == "" {
@@ -248,7 +248,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 			a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
 		}
 		if rd.Failure == nil {
-			set, err := r.readProfileLinks(ctx, db, src, ch.Blocks, nil, false)
+			set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, ch.Blocks, false)
 			if err != nil {
 				return Rendered{}, err
 			}
@@ -283,7 +283,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	if err != nil {
 		return Rendered{}, err
 	}
-	in.links, err = r.readProfileLinks(ctx, db, src, in.Blocks, data.rows, false)
+	in.links, err = r.readProfileLinks(ctx, db, profileLabels{src: src, data: data, exclusions: p.Exclusions}, in.Blocks, false)
 	if err != nil {
 		return Rendered{}, err
 	}

@@ -42,6 +42,7 @@ type fakeQueries struct {
 	group       *Source
 	profileData *dbgen.GetProfileAlertsRow
 	profileRead dbgen.GetProfileAlertsParams
+	ownerReads  []dbgen.ListProfileLinkOwnersParams
 	exclusions  []string
 	styles      []byte
 	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
@@ -171,6 +172,34 @@ func (f *fakeQueries) ListRenderAlerts(_ context.Context, p dbgen.ListRenderAler
 		out = append(out, row)
 	}
 	return out[:min(len(out), int(p.Lim))], f.err("ListRenderAlerts")
+}
+
+// The fake group keeps ListRenderAlerts order, including the tail.
+func (f *fakeQueries) ListProfileLinkOwners(_ context.Context, p dbgen.ListProfileLinkOwnersParams) ([]dbgen.ListProfileLinkOwnersRow, error) {
+	f.ownerReads = append(f.ownerReads, p)
+	var pairs []ownerPair
+	if err := json.Unmarshal(p.Pairs, &pairs); err != nil {
+		return nil, err
+	}
+	var out []dbgen.ListProfileLinkOwnersRow
+	for _, a := range f.group.Alerts {
+		if a.superseded || !a.Firing && !p.ShowResolved {
+			continue
+		}
+		row := dbgen.ListProfileLinkOwnersRow{AlertID: a.AlertID, Episode: a.Episode}
+		pairs = slices.DeleteFunc(pairs, func(pair ownerPair) bool {
+			if a.Labels[pair.Key] != pair.Value {
+				return false
+			}
+			row.Keys = append(row.Keys, pair.Key)
+			return true
+		})
+		if len(row.Keys) > 0 {
+			row.Labels, _ = json.Marshal(a.Labels)
+			out = append(out, row)
+		}
+	}
+	return out, f.err("ListProfileLinkOwners")
 }
 
 func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error) {

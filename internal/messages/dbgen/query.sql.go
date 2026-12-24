@@ -865,6 +865,80 @@ func (q *Queries) ListAlertsByFingerprint(ctx context.Context, arg ListAlertsByF
 	return items, nil
 }
 
+const listProfileLinkOwners = `-- name: ListProfileLinkOwners :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.id
+    FROM alert_group_alerts m
+    WHERE m.org_id = $1 AND m.alert_group_id = $2
+    ORDER BY m.alert_id, m.episode DESC
+), first_match AS (
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
+           m.state = 'firing' AS firing, m.starts_at, m.id
+    FROM latest m
+    JOIN alerts a ON a.org_id = $1 AND a.id = m.alert_id
+    CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
+    JOIN jsonb_to_recordset($3::jsonb) AS p(key text, value text)
+      ON p.key = l.key AND p.value = l.value
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $4::boolean)
+    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+), owners AS (
+    SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
+    FROM first_match f
+    GROUP BY f.alert_id, f.episode, f.firing, f.starts_at, f.id
+)
+SELECT o.alert_id, o.episode, o.keys, a.labels
+FROM owners o JOIN alerts a ON a.org_id = $1 AND a.id = o.alert_id
+ORDER BY o.firing DESC, o.starts_at DESC, o.id DESC
+`
+
+type ListProfileLinkOwnersParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	Pairs        []byte
+	ShowResolved bool
+}
+
+type ListProfileLinkOwnersRow struct {
+	AlertID int64
+	Episode int64
+	Keys    []string
+	Labels  []byte
+}
+
+// ListProfileLinkOwners is needed only for missing pairs beyond ListRenderAlerts.
+// Resolve all pairs together in the same order as that read. As in GetProfileAlerts,
+// remove superseded memberships before filtering by state. Sort IDs, not labels or
+// annotations, and transfer an owner's labels only once across all matching keys.
+func (q *Queries) ListProfileLinkOwners(ctx context.Context, arg ListProfileLinkOwnersParams) ([]ListProfileLinkOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listProfileLinkOwners,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Pairs,
+		arg.ShowResolved,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProfileLinkOwnersRow{}
+	for rows.Next() {
+		var i ListProfileLinkOwnersRow
+		if err := rows.Scan(
+			&i.AlertID,
+			&i.Episode,
+			&i.Keys,
+			&i.Labels,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRenderAlerts = `-- name: ListRenderAlerts :many
 SELECT m.alert_id, m.episode, a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
        ($1::boolean AND EXISTS (

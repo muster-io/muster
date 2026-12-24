@@ -270,3 +270,56 @@ func TestProfileBesideAlertLookupRerender(t *testing.T) {
 		}
 	}
 }
+
+// Neither case can pass through a C-38 projection. Its Links line is
+// fixed at the end and it can only store ten Information fields.
+func TestProfileLinkCompactOrder(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	compact := readBuiltinProfiles(t, api)["compact"]
+	api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Inspect","matchers":[],"scope":{"type":"alert_group"},
+		"url_template":"https://inspect.example.org/group"}`, http.StatusCreated)
+	const link = "[Inspect](https://inspect.example.org/group)"
+	const summary = "Check placement"
+	for _, name := range []string{"BeforeText", "AllFields"} {
+		profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": name, "source_id": compact["id"]}), http.StatusCreated)
+		doc := profile["document"].(profileJSON)
+		category := strings.ToLower(name)
+		labels := map[string]string{"category": category}
+		var fields []string
+		if name == "BeforeText" {
+			i, links := profileBlock(t, doc, "links")
+			blocks := slices.Delete(doc["blocks"].([]any), i, i+1)
+			doc["blocks"] = slices.Insert(blocks, 1, any(links))
+		} else {
+			_, info := profileBlock(t, doc, "information")
+			for _, key := range strings.Fields("a b c d e f g h i j k") {
+				fields = append(fields, "label:"+key)
+				labels[key] = "original-" + key
+			}
+			info["settings"].(profileJSON)["fields"] = fields
+		}
+		api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+		route := c.routeOf(name, category, []string{"alertname"}, dests[:1], "")
+		savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+		c.settled()
+		group := c.fire(category, name, map[string]string{"summary": summary}, labels)
+		delivered := c.root(c.number(group)).attachment(t).Text
+		preview := api.json(http.MethodPost, profilePreviews, draftJSON(t, profileJSON{
+			"document": doc, "alert_group_id": group, "channel": "mattermost", "route_id": route,
+		}), http.StatusOK)
+		for _, text := range []string{preview["output"].(string), delivered} {
+			if strings.Count(text, link) != 1 || !strings.Contains(text, summary) ||
+				(strings.Index(text, link) < strings.Index(text, summary)) != (name == "BeforeText") {
+				t.Fatalf("%s misplaced group link: %s", name, text)
+			}
+			for _, field := range fields {
+				key := strings.TrimPrefix(field, "label:")
+				if !strings.Contains(text, key+": "+labels[key]) {
+					t.Fatalf("%s lost field %s: %s", name, key, text)
+				}
+			}
+		}
+	}
+}

@@ -267,6 +267,10 @@ Use `shared` for one list. Group rules always appear there. The other placements
 and label pair. With `label` the first rule in creation order links the displayed value. Additional URLs
 appear by name beside it. Equal URLs appear once. When the value is absent, a named link can stay beside
 its own visible Alert. Removing a row never transfers its links to another row.
+For a shared label value, the first eligible Alert in the rule's source order supplies `.Labels`
+(firing first, then newest first). Changing the display order or limit leaves that owner in place.
+Aggregate label values may come from beyond the first 1000 Alerts. Their URLs use the same owner
+selection while the template's `.Alerts` remains bounded at 1000.
 The Links section's `links.items` gives each href, its rule ID when applicable and the target block ID.
 Indices refer to the target's rows, labels and values. Read the rendered text at that target.
 An optional rule that fails during execution contributes no links. The section reports

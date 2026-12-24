@@ -284,7 +284,7 @@ func (s *Service) dryRun(ctx context.Context, in RuleInput, compiled []matchers.
 	r := Rule{Name: in.Name, Scope: in.Scope, URLTemplate: in.URLTemplate}
 	for _, sample := range samples {
 		// Each sample is a render of its own, with its own lookups.
-		if _, err := s.ruleLinks(r, s.newLookups(ctx, s.store).env(), sample, false); err != nil {
+		if _, err := s.ruleLinks(r, s.newLookups(ctx, s.store).env(), sample.Data, nil, false); err != nil {
 			return templateField(err)
 		}
 	}

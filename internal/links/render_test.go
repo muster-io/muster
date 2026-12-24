@@ -474,6 +474,10 @@ func TestEvaluateProfileSelection(t *testing.T) {
 		return got
 	}
 	pinned := Selection{IDs: []string{pod.PublicID, group.PublicID}}
+	pinned.Owners = func([]string) (map[string][]LabelOwner, error) {
+		t.Fatal("an unmatched or deleted scope requested owners")
+		return nil, nil
+	}
 	if got := eval(pinned); got.Failed || len(got.Links) != 3 || got.Links[0].Index != -1 || got.Links[0].Rule != group.PublicID || got.Links[1].Kind != KindRunbook || got.Links[1].Index != 1 || got.Links[2].Kind != KindSource {
 		t.Fatalf("unmatched: %+v", got)
 	}
@@ -481,9 +485,16 @@ func TestEvaluateProfileSelection(t *testing.T) {
 	if _, err := s.UpdateRule(ctx, by, pod.PublicID, nil, rule); err != nil {
 		t.Fatal(err)
 	}
+	active := pinned
+	active.Owners = func(keys []string) (map[string][]LabelOwner, error) {
+		if len(keys) != 1 || keys[0] != "pod" {
+			t.Fatalf("scope keys %v", keys)
+		}
+		return nil, nil
+	}
 	check := func(host string) {
 		t.Helper()
-		got := eval(pinned)
+		got := eval(active)
 		if got.Failed || len(got.Links) != 4 || got.Links[0].Rule != group.PublicID || got.Links[1].Rule != pod.PublicID || got.Links[1].Index != 0 || got.Links[1].Label != "pod" || got.Links[1].Value != "b" || got.Links[1].URL != host+"/b/api" {
 			t.Fatalf("label scope: %+v", got)
 		}

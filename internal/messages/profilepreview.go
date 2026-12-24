@@ -110,7 +110,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 					return err
 				}
 			}
-			in.links, err = r.readProfileLinks(ctx, tx, src, in.Blocks, data.rows, true)
+			in.links, err = r.readProfileLinks(ctx, tx, profileLabels{src: src, data: data, exclusions: set.exclusions}, in.Blocks, true)
 		}
 		return err
 	})

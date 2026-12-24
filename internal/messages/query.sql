@@ -119,6 +119,35 @@ WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND m.state IN (
 ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
 LIMIT @lim;
 
+-- ListProfileLinkOwners is needed only for missing pairs beyond ListRenderAlerts.
+-- Resolve all pairs together in the same order as that read. As in GetProfileAlerts,
+-- remove superseded memberships before filtering by state. Sort IDs, not labels or
+-- annotations, and transfer an owner's labels only once across all matching keys.
+-- name: ListProfileLinkOwners :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.id
+    FROM alert_group_alerts m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+    ORDER BY m.alert_id, m.episode DESC
+), first_match AS (
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
+           m.state = 'firing' AS firing, m.starts_at, m.id
+    FROM latest m
+    JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
+    CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
+    JOIN jsonb_to_recordset(@pairs::jsonb) AS p(key text, value text)
+      ON p.key = l.key AND p.value = l.value
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
+    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+), owners AS (
+    SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
+    FROM first_match f
+    GROUP BY f.alert_id, f.episode, f.firing, f.starts_at, f.id
+)
+SELECT o.alert_id, o.episode, o.keys, a.labels
+FROM owners o JOIN alerts a ON a.org_id = @org_id AND a.id = o.alert_id
+ORDER BY o.firing DESC, o.starts_at DESC, o.id DESC;
+
 -- ListAlertsByFingerprint lists the Alerts of an Alert Group with the fingerprints a Thread reply names, newest
 -- first.
 -- name: ListAlertsByFingerprint :many

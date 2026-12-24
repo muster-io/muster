@@ -257,7 +257,7 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 	}
 	lang, markup := language(src.Route.Language), cmp.Or(in.Markup, MarkupPlain)
 	if p := src.presentation; p != nil && !p.Unreadable {
-		set, err := r.readProfileLinks(ctx, db, src, p.Channels[channelName(markup)].Blocks, nil, false)
+		set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, p.Channels[channelName(markup)].Blocks, false)
 		if err != nil {
 			return Message{}, err
 		}

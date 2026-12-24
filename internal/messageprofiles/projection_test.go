@@ -691,8 +691,12 @@ func TestProfileCompactCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, pin := range got {
-			if !pin.CanProjectCompact() {
+			if !pin.CanProjectCompact(10) {
 				t.Fatalf("%s: %s", name, raw)
+			}
+			if err := pin.ApplyPinned([]LegacyChange{{Field: orderField, Value: legacy.Order}}, nil); err != nil ||
+				!pin.CanProjectCompact(10) || !slices.Equal(legacyOrder(Resolved{Blocks: pin.Blocks}), legacy.Order) {
+				t.Fatalf("%s moved the pinned link line: %+v %v", name, pin.Blocks, err)
 			}
 		}
 	}
@@ -708,19 +712,39 @@ func TestProfileCompactCompatibility(t *testing.T) {
 		c := Channel{Blocks: builtin(Compact).Blocks}
 		b, _ := one(Resolved{Blocks: c.Blocks}, edit.kind)
 		b.Settings[edit.key] = edit.value
-		if c.CanProjectCompact() {
+		if c.CanProjectCompact(10) {
 			t.Errorf("lost %s.%s", edit.kind, edit.key)
 		}
 	}
 	c := Channel{Blocks: builtin(Compact).Blocks}
 	c.Blocks[1], c.Blocks[2] = c.Blocks[2], c.Blocks[1]
-	if c.CanProjectCompact() {
+	if c.CanProjectCompact(10) {
 		t.Error("projected reversed text")
+	}
+	c = Channel{Blocks: builtin(Compact).Blocks}
+	linkIndex := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == "links" })
+	for i := 1; i < linkIndex; i++ {
+		moved := slices.Clone(c.Blocks)
+		link := moved[linkIndex]
+		moved = slices.Insert(slices.Delete(moved, linkIndex, linkIndex+1), i, link)
+		if (Channel{Blocks: moved}).CanProjectCompact(10) {
+			t.Errorf("moved Links from position %d to end", i)
+		}
+	}
+	info, _ := one(Resolved{Blocks: c.Blocks}, "information")
+	fields := []string{"severity", "route", "teams", "started_at", "firing_total", "label:pod", "label:node", "label:zone", "label:env", "label:owner"}
+	info.Settings["fields"] = fields
+	if !c.CanProjectCompact(10) {
+		t.Fatal("refused ten representable fields")
+	}
+	info.Settings["fields"] = append(fields, "label:cluster")
+	if c.CanProjectCompact(10) {
+		t.Fatal("replaced eleven fields with the preceding layout")
 	}
 	for _, kind := range []string{"custom_text", "labels"} {
 		c := Channel{Blocks: builtin(Compact).Blocks}
 		c.Blocks[5] = Block{ID: c.Blocks[5].ID, Kind: kind}
-		if c.CanProjectCompact() {
+		if c.CanProjectCompact(10) {
 			t.Errorf("lost %s", kind)
 		}
 	}

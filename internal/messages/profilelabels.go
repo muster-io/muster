@@ -107,6 +107,15 @@ func (p profileLabels) labels(s map[string]any, block *ProfileBlock) {
 		caption = T(p.src.Route.Language, "labels."+source, nil)
 	}
 	block.Caption = Value(caption)
+	p.eachLabel(s, func(key string, a profileAggregate) {
+		if v, ok := p.aggregate(s, key, a, block); ok {
+			block.Items = append(block.Items, v)
+		}
+	})
+}
+
+func (p profileLabels) eachLabel(s map[string]any, visit func(string, profileAggregate)) {
+	source := profileString(s["source"])
 	names := profileNames(s["labels"])
 	if s["labels"] == nil {
 		switch source {
@@ -133,27 +142,30 @@ func (p profileLabels) labels(s map[string]any, block *ProfileBlock) {
 		if a.Distinct == 0 || source == "common" && !p.data.common(a) {
 			continue
 		}
-		if v, ok := p.aggregate(s, key, a, block); ok {
-			block.Items = append(block.Items, v)
-		}
+		visit(key, a)
 	}
+}
+
+// The link reader and the rendered aggregate must select the same original
+// pairs, including the natural-order limit. Counts and hidden values supply none.
+func (a profileAggregate) labelValues(s map[string]any) []string {
+	show := 1
+	if a.Distinct > 1 {
+		if s["distinct_values"] != "unique" {
+			return nil
+		}
+		show = profileNumber(s["distinct_limit"], 5)
+	}
+	return a.Samples[:min(len(a.Samples), show)]
 }
 
 func (p profileLabels) aggregate(s map[string]any, key string, a profileAggregate, block *ProfileBlock) (ProfileValue, bool) {
 	v := profileValue(s, key)
-	show := 1
-	if a.Distinct > 1 {
-		switch s["distinct_values"] {
-		case "hidden":
-			return v, false
-		case "unique":
-			show = profileNumber(s["distinct_limit"], 5)
-		default:
-			v.Count = a.Distinct
-			return v, true
-		}
+	if a.Distinct > 1 && s["distinct_values"] != "unique" {
+		v.Count = a.Distinct
+		return v, s["distinct_values"] != "hidden"
 	}
-	values := a.Samples[:min(len(a.Samples), show)]
+	values := a.labelValues(s)
 	for _, value := range values {
 		pair := profilePair{key, value}
 		detail, exists := p.shown[pair]

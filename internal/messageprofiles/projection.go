@@ -557,7 +557,8 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 		d.LegacyPositions[ch] = state
 	}
 	clearMoves(&layer, ids)
-	full, err := anchoredOrder(original, ids, &layer)
+	parts := compactOrder(original, ids, layer)
+	full, err := anchoredOrder(original, parts, &layer)
 	if err != nil {
 		return err
 	}
@@ -565,7 +566,7 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 	// extras, constrain the remaining free positions in this layer as well.
 	layer.Order = nil
 	for _, id := range full {
-		if slices.Contains(ids, id) || slices.Contains(state.Order, id) {
+		if slices.Contains(parts, id) || slices.Contains(state.Order, id) {
 			layer.Order = append(layer.Order, id)
 		}
 	}
@@ -837,12 +838,48 @@ func ProjectChannel(c Channel, ch string, previous Legacy, compact *Differences)
 
 var compactRoot = preset(Compact)
 
+// The C-38 editor cannot move its trailing link line. Pin that position
+// when moving the four Compact parts, or the sparse order merge can carry
+// Links along with Alerts. Leave explicit Link moves and other layouts alone.
+func compactOrder(r Resolved, ids []string, layer Override) []string {
+	if len(ids) != 5 || len(r.Blocks) != len(compactRoot.Blocks) {
+		return ids
+	}
+	last := r.Blocks[len(r.Blocks)-3] // before Service and Buttons
+	if last.Kind != "links" || last.Settings["placement"] != "beside_alert" {
+		return ids
+	}
+	if notes, ok := one(r, "annotations"); !ok || notes.Settings["enabled"] != false {
+		return ids
+	}
+	for _, c := range layer.Changes {
+		if c.ID == last.ID && (c.After != "" || c.Before != "") {
+			return ids
+		}
+	}
+	return append(slices.Clip(ids), last.ID)
+}
+
 // CanProjectCompact is the temporary delivery boundary before S-276.
 // The old layout accepts only Compact's blocks and the fields its editor
 // can change. Check the frozen channel, never the availability of a URL.
-func (c Channel) CanProjectCompact() bool {
+func (c Channel) CanProjectCompact(maxFields int) bool {
 	if len(c.Blocks) != len(compactRoot.Blocks) {
 		return false
+	}
+	// C-38 moves only Information, the text pair, Labels and Alerts.
+	// Its link line always follows all four, including a group rule
+	// when no Alert row has a URL. Disabled Annotations have no output.
+	seenLinks := false
+	for _, b := range c.Blocks {
+		switch b.Kind {
+		case "links":
+			seenLinks = true
+		case "information", "summary", "description", "labels", "alerts":
+			if seenLinks {
+				return false
+			}
+		}
 	}
 	for _, original := range compactRoot.Blocks {
 		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == original.Kind })
@@ -854,7 +891,7 @@ func (c Channel) CanProjectCompact() bool {
 			switch (slot{original.Kind, key}) {
 			case slots[fieldsField]:
 				fields, ok := stringList(settings[key])
-				if !ok || slices.Contains(fields, "duration") || slices.Contains(fields, "resolved_at") {
+				if !ok || len(fields) > maxFields || slices.Contains(fields, "duration") || slices.Contains(fields, "resolved_at") {
 					return false
 				}
 			case slots[limitField], slot{"links", "rules"}, slot{"buttons", "enabled"}:
@@ -899,7 +936,7 @@ func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck)
 			if !ok {
 				return ambiguous(change.Field)
 			}
-			order, err := anchoredOrder(r, ids, &Override{})
+			order, err := anchoredOrder(r, compactOrder(r, ids, Override{}), &Override{})
 			if err != nil {
 				return err
 			}

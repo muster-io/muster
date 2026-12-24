@@ -282,6 +282,40 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	draft["stored_snapshot_id"] = snapshot
 	checkOldest("", "first", 0)
 	delete(draft, "stored_snapshot_id")
+
+	// Neither the displayed row nor the template sample contains node B.
+	// Its aggregate still owns both URLs and the original .Labels.pod.
+	var nodeRules []string
+	for _, name := range []string{"history", "charts"} {
+		rule := api.json(http.MethodPost, "/api/v1/link-rules", draftJSON(t, profileJSON{
+			"name": name, "matchers": []profileJSON{}, "scope": profileJSON{"type": "label_value", "label": "node"},
+			"url_template": "https://" + name + ".example.org/{{ .Value }}/{{ .Labels.pod }}/{{ len .Alerts }}",
+		}), http.StatusCreated)
+		nodeRules = append(nodeRules, rule["id"].(string))
+	}
+	countSettings, podRules := blocks[5]["settings"], linkSettings["rules"]
+	blocks[5]["settings"] = profileJSON{"labels": []string{"node"}, "distinct_values": "unique"}
+	linkSettings["rules"], list["order"] = nodeRules, "newest"
+	for _, id := range []string{group, ""} {
+		if id == "" {
+			draft["stored_snapshot_id"] = snapshot
+		}
+		s := preview(id)
+		items := s[9]["links"].(profileJSON)["items"].([]any)
+		if len(items) != 4 || s[8]["rows"].([]any)[0].(profileJSON)["fingerprint"] != "large-0" {
+			t.Fatalf("aggregate links: %v / %v", items, s[8])
+		}
+		for i, name := range []string{"history", "charts"} {
+			item := items[2*i+1].(profileJSON)
+			want := "https://" + name + ".example.org/B/pod-1000/1000"
+			if item["block_id"] != blocks[5]["id"] || item["row_index"] != nil || item["value_index"] != float64(1) ||
+				item["href"] != want || item["inline"] != (i == 0) || strings.Count(s[5]["output"].(string), want) != 1 {
+				t.Fatalf("missing URL on node B: %v / %v", item, s[5])
+			}
+		}
+	}
+	delete(draft, "stored_snapshot_id")
+	blocks[5]["settings"], linkSettings["rules"], list["order"] = countSettings, podRules, "oldest"
 	last := large[1000]
 	last["status"], last["endsAt"] = "resolved", start.Add(-90*time.Minute)
 	send(second, "Large", large[0], last)
@@ -289,6 +323,35 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	last["generatorURL"] = "https://source.example.org/refire"
 	send(second, "Large", large[0], last)
 	checkOldest(group, "refire", 2)
+
+	// Both Alerts with pod-1000 fall outside the 1000 newest Alerts.
+	// The newer one owns the pair, even when only the oldest is shown.
+	older := alert("Large", "large-1001", "pod-1000", "shared", start.Add(-3*time.Hour))
+	older["labels"].(profileJSON)["node"] = "C"
+	send(second, "Large", append(large, older)...)
+	snapshot = h.text(t, `SELECT public_id FROM stored_snapshots WHERE source='webhook' AND state='processed' ORDER BY id DESC LIMIT 1`)
+	for _, id := range []string{group, ""} {
+		if id == "" {
+			draft["stored_snapshot_id"] = snapshot
+		}
+		list["limit"] = 1
+		s := preview(id)
+		if s[8]["firing_count"] != float64(1002) || s[8]["rows"].([]any)[0].(profileJSON)["fingerprint"] != "large-1001" ||
+			len(s[9]["links"].(profileJSON)["items"].([]any)) != 0 {
+			t.Fatalf("hidden owner transferred its URLs: %v / %v", s[8], s[9])
+		}
+		list["limit"] = 2
+		s = preview(id)
+		items := s[9]["links"].(profileJSON)["items"].([]any)
+		if len(items) != 3 || items[1].(profileJSON)["href"] != "https://detail.example.org/B/pod-1000" {
+			t.Fatalf("wrong shared pod owner: %v", items)
+		}
+		for _, item := range items {
+			if item.(profileJSON)["row_index"] != float64(1) {
+				t.Fatalf("wrong row for %v", item)
+			}
+		}
+	}
 }
 
 // Pause the renderer at a real SQL statement boundary. The webhook goes

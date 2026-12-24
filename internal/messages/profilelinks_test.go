@@ -239,8 +239,36 @@ func TestProfileLinksSnapshotAndClipping(t *testing.T) {
 	in.Blocks[1].Settings["order"] = "oldest"
 	in.Blocks[1].Settings["limit"] = 1
 	out = mustLinkPreview(t, r, in)
-	if strings.Contains(out.Output, "https://logs/") || strings.Contains(out.Output, "https://graph/") {
+	if strings.Contains(out.Output, "https://logs/") || strings.Contains(out.Output, "https://graph/") || len(f.ownerReads) != 0 {
 		t.Fatalf("orphaned links %s", out.Output)
+	}
+}
+
+func TestProfileLinkOwnerBounds(t *testing.T) {
+	// Even at the rule and row limits send just the missing distinct
+	// pairs. One jsonb parameter avoids PostgreSQL's bind-count limit.
+	keys := make([]string, links.MaxRules)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("key%d", i)
+	}
+	rows := make([]SourceAlert, 20)
+	for i := range rows {
+		labels := map[string]string{"unselected": "other"}
+		for _, key := range keys {
+			labels[key] = fmt.Sprint(i)
+		}
+		rows[i].Labels = labels
+	}
+	const key = "key0"
+	data := profileData{labels: map[string]profileAggregate{
+		key: {Distinct: 3, Samples: []string{"1", "aggregate", "hidden"}},
+	}}
+	labels := profileLabels{data: data, exclusions: []string{"key*"}}
+	s := map[string]any{"labels": []string{key}, "allow": []string{key}, "distinct_values": "unique", "distinct_limit": 2}
+	blocks := []messageprofiles.Block{{Kind: "labels", Settings: s}, {Kind: "labels", Settings: s}}
+	got := labels.missingPairs(keys, rows, rows[:1], blocks, "label")
+	if len(got) != (len(rows)-1)*len(keys)+1 || !got[profilePair{key, "aggregate"}] || got[profilePair{key, "hidden"}] {
+		t.Fatalf("sent %d pairs", len(got))
 	}
 }
 
@@ -328,7 +356,7 @@ func TestProfileLinksIgnoreSupersededEpisodes(t *testing.T) {
 	r, _ := linkRenderer(t, &fakeQueries{group: g})
 	copyOf := *g
 	copyOf.Alerts = append([]SourceAlert{old, moved}, g.Alerts...)
-	set, err := r.readProfileLinks(t.Context(), &previewTx{}, &copyOf, linkRequest(g, "label").Blocks, nil, true)
+	set, err := r.readProfileLinks(t.Context(), &previewTx{}, profileLabels{src: &copyOf}, linkRequest(g, "label").Blocks, true)
 	if err != nil || len(set.Links) != 6 || len(set.owners) != 2 || set.owners[0].episode != 2 || set.Links[0].URL != "https://logs/east" {
 		t.Fatalf("eligible links %+v, %v", set, err)
 	}
@@ -594,6 +622,134 @@ func TestProfileLinksLegacyEpisodes(t *testing.T) {
 		store.host = host
 		if m := render(); m.AlertsLine != nil || strings.Contains(m.Text(), "pod-10") || strings.Contains(m.Text(), "/east") {
 			t.Fatalf("moved episode returned: %+v", m)
+		}
+	}
+}
+
+func TestProfileLinksBeyondSampleOwnership(t *testing.T) {
+	for _, aggregate := range []bool{false, true} {
+		n, key := ReadAlerts+2, "pod"
+		if aggregate {
+			n, key = ReadAlerts+1, "node"
+		}
+		g := source("firing", n)
+		snapshot := make([]map[string]any, n)
+		for i := range g.Alerts {
+			a := &g.Alerts[i]
+			a.AlertID, a.Episode, a.Firing = int64(i+1), 1, true
+			a.Labels["node"] = "A"
+			if i >= ReadAlerts {
+				a.Labels["node"] = "B"
+				if !aggregate {
+					a.Labels["pod"] = "shared"
+					if i == ReadAlerts+1 {
+						a.Labels["node"] = "C"
+					}
+				}
+			}
+			snapshot[i] = map[string]any{"status": "firing", "labels": a.Labels, "startsAt": a.StartsAt, "fingerprint": a.Fingerprint}
+		}
+		raw, err := json.Marshal(map[string]any{"receiver": "lab", "status": "firing", "alerts": snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeQueries{group: g, snapshots: [][]byte{raw}}
+		r, store := linkRenderer(t, f)
+		for i, host := range []string{"logs", "graph"} {
+			store.rules[i].ScopeLabel.String = key
+			store.rules[i].UrlTemplate = "https://" + host + "/{{ .Labels.node }}/{{ .Labels.pod }}/{{ len .Alerts }}"
+		}
+		in := linkRequest(g, "label")
+		list := map[string]any{"order": "oldest", "limit": 1, "labels": []string{"pod"}}
+		in.Blocks[1].Settings = list
+		in.Blocks[2].Settings["rules"] = []string{firstRule, secondRule}
+		s := map[string]any{"labels": []string{"node"}, "distinct_values": "unique"}
+		if aggregate {
+			list["order"] = "newest"
+			in.Blocks = append(in.Blocks, messageprofiles.Block{ID: "values", Kind: "labels", Settings: s})
+		}
+		check := func(got ProfilePreview) {
+			t.Helper()
+			items := got.Sections[2].Links.Items
+			if aggregate {
+				if len(items) != 4 || items[1].BlockID != "values" || items[1].RowIndex != nil || *items[1].ValueIndex != 1 ||
+					items[1].Href != "https://logs/B/p1001/1000" || items[3].Href != "https://graph/B/p1001/1000" ||
+					!items[1].Inline || items[3].Inline || !strings.Contains(got.Sections[3].Output, items[1].Href) || !strings.Contains(got.Sections[3].Output, items[3].Href) {
+					t.Fatalf("aggregate lost its first owner: %+v %s", items, got.Output)
+				}
+				return
+			}
+			if list["limit"] == 1 {
+				if len(items) != 0 || !strings.Contains(got.Output, "shared") {
+					t.Fatalf("hidden owner transferred a URL: %+v %s", items, got.Output)
+				}
+				return
+			}
+			lines := got.Sections[1].Alerts.Rows
+			if len(items) != 2 || len(lines) != 2 || *items[0].RowIndex != 1 || *items[1].RowIndex != 1 ||
+				strings.Contains(lines[0].Output, "https://") || !strings.Contains(lines[1].Output, "https://logs/B/shared/1000") ||
+				!strings.Contains(lines[1].Output, "https://graph/B/shared/1000") {
+				t.Fatalf("display order chose the owner: %+v %s", items, got.Output)
+			}
+		}
+		for _, snapshot := range []bool{false, true} {
+			in.AlertGroupID, in.SnapshotID = g.PublicID, ""
+			if snapshot {
+				in.AlertGroupID, in.SnapshotID = "", "SS000000000000"
+			}
+			f.ownerReads = nil
+			list["limit"] = 1
+			check(mustLinkPreview(t, r, in))
+			if snapshot {
+				if len(f.ownerReads) != 0 {
+					t.Fatal("queried membership for a Stored Snapshot")
+				}
+			} else {
+				want := `[{"key":"pod","value":"shared"}]`
+				if aggregate {
+					want = `[{"key":"node","value":"B"}]`
+				}
+				if len(f.ownerReads) != 1 || string(f.ownerReads[0].Pairs) != want || f.ownerReads[0].OrgID != r.orgID || f.ownerReads[0].AlertGroupID != g.ID {
+					t.Fatalf("owner batch: %+v", f.ownerReads)
+				}
+			}
+			if !aggregate {
+				list["limit"] = 2
+				check(mustLinkPreview(t, r, in))
+			}
+		}
+		in.AlertGroupID, in.SnapshotID = g.PublicID, ""
+		if aggregate {
+			f.ownerReads = nil
+			for k, v := range map[string]any{"enabled": false, "distinct_limit": 1, "exclude": []string{"node"}, "distinct_values": "count"} {
+				old := s[k]
+				s[k] = v
+				mustLinkPreview(t, r, in)
+				if len(f.ownerReads) != 0 {
+					t.Fatalf("read hidden owner for %s", k)
+				}
+				s[k] = old
+			}
+		}
+		f.fail["ListProfileLinkOwners"] = errBoom
+		if got, err := r.PreviewProfile(t.Context(), in); err == nil || got.Output != "" {
+			t.Fatalf("partial output on owner failure: %v %s", err, got.Output)
+		}
+		delete(f.fail, "ListProfileLinkOwners")
+		r.links = r.links.(previewRuleService).Service
+		p := &Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: in.Blocks}}}
+		r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return p, nil })
+		src, err := r.Load(t.Context(), nil, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.RootWithoutAttempt(t.Context(), nil, src, MarkupMarkdown)
+		want := "/B/shared/1000"
+		if aggregate {
+			want = "/B/p1001/1000"
+		}
+		if err != nil || out.Message.Body == nil || strings.Count(out.Message.Body.Text, want) != 2 || strings.Contains(out.Message.Body.Text, "/C/shared") {
+			t.Fatalf("pinned links: %+v %v", out.Message.Body, err)
 		}
 	}
 }

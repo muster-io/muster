@@ -71,7 +71,8 @@ func linkBlock(blocks []messageprofiles.Block) int {
 
 // Keep the Link rule context independent of the user's display limit and
 // order. A live document always supplies a concrete list, even when empty.
-func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, blocks []messageprofiles.Block, displayed []SourceAlert, preview bool) (*profileLinks, error) {
+func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, labels profileLabels, blocks []messageprofiles.Block, preview bool) (*profileLinks, error) {
+	src := labels.src
 	index := linkBlock(blocks)
 	if index < 0 {
 		return nil, nil
@@ -97,18 +98,27 @@ func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, b
 		}
 		sample.Alerts = append(sample.Alerts, *a)
 	}
+	var tail []SourceAlert
 	if src.ID == 0 {
 		legacySnapshotOrder(&sample)
+		tail = sample.Alerts[min(len(sample.Alerts), links.ReadAlerts):]
 		sample.Alerts = sample.Alerts[:min(len(sample.Alerts), links.ReadAlerts)]
+	}
+	var displayed []SourceAlert
+	if slices.ContainsFunc(blocks, func(b messageprofiles.Block) bool { return b.Kind == "alerts" && b.Settings["enabled"] != false }) {
+		displayed = labels.data.rows
 	}
 	out.owners = make([]linkOwner, 0, len(sample.Alerts)+len(displayed))
 	for _, a := range sample.Alerts {
 		out.owners = append(out.owners, ownerOf(a))
 	}
 	in := r.linkInput(&sample)
-	if src.TotalAlerts > links.ReadAlerts && len(displayed) > 0 {
-		// At most 20 displayed rows. Keep every original owner ahead of
-		// extra targets, even when the display sort reverses their order.
+	selection := links.Selection{IDs: ids, Preview: preview}
+	// Count before superseded and resolved filtering. A full read can
+	// leave fewer than 1000 eligible rows while still omitting others.
+	if len(tail) > 0 || src.ID != 0 && src.TotalAlerts > int64(len(src.Alerts)) {
+		// Annotation URLs always belong to the displayed Alert. Label
+		// rules need the first owner in the independent C-12 order.
 		loc := location(src.TimeZone)
 		in.Targets = in.Data.Alerts
 		for _, a := range displayed {
@@ -119,8 +129,12 @@ func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, b
 			out.owners = append(out.owners, owner)
 			in.Targets = append(in.Targets, alertData(a, loc))
 		}
+		selection.Owners = func(keys []string) (map[string][]links.LabelOwner, error) {
+			missing := labels.missingPairs(keys, displayed, sample.Alerts, blocks, out.placement)
+			return out.resolveOwners(ctx, r.q(db), r.orgID, src.ID, showResolved, tail, missing)
+		}
 	}
-	result, err := r.links.EvaluateProfile(ctx, db, in, links.Selection{IDs: ids, Preview: preview})
+	result, err := r.links.EvaluateProfile(ctx, db, in, selection)
 	if err != nil {
 		return nil, err
 	}

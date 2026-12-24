@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,8 +64,7 @@ type Input struct {
 	Route string
 	Data  templates.Data
 	// A profile may display rows outside the bounded C-12 template
-	// context. Those Alerts supply .Labels and .Value and their own
-	// annotation links, without changing .Alerts in any template.
+	// context. They supply their own annotation and Source links only.
 	Targets templates.Alerts
 }
 
@@ -110,6 +110,16 @@ func (s *Service) Evaluate(ctx context.Context, db DBTX, in Input) ([]Link, erro
 type Selection struct {
 	IDs     []string
 	Preview bool
+	// Owners supplies missing label values outside the template sample.
+	// Resolve only the scope keys of selected, matching rules, together.
+	Owners func([]string) (map[string][]LabelOwner, error)
+}
+
+// LabelOwner supplies .Labels for one distinct value of a scope key.
+// Its index identifies the original Alert even when it is not displayed.
+type LabelOwner struct {
+	Index  int
+	Labels templates.KV
 }
 
 // Candidate identifies the source Alert by its position in this Input, before
@@ -155,14 +165,27 @@ func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selectio
 	if err != nil {
 		return ProfileResult{}, err
 	}
-	env := s.newLookups(ctx, q).env()
 	common := map[string]string(in.Data.CommonLabels)
+	rules = slices.DeleteFunc(rules, func(r Rule) bool { return !matchers.All(r.compiled, common) })
+	var owners map[string][]LabelOwner
+	if selection.Owners != nil {
+		keys := make(map[string]bool)
+		for _, rule := range rules {
+			if rule.Scope.Type == ScopeLabelValue {
+				keys[rule.Scope.Label] = true
+			}
+		}
+		if len(keys) > 0 {
+			owners, err = selection.Owners(slices.Sorted(maps.Keys(keys)))
+			if err != nil {
+				return ProfileResult{}, err
+			}
+		}
+	}
+	env := s.newLookups(ctx, q).env()
 	var out ProfileResult
 	for _, r := range rules {
-		if !matchers.All(r.compiled, common) {
-			continue
-		}
-		links, err := s.ruleLinks(r, env, in, selection.Preview)
+		links, err := s.ruleLinks(r, env, in.Data, owners[r.Scope.Label], selection.Preview)
 		if err != nil {
 			out.Failed = true
 			if !selection.Preview {
@@ -176,8 +199,7 @@ func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selectio
 }
 
 // ruleLinks are the links of one rule, or the error of its template.
-func (s *Service) ruleLinks(r Rule, env templates.Env, in Input, preview bool) ([]Candidate, error) {
-	d := in.Data
+func (s *Service) ruleLinks(r Rule, env templates.Env, d templates.Data, extra []LabelOwner, preview bool) ([]Candidate, error) {
 	t, err := s.parse(r.URLTemplate)
 	if err != nil {
 		return nil, err
@@ -203,13 +225,18 @@ func (s *Service) ruleLinks(r Rule, env templates.Env, in Input, preview bool) (
 		return out, err
 	}
 	seen := map[string]bool{}
-	for i, a := range in.targets() {
+	for i, a := range d.Alerts {
 		v := a.Labels[r.Scope.Label]
 		if v == "" || seen[v] {
 			continue
 		}
 		seen[v] = true
 		if err := add(i, a.Labels, v); err != nil {
+			return nil, err
+		}
+	}
+	for _, owner := range extra {
+		if err := add(owner.Index, owner.Labels, owner.Labels[r.Scope.Label]); err != nil {
 			return nil, err
 		}
 	}

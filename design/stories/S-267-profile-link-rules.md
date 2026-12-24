@@ -20,6 +20,7 @@ files_touched:
   - internal/messageprofiles/projection.go
   - internal/messageprofiles/projection_test.go
   - internal/messages/message.go
+  - internal/messages/profilelinkowners.go
   - internal/messages/profilelinks.go
   - internal/messages/profilelinks_test.go
   - internal/messages/profilepreview.go
@@ -101,6 +102,23 @@ context. Compare plans and client allocations for both settings of the latest-ep
 14 and 17. In Compact and a legacy presentation, refire and then move an Alert and verify that neither
 the earlier episode nor its links return in the Root message.
 
+Repeat with 1000 newer Alerts followed by two with the same pod and different nodes. Showing the
+oldest row alone must never transfer links from the first owner in C-12 order. Show both rows, reverse
+their display order and check the owner's node in both hrefs. In a group of 1001 show just the newest
+row and two unique aggregate values, one found only on the oldest Alert. Check both URLs on that value,
+with 1000 Alerts in the template. Repeat both checks on the Stored Snapshot. Include a superseded
+membership inside the first 1000 and verify latest-episode, resolved visibility and exclusion handling.
+On PostgreSQL 14 and 17 measure the batched owner query with EXPLAIN (ANALYZE, BUFFERS) and client
+allocations, including large annotations. Check that two requested pairs on one owner return its labels
+once. Check that a complete sample, a hidden aggregate and an unmatched rule add no owner query.
+
+Move Links before Summary and compare the group rule's location in preview and delivery. Independently
+select eleven valid Information fields. Check that delivery preserves every field, while a compatible
+ten-field Compact channel can still use the preceding layout.
+Reorder all four parts of a compatible Compact layout through the preceding editor, before and
+after pinning. Keep its trailing Links line at the end. Preserve explicit profile moves and reset
+the preceding edit without changing the original order.
+
 **Failure check.** When two URLs match one displayed value, the first links the value and the other remains named beside it. Removing the label or shortening its row never moves either URL to a different Alert.
 
 ## Open questions
@@ -115,8 +133,12 @@ None.
   settings that the old layout can represent. A rule match or a Lookup result never chooses a renderer.
   At S-276 remove this temporary Compact boundary for new groups. Preview already uses the actual placement.
   Preserve the preceding compatibility checks independently of the new profile cases.
-- Use the already fetched display rows as additional link targets. Neither another Alert query nor a
-  larger template input is needed. Only the editor needs the source rule ID or the name behind an inline value.
+- Keep the C-12 template context bounded independently of the profile display order. A displayed row
+  supplies its own annotation and Source links. Beyond that context, use one scoped read in the same
+  transaction for missing original pairs of matching rules on eligible rows and displayed aggregates.
+  Choose each first owner before the display limit and return its labels once, without annotations.
+  Stored Snapshots already contain the required Alerts. Only the editor needs the source rule ID or
+  the name behind an inline value.
 - S-262 already freezes every channel's selected IDs before matching. Reuse that document and the existing
   permission and error handling. The evaluator needs the selection, original pairs and a read-only mode.
   Select IDs before the rule read limit. Carry membership identity from the scoped Alert read through the semantic blocks and expose only public
