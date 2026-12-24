@@ -280,3 +280,16 @@ func TestSafeDataMrkdwn(t *testing.T) {
 		t.Errorf("root template = %q, %v; want %q", out, err, want)
 	}
 }
+
+func TestCapKeepsGraphemes(t *testing.T) {
+	for _, c := range []string{"e\u0301", "👩‍💻", "🇫🇷", "🧑🏽"} {
+		prefix := strings.Repeat("x", ValueCap-len(ellipsis)-len(c)+1)
+		if got := Cap(prefix + c + "more"); got != prefix+ellipsis {
+			t.Fatalf("partial cluster %q at byte limit", got[len(prefix):])
+		}
+		exact := strings.Repeat("x", ValueCap-len(c)) + c
+		if Cap(exact) != exact {
+			t.Fatalf("lost exact final cluster %q", c)
+		}
+	}
+}

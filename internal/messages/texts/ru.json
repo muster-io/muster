@@ -68,6 +68,7 @@
   "duration.hours": "{count} ч",
   "duration.minutes": "{count} мин",
   "duration.seconds": "{count} с",
+  "profile.timeout": "Истекло время подтверждения для #{number}.",
   "profile.fallback": "Не удалось сформировать сообщение по заданным настройкам. Часть данных может отсутствовать.",
   "fallback.notice": "Шаблон сообщения этого маршрута не сработал, поэтому Muster показывает все метки.",
   "fallback.alert": "Алерт {number}",

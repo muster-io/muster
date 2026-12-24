@@ -168,7 +168,7 @@ func TestProfileLinkPlacements(t *testing.T) {
 
 func TestProfileLinkOriginalPairs(t *testing.T) {
 	g := linkSample()
-	prefix := strings.Repeat("x", ValueCap)
+	prefix := strings.Repeat("界", ValueCap/len("界")) + "x"
 	g.Alerts[0].Labels["pod"] = prefix + "20"
 	g.Alerts[1].Labels["pod"] = prefix + "2"
 	if Value(g.Alerts[0].Labels["pod"]) != Value(g.Alerts[1].Labels["pod"]) {

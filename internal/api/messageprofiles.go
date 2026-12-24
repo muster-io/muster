@@ -12,6 +12,7 @@ import (
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/publicid"
@@ -302,7 +303,7 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 			return nil, err
 		}
 	}
-	target, err := s.previewTarget(ctx, deref(b.DestinationId), false)
+	target, err := s.previewTarget(ctx, deref(b.DestinationId), b.Channel == "bridge")
 	if err != nil {
 		return nil, err
 	}
@@ -311,6 +312,7 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		"slack": messages.MarkupMrkdwn, "bridge": messages.MarkupCommonMark,
 	}[b.Channel]
 	input := messages.ProfileRequest{
+		BridgeLimit: bridge.PreviewBodyLimit(target.info),
 		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
 			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
 		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(deref(b.DestinationId)), Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
@@ -337,6 +339,22 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		}
 	}
 	out.Output, out.Format, out.Sample = preview.Output, gen.MessageProfilePreviewFormat(format), gen.MessageProfilePreviewSample(preview.Sample)
+	budget := preview.Budget
+	out.Budget = gen.ProfileRenderBudget{Basis: budget.Basis, Limit: budget.Limit, Used: budget.Used, Unit: budget.Unit,
+		Minimum: budget.Minimum, Fits: budget.Fits}
+	if format == messages.MarkupMrkdwn {
+		out.Budget.Blocks = &budget.Blocks
+	}
+	if format == messages.MarkupCommonMark {
+		out.Budget.RequestBytes = &budget.RequestBytes
+		if preview.ThreadEvent == nil {
+			out.Budget.TitleLength = &budget.TitleLength
+		}
+	}
+	out.Diagnostics = make([]gen.BlockDiagnostic, 0, len(preview.Diagnostics))
+	for _, d := range preview.Diagnostics {
+		out.Diagnostics = append(out.Diagnostics, gen.BlockDiagnostic{BlockId: d.BlockID, Stage: d.Stage, Reason: d.Reason})
+	}
 	out.RequiredService = profileServiceBlock(preview.Message.RequiredService)
 	if t := preview.ThreadEvent; t != nil {
 		var item gen.ProfilePreviewSection

@@ -241,16 +241,11 @@ func FitAttached(m Message, fits func(Message) bool) Message {
 		return m
 	}
 	prefix := strings.TrimSuffix(*line, title)
-	runes := []rune(title)
+	size := utf8.RuneCountInString(title)
 	best := prefix + ellipsis
-	for lo, hi := 1, len(runes)-1; lo <= hi; {
+	for lo, hi := 1, size-1; lo <= hi; {
 		mid := (lo + hi) / 2
-		// Keep the zero-width space that neutralizes an @ together with it.
-		n := mid
-		if runes[mid-1] == '@' && runes[mid] == '\u200b' {
-			n--
-		}
-		*line = prefix + string(runes[:n]) + ellipsis
+		*line = prefix + shortNeutral(title, mid)
 		if fits(m) {
 			best, lo = *line, mid+1
 		} else {
@@ -263,11 +258,18 @@ func FitAttached(m Message, fits func(Message) bool) Message {
 
 // cutEnd removes at least over characters from the end of s, at a character boundary, ending it with "…".
 func cutEnd(s string, over int) string {
-	n := utf8.RuneCountInString(s) - over - utf8.RuneCountInString(ellipsis)
-	if n <= 0 {
-		return ellipsis
+	return shortNeutral(s, max(utf8.RuneCountInString(s)-over, 1))
+}
+
+// Keep the zero-width space that neutralizes an @ together with it.
+// Raw alert values are shortened before neutralizing. A composed title
+// or footer has already been neutralized.
+func shortNeutral(s string, limit int) string {
+	out, whole := fitGraphemes(s, limit, 0)
+	if !whole && strings.HasSuffix(out, "@"+ellipsis) {
+		return strings.TrimSuffix(out, "@"+ellipsis) + ellipsis
 	}
-	return string([]rune(s)[:n]) + ellipsis
+	return out
 }
 
 // cloneMessage copies the parts of m that shortening changes.

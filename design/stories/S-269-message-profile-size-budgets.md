@@ -7,23 +7,31 @@ layer: L2
 depends_on: [S-268, S-211]
 covers: [C-44.FR-15, C-44.FR-33, C-44.AC-15, C-12.FR-6, C-12.FR-11]
 files_touched:
-  - internal/messages/profilebudget.go
-  - internal/messages/profilebudget_test.go
-  - internal/messages/shorten.go
-  - internal/messages/shorten_test.go
-  - internal/messages/safe.go
-  - internal/messages/fallback.go
-  - internal/messages/profilepreview.go
-  - internal/messages/profilealerts.go
-  - internal/messages/profilelinks.go
-  - internal/messages/texts/en.json
-  - internal/messages/texts/ru.json
   - api/openapi.yaml
   - api/README.md
-  - internal/api/problem.go
-  - internal/api/server_test.go
-  - internal/messages/message.go
-  - internal/messages/message_test.go
+  - internal/api/messageprofiles.go
+  - internal/api/messageprofiles_test.go
+  - internal/messageprofiles/validate.go
+  - internal/messageprofiles/validate_test.go
+  - internal/messages/profilebudget.go
+  - internal/messages/profilebudget_test.go
+  - internal/messages/profilemeasure.go
+  - internal/messages/profilemeasure_test.go
+  - internal/messages/profilepreview.go
+  - internal/messages/profileheading_test.go
+  - internal/messages/profilelabels_test.go
+  - internal/messages/profilelinks_test.go
+  - internal/messages/profiletemplates.go
+  - internal/messages/profilethread.go
+  - internal/messages/profilealerts.go
+  - internal/messages/profilelinks.go
+  - internal/messages/profileservice.go
+  - internal/messages/safe.go
+  - internal/messages/safe_test.go
+  - internal/messages/shorten.go
+  - internal/messages/shorten_test.go
+  - internal/messages/texts/en.json
+  - internal/messages/texts/ru.json
   - test/e2e/message_profile_size_budgets_test.go
 acceptance:
   - "[C-44.FR-15, C-44.AC-15] At each channel boundary, one unit below and above it, the preview explains every discarded block. Overflow counts and surviving links describe exactly the visible rows. A failed profile still produces the protected minimum. The final overflow link carries separate counts of omitted firing and resolved Alerts, excluding hidden rows."
@@ -61,7 +69,11 @@ issue: 998
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-POST a long Unicode draft at each limit with active and resolved rows, several assignees and a bad optional block. Compare ordered diagnostics and counts with the rendered output. Corrupt the pinned fixture on an isolated test database and prove the minimum path works without it.
+POST a Unicode draft to `previewMessageProfile` with a real group and with the example. Check the existing source and Destination permissions, an invalid priority and a previously valid request. Check one below, exactly at and one above 16,383 Mattermost code points, 4096 Telegram UTF-16 units after HTML parsing, 3000 Slack section characters and 50 blocks. Check the Bridge cached limit and the 500-character floor without cached information, the independent 512-character title and the 1 MiB JSON request boundary including escaping, fallback and envelope overhead. Record the basis of each measurement. S-270 through S-273 compare actual requests, test markers, Mentions, actions, Slack fields and notification text and the final Bridge envelopes with the fakes.
+
+Verify all six reductions, stable ties, the first fit, an omitted or disabled Service, assignment and warning protection, Thread event text and button restrictions. Compare diagnostics by occurrence, released label and annotation pairs, original Alert ownership, remaining links and both eligible counts after each cut in English and Russian. Exercise composite emoji, combining marks, markup and the 4 KiB value cap. Check that two faulty templates execute once per occurrence, survive shortening as independent causes and never mutate live state from preview. Run `TestMessageProfileTemplateRecovery` alongside `TestMessageProfileSizeBudgets`. Corrupt the pinned fixture on an isolated test database and verify one independent minimum without filtered values, unrelated actions or extra sends.
+
+Keep the earlier byte-cap and original-pair regression checks on Telegram with three-byte characters. This crosses the 4 KiB input cap while keeping the combined output within Telegram's limit. Test the corresponding whole-message overflow separately.
 
 **Failure check.** No split grapheme, open markup, broken link, accidental mention or partial strike survives. Never restore hidden buttons, disclose excluded labels or emit a second message to fit content.
 
@@ -71,6 +83,10 @@ None.
 
 ## Notes
 
+- The API handler owns the authorized Bridge cache lookup and result mapping. The validator owns per-occurrence priority. Measure effective sections and the available JSON representation in this story. Only an adapter knows the complete native payload and Destination-specific additions, so it supplies that final measurement in S-270 through S-273. Delivery renders a shared Desired state per markup. Never shorten it to an arbitrary Destination's cached limit.
+- Reuse the existing extended grapheme implementation for byte and character caps. Keep the existing production reader and the C-38 shortening order through S-276.
+- For S-273, supply the selected Connection's `limits.max_body_length` and build the real request for each candidate through `messages.ProfileRequest.NativePayload`. Pass the uncut CommonMark body, plain title without the separate emoji and complete encoded request to `messages.MeasureProfile`. Both SDKs accept at most 1,048,576 bytes inclusive for that entire JSON body, including addressing, fallback text, blocks, actions, Mentions and escaping. The body range is 500 to 100,000 code points. Measure the shared Desired state against the protocol ceiling before selecting a particular Connection.
+- Keep a separate ASCII regression at and above the 4 KiB cap alongside the multibyte Telegram examples.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): keep a protected minimum when blocks fail or a message is too long`.
 

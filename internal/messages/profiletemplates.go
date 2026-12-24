@@ -154,6 +154,10 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 				text = templates.StripTokens(text)
 			}
 			line := Neutralize(text)
+			if section.lines == nil {
+				section.lines = make(map[int]string)
+			}
+			section.lines[j] = line
 			block.Rows[j] = profileRow(a)
 			block.Rows[j].Line = line
 		}
@@ -298,7 +302,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 			return rd, nil
 		}
 	}
-	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
+	in := ProfileRequest{BridgeLimit: bridgeMaximum, PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
 	if p.Line != "" {
 		for i, b := range in.Blocks {
 			if b.Kind == "alerts" {
@@ -332,6 +336,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	set := settings{exclusions: p.Exclusions, teamLabel: p.TeamLabel, severityLabel: p.SeverityLabel}
 	out := r.renderProfile(ProfilePreview{}, src, in, data, set, m)
 	if !p.Legacy {
+		m.RequiredService = out.Message.RequiredService
 		// Buttons still come from the signed frame and the Destination.
 		// An editor's button labels must not become a second action list.
 		for _, b := range out.Message.Blocks {
@@ -361,6 +366,12 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	}
 	if p.Root != "" {
 		m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
+	}
+	if slices.ContainsFunc(out.Diagnostics, func(d BlockDiagnostic) bool {
+		return d.Stage == "assignees" || d.Stage == "notices" || d.Stage == "minimum"
+	}) {
+		service, _ := out.serviceArea()
+		m.fitService(service)
 	}
 	return Rendered{Message: m, KeyID: key}, nil
 }
@@ -407,6 +418,13 @@ func (r *Renderer) profileMinimum(src *Source) Rendered {
 	m, _ := r.frame(src, language(src.Route.Language), false, LayoutSettings{})
 	m.Heading.Title = ""
 	m.Buttons = nil
-	m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
+	m.RequiredService = profileService(src, nil, false)
+	m.RequiredService.Items = append([]ProfileNotice{{Field: "warning", Text: T(m.Language, "profile.fallback", nil), Required: true}}, m.RequiredService.Items...)
+	for i, item := range m.RequiredService.Items {
+		if item.Field == "assignees" {
+			m.RequiredService.Items[i].Text = briefAssignees(src, true)
+		}
+	}
+	m.fitService(m.RequiredService)
 	return Rendered{Message: m}
 }

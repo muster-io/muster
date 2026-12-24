@@ -478,7 +478,7 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 		thread["template"], thread["format"] = p.Line, "d"
 	}
 	custom := cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice))
-	in := ProfileRequest{Event: queued.Event, Blocks: ch.Blocks, Thread: thread, AckTimeoutNotice: &custom, PreviewRequest: PreviewRequest{Format: queued.Markup}}
+	in := ProfileRequest{BridgeLimit: bridgeMaximum, Event: queued.Event, Blocks: ch.Blocks, Thread: thread, AckTimeoutNotice: &custom, PreviewRequest: PreviewRequest{Format: queued.Markup}}
 	in = in.withThread()
 	input, err := r.threadInput(ctx, db, src, queued, in)
 	if err != nil {
@@ -531,6 +531,7 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 	notice := event == EventAckTimeout && len(input.bodies) == 0
 	current := input.current
 	rows := threadRows(event) && (current || len(src.Alerts) > 0) && len(in.Blocks) > 0
+	var data profileData
 	if notice || rows {
 		if rows {
 			in.Event = EventAlertsAdded
@@ -545,7 +546,6 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 				sample.Alerts[i].sampleIndex = i + 1
 			}
 		}
-		var data profileData
 		var err error
 		if rows {
 			data, err = r.loadProfileData(ctx, r.q(db), &sample, in.Blocks, set.exclusions)
@@ -651,6 +651,7 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 		res.Output = text
 	}
 	res.Message = m
+	res.fitProfile(src, in, data, set, m)
 	return res, nil
 }
 

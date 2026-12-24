@@ -110,7 +110,7 @@ func TestProfileDistinctValuesAndRows(t *testing.T) {
 
 func TestProfileShortenedValueLeavesOtherOccurrences(t *testing.T) {
 	g := source("firing", 1)
-	g.Alerts[0].Labels["long"] = strings.Repeat("x", ValueCap+1)
+	g.Alerts[0].Labels["long"] = strings.Repeat("界", ValueCap/len("界")+1)
 	r := withFake(t, &fakeQueries{group: g})
 	s := map[string]any{"labels": []string{"long"}}
 	p, err := r.PreviewProfile(t.Context(), ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML}, Blocks: []messageprofiles.Block{

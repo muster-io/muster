@@ -6,7 +6,6 @@ package messages
 import (
 	"html"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/templates"
 )
@@ -42,16 +41,10 @@ func Neutralize(s string) string {
 	return b.String()
 }
 
-// Cap cuts s to at most ValueCap bytes at a character boundary, ending it with "…".
+// Cap cuts s to at most ValueCap bytes at a grapheme boundary, ending it with "…".
 func Cap(s string) string {
-	if len(s) <= ValueCap {
-		return s
-	}
-	cut := ValueCap - len(ellipsis)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + ellipsis
+	out, _ := fitGraphemes(s, 0, ValueCap)
+	return out
 }
 
 // Value is an alert value made safe and neutral: without the characters of Mention tokens, cut to ValueCap, with its
