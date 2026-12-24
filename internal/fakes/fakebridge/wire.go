@@ -90,12 +90,16 @@ func (f *Fake) decodeMessage(w http.ResponseWriter, r *http.Request, name string
 				fields["layout"] = layout
 			}
 		} else if !isThread {
-			if obj, ok := layout.(map[string]any); ok && obj["blocks"] != nil {
-				return errors.New("unadvertised structured_blocks")
+			// The sender may still have the previous capabilities cached.
+			// Ignore the complete optional projection, including a damaged
+			// one. A plain Compact layout still has its strict order check.
+			obj, ok := layout.(map[string]any)
+			_, blocks := obj["blocks"]
+			_, number := obj["show_number"]
+			_, word := obj["show_status_word"]
+			if ok && !blocks && !number && !word {
+				fields["layout"] = layout
 			}
-			// The old fake remains strict about the Compact order. A new
-			// sender must never send a blocks-only layout on this path.
-			fields["layout"] = layout
 		}
 	}
 	if fields["layout"] == nil {

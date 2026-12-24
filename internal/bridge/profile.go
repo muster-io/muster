@@ -108,7 +108,11 @@ func visibleRows(rows []messages.ProfileRow, m messages.Message, valuesOnly bool
 		if row.Line == "" {
 			v.Labels, v.Annotations = visibleItems(row.Labels, valuesOnly), visibleItems(row.Annotations, valuesOnly)
 		} else {
-			v.Line = new(templates.ReplaceTokens(row.Line, tokenText))
+			text, ok := plainLine(row.Line)
+			if !ok {
+				return nil
+			}
+			v.Line = &text
 		}
 		out = append(out, v)
 	}
@@ -116,8 +120,13 @@ func visibleRows(rows []messages.ProfileRow, m messages.Message, valuesOnly bool
 }
 
 func visibleBlock(m messages.Message, b messages.ProfileBlock, fallback string) gen.StructuredBlock {
+	rows := visibleRows(b.Rows, m, b.Format == "values")
+	if len(b.Rows) != 0 && rows == nil {
+		// Never combine some of the rows with a fallback for all of them.
+		return gen.StructuredBlock{Id: b.ID, Kind: b.Kind, Format: "commonmark", Fallback: fallback}
+	}
 	out := gen.StructuredBlock{Id: b.ID, Kind: b.Kind, Format: cmp.Or(b.Format, "plain"), Fallback: fallback,
-		Rows: visibleRows(b.Rows, m, b.Format == "values"), Items: visibleItems(b.Items, b.Format == "values"), Links: visibleLinks(b.Links)}
+		Rows: rows, Items: visibleItems(b.Items, b.Format == "values"), Links: visibleLinks(b.Links)}
 	if b.Source != "" {
 		out.Origin = &b.Source
 		if b.Source == "all" {
@@ -159,7 +168,8 @@ func visibleBlock(m messages.Message, b messages.ProfileBlock, fallback string) 
 
 // Only visible, post-template occurrences participate. In particular a
 // profile never inherits the old Labels, title or order from its frame.
-func profileContent(m messages.Message, i Info, head string, test bool) (string, []gen.StructuredBlock) {
+func (t profileTarget) profileContent(m messages.Message, head string) (string, []gen.StructuredBlock) {
+	i := t.info
 	const format = messages.MarkupCommonMark
 	var lines []string
 	var blocks []gen.StructuredBlock
@@ -173,7 +183,7 @@ func profileContent(m messages.Message, i Info, head string, test bool) (string,
 			blocks = append(blocks, visibleBlock(m, part, body))
 		}
 	}
-	if test {
+	if t.test {
 		text := messages.TestMark(m.Language)
 		add(messages.ProfileBlock{ID: "test_marker", Kind: "test_marker", Text: text}, messages.EscapeCommonMark(text))
 	}
@@ -181,6 +191,10 @@ func profileContent(m messages.Message, i Info, head string, test bool) (string,
 		add(messages.ProfileBlock{ID: "mentions", Kind: "mentions", Format: "commonmark"}, head)
 	}
 	for _, b := range m.Blocks {
+		if b.Header != nil && t.reply {
+			// A final reply carries its linked title in the body, once.
+			add(messages.ProfileBlock{ID: b.ID, Kind: "thread_event", Format: "commonmark"}, m.ProfileText(b, format))
+		}
 		if b.Header != nil || b.Kind == "buttons" {
 			continue
 		}
@@ -203,13 +217,13 @@ func profileContent(m messages.Message, i Info, head string, test bool) (string,
 // profileTarget contains the immutable input to one operation. Only the
 // selected projection changes between shortening attempts.
 type profileTarget struct {
-	info         Info
-	call         delivery.Call
-	channel      string
-	connection   int64
-	threadRef    string
-	test, edit   bool
-	replyAddress *ReplyAddress
+	info              Info
+	call              delivery.Call
+	channel           string
+	connection        int64
+	threadRef         string
+	test, edit, reply bool
+	replyAddress      *ReplyAddress
 }
 
 type profileEnvelope struct {
@@ -224,7 +238,10 @@ func (t profileTarget) render(m messages.Message) (profileEnvelope, messages.Pro
 	var out profileEnvelope
 	var head string
 	list := []gen.Mention{}
-	if t.test || t.edit {
+	// FinalEdit retains the Root profile for fitting, but after the edit
+	// window the worker sends that content in a Quiet Thread reply.
+	final := t.reply && m.Kind == messages.KindRoot
+	if t.test || t.edit || final {
 		m = withFooterIn(m, t.connection)
 	} else {
 		out.recipients = withTemplateTokens(t.call, m)
@@ -239,11 +256,11 @@ func (t profileTarget) render(m messages.Message) (profileEnvelope, messages.Pro
 			m, list, _ = withFooterMention(m, t.connection, t.info, list)
 		}
 	}
-	body, blocks := profileContent(m, t.info, head, t.test)
+	body, blocks := t.profileContent(m, head)
 	payload := messages.ProfilePayload{Body: body}
-	notify := !t.test && !t.edit && t.call.Loudness == groups.Loud
+	notify := !t.test && !t.edit && !final && t.call.Loudness == groups.Loud
 	var wire any
-	if m.Kind == messages.KindReply {
+	if t.reply || m.Kind == messages.KindReply {
 		var layout *gen.ThreadLayout
 		if len(blocks) != 0 {
 			layout = &gen.ThreadLayout{Blocks: blocks}
@@ -331,13 +348,51 @@ func ProfilePayload(raw []byte, channel string, test bool) func(messages.Profile
 	i, _ := cachedInfo(raw)
 	t := profileTarget{info: i, channel: channel, test: test}
 	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		// An event without its required Timeline entry has section
+		// diagnostics, but no message to measure or send.
+		if len(p.Message.Blocks) == 0 {
+			return messages.ProfilePayload{}
+		}
 		if !test {
-			p.Message.Buttons = slices.Clone(p.Message.Buttons)
-			for n := range p.Message.Buttons {
-				p.Message.Buttons[n].ActionID = "preview"
-			}
+			p.Message = unsignedPreview(p.Message)
 		}
 		_, payload := t.render(p.Message)
 		return payload
+	}
+}
+
+func unsignedPreview(m messages.Message) messages.Message {
+	m.Buttons = slices.Clone(m.Buttons)
+	for n := range m.Buttons {
+		m.Buttons[n].ActionID = "preview"
+	}
+	return m
+}
+
+// ProfilePreviewButtons applies the same selection as buttonsOf to the public
+// sections. Leave the Message intact for the Thread commands line when
+// the bridge cannot display buttons.
+func ProfilePreviewButtons(raw []byte, p *messages.ProfilePreview) {
+	i, _ := cachedInfo(raw)
+	block := &messages.ButtonBlock{Items: []messages.ProfileButton{}}
+	var labels []string
+	for _, b := range selectedButtons(unsignedPreview(p.Message), i) {
+		label := cutEnd(b.Label, maxLabel)
+		block.Items = append(block.Items, messages.ProfileButton{Command: b.Command, Argument: b.Argument, Label: label})
+		labels = append(labels, messages.EscapeCommonMark(label))
+	}
+	if event := p.ThreadEvent; event != nil && event.Buttons != nil {
+		event.Buttons = block
+	}
+	for n := range p.Sections {
+		s := &p.Sections[n]
+		if s.Block.Buttons == nil {
+			continue
+		}
+		s.Block.Buttons = block
+		s.Output = strings.Join(labels, " · ")
+		if len(labels) == 0 {
+			s.Status = "empty"
+		}
 	}
 }

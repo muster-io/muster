@@ -22,6 +22,7 @@ files_touched:
   - internal/bridge/envelope.go
   - internal/bridge/delivery.go
   - internal/bridge/profile.go
+  - internal/bridge/profileline.go
   - internal/bridge/profile_test.go
   - internal/bridge/testmsg.go
   - internal/bridge/conformance.go
@@ -37,6 +38,7 @@ files_touched:
   - internal/messageprofiles/query.sql
   - internal/messages/message.go
   - internal/messages/profiletemplates.go
+  - internal/messages/profilepreview.go
   - internal/messages/profilebudget.go
   - internal/messages/profileprojection_test.go
   - internal/messages/profilemeasure.go
@@ -44,6 +46,7 @@ files_touched:
   - internal/fakes/fakebridge/fakebridge.go
   - internal/fakes/fakebridge/fakebridge_test.go
   - internal/fakes/fakebridge/messages.go
+  - internal/fakes/fakebridge/events.go
   - internal/fakes/fakebridge/wire.go
   - test/e2e/bridge_check_test.go
   - test/e2e/bridge_example_test.go
@@ -121,6 +124,17 @@ generation. Compare the spec with the parent using the pinned oasdiff and the CI
   and `TestBridgeExampleFlows` with one and two replicas on the verification host. Check the exact PASS and SKIP
   results. Compare preview, an inert test and a real Root, edit and Thread on the fake. Check a mixed resolved row,
   hidden data, old inputs, denied actions, changed targets and independent Pages. Confirm zero group effects from tests.
+- Run `TestBridgeProfileFinalReply` after the edit window with both values of `structured_blocks`. Read the saved profile in the
+  worker, send one Quiet final reply with the original Thread reference and count the linked title only once.
+  Compare preview, test and delivery with no buttons and the protocol minimum
+  of two, including Reminder previews. Exercise a stored one-button limit defensively in a unit test. A new info
+  with that value still fails protocol validation.
+  Check the diagnostic for created and acknowledged without a Timeline entry over HTTP.
+- In `TestBridgeProfileCorpus` and `TestBridgeProfilePlainLine` compare literal punctuation, escaped data and a formatted Line with its
+  visible plain text, resolved emoji and links. Use the whole block fallback when that text cannot be recovered
+  reliably. Check 429 and 403 on info refresh before sending, including a refresh after a hold check. Revoke blocks
+  before a post and an edit and check one body. Press the latest reply buttons after replacement and removal in
+  `TestThreadReplyEditedButtons`.
 - For the SDK handoff record the exact candidate revision, matching spec URL, immutable local image and digests.
   Run the previous 0.2.5 and candidate combinations with the old and new example on the isolated host as the SDKs
   land, verifying each digest before use. Preserve the normal published workflow. No publication is needed for this check.
@@ -131,6 +145,9 @@ None.
 
 ## Notes
 
+- The profile preview needs the same Route durations as the Bridge adapter. The fake dispatches button presses
+  from its events handler. Both paths are included to check the controls actually available in a message.
+  Convert only unambiguous CommonMark Lines to a plain structured field without adding a parser dependency.
 - The three checks stay in one change because both schema copies, the fake, the shared compatibility fixtures and
   the real per-target requests must describe the same wire format. The extra paths follow the existing profile
   projection and C-38 test flow, including scoped reads after the limiter. The CLI runs the Bridge conformance code.

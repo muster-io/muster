@@ -53,6 +53,16 @@
        {"resolved":true,"resolved_emoji":"✅","annotations":[{"name":"summary","values":[{"value":"finished"}]}]}
      ],"fallback":"[a](https://example.org/log)\n✅ finished"}],
      "body":"[a](https://example.org/log)\n✅ finished", "expected":"blocks", "display":["[a](https://example.org/log)\n✅ finished"]},
+    {"name":"plain-line",
+     "blocks":[{"id":"lines","kind":"alerts","format":"b","resolved_style":"emoji","rows":[
+       {"resolved":false,"line":"*literal* _key_ \\"},
+       {"resolved":true,"resolved_emoji":"✅","line":"x_y","links":[{"label":"log","url":"https://example.org/log"}]}
+     ],"fallback":"\\*literal\\* \\_key\\_ \\\\\n✅ **x\\_y** [log](https://example.org/log)"}],
+     "body":"\\*literal\\* \\_key\\_ \\\\\n✅ **x\\_y** [log](https://example.org/log)", "expected":"blocks",
+     "display":["\\*literal\\* \\_key\\_ \\\\\n✅ **x\\_y** [log](https://example.org/log)"]},
+    {"name":"complex-line",
+     "blocks":[{"id":"complex","kind":"alerts","format":"commonmark","fallback":"✅ [**x\\_y**](https://example.org/log)"}],
+     "body":"✅ [**x\\_y**](https://example.org/log)", "expected":"blocks", "fallback_ids":["complex"], "display":["✅ [**x\\_y**](https://example.org/log)"]},
     {"name":"damaged-last",
      "blocks":[{"id":"one","kind":"custom_text","format":"plain","text":"First","fallback":"First"},
                {"id":"two","kind":"alerts","format":"b","fallback":"Second","rows":[{"resolved":"false"}]}],

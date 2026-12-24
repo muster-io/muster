@@ -12,10 +12,12 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/delivery"
@@ -193,13 +195,27 @@ func TestBridgeProfileCorpus(t *testing.T) {
 					for _, v := range seen["blocks"].([]any) {
 						b := v.(map[string]any)
 						display = append(display, b["fallback"].(string))
-						if b["kind"] == "future_extension" {
+						if b["kind"] == "future_extension" || b["kind"] == "alerts" && b["format"] == "commonmark" {
 							fallback = append(fallback, b["id"].(string))
 						}
 					}
 				}
+				if tc.Expected == "blocks" && !reflect.DeepEqual(seen["blocks"], tc.Blocks) {
+					t.Fatalf("%s: typed fields changed: %+v", tc.Name, seen["blocks"])
+				}
 				if !slices.Equal(display, tc.Display) || !slices.Equal(fallback, tc.FallbackIDs) {
 					t.Fatalf("%s displayed %v, fallback %v", tc.Name, display, fallback)
+				}
+				if op.root && (tc.Name == "mixed" || tc.Name == "damaged-last" || tc.Name == "attached") {
+					// A request prepared before revocation still carries a
+					// sound envelope. Keep exactly that body and no layout.
+					configure(t, f, `{"capabilities":{"structured_blocks":false}}`)
+					send("revoked-"+tc.Name, op.method, op.path, input, status)
+					revoked := lastProfileJSON(t, op.name, f.Messages())
+					if revoked["layout"] != nil || revoked["body"] != input["body"] {
+						t.Fatalf("%s after revocation: %v", tc.Name, revoked)
+					}
+					configure(t, f, `{"capabilities":{"structured_blocks":true,"edit_thread_replies":true}}`)
 				}
 			}
 		})
@@ -713,6 +729,192 @@ func TestBridgeProfileLineMention(t *testing.T) {
 		line := (*b.Rows)[0]
 		if line.Line == nil || *line.Line != "@\u200bops" || line.Labels != nil || line.Annotations != nil || !strings.Contains(b.Fallback, *line.Line) {
 			t.Fatalf("wrong visible Line %+v", line)
+		}
+	}
+}
+
+func TestBridgeProfilePlainLine(t *testing.T) {
+	m := bridgeProfileMessage(t, false)
+	b := &m.Blocks[5]
+	const literal = "*literal* _key_ \\"
+	b.Rows = []messages.ProfileRow{
+		{Line: messages.EscapeCommonMark(literal)},
+		{Line: "**" + messages.EscapeCommonMark("x_y") + "**", Resolved: true,
+			Links: []messages.ProfileLink{{Name: "log", Href: runbook}}},
+	}
+	target := profileTarget{info: infoOf(t, profileFlags(true, false)), edit: true}
+	alerts := func() gen.StructuredBlock {
+		t.Helper()
+		wire, err := target.fit(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []gen.StructuredBlock
+		for _, block := range *wire.edit.Layout.Blocks {
+			if block.Id == b.ID {
+				found = append(found, block)
+			}
+		}
+		if len(found) != 1 || strings.Count(wire.edit.Body, found[0].Fallback) != 1 ||
+			found[0].Fallback != m.ProfileText(*b, messages.MarkupCommonMark) {
+			t.Fatalf("expected one complete Alerts block: %+v", wire.edit)
+		}
+		return found[0]
+	}
+	typed := alerts()
+	if typed.Rows == nil || len(*typed.Rows) != 2 || !strings.Contains(typed.Fallback, "**x\\_y**") ||
+		!strings.Contains(typed.Fallback, "✅") || !strings.Contains(typed.Fallback, runbook) {
+		t.Fatalf("missing Line fallback or rows: %+v", typed)
+	}
+	first, second := (*typed.Rows)[0], (*typed.Rows)[1]
+	if first.Line == nil || *first.Line != literal || second.Line == nil || *second.Line != "x_y" ||
+		!second.Resolved || second.ResolvedEmoji == nil || *second.ResolvedEmoji != "✅" ||
+		second.Links == nil || len(*second.Links) != 1 || (*second.Links)[0].Url != runbook {
+		t.Fatalf("typed data = %+v, %+v", first, second)
+	}
+	for _, raw := range []string{"x_y", "**x_y**"} {
+		b.Rows[1].Line = raw
+		block := alerts()
+		if block.Rows == nil || len(*block.Rows) != 2 || (*block.Rows)[1].Line == nil || *(*block.Rows)[1].Line != "x_y" {
+			t.Fatalf("missing literal identifier for %q: %+v", raw, block)
+		}
+	}
+	for _, complex := range []string{"[**x\\_y**](https://example.org/log)", "**bold** and *text*", "*literal", "\\q", "one\ntwo"} {
+		b.Rows[1].Line = complex
+		got := alerts()
+		if got.Rows != nil || got.Format != "commonmark" || !strings.Contains(got.Fallback, complex) ||
+			!strings.Contains(got.Fallback, "✅") || !strings.Contains(got.Fallback, runbook) {
+			t.Fatalf("incomplete fallback for %q: %+v", complex, got)
+		}
+	}
+}
+
+func TestBridgeProfileInfoFailure(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		answer http.HandlerFunc
+		kind   delivery.OutcomeKind
+	}{
+		{429, answerJSON(429, problemJSON, `{"class":"rate_limited","scope":"bot"}`, "Retry-After", "7"), delivery.OutcomeRetryAfter},
+		{403, answerJSON(403, problemJSON, `{"class":"forbidden","detail":"refused"}`), delivery.OutcomeFatal},
+	} {
+		for _, after := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/after-hold=%t", tc.status, after), func(t *testing.T) {
+				e := newAdapterEnv(t, profileFlags(true, true))
+				m := bridgeProfileMessage(t, false)
+				c := call(groups.Quiet, "publish")
+				if o := e.adapter.Publish(t.Context(), c, m); o.Kind != delivery.OutcomeOK {
+					t.Fatalf("initial post %+v", o)
+				}
+				e.bridge.answer("info", tc.answer)
+				if after {
+					c.CheckConnectionHold = func(context.Context) *delivery.Outcome {
+						e.clock.Advance(DefaultInfoMaxAge)
+						return nil
+					}
+				} else {
+					e.clock.Advance(DefaultInfoMaxAge)
+				}
+				o := e.adapter.Update(t.Context(), c, "m1", m)
+				if o.Kind != tc.kind || o.Status != tc.status || !o.NotSent || o.Unanswered ||
+					len(e.bridge.requests("info")) != 2 || len(e.bridge.requests("post")) != 1 || len(e.bridge.requests("edit")) != 0 {
+					t.Fatalf("refresh %+v, requests %+v", o, e.bridge.seen())
+				}
+				if tc.status == 429 && (o.RetryAfter != 7*time.Second || o.Scope != delivery.ScopeConnection) {
+					t.Fatalf("lost Connection rate limit %+v", o)
+				}
+			})
+		}
+	}
+}
+
+func TestBridgeProfileButtonLimits(t *testing.T) {
+	// Negotiation requires at least two buttons. A historical cached
+	// value of one still has to yield the same selection on every path.
+	for _, limit := range []int{0, 1, 2} {
+		raw := validInfo(t, func(v map[string]any) {
+			if limit == 0 {
+				delete(at(v, "capabilities"), "buttons")
+				return
+			}
+			at(v, "capabilities.buttons")["max_per_message"] = limit
+		})
+		if _, err := ParseInfo(raw); (err != nil) != (limit == 1) {
+			t.Fatalf("unexpected negotiated limit %d: %v", limit, err)
+		}
+		i, err := DecodeInfo(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := bridgeProfileMessage(t, false)
+		p := messages.ProfilePreview{Message: m, Sections: []messages.ProfileSection{
+			{Status: "rendered", Block: messages.ProfileBlock{Kind: "buttons", Buttons: &messages.ButtonBlock{}}},
+		}}
+		ProfilePreviewButtons(raw, &p)
+		section := p.Sections[0]
+		items := section.Block.Buttons.Items
+		if len(items) != limit || limit == 0 && (section.Status != "empty" || section.Output != "") {
+			t.Fatalf("limit %d: %+v", limit, section)
+		}
+		for _, target := range []profileTarget{{info: i}, {info: i, edit: true}, {info: i, test: true}} {
+			wire, err := target.fit(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, body := wire.post.Buttons, wire.post.Body
+			if target.edit {
+				sent, body = wire.edit.Buttons, wire.edit.Body
+			}
+			preview := ProfilePayload(raw, "room", target.test)(p)
+			if len(sent) != limit || body != preview.Body || strings.Contains(body, "snooze 1h") != (limit == 0) {
+				t.Fatalf("limit %d: buttons %+v, body %q, preview %q", limit, sent, body, preview.Body)
+			}
+			for n, b := range sent {
+				if items[n].Label != b.Label || items[n].Command != m.Buttons[n].Command || !strings.Contains(section.Output, messages.EscapeCommonMark(b.Label)) {
+					t.Fatalf("wrong controls %+v, %+v", section, sent)
+				}
+			}
+		}
+
+		reminder := replyMessage("Reminder")
+		reminder.Buttons = []messages.Button{{Label: "Still on it", Command: "still_on_it", ActionID: "a1"}, {Label: "Unack", Command: "unacknowledge", ActionID: "a2"}}
+		messages.StructureThread(&reminder, messages.EventReminder)
+		p = messages.ProfilePreview{Message: reminder, ThreadEvent: &messages.ThreadPresentation{Buttons: reminder.Blocks[0].Buttons}}
+		ProfilePreviewButtons(raw, &p)
+		reply, err := (profileTarget{info: i, reply: true}).fit(reminder)
+		if err != nil || len(reply.reply.Buttons) != limit || len(p.ThreadEvent.Buttons.Items) != limit {
+			t.Fatalf("Reminder limit %d: %+v, %+v, %v", limit, p.ThreadEvent.Buttons, reply.reply, err)
+		}
+		for n, b := range reply.reply.Buttons {
+			if p.ThreadEvent.Buttons.Items[n].Label != b.Label || b.Data != reminder.Buttons[n].ActionID {
+				t.Fatalf("Reminder limit %d: %+v, %+v", limit, p.ThreadEvent.Buttons, reply.reply.Buttons)
+			}
+		}
+	}
+}
+
+func TestBridgeProfileFinalReplyBudget(t *testing.T) {
+	for _, blocks := range []bool{false, true} {
+		target := profileTarget{info: infoOf(t, profileFlags(blocks, false), set("limits", "max_body_length", 500)),
+			reply: true, threadRef: "thread/1", call: call(groups.Quiet, "final")}
+		m := messages.FinalEdit(bridgeProfileMessage(t, false), groupPage)
+		m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "text", Kind: "custom_text", Text: "x"}}
+		base, payload := target.render(m)
+		if base.reply.ThreadRef.GetOrEmpty() != target.threadRef || !strings.Contains(payload.Body, "[Visible]("+groupPage+")") ||
+			strings.Count(payload.Body, "Visible") != 1 || strings.Count(payload.Body, "No longer updated here") != 1 ||
+			(base.reply.Layout != nil) != blocks || payload.Title != "" || base.reply.Notify || len(base.reply.Mentions)+len(base.reply.Buttons) != 0 {
+			t.Fatalf("final reply %+v", base.reply)
+		}
+		if raw, err := json.Marshal(base.reply); err != nil || !bytes.Equal(raw, payload.Request) {
+			t.Fatalf("measured a different operation: %v %s", err, payload.Request)
+		}
+		used := messages.MeasureProfile(messages.MarkupCommonMark, 500, payload).Used
+		for _, delta := range []int{-1, 0, 1} {
+			m.Blocks[1].Text = strings.Repeat("界", 501-used+delta)
+			wire, err := target.fit(m)
+			if (err == nil) != (delta <= 0) || err == nil && utf8.RuneCountInString(wire.reply.Body) != 500+delta {
+				t.Fatalf("blocks=%t delta=%d: %+v %v", blocks, delta, wire.reply, err)
+			}
 		}
 	}
 }

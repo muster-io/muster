@@ -656,9 +656,17 @@ func cutEnd(s string, limit int) string {
 // the Snooze buttons go first, in the order of droppedSnooze, then buttons from the end.
 func buttonsOf(m messages.Message, i Info) []gen.Button {
 	out := []gen.Button{}
+	for _, b := range selectedButtons(m, i) {
+		out = append(out, gen.Button{Label: cutEnd(b.Label, maxLabel), Style: gen.ButtonStyle(b.Style()),
+			Data: b.ActionID})
+	}
+	return out
+}
+
+func selectedButtons(m messages.Message, i Info) []messages.Button {
 	caps := i.Capabilities.Buttons
 	if caps == nil {
-		return out
+		return nil
 	}
 	kept := slices.DeleteFunc(slices.Clone(m.Buttons), func(b messages.Button) bool {
 		return b.ActionID == "" || len(b.ActionID) > maxData || b.Label == ""
@@ -671,11 +679,7 @@ func buttonsOf(m messages.Message, i Info) []gen.Button {
 		}
 		kept = slices.Delete(kept, n, n+1)
 	}
-	for _, b := range kept {
-		out = append(out, gen.Button{Label: cutEnd(b.Label, maxLabel), Style: gen.ButtonStyle(b.Style()),
-			Data: b.ActionID})
-	}
-	return out
+	return kept
 }
 
 // droppedSnooze is the index in bs of the Snooze button that goes first beyond `buttons.max_per_message`, whatever the

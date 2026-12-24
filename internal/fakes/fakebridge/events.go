@@ -488,7 +488,11 @@ func (f *Fake) pressable(id string) (n int, buttons []gen.Button, deleted, found
 		}
 		for _, r := range m.Replies {
 			if r.ID == id {
-				return m.Bot, r.Input.Buttons, m.Deleted, true
+				buttons = r.Input.Buttons
+				if n := len(r.Edits); n > 0 {
+					buttons = r.Edits[n-1].Buttons
+				}
+				return m.Bot, buttons, m.Deleted, true
 			}
 		}
 	}

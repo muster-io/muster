@@ -2550,3 +2550,36 @@ func TestMessageRefusalPrivacy(t *testing.T) {
 		t.Fatal("a rejected message was stored")
 	}
 }
+
+func TestThreadReplyEditedButtons(t *testing.T) {
+	s := start(t)
+	s.configure(t, `{"capabilities":{"edit_thread_replies":true}}`)
+	s.post(t, fakebridge.Token, "root", envelope(fakebridge.ChannelAlerts)).posted(t)
+	reply := replyOf(nil)
+	reply.Buttons = []gen.Button{{Label: "A", Style: gen.Primary, Data: "a1.k1.c2ln"}}
+	s.reply(t, fakebridge.Token, "m1", "first", reply).replied(t)
+	const a = `{"message_id":"r1","user_id":"u-bob","button":"A"}`
+	const b = `{"message_id":"r1","user_id":"u-bob","button":"B"}`
+	if got := decoded(t, s.press(t, a)); got.MessageID != "r1" || got.Data != reply.Buttons[0].Data {
+		t.Fatalf("original buttons %+v", got)
+	}
+	update := func(buttons []gen.Button) {
+		t.Helper()
+		edit := gen.ThreadReplyEditInput{ChannelId: fakebridge.ChannelAlerts, MessageId: "m1", ThreadRef: "t-m1", Body: "updated", Buttons: buttons}
+		s.exchange(t, request{method: http.MethodPatch, path: "/v1/thread-replies/r1", token: fakebridge.Token, body: edit}).ok(t, http.StatusOK, &gen.MessageEdited{})
+	}
+	refused := func(press string) {
+		t.Helper()
+		if status, body := s.control(t, http.MethodPost, "/_fake/press", press); status != http.StatusBadRequest {
+			t.Fatalf("stale press %s = %d %s", press, status, body)
+		}
+	}
+	update([]gen.Button{{Label: "B", Style: gen.Primary, Data: "a1.k1.cmVz"}})
+	refused(a)
+	if got := decoded(t, s.press(t, b)); got.MessageID != "r1" || got.Data != "a1.k1.cmVz" {
+		t.Fatalf("replacement buttons %+v", got)
+	}
+	update([]gen.Button{})
+	refused(a)
+	refused(b)
+}

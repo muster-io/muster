@@ -151,6 +151,21 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 		budget["title_length"] != float64(utf8.RuneCountInString(last.Title)) {
 		t.Fatalf("preview %+v, edited Root %+v", out, last)
 	}
+	for _, event := range []string{"created", "acknowledged"} {
+		unavailable := maps.Clone(draft)
+		unavailable["event"] = event
+		result := api.json(http.MethodPost, profilePreviews, draftJSON(t, unavailable), http.StatusOK)
+		sections := result["sections"].([]any)
+		if result["output"] != "" || result["thread_event"] != nil || len(sections) != len(blocks) {
+			t.Fatalf("%s without Timeline entry: %+v", event, result)
+		}
+		for n, section := range sections {
+			s := section.(profileJSON)
+			if s["id"] != blocks[n]["id"] || s["output"] != "" || s["status"] != "unavailable" || s["diagnostic"] != "thread_renderer_unavailable" {
+				t.Fatalf("%s section %d: %+v", event, n, s)
+			}
+		}
+	}
 	blocks[1]["settings"] = profileJSON{"text": "Unsaved quiet"}
 	body := func(d profileJSON) string { return draftJSON(t, profileJSON{"profile_draft": d}) }
 	viewer := saToken(t, r, "bridge-draft-viewer", "viewer")
@@ -223,5 +238,120 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 	}
 	if now, etag := rt.read(); etag != tag || !reflect.DeepEqual(now, saved) || state != h.text(t, observations) || !reflect.DeepEqual(e.all()[0], original) {
 		t.Fatal("test, preview or press changed the Route, Alert Group, Root or queue")
+	}
+}
+
+// The same saved profile is used by the Root, preview and inert test.
+// After an ordinary Thread reply, removal must reuse that Thread even
+// when the edit window has expired.
+func TestBridgeProfileFinalReply(t *testing.T) {
+	for _, structured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("blocks=%t", structured), func(t *testing.T) {
+			h := Start(t, DevProcess)
+			r := h.Replicas[0]
+			e := newBRD(t, h, r)
+			dest, route := e.windowed("final")
+			caps := fakebridge.DefaultConfig().Capabilities
+			caps.StructuredBlocks = new(structured)
+			limit := 0
+			if structured {
+				limit = 2
+				caps.Buttons.MaxPerMessage, caps.Buttons.MaxPerRow = limit, limit
+			} else {
+				caps.Buttons = nil
+			}
+			e.configure(`{"capabilities":` + mustJSON(caps) + "}")
+			e.checkEverywhere()
+
+			api := e.api
+			rt := impactRoute(t, h, api, route)
+			doc := profileJSON{"blocks": []profileJSON{
+				{"id": "MB000000000001", "kind": "heading", "settings": profileJSON{}},
+				{"id": "MB000000000002", "kind": "custom_text", "settings": profileJSON{"text": "Pinned text"}},
+				{"id": "MB000000000003", "kind": "alerts", "settings": profileJSON{"format": "b", "labels": []string{"pod"}}},
+				{"id": "MB000000000004", "kind": "buttons", "settings": profileJSON{}},
+			}}
+			preset := readBuiltinProfiles(t, api)["compact"]
+			profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": preset["id"], "name": "Final reply"}), http.StatusCreated)
+			api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+			savedProfileRoute(rt, func(o profileJSON) {
+				o["message_profile"] = profileJSON{"profile_id": profile["id"]}
+				o["policy"].(profileJSON)["snooze_durations_seconds"] = []int{3600, 14400}
+			})
+			group := e.start("f1", "WindowedAlert", "final", "final")
+			eventually(t, "initial Bridge Root", func() bool { return len(e.all()) == 1 })
+			e.settled()
+			root := e.all()[0]
+			if len(root.Envelope.Buttons) != limit || !strings.Contains(root.Envelope.Body, "Pinned text") ||
+				strings.Contains(root.Envelope.Body, "snooze 1h") != (limit == 0) {
+				t.Fatalf("Root controls %+v", root.Envelope)
+			}
+			_, tag := rt.read()
+			draft := profileJSON{"channel": "bridge", "document": doc, "language": "en", "destination_id": dest,
+				"route_id": route, "route_etag": tag, "alert_group_id": group}
+			out := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+			sections := out["sections"].([]any)
+			buttons := sections[len(sections)-1].(profileJSON)
+			items := buttons["buttons"].(profileJSON)["items"].([]any)
+			if !strings.HasSuffix(out["output"].(string), "\n\n"+root.Envelope.Body) || len(items) != limit ||
+				(limit == 0 && (buttons["status"] != "empty" || buttons["output"] != "")) {
+				t.Fatalf("Root preview %+v", out)
+			}
+			api.json(http.MethodPost, "/api/v1/destinations/"+dest+"/tests", draftJSON(t, profileJSON{"profile_draft": draft}), http.StatusOK)
+			tests := e.testMessages()
+			if len(tests) != 1 || tests[0].Envelope.Body != messages.TestMark("en")+"\n\n"+root.Envelope.Body ||
+				len(tests[0].Envelope.Buttons) != limit || tests[0].Envelope.Notify || len(tests[0].Envelope.Mentions) != 0 {
+				t.Fatalf("test reply %+v", tests)
+			}
+			for n, item := range items {
+				label := item.(profileJSON)["label"]
+				if label != root.Envelope.Buttons[n].Label || label != tests[0].Envelope.Buttons[n].Label ||
+					root.Envelope.Buttons[n].Data == tests[0].Envelope.Buttons[n].Data {
+					t.Fatalf("button %d: %+v, %+v, %+v", n, item, root.Envelope.Buttons[n], tests[0].Envelope.Buttons[n])
+				}
+			}
+			draft["event"] = "reminder"
+			reminder := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+			event := reminder["thread_event"].(profileJSON)
+			if got := event["buttons"].(profileJSON)["items"].([]any); len(got) != limit {
+				t.Fatalf("Reminder controls %+v", got)
+			}
+
+			id := e.deliveryID(group, dest)
+			e.alert("f1", "other", `{"team":"final","cluster":"final","pod":"other"}`, "")
+			e.notify("f1", "new alerts added")
+			advance(t, r, 61)
+			eventually(t, "stored Bridge profile and Thread reference", func() bool {
+				return h.count(t, fmt.Sprintf(`SELECT count(*) FROM deliveries WHERE id=%d AND state='delivered'
+					AND desired_payload ? '_profile' AND thread_anchor_id='t-%s'`, id, root.ID)) == 1
+			})
+			updated := e.all()[0]
+			if len(updated.Replies) != 1 || updated.Replies[0].ThreadRef == "" {
+				t.Fatalf("missing initial Thread reply %+v", updated)
+			}
+			advance(t, r, 660)
+			savedProfileRoute(rt, func(o profileJSON) { o["destination_ids"] = []string{} })
+			eventually(t, "Bridge delivery retired", func() bool {
+				return h.count(t, fmt.Sprintf("SELECT count(*) FROM deliveries WHERE id=%d AND state='retired'", id)) == 1
+			})
+			all := e.all()
+			if len(all) != 2 || all[0].ID != root.ID || len(all[0].Edits) != len(updated.Edits) || len(all[0].Replies) != 2 {
+				t.Fatalf("expected one extra Thread reply %+v", all)
+			}
+			final := all[0].Replies[1]
+			reply := final.Input
+			if final.SentThreadRef == nil || *final.SentThreadRef != updated.Replies[0].ThreadRef || final.Truncated ||
+				reply.Notify || len(reply.Mentions) != 0 || len(reply.Buttons) != 0 || (reply.Layout != nil) != structured ||
+				strings.Count(reply.Body, "WindowedAlert") != 1 || !strings.Contains(reply.Body, root.Envelope.Link.Url) ||
+				strings.Count(reply.Body, "Pinned text") != 1 || strings.Count(reply.Body, "No longer updated here") != 1 ||
+				strings.Contains(reply.Body, "snooze 1h") {
+				t.Fatalf("final reply %+v", final)
+			}
+			calls := e.bridgeCalls(http.MethodPost, "/v1/messages/"+root.ID+"/thread-replies")
+			if len(calls) != 2 || keyOf(calls[1]) != fmt.Sprintf("final-%s-%d", dest, id) ||
+				countOf(deliveryEvents(e.timeline(group, "")), "final_edit") != 1 {
+				t.Fatalf("final reply calls %+v", calls)
+			}
+		})
 	}
 }

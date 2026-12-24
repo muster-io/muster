@@ -175,7 +175,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	// The frame supplies the same status and unsigned actions as C-38.
 	// A profile owns its body and never executes a saved Route template.
 	m, _ := r.frame(src, src.Route.Language, false, LayoutSettings{})
-	if in.Format == MarkupMrkdwn {
+	if in.Format == MarkupMrkdwn || in.Format == MarkupCommonMark {
 		m.adapterFields(src, in.Format)
 	}
 	m = ShownButtons(m, in.Buttons, src.Route.SnoozeDurations)

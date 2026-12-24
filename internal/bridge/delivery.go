@@ -289,7 +289,7 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 	var tokens delivery.Call
 	var in gen.ThreadReplyInput
 	if m.HasProfile() || len(m.Blocks) != 0 {
-		wire, err := (profileTarget{info: i, call: c, connection: t.Conn.ID, threadRef: root.ThreadAnchorID}).fit(m)
+		wire, err := (profileTarget{info: i, call: c, connection: t.Conn.ID, reply: true, threadRef: root.ThreadAnchorID}).fit(m)
 		if err != nil {
 			return profileFailure()
 		}
@@ -341,6 +341,9 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 	}
 	t.Conn.profile = profile
 	i, result, fail := a.info(ctx, t, c)
+	if profile && !result.OK() {
+		return Target{}, Info{}, profileInfoFailure(result)
+	}
 	if fail != nil {
 		return Target{}, Info{}, fail
 	}
@@ -350,12 +353,15 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 		}
 	}
 	if profile {
-		if c.CheckConnectionHold != nil && result.OK() {
+		if c.CheckConnectionHold != nil {
 			// The hold check can race a refresh on another replica. Consult
 			// the winning versioned row again before using optional features.
 			i, result = a.Targets.BridgeInfo(ctx, t.Conn, c.Class)
+			if !result.OK() {
+				return Target{}, Info{}, profileInfoFailure(result)
+			}
 		}
-		if !result.OK() || !i.HasRole(RoleMessenger) {
+		if !i.HasRole(RoleMessenger) {
 			return Target{}, Info{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, Error: "the current Bridge features are unavailable"}
 		}
 		current, fail := a.target(ctx, c)
@@ -368,6 +374,14 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 		}
 	}
 	return t, i, nil
+}
+
+// A failed refresh precludes a profile send even if a stale copy exists.
+// Preserve the Connection's rate limit or refusal. No message was posted.
+func profileInfoFailure(r Result) *delivery.Outcome {
+	o := r.Outcome()
+	o.NotSent, o.Unanswered = true, false
+	return &o
 }
 
 // info is the info of the Connection of t and how its read ended, or also the outcome of a call that cannot be made:

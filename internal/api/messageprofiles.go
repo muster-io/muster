@@ -476,6 +476,9 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	}
 
 	if (b.Channel == "telegram" || b.Channel == "slack" || b.Channel == "bridge") && !send && input.NativePayload != nil {
+		if b.Channel == "bridge" {
+			bridge.ProfilePreviewButtons(target.info, &preview)
+		}
 		preview.Output = input.NativePayload(preview).Body
 		// A Bridge carries the linked title outside the CommonMark body.
 		if b.Channel == "bridge" && len(preview.Message.Blocks) != 0 && preview.Message.Blocks[0].Header != nil {

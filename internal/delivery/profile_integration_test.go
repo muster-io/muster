@@ -9,6 +9,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/db/dbtest"
@@ -201,6 +202,7 @@ func TestIntegrationBridgeProfileProjection(t *testing.T) {
 		l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business, Log: l.logger,
 			Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
 		l.groups.SetRerender(l.svc.Enqueue)
+		l.rec.Script(deliverytest.MethodPublish, publishedAs("m1", "t-1"))
 		l.fire(t, "bridge", "Projection/a")
 		l.round(t, l.a)
 		read := func() (int64, messages.Message) {
@@ -239,6 +241,28 @@ func TestIntegrationBridgeProfileProjection(t *testing.T) {
 		version, m = read()
 		if version != first+1 || l.rec.Count(deliverytest.MethodUpdate) != 1 || !strings.Contains(m.Body.Text, "林") {
 			t.Fatalf("changed budget %d %+v", version, m)
+		}
+
+		// Discard the original workers. The final reply must still have
+		// its Root plan from JSONB and the original Thread reference.
+		l.rec.Reset()
+		l.business.Advance(11 * time.Minute)
+		var route string
+		if err := l.d.Pool.QueryRow(t.Context(), `SELECT public_id FROM routes WHERE org_id=$1 AND id=$2`, l.orgID, l.routeID).Scan(&route); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.setDestinations(t, route); err != nil {
+			t.Fatal(err)
+		}
+		restarted := l.worker("after-window")
+		restarted.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		l.round(t, restarted)
+		calls := l.rec.Calls()
+		if len(calls) != 1 || calls[0].Method != deliverytest.MethodReply || calls[0].Loudness != groups.Quiet ||
+			calls[0].Root.MessageID != "m1" || calls[0].Root.ThreadAnchorID != "t-1" ||
+			calls[0].Message.Kind != messages.KindRoot || !calls[0].Message.HasProfile() ||
+			!strings.Contains(strings.Join(calls[0].Message.Notices, " "), "No longer updated here") {
+			t.Fatalf("final reply after restart %+v", calls)
 		}
 	})
 }
