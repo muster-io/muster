@@ -1725,6 +1725,44 @@ func (q *Queries) LockTelegramConnection(ctx context.Context, arg LockTelegramCo
 	return id, err
 }
 
+const lockTestBinding = `-- name: LockTestBinding :one
+WITH tested AS (
+    SELECT x.id FROM connections x
+    WHERE x.org_id = $1 AND x.id = $5 AND x.version = $6 AND x.deleted_at IS NULL
+    FOR SHARE
+)
+SELECT d.id FROM destinations d
+JOIN tested c ON c.id = d.connection_id
+WHERE d.org_id = $1 AND d.id = $2 AND d.version = $3
+  AND d.deleted_at IS NULL AND d.mattermost_channel_id = $4::text
+FOR NO KEY UPDATE OF d
+`
+
+type LockTestBindingParams struct {
+	OrgID              int64
+	DestinationID      int64
+	DestinationVersion int64
+	Chat               string
+	ConnectionID       int64
+	ConnectionVersion  int64
+}
+
+// Lock the tested Connection before the Destination just as a save does.
+// A late, successful test must not recover a replacement at the same URL.
+func (q *Queries) LockTestBinding(ctx context.Context, arg LockTestBindingParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockTestBinding,
+		arg.OrgID,
+		arg.DestinationID,
+		arg.DestinationVersion,
+		arg.Chat,
+		arg.ConnectionID,
+		arg.ConnectionVersion,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const lockTestRunStart = `-- name: LockTestRunStart :exec
 
 SELECT pg_advisory_xact_lock($1::int, hashtext($2::text))

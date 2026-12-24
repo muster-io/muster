@@ -45,6 +45,7 @@ const MaxResponseBody = 4 << 10
 // the unsaved layout of the message layout editor with its Route, which an Alert Group of any Route then renders as
 // (C-38.FR-7, FR-17); an outgoing webhook's steps ignore it.
 type TestInput struct {
+	Profile     *ProfileTest
 	Destination Destination
 	Source      *messages.Source
 	Actor       groups.Actor
@@ -154,4 +155,49 @@ func ResponseText(body []byte, mask func(string) string) *string {
 		s = s[:cut]
 	}
 	return &s
+}
+
+// ProfileTest holds only the result of an authorized render, the binding
+// it used and a check that must run after the limiter on every request.
+type ProfileTest struct {
+	Message                           Message
+	DestinationID, DestinationVersion int64
+	ConnectionID, ConnectionVersion   int64
+	Chat                              string
+	Check                             func(context.Context) error
+}
+
+// TestPath is the interactive path used for a Destination test.
+type TestPath interface {
+	Do(context.Context, Subject, Op) (Outcome, error)
+}
+
+type checkedPath struct {
+	TestPath
+	check func(context.Context) error
+}
+
+// Guard wraps the operation itself. Checking before Do would authorize a
+// send with permissions that could have changed during its limiter wait.
+func (t *ProfileTest) Guard(path TestPath) TestPath {
+	return checkedPath{path, t.Check}
+}
+
+func (p checkedPath) Do(ctx context.Context, s Subject, op Op) (Outcome, error) {
+	var refused error
+	out, err := p.TestPath.Do(ctx, s, TestOp(func(ctx context.Context, c Call) Outcome {
+		if p.check == nil {
+			refused = errors.New("missing Message profile test authorization")
+		} else {
+			refused = p.check(ctx)
+		}
+		if refused != nil {
+			return Outcome{NotSent: true}
+		}
+		return op.call(ctx, c)
+	}))
+	if refused != nil {
+		return Outcome{}, refused
+	}
+	return out, err
 }

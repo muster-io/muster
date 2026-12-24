@@ -214,3 +214,39 @@ SELECT u.phase, progress.total, progress.missing,
              AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan')))) AS legacy_leases
 FROM message_profile_upgrade u CROSS JOIN progress
 WHERE u.org_id = @org_id;
+
+-- A test may have waited in the interactive limiter. Check the binding and
+-- every selected revision in one snapshot before handing it to the adapter.
+-- name: CheckDraftReferences :one
+SELECT EXISTS (
+    SELECT 1
+    FROM destinations d
+    JOIN connections c ON c.org_id = @org_id AND c.id = d.connection_id
+    JOIN organizations o ON o.id = d.org_id
+    WHERE d.org_id = @org_id AND d.id = @destination_id AND d.deleted_at IS NULL
+      AND d.type = @channel AND d.version = @destination_version
+      AND c.id = @connection_id AND c.version = @connection_version AND c.deleted_at IS NULL
+      AND o.version = @organization_version
+      AND d.mattermost_channel_id = @chat::text
+      AND (@profile::text = '' OR EXISTS (
+          SELECT 1 FROM message_profiles p WHERE p.org_id = @org_id
+            AND p.public_id = @profile AND p.version = @profile_version))
+      AND (@route::text = '' OR EXISTS (
+          SELECT 1 FROM routes r
+          JOIN route_destinations rd ON rd.org_id = @org_id AND rd.route_id = r.id
+          WHERE r.org_id = @org_id AND r.public_id = @route AND r.version = @route_version
+            AND r.deleted_at IS NULL AND rd.destination_id = d.id))
+      AND (@alert_group::text = '' OR EXISTS (
+          SELECT 1 FROM alert_groups g WHERE g.org_id = @org_id AND g.public_id = @alert_group
+            AND (g.resolved_at IS NULL OR g.resolved_at >= sqlc.arg(now)::timestamptz - o.retention_alert_details_days * interval '24 hours')))
+      AND (@snapshot::text = '' OR EXISTS (
+          SELECT 1 FROM stored_snapshots s
+          JOIN snapshot_bodies b ON b.org_id = @org_id AND b.body_sha256 = s.body_sha256 AND b.body_day = s.body_day
+          WHERE s.org_id = @org_id AND s.public_id = @snapshot
+            AND s.received_at >= sqlc.arg(now)::timestamptz - o.retention_stored_snapshots_days * interval '24 hours'))
+      AND NOT EXISTS (
+          SELECT 1 FROM jsonb_each_text(@rules::jsonb) AS expected
+          WHERE NOT EXISTS (
+              SELECT 1 FROM link_rules k WHERE k.org_id = @org_id
+                AND k.public_id = expected.key AND k.version = expected.value::bigint))
+) AS current;

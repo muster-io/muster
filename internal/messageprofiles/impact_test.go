@@ -676,3 +676,28 @@ func TestProfileImpactAuditAfterCommit(t *testing.T) {
 		}
 	}
 }
+
+func (f *impactStore) CheckDraftReferences(_ context.Context, p dbgen.CheckDraftReferencesParams) (bool, error) {
+	if p.Now != t0 || p.OrgID != 7 || p.DestinationVersion != 3 || p.ConnectionVersion != 4 || p.Chat != "alerts" || string(p.Rules) != "{\"KR0000000000AA\":2}" {
+		return false, errWrite
+	}
+	return p.RouteVersion == 8, nil
+}
+
+func TestDraftAccessAtDispatch(t *testing.T) {
+	s, f, in := newImpact(t)
+	f.locked = 7
+	f.rights = []string{"destinations:test", "templates:preview"}
+	a := DraftAccess{Actor: in.Actor, Required: slices.Clone(f.rights), DestinationVersion: 3, ConnectionVersion: 4, Chat: "alerts", Rules: map[string]int64{"KR0000000000AA": 2}, RouteVersion: 8}
+	if err := s.CheckDraft(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	a.RouteVersion++
+	if err := s.CheckDraft(t.Context(), a); !errors.Is(err, ErrVersionMismatch) {
+		t.Fatalf("stale: %v", err)
+	}
+	f.rights = f.rights[:1]
+	if err := s.CheckDraft(t.Context(), a); !errors.Is(err, Denied("templates:preview")) {
+		t.Fatalf("revoked: %v", err)
+	}
+}

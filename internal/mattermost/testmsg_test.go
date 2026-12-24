@@ -389,3 +389,45 @@ func TestTestPublisherEdits(t *testing.T) {
 	}
 	(&mattermost.PressWaits{}).Arrived("unknown")
 }
+func TestMattermostProfileTest(t *testing.T) {
+	e := newTester(t)
+	m := e.tester.Renderer.TestRoot(e.src, messages.MarkupMarkdown, destA.PublicID).Message
+	m.Blocks = []messages.ProfileBlock{
+		{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Disk", Emoji: "🔴", Color: "#d32f2f", URL: "https://muster.test/alert-groups/AGAAAAAAAAAAA7"}},
+		{ID: "a", Kind: "custom_text", Text: "before"},
+		{ID: "labels", Kind: "labels", Items: []messages.ProfileValue{{Key: "pod", Values: []string{"worker"}}}},
+		{ID: "z", Kind: "custom_text", Text: "after"},
+		{ID: "links", Kind: "links", Links: []messages.ProfileLink{{Kind: "rule", Name: "Playbook", Href: "https://guide.example.org/docs"}}},
+	}
+	checks := 0
+	draft := &delivery.ProfileTest{Message: m, Chat: fakemattermost.ChannelAlerts, ConnectionID: connID, Check: func(context.Context) error { checks++; return nil }}
+	run := func() ([]delivery.TestStep, error) {
+		return e.tester.Test(t.Context(), delivery.TestInput{Destination: destA, Profile: draft})
+	}
+	steps, err := run()
+	if err != nil || checks != 2 || len(steps) != 2 || !steps[0].OK() || !steps[1].OK() {
+		t.Fatalf("profile test %+v %d %v", steps, checks, err)
+	}
+	att := attachmentOf(t, e.fake.Posts()[0])
+	if att["title"] != "🧪 Test message · 🔴 #7 Disk" || att["title_link"] != m.Blocks[0].Header.URL || att["fields"] != nil || att["text"] != m.ProfileBody(messages.MarkupMarkdown) {
+		t.Fatalf("post %+v", att)
+	}
+	action := att["actions"].([]any)[0].(map[string]any)["integration"].(map[string]any)["context"].(map[string]any)
+	decoded, err := buttons.Verify(e.keys, action["action"].(string), action["key_id"].(string))
+	if err != nil || decoded.Subject != buttons.SubjectTest || decoded.PublicID != destA.PublicID {
+		t.Fatalf("test control %+v %v", decoded, err)
+	}
+	draft.Message.Buttons = nil
+	if got, err := run(); err != nil || len(got) != 1 || !got[0].OK() || checks != 3 {
+		t.Fatalf("hidden controls %+v %v", got, err)
+	}
+	draft.Chat = "changed"
+	if _, err := run(); err == nil || len(e.fake.Posts()) != 2 {
+		t.Fatal("published to changed target")
+	}
+	draft.Chat = fakemattermost.ChannelAlerts
+	draft.Check = func(context.Context) error { return errors.New("revoked") }
+	if _, err := run(); err == nil || len(e.fake.Posts()) != 2 {
+		t.Fatal("published after revocation")
+	}
+}

@@ -665,3 +665,19 @@ func TestPlain(t *testing.T) {
 		t.Errorf("plain text = %s", text)
 	}
 }
+func TestMattermostProfilePayload(t *testing.T) {
+	for _, n := range []int{16382, 16383, 16384} {
+		m := messages.Message{Kind: messages.KindRoot, Language: "en", Blocks: []messages.ProfileBlock{
+			{ID: "heading", Kind: "heading", Header: &messages.HeaderBlock{Text: "#142 Fire", URL: "https://example.org/142"}},
+			{ID: "body", Kind: "custom_text", Text: strings.Repeat("水", n)},
+		}}
+		for _, test := range []bool{true, false} {
+			wire := ProfilePayload("0.2.5", "https://example.org", "channel", test)(messages.ProfilePreview{Message: m})
+			var p post
+			budget := messages.MeasureProfile(messages.MarkupMarkdown, 0, wire)
+			if json.Unmarshal(wire.Request, &p) != nil || p.ChannelID != "channel" || budget.Used != n || budget.Fits != (n <= LengthLimit) || strings.Contains(p.Props.Attachments[0].Title, messages.TestMark("en")) != test {
+				t.Fatalf("post %+v", budget)
+			}
+		}
+	}
+}

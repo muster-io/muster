@@ -7,9 +7,11 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -451,16 +454,35 @@ func (w *Worker) prepareReply(ctx context.Context, org, id int64) (replyAttempt,
 			}
 		}
 		page := pr.input
+		since := now.Add(-24 * time.Hour * time.Duration(row.RetentionAlertDetailsDays))
+		var cached replyProfile
+		if r, ok := w.Renderer.(MessageRenderer); ok && r.UsesPinnedPresentations() && !sendsRequests(d.Type) {
+			cached = replyProfileFor(org, row, since, page != nil && page.Mentioned)
+		}
 		if sendsRequests(d.Type) {
 			// The request templates render the Alert Group's latest Desired state and the event the reply carries.
 			webhook = &WebhookCall{State: row.DesiredPayload, Response: responseValues(row.ResponseValues),
 				ThreadOpened: row.ThreadOpened, Event: row.Event}
+		} else if len(cached.Message) != 0 {
+			if msg, err = messages.ReadStoredMessage(cached.Message); err != nil || !msg.HasProfile() || msg.Kind != messages.KindReply {
+				return errors.New("invalid stored Thread profile")
+			}
 		} else if msg, err = w.Renderer.Reply(ctx, tx, ReplyView{Event: groups.Event(row.Event), Seq: seq,
-			EventSeqs: row.EventSeqs, EventData: row.EventData, DetailsSince: now.Add(-24 * time.Hour * time.Duration(row.RetentionAlertDetailsDays)),
+			EventSeqs: row.EventSeqs, EventData: row.EventData, DetailsSince: since,
 			Fingerprints: row.Fingerprints, Language: row.Language, Listed: ThreadAlertsListed, Mentions: ms,
 			Markup: markupOf(d.Type), After: func(f func(context.Context)) { pending = append(pending, f) },
 			Fallback: func(detail string) { fallbacks = append(fallbacks, detail) }, Page: page}, g); err != nil {
 			return fmt.Errorf("render the thread reply: %w", err)
+		} else if msg.HasProfile() && cached.Version == 1 {
+			cached.Message = msg.StoredMessage()
+			payload, _ := json.Marshal(cached)
+			n, err := dbgen.New(tx).StoreReplyProfile(ctx, dbgen.StoreReplyProfileParams{OrgID: org, ID: id, Seqs: row.EventSeqs, Payload: payload, Owner: w.Lease.Owner, Now: w.Lease.Clocks.Real.Now().UTC()})
+			if err != nil {
+				return fmt.Errorf("store the Thread profile: %w", err)
+			}
+			if n == 0 {
+				return nil
+			}
 		}
 		// A Route template that failed for the reply is recorded in the Timeline as for the Root message (C-12.FR-6).
 		for _, detail := range fallbacks {
@@ -727,4 +749,40 @@ func (w *Worker) recordThread(ctx context.Context, q queries, org int64, a reply
 		return err
 	}
 	return hintGroup(ctx, q, org, a.row.AlertGroupPublicID)
+}
+
+// A collected reply may outlive its details, change Destination, or meet
+// an older writer. Reuse only for the exact same batch and address.
+// The worker still resolves actual Mention targets at every attempt.
+type replyProfile struct {
+	Version                                     int
+	Org, Group, Destination, DestinationVersion int64
+	Channel, Event                              string
+	Seqs                                        []int64
+	Mentioned                                   bool
+	Message                                     json.RawMessage
+}
+
+func replyProfileFor(org int64, r dbgen.GetLeasedReplyRow, since time.Time, mentioned bool) replyProfile {
+	var docs map[string]json.RawMessage
+	if len(r.EventSeqs) == 0 || r.CreatedAt.Before(since) || len(r.EventData) > 0 && json.Unmarshal(r.EventData, &docs) != nil {
+		return replyProfile{}
+	}
+	for _, seq := range r.EventSeqs {
+		var e struct {
+			At time.Time `json:"at"`
+		}
+		if doc, ok := docs[strconv.FormatInt(seq, 10)]; ok && (json.Unmarshal(doc, &e) != nil || e.At.Before(since)) {
+			return replyProfile{}
+		}
+	}
+	next := replyProfile{Version: 1, Org: org, Group: r.AlertGroupID, Destination: r.DestinationID, DestinationVersion: r.DestinationVersion,
+		Event: r.Event, Channel: r.DestinationType, Seqs: r.EventSeqs, Mentioned: mentioned}
+	var stored replyProfile
+	if json.Unmarshal(docs["_profile"], &stored) == nil && stored.Version == 1 && stored.Org == org && stored.Group == next.Group &&
+		stored.Destination == next.Destination && stored.DestinationVersion == next.DestinationVersion && stored.Channel == next.Channel &&
+		stored.Event == next.Event && stored.Mentioned == next.Mentioned && slices.Equal(stored.Seqs, next.Seqs) {
+		next.Message = stored.Message
+	}
+	return next
 }

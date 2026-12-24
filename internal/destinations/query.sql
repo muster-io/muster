@@ -601,3 +601,17 @@ SELECT coalesce(nullif(c.bot_username, ''), nullif(c.bot_user_id, ''), '')::text
 FROM destinations d
 JOIN connections c ON c.org_id = @org_id AND c.id = d.connection_id
 WHERE d.org_id = @org_id AND d.id = @destination_id;
+
+-- Lock the tested Connection before the Destination just as a save does.
+-- A late, successful test must not recover a replacement at the same URL.
+-- name: LockTestBinding :one
+WITH tested AS (
+    SELECT x.id FROM connections x
+    WHERE x.org_id = @org_id AND x.id = @connection_id AND x.version = @connection_version AND x.deleted_at IS NULL
+    FOR SHARE
+)
+SELECT d.id FROM destinations d
+JOIN tested c ON c.id = d.connection_id
+WHERE d.org_id = @org_id AND d.id = @destination_id AND d.version = @destination_version
+  AND d.deleted_at IS NULL AND d.mattermost_channel_id = @chat::text
+FOR NO KEY UPDATE OF d;

@@ -79,7 +79,10 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 		return *fail
 	}
 	l := a.look(c, t)
-	p := rootPost(m, l, a.mentions(c, l, templateTokens(m)))
+	p, fail := a.messagePost(m, c, l, t.ChannelID, "")
+	if fail != nil {
+		return *fail
+	}
 	p.ChannelID = t.ChannelID
 	out, r := t.Client.createPost(ctx, c.Class, p)
 	return created(r, out, permalink(t, out.ID))
@@ -92,7 +95,11 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 	if fail != nil {
 		return *fail
 	}
-	p := rootPost(m, a.look(c, t), nil)
+	c.Loudness = groups.Quiet
+	p, fail := a.messagePost(m, c, a.look(c, t), t.ChannelID, "")
+	if fail != nil {
+		return *fail
+	}
 	_, r := t.Client.patchPost(ctx, c.Class, messageID, patch{Message: p.Message, Props: p.Props})
 	return edited(ctx, t.Client, c.Class, messageID, r)
 }
@@ -106,10 +113,36 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 		return *fail
 	}
 	l := a.look(c, t)
-	p := replyPost(m, l, a.mentions(c, l, templateTokens(m)))
+	p, fail := a.messagePost(m, c, l, t.ChannelID, root.MessageID)
+	if fail != nil {
+		return *fail
+	}
 	p.ChannelID, p.RootID = t.ChannelID, root.MessageID
 	out, r := t.Client.createPost(ctx, c.Class, p)
 	return replied(r, out)
+}
+
+// Measure the same post that will be sent, with current Mentions, Lead,
+// call-time notes, markup and restricted buttons. A reduction can also
+// remove the last occurrence of a trusted Mention token.
+func (a *Adapter) messagePost(m delivery.Message, c delivery.Call, l look, chat, root string) (post, *delivery.Outcome) {
+	if !m.HasProfile() {
+		mentions := a.mentions(c, l, templateTokens(m))
+		if m.Kind == messages.KindReply || root != "" {
+			return replyPost(m, l, mentions), nil
+		}
+		return rootPost(m, l, mentions), nil
+	}
+	var wire post
+	_, _, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
+		wire = profilePost(p.Message, l, a.mentions(c, l, templateTokens(p.Message)))
+		wire.ChannelID, wire.RootID = chat, root
+		return measuredPost(wire)
+	}})
+	if err != nil {
+		return post{}, &delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true, Error: "the Message profile cannot fit this post"}
+	}
+	return wire, nil
 }
 
 // Check runs the Destination check of C-13.FR-10 at once, in the client class of c: the Broken probe calls it in the

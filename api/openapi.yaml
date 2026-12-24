@@ -6715,6 +6715,13 @@ paths:
         cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's
         default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with
         the Alert Group its preview shows, of any Route (C-38.FR-17).
+        Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to
+        destinations:test this requires destinations:read and all permissions of previewMessageProfile,
+        including templates:preview. The draft is never saved or copied to the Audit log. The channel
+        must match the path Destination. A selected Route must name that Destination. Profile tests
+        are available only in development during the transition and only for ready adapters (501).
+        A stale parent or changed binding returns 412 before dispatch. A successful test restores
+        health only for the tested binding. Mattermost checks a press only when buttons are visible.
       x-permission: destinations:test
       x-listener: app
       security:
@@ -6744,6 +6751,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '422':
           $ref: '#/components/responses/Unprocessable'
         '429':
@@ -21926,9 +21935,18 @@ components:
             (C-38.FR-11).
     DestinationTestRequest:
       type: object
-      required:
-      - source
+      description: |
+        Supply exactly one of source and profile_draft (400 otherwise). With a draft omit the
+        outer route_id and message_layout, including null. The original source variant keeps
+        its permissions and semantics. Sending a draft without source prevents an earlier
+        server from accidentally sending an ordinary test.
       properties:
+        profile_draft:
+          description: |
+            Unsaved Root message input as in previewMessageProfile. Omit event, timeline_entry_id
+            and republication. If supplied, destination_id must match the path. The same sample
+            and parent ETag checks apply. Incompatible input returns 422.
+          $ref: '#/components/schemas/MessageProfileDraft'
         source:
           $ref: '#/components/schemas/TestSource'
         message_layout:

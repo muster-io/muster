@@ -17,6 +17,7 @@ import (
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -173,8 +174,19 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	}
 	d.Connection = &tg.ConnectionID
 	nonce := newNonce()
-	p := testPost(t.Renderer.TestRoot(in.Source, messages.MarkupMarkdown, d.PublicID).Message,
-		t.Adapter.look(delivery.Call{}, tg), nonce)
+	var message messages.Message
+	if draft := in.Profile; draft != nil {
+		if draft.ConnectionID != tg.ConnectionID || draft.Chat != tg.ChannelID {
+			return nil, messageprofiles.ErrVersionMismatch
+		}
+		guarded := *t
+		guarded.Path = draft.Guard(t.Path)
+		t = &guarded
+		message = draft.Message
+	} else {
+		message = t.Renderer.TestRoot(in.Source, messages.MarkupMarkdown, d.PublicID).Message
+	}
+	p := testPost(message, t.Adapter.look(delivery.Call{}, tg), nonce)
 	p.ChannelID = tg.ChannelID
 	pub := &testPublisher{client: tg.Client, post: p}
 	start := t.real().Now()
@@ -196,6 +208,9 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	}
 	press, _, err := t.press(ctx, d, tg, pub.answer.ID, actions[0].ID, nonce)
 	if err != nil {
+		if in.Profile != nil {
+			return append(steps, delivery.TestStep{Name: StepPress, ErrorClass: string(delivery.OutcomeUnknown), Error: "The test press could not be verified."}), nil
+		}
 		return nil, err
 	}
 	return append(steps, press), nil

@@ -181,3 +181,34 @@ func TestResponseText(t *testing.T) {
 		t.Errorf("rune boundary %d", len(got))
 	}
 }
+func TestProfileRecheckAfterLimiter(t *testing.T) {
+	e := newEnv(t)
+	e.db.dests[destMM].limit, e.db.dests[destMM].per = 1, 2
+	dest := delivery.Destination{ID: destMM, PublicID: "DSAAAAAAAAAA11", Type: delivery.TypeMattermost}
+	path := e.interactive()
+	subject := delivery.Subject{Destination: &dest}
+	count := 0
+	op := delivery.TestOp(func(context.Context, delivery.Call) delivery.Outcome {
+		count++
+		return delivery.Outcome{Kind: delivery.OutcomeOK}
+	})
+	if _, err := path.Do(t.Context(), subject, op); err != nil {
+		t.Fatal(err)
+	}
+	revoked := false
+	sleep := path.Sleep
+	path.Sleep = func(ctx context.Context, d time.Duration) bool { revoked = true; return sleep(ctx, d) }
+	draft := delivery.ProfileTest{Check: func(context.Context) error {
+		if revoked {
+			return errBoom
+		}
+		return nil
+	}}
+	if _, err := draft.Guard(path).Do(t.Context(), subject, op); !errors.Is(err, errBoom) || !revoked || count != 1 {
+		t.Fatalf("check after wait: %v %t %d", err, revoked, count)
+	}
+	draft.Check = nil
+	if _, err := draft.Guard(path).Do(t.Context(), subject, op); err == nil || count != 1 {
+		t.Fatal("missing check allowed a send")
+	}
+}

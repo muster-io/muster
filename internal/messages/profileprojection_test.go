@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package messages
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/messageprofiles"
+)
+
+func restoreProfile(t *testing.T, m Message) Message {
+	t.Helper()
+	data := m.StoredMessage()
+	got, err := ReadStoredMessage(data)
+	if err != nil || !got.HasProfile() {
+		t.Fatalf("restore: %v %.500s", err, data)
+	}
+	wire, _ := json.Marshal(got)
+	if bytes.Contains(wire, []byte("_profile")) {
+		t.Fatal("private state on wire")
+	}
+	if !bytes.Equal(data, got.StoredMessage()) {
+		t.Fatal("unstable stored input")
+	}
+	return got
+}
+
+func TestProfileProjectionAfterRestart(t *testing.T) {
+	g := source(ColourFiring, 2)
+	g.Alerts[0].Labels["secret"] = "private-credential"
+	g.Alerts[0].Labels["pod"] = "one"
+	g.Alerts[1].Labels["pod"] = "two"
+	r := withFake(t, &fakeQueries{group: g})
+	blocks := []messageprofiles.Block{
+		{ID: "h", Kind: "heading"},
+		optionalText("least", "low", strings.Repeat("水", 510)),
+		{ID: "row", Kind: "alerts", Settings: map[string]any{"priority": "high", "format": "d", "template": "row {{ .Labels.pod }}"}},
+		{ID: "actions", Kind: "buttons"},
+	}
+	g.usePresentation(&Presentation{Language: "en", Exclusions: []string{"secret"}, Channels: map[string]messageprofiles.Channel{"bridge": {Blocks: blocks}}})
+	attempt := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+	rd, err := r.ProfileRoot(t.Context(), nil, attempt, MarkupCommonMark)
+	if err != nil || !rd.Message.HasProfile() || len(rd.Message.Buttons) == 0 {
+		t.Fatalf("root %v %+v", err, rd)
+	}
+	in := ProfileRequest{BridgeLimit: 500, NativePayload: func(p ProfilePreview) ProfilePayload {
+		return ProfilePayload{Body: p.Message.ProfileBody(MarkupCommonMark), Title: p.Message.Blocks[0].Header.Text}
+	}}
+	m, b, err := rd.Message.ProjectProfile(in)
+	if err != nil || !b.Fits || strings.Contains(m.Body.Text, "水") || !strings.Contains(m.Body.Text, "row one") || !strings.Contains(m.Body.Text, "row two") {
+		t.Fatalf("smaller target %v %+v %+v", err, b, m.Body)
+	}
+	data := string(m.StoredMessage())
+	if _, err := ReadStoredMessage([]byte(strings.Replace(data, "水", "山", 1))); err == nil {
+		t.Fatal("accepted damaged private value")
+	}
+	if strings.Contains(data, ".Labels") || strings.Contains(data, "private-credential") || strings.Contains(data, "priority") {
+		t.Fatalf("unexpected private input %.500s", data)
+	}
+	// Both templates and the sample are gone. A different limit still
+	// restores the first occurrence, without restoring removed buttons.
+	g.Alerts = nil
+	m = restoreProfile(t, m)
+	in.BridgeLimit = 1000
+	large, b, err := ShownButtons(m, &buttons.Set{}, nil).ProjectProfile(in)
+	if err != nil || !b.Fits || !strings.Contains(large.Body.Text, "水") || len(large.Buttons) > 0 {
+		t.Fatalf("larger target %v %+v %+v", err, b, large)
+	}
+	later := FinalEdit(ReleasedNote(LateNote(restoreProfile(t, large), t0, t0), nil), "https://muster.test/alerts")
+	final, b, err := later.ProjectProfile(in)
+	if err != nil || !b.Fits || len(final.Buttons) != 0 || len(final.Notices) != 3 {
+		t.Fatalf("final %v %+v %+v", err, b, final)
+	}
+	for _, note := range final.Notices {
+		if strings.Count(final.Body.Text, note) != 1 {
+			t.Fatalf("note %s in %s", note, final.Body.Text)
+		}
+	}
+	if _, _, err := final.ProjectProfile(ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML}}); err == nil {
+		t.Fatal("changed channel")
+	}
+	in.NativePayload = func(ProfilePreview) ProfilePayload {
+		return ProfilePayload{Request: make([]byte, bridgeRequestBytes+1)}
+	}
+	if _, b, err := m.ProjectProfile(in); err == nil || !b.Minimum || b.Fits {
+		t.Fatalf("oversized request: %+v %v", b, err)
+	}
+}
+
+func TestProfileProjectionReleasedPairs(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Alerts[0].Annotations["summary"] = "check"
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{prepare: true, PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: g.PublicID}, Blocks: []messageprofiles.Block{
+		{ID: "head", Kind: "heading"},
+		{ID: "source", Kind: "labels", Settings: map[string]any{"priority": "low", "labels": []string{"cluster"}, "aliases": map[string]any{"cluster": "place"}}},
+		{ID: "title", Kind: "summary", Settings: map[string]any{"priority": "low"}},
+		{ID: "next", Kind: "labels", Settings: map[string]any{"source": "common", "priority": "high"}},
+		{ID: "detail", Kind: "annotations", Settings: map[string]any{"annotations": []string{"summary"}}},
+	}}
+	initial := mustLinkPreview(t, r, in).Message
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		if findBlock(p.Message.Blocks, "source") >= 0 || findBlock(p.Message.Blocks, "title") >= 0 {
+			return ProfilePayload{Body: strings.Repeat("x", 4097)}
+		}
+		return ProfilePayload{Body: p.Message.ProfileBody(MarkupHTML)}
+	}
+	got, b, err := restoreProfile(t, initial).ProjectProfile(in)
+	if err != nil || !b.Fits || !strings.Contains(got.Body.Text, "cluster: prod") || !strings.Contains(got.Body.Text, "summary: check") || strings.Contains(got.Body.Text, "place") {
+		t.Fatalf("pair ownership: %v %+v %+v", err, b, got.Body)
+	}
+	restored := restoreProfile(t, got)
+	in.NativePayload = func(p ProfilePreview) ProfilePayload { return ProfilePayload{Body: p.Output} }
+	original, _, err := restored.ProjectProfile(in)
+	if err != nil || !strings.Contains(original.Body.Text, "place") || strings.Count(original.Body.Text, "check") != 1 {
+		t.Fatalf("original: %v %+v", err, original.Body)
+	}
+}
+
+func TestProfileProjectionSixStages(t *testing.T) {
+	g := linkSample()
+	g.Unclaimed, g.ReopenCount = true, 3
+	g.Assignees = []SourceAssignee{{ID: 1, Name: "Ivan", Team: "ops"}, {ID: 2, Name: "Eve", Team: "db"}}
+	r, store := linkRenderer(t, &fakeQueries{group: g, maintenanceUntil: t0})
+	in := linkRequest(g, "shared")
+	in.prepare = true
+	in.Blocks = []messageprofiles.Block{in.Blocks[0], optionalText("optional", "normal", "middle"), in.Blocks[2], {ID: "service", Kind: "service"}, {ID: "actions", Kind: "buttons"}}
+	base := mustLinkPreview(t, r, in).Message
+	reads := store.reads
+	in.NativePayload = func(out ProfilePreview) ProfilePayload {
+		return ProfilePayload{Body: strings.Repeat("x", 4093) + out.Message.Blocks[0].Header.Text}
+	}
+	for range 2 {
+		m, b, err := restoreProfile(t, base).ProjectProfile(in)
+		if err != nil || !b.Fits || !b.Minimum || m.Blocks[0].Header.Text != "#12" || !strings.Contains(m.Body.Text, "Ivan") || strings.Contains(m.Body.Text, "Eve") || strings.Contains(m.Body.Text, "https://logs") || store.reads != reads {
+			t.Fatalf("minimum: %v %+v %+v", err, b, m)
+		}
+		base = m
+	}
+}
+
+func TestProfileProjectionThread(t *testing.T) {
+	g := linkSample()
+	in := linkRequest(g, "label")
+	r, _ := threadFixture(t, g, messageprofiles.Channel{Blocks: in.Blocks[:2], Thread: map[string]any{"format": "d", "single": "all", "labels": []string{"pod"}}})
+	m, err := r.Reply(t.Context(), nil, g.ID, queuedEvents(t, captured(EventAlertsAdded, 8, g.Alerts[0]), captured(EventAlertsAdded, 9, g.Alerts[1])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		for _, b := range p.Message.Blocks {
+			if len(b.Rows) > 1 {
+				return ProfilePayload{Body: strings.Repeat("x", 4097)}
+			}
+		}
+		return ProfilePayload{Body: p.Output}
+	}
+	reduced, b, err := restoreProfile(t, m).ProjectProfile(in)
+	if err != nil || !b.Fits || len(reduced.Blocks) != 2 || len(reduced.Blocks[1].Rows) != 1 || !strings.Contains(reduced.Body.Text, "New alerts (2)") {
+		t.Fatalf("thread %v %+v %+v", err, b, reduced)
+	}
+	full, _, err := restoreProfile(t, reduced).ProjectProfile(ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload { return ProfilePayload{Body: p.Output} }})
+	if err != nil || len(full.Blocks[1].Rows) != 2 {
+		t.Fatalf("full %v %+v", err, full)
+	}
+}
+
+func TestProfileStorageCompatibility(t *testing.T) {
+	old := Message{Language: "en", Kind: KindRoot}
+	wire, _ := json.Marshal(old)
+	m, err := ReadStoredMessage(wire)
+	if err != nil || m.HasProfile() || !slices.Equal(wire, m.StoredMessage()) {
+		t.Fatalf("legacy: %s %s %v", wire, m.StoredMessage(), err)
+	}
+	for _, bad := range []string{`{"_profile":null}`, `{"_profile":{}}`, `{"_profile":{"Version":2}}`, `{"_profile":{"Version":1,"Reset":[{"ID":"x","Keep":1}]}}`} {
+		if _, err := ReadStoredMessage([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

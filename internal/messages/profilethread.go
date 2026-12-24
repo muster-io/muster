@@ -478,7 +478,7 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 		thread["template"], thread["format"] = p.Line, "d"
 	}
 	custom := cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice))
-	in := ProfileRequest{BridgeLimit: bridgeMaximum, Event: queued.Event, Blocks: ch.Blocks, Thread: thread, AckTimeoutNotice: &custom, PreviewRequest: PreviewRequest{Format: queued.Markup}}
+	in := ProfileRequest{prepare: !p.Legacy, BridgeLimit: bridgeMaximum, Event: queued.Event, Blocks: ch.Blocks, Thread: thread, AckTimeoutNotice: &custom, PreviewRequest: PreviewRequest{Format: queued.Markup}}
 	in = in.withThread()
 	input, err := r.threadInput(ctx, db, src, queued, in)
 	if err != nil {

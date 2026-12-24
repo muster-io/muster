@@ -59,6 +59,7 @@ type Routes func(ctx context.Context, tx dbgen.DBTX, destinationID int64) error
 // TxQueries are the queries of a change of a Destination, with the insert of the Audit log and the live hint, in one
 // transaction.
 type TxQueries interface {
+	LockTestBinding(context.Context, dbgen.LockTestBindingParams) (int64, error)
 	LockDestination(ctx context.Context, arg dbgen.LockDestinationParams) (dbgen.LockDestinationRow, error)
 	MarkDestinationDeleted(ctx context.Context, arg dbgen.MarkDestinationDeletedParams) error
 	DeleteDestinationRoutes(ctx context.Context, arg dbgen.DeleteDestinationRoutesParams) error
@@ -104,24 +105,25 @@ func (q txQueries) DB() dbgen.DBTX { return q.tx }
 // sandbox that checks their request. Destination tests and previews (C-16) read their sources through Samples, run
 // through the Tester of each type and log through Log.
 type WriterConfig struct {
-	Writer     Writer
-	Audit      *audit.Writer
-	Business   clock.Clock
-	Routes     Routes
-	Retire     Retire
-	Renamed    Renamed
-	Mentions   MentionValidator
-	Mattermost MattermostChecker
-	Telegram   TelegramChecker
-	Bridge     BridgeChecker
-	Slack      SlackChecker
-	Healthy    Healthy
-	Probe      Probe
-	Keyring    *keyring.Keyring
-	Templates  *templates.Sandbox
-	Samples    Samples
-	Testers    map[string]Tester
-	Log        *logging.Logger
+	Writer      Writer
+	Audit       *audit.Writer
+	Business    clock.Clock
+	Routes      Routes
+	Retire      Retire
+	Renamed     Renamed
+	Mentions    MentionValidator
+	Mattermost  MattermostChecker
+	Telegram    TelegramChecker
+	Bridge      BridgeChecker
+	Slack       SlackChecker
+	Healthy     Healthy
+	TestHealthy func(context.Context, DBTX, int64) (func(context.Context), error)
+	Probe       Probe
+	Keyring     *keyring.Keyring
+	Templates   *templates.Sandbox
+	Samples     Samples
+	Testers     map[string]Tester
+	Log         *logging.Logger
 }
 
 // SetWriter fills what the changes of Destinations need, before any change.

@@ -6,6 +6,7 @@ package mattermost
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/messages"
 )
@@ -33,4 +34,35 @@ func PreviewFit(m messages.Message) messages.Fit {
 func previewLook(version, publicURL string) look {
 	return look{markup: messages.MarkupMarkdown, footer: "Muster v" + strings.TrimPrefix(version, "v"),
 		icon: strings.TrimSuffix(publicURL, "/") + markPath, limit: LengthLimit}
+}
+
+// ProfilePayload supplies the native single-post measurement for a draft.
+// Only the rendered attachment is measured. The grid is never used.
+func ProfilePayload(version, publicURL, chat string, test bool) func(messages.ProfilePreview) messages.ProfilePayload {
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		l := previewLook(version, publicURL)
+		var wire post
+		if test {
+			wire = testPost(p.Message, l, "")
+		} else {
+			wire = profilePost(p.Message, l, nil)
+		}
+		wire.ChannelID = chat
+		return measuredPost(wire)
+	}
+}
+
+// Mattermost applies MaxPostSize to each message and attachment text
+// independently. Include the actual envelope for comparisons with a send.
+func measuredPost(p post) messages.ProfilePayload {
+	b, _ := json.Marshal(p)
+	payload := messages.ProfilePayload{Body: p.Message, Request: b}
+	if p.Props != nil {
+		for _, a := range p.Props.Attachments {
+			if utf8.RuneCountInString(a.Text) > utf8.RuneCountInString(payload.Body) {
+				payload.Body = a.Text
+			}
+		}
+	}
+	return payload
 }

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations/dbgen"
@@ -515,5 +517,74 @@ func TestSaveBrokenWebhookProbes(t *testing.T) {
 	e.s.writer.Probe = nil
 	if _, err := e.s.Update(ctx, saver, "DSAAAAAAAAAAA3", nil, in); err != nil {
 		t.Errorf("without a probe %v", err)
+	}
+}
+func TestDestinationProfileAudit(t *testing.T) {
+	e := newTestEnv(t)
+	d, err := e.s.Get(t.Context(), "DSAAAAAAAAAAA1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &delivery.ProfileTest{Message: messages.Message{Body: &messages.Body{Text: "PRIVATE TITLE"}}, ConnectionID: 1, DestinationID: d.ID, DestinationVersion: d.Version, Chat: *d.MattermostChannelID, Check: func(context.Context) error { return nil }}
+	src := Source{Kind: "profile_draft", Profile: p}
+	p.DestinationVersion++
+	if _, err := e.s.Test(t.Context(), saver, d.PublicID, src); !errors.Is(err, ErrVersionMismatch) || len(e.tester.ins) > 0 {
+		t.Fatalf("stale binding: %v", err)
+	}
+	p.DestinationVersion--
+	if _, err := e.s.Test(t.Context(), saver, d.PublicID, src); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.tester.ins) != 1 || e.tester.ins[0].Source != nil || e.tester.ins[0].Profile != p || len(e.w.audit) != 1 {
+		t.Fatal("unexpected source or writes")
+	}
+	details := string(e.w.audit[0].Details)
+	if !strings.Contains(details, "profile_draft") || strings.Contains(details+e.log.String(), "PRIVATE TITLE") {
+		t.Fatalf("unsafe audit %s", details)
+	}
+}
+func (w *fakeWriter) LockTestBinding(context.Context, dbgen.LockTestBindingParams) (int64, error) {
+	return 0, pgx.ErrNoRows
+}
+
+func (w *saveWriter) LockTestBinding(_ context.Context, p dbgen.LockTestBindingParams) (int64, error) {
+	if err := w.fail["LockTestBinding"]; err != nil {
+		return 0, err
+	}
+	if w.versions["DSAAAAAAAAAAA1"] != p.DestinationVersion || p.ConnectionID != 5 || p.ConnectionVersion != 7 || p.OrgID != 1 {
+		return 0, pgx.ErrNoRows
+	}
+	return p.DestinationID, nil
+}
+
+func TestDestinationProfileLateSuccess(t *testing.T) {
+	e := newTestEnv(t)
+	d, err := e.s.Get(t.Context(), "DSAAAAAAAAAAA1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &delivery.ProfileTest{ConnectionID: 5, ConnectionVersion: 7, DestinationID: d.ID, DestinationVersion: d.Version, Chat: *d.MattermostChannelID, Check: func(context.Context) error { return nil }}
+	src := Source{Kind: "profile_draft", Profile: p}
+	e.store.rows[0].Health = "broken"
+	recovered := false
+	e.s.writer.TestHealthy = func(_ context.Context, _ dbgen.DBTX, id int64) (func(context.Context), error) {
+		if id != d.ID {
+			t.Fatal("wrong destination")
+		}
+		e.store.rows[0].Health = "healthy"
+		return func(context.Context) { recovered = true }, nil
+	}
+	e.w.versions[d.PublicID]++
+	if got, err := e.s.Test(t.Context(), saver, d.PublicID, src); err != nil || got.Health.State != "broken" || recovered {
+		t.Fatalf("healed replacement %+v %v", got, err)
+	}
+	e.w.versions[d.PublicID]--
+	e.tester.steps[1].ErrorClass = "fatal"
+	if got, err := e.s.Test(t.Context(), saver, d.PublicID, src); err != nil || got.Health.State != "broken" || recovered {
+		t.Fatalf("failed press %+v %v", got, err)
+	}
+	e.tester.steps[1].ErrorClass = "none"
+	if got, err := e.s.Test(t.Context(), saver, d.PublicID, src); err != nil || got.Health.State != "healthy" || !recovered {
+		t.Fatalf("same address %+v %v", got, err)
 	}
 }

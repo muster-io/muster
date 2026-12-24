@@ -1961,7 +1961,20 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 
 - **`deliveries`** — the desired state per Alert Group × Destination (or Storm summary × Destination: exactly one of
   `alert_group_id`, `storm_id`), the main delivery table:
-  - *desired state*: `desired_version` (incremented by every re-render), `desired_text`, `desired_payload` (buttons,
+  - A Message profile on the development reader can add a private `_profile` object, version 1, to
+    `desired_payload`. The outer fields remain the visible message for this Destination. The object contains
+    the markup, group number, changes from those fields to the widest viable blocks, subsequent optional
+    removals and changed occurrences, and the short forms of protected notices. Unchanged blocks refer to
+    the outer fields. Shorter Alert lists retain their original counts and use prefix lengths. No template
+    source, original sample, credentials or editor diagnostics are stored there. The number of reductions
+    cannot exceed the number of optional occurrences plus the selected rows (at most 20 per Alert list).
+    Skip candidates already too large for the channel before adding any envelope. The ceilings are 16,383
+    code points for Mattermost, 4,096 UTF-16 units after HTML for Telegram, Slack's section limits and at
+    most 100,000 CommonMark characters for a Bridge. A Bridge request has its own inclusive 4 MiB limit.
+    The serialized private data is never part of that request, the visible hash or the public API.
+    An absent object denotes an older payload. A checksum over the typed extension and shared blocks detects damage. Reject an unreadable extension. A change confined to the
+    private object uses `RefreshDesiredMessage` without incrementing the version or scheduling an edit.
+  - *desired state*: `desired_version` (incremented when a re-render changes the visible message), `desired_text`, `desired_payload` (buttons,
     colour, or for an outgoing webhook in template mode the data its request templates read), `desired_hash` (for that
     webhook, the hash of the rendered "update" request with its Secrets and extracted values left out; for a Root
     message of an Alert Group, the hash of its rendering or, after the repair of a stored message a send may have shown
@@ -2120,6 +2133,12 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Mention carries its Destination's display values separately from the delivery targets. A draft
   selects the public Timeline entry ID. The event numbers never leave the internal reader.
   The same limit applies to captured details while a pending reply outlives normal retention.
+  On the development reader, the reserved nonnumeric key `_profile` can hold a version 1 rendered reply and
+  its private reductions after the first attempt under lease. It is reusable only for the same Organization,
+  group, Destination and revision, channel, event, ordered event numbers and Page Mention mode, within
+  detail retention. The worker resolves current Mention targets again. The numeric values remain untouched
+  for older readers and the event preview selects only its own numeric key. No copy of the shared
+  Ack Timeout input is included.
   Dropping the columns preserves the queue, its leases, delivery order and previous columns.
 - **`timeline_entries.thread_notice`** (0093) — nullable private JSON on the partitioned parent.
   An Ack Timeout with a queued messenger recipient can use one of two bounded inputs of up to

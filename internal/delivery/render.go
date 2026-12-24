@@ -240,12 +240,16 @@ type encoded struct {
 	hash    []byte
 	keyID   string
 	footer  bool
+	profile bool
 }
 
 func encode(m Message) encoded {
 	payload, _ := json.Marshal(m) // a Message is plain strings and numbers
 	sum := sha256.Sum256(payload)
-	return encoded{text: m.Text(), payload: payload, hash: sum[:]}
+	if m.HasProfile() {
+		payload = m.StoredMessage()
+	}
+	return encoded{text: m.Text(), payload: payload, hash: sum[:], profile: m.HasProfile()}
 }
 
 // encodeRoot is a Root message with the key that signed its buttons.
@@ -323,6 +327,38 @@ func (s *Service) encodeRequest(ctx context.Context, db dbgen.DBTX, destinationI
 func (s *Service) desiredOf(ctx context.Context, db dbgen.DBTX, d Destination, roots Roots) (encoded, error) {
 	if !sendsRequests(d.Type) {
 		rd := roots.Messages[markupOf(d.Type)]
+		if rd.Message.HasProfile() && s.profileTarget != nil {
+			target := s.profileTarget(d)
+			if target.NativePayload != nil {
+				m := messages.ShownButtons(rd.Message, d.Buttons, roots.SnoozeSeconds)
+				if d.Type == TypeBridge && d.Connection != nil && target.BridgeLimit == 0 {
+					limit, err := dbgen.New(db).ProfileConnectionLimit(ctx, dbgen.ProfileConnectionLimitParams{OrgID: s.orgID, ID: *d.Connection})
+					if err != nil {
+						return encoded{}, fmt.Errorf("read the Bridge profile limit: %w", err)
+					}
+					target.BridgeLimit = int(limit)
+				}
+				native := target.NativePayload
+				var wire messages.ProfilePayload
+				target.NativePayload = func(v messages.ProfilePreview) messages.ProfilePayload {
+					wire = native(v)
+					return wire
+				}
+				shown, _, err := m.ProjectProfile(target)
+				if err != nil {
+					return encoded{}, err
+				}
+				e := encode(shown)
+				e.keyID = buttonKeyOf(shown)
+				// The adapter owns the visible projection. No block IDs, private
+				// state, alternate palettes or other identity spaces enter the hash.
+
+				data, _ := json.Marshal(wire)
+				sum := sha256.Sum256(data)
+				e.hash = sum[:]
+				return e, nil
+			}
+		}
 		e := encodeShown(rd, d.Buttons, roots.SnoozeSeconds)
 		own := rd
 		own.Message = rd.Message.OnlyFooterIn(mentions.IdentitySpace(d.Type, d.Connection))
@@ -351,7 +387,7 @@ func storedNeeds(stored dbgen.GetDesiredMessageRow, msg encoded) (due, refresh b
 		return stored.Shown, !stored.Shown
 	case bytes.Equal(encode(m).payload, msg.payload):
 		return false, false
-	case !stored.Shown:
+	case msg.profile, !stored.Shown:
 		return false, true
 	}
 	fresh, err := decode(msg.payload)
@@ -450,8 +486,8 @@ func requestState(payload []byte) RequestState {
 
 // decode restores the message of a Desired state.
 func decode(payload []byte) (Message, error) {
-	var m Message
-	if err := json.Unmarshal(payload, &m); err != nil {
+	m, err := messages.ReadStoredMessage(payload)
+	if err != nil {
 		return Message{}, fmt.Errorf("read the desired message: %w", err)
 	}
 	return m, nil

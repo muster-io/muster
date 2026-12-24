@@ -284,7 +284,7 @@ func sourceOf(src gen.TestSource) destinations.Source {
 // testSourceOf is the source of a test with the unsaved message layout of the message layout editor and its Route
 // (C-38.FR-17); the domain checks both.
 func testSourceOf(b gen.DestinationTestRequest) destinations.Source {
-	out := sourceOf(b.Source)
+	out := sourceOf(*b.Source)
 	if l, err := b.MessageLayout.Get(); err == nil {
 		layout := routeMessageLayoutIn(l)
 		out.Layout, out.RouteID = &layout, value(b.RouteId)
@@ -305,7 +305,37 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	res, err := s.destinations.Test(ctx, r, req.DestinationId, testSourceOf(*req.Body))
+	b := req.Body
+	if (b.Source == nil) == (b.ProfileDraft == nil) {
+		return nil, fieldProblem(http.StatusBadRequest, "/source", fieldInvalidFormat, "Supply exactly one of source and profile_draft.")
+	}
+	var source destinations.Source
+	if b.ProfileDraft != nil {
+		if b.MessageLayout.IsSpecified() || b.RouteId.IsSpecified() {
+			return nil, fieldProblem(http.StatusBadRequest, "/profile_draft", fieldInvalidFormat, "Omit the outer message_layout and route_id for a draft.")
+		}
+		draft, err := s.renderDraft(ctx, b.ProfileDraft, req.DestinationId)
+		if err != nil {
+			p := *s.problemFor(ctx, "testDestination", err)
+			p.Errors = slices.Clone(p.Errors)
+			for i := range p.Errors {
+				p.Errors[i].Pointer = "/profile_draft" + p.Errors[i].Pointer
+			}
+			return nil, &p
+		}
+		if !draft.preview.Budget.Fits {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/profile_draft", fieldInvalidFormat, "The required parts exceed the messenger limit.")
+		}
+		a := draft.access
+		source = destinations.Source{Kind: "profile_draft", Profile: &delivery.ProfileTest{
+			Message: draft.preview.Message, DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
+			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Chat: a.Chat,
+			Check: func(ctx context.Context) error { return s.messageProfiles.CheckDraft(ctx, a) },
+		}}
+	} else {
+		source = testSourceOf(*b)
+	}
+	res, err := s.destinations.Test(ctx, r, req.DestinationId, source)
 	if errors.Is(err, destinations.ErrNoTester) {
 		return nil, errNoTester
 	}

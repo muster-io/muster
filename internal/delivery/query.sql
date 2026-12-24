@@ -1266,7 +1266,7 @@ FOR NO KEY UPDATE OF d;
 -- Thread replies but those of Attach and Detach are dropped (C-37.FR-7, FR-10), and the language of its Route.
 -- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
-       r.event_data, o.retention_alert_details_days,
+       r.event_data, o.retention_alert_details_days, r.created_at, ds.version AS destination_version,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
@@ -3872,3 +3872,14 @@ WHERE m.org_id = @org_id AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_butt
   AND a.identity_space = @identity_space AND a.external_id = @external_id
 FOR SHARE OF m, u, r
 FOR KEY SHARE OF c;
+-- name: ProfileConnectionLimit :one
+SELECT coalesce((bridge_info->'limits'->>'max_body_length')::bigint, 0)::bigint AS max_body_length
+FROM connections
+WHERE org_id = @org_id AND id = @id;
+
+-- Keep the numeric event keys intact for mixed workers and Timeline previews.
+-- name: StoreReplyProfile :execrows
+UPDATE thread_replies
+SET event_data = jsonb_set(coalesce(event_data, '{}'::jsonb), '{_profile}', @payload::jsonb)
+WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text
+  AND lease_until > @now::timestamptz AND event_seqs = @seqs::bigint[];

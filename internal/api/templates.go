@@ -115,8 +115,9 @@ func (s *Server) PreviewTemplate(ctx context.Context, req gen.PreviewTemplateReq
 // button set, or the Organization's without a Destination, and the info that the Connection of a Bridge Destination
 // caches, nil for any other.
 type previewTarget struct {
-	buttons buttons.Set
-	info    json.RawMessage
+	destination destinations.Destination
+	buttons     buttons.Set
+	info        json.RawMessage
 }
 
 // previewTarget reads the target of a preview for the Destination publicID, empty for none: any Destination of the
@@ -138,7 +139,7 @@ func (s *Server) previewTarget(ctx context.Context, publicID string, withBridgeI
 	if err != nil {
 		return previewTarget{}, err
 	}
-	t := previewTarget{buttons: d.EffectiveButtons()}
+	t := previewTarget{buttons: d.EffectiveButtons(), destination: d}
 	if !withBridgeInfo || d.Type != destinations.TypeBridge || d.Connection == nil {
 		return t, nil
 	}

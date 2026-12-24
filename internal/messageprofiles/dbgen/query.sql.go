@@ -116,6 +116,86 @@ func (q *Queries) ApplyRouteChoice(ctx context.Context, arg ApplyRouteChoicePara
 	return result.RowsAffected(), nil
 }
 
+const checkDraftReferences = `-- name: CheckDraftReferences :one
+SELECT EXISTS (
+    SELECT 1
+    FROM destinations d
+    JOIN connections c ON c.org_id = $1 AND c.id = d.connection_id
+    JOIN organizations o ON o.id = d.org_id
+    WHERE d.org_id = $1 AND d.id = $2 AND d.deleted_at IS NULL
+      AND d.type = $3 AND d.version = $4
+      AND c.id = $5 AND c.version = $6 AND c.deleted_at IS NULL
+      AND o.version = $7
+      AND d.mattermost_channel_id = $8::text
+      AND ($9::text = '' OR EXISTS (
+          SELECT 1 FROM message_profiles p WHERE p.org_id = $1
+            AND p.public_id = $9 AND p.version = $10))
+      AND ($11::text = '' OR EXISTS (
+          SELECT 1 FROM routes r
+          JOIN route_destinations rd ON rd.org_id = $1 AND rd.route_id = r.id
+          WHERE r.org_id = $1 AND r.public_id = $11 AND r.version = $12
+            AND r.deleted_at IS NULL AND rd.destination_id = d.id))
+      AND ($13::text = '' OR EXISTS (
+          SELECT 1 FROM alert_groups g WHERE g.org_id = $1 AND g.public_id = $13
+            AND (g.resolved_at IS NULL OR g.resolved_at >= $14::timestamptz - o.retention_alert_details_days * interval '24 hours')))
+      AND ($15::text = '' OR EXISTS (
+          SELECT 1 FROM stored_snapshots s
+          JOIN snapshot_bodies b ON b.org_id = $1 AND b.body_sha256 = s.body_sha256 AND b.body_day = s.body_day
+          WHERE s.org_id = $1 AND s.public_id = $15
+            AND s.received_at >= $14::timestamptz - o.retention_stored_snapshots_days * interval '24 hours'))
+      AND NOT EXISTS (
+          SELECT 1 FROM jsonb_each_text($16::jsonb) AS expected
+          WHERE NOT EXISTS (
+              SELECT 1 FROM link_rules k WHERE k.org_id = $1
+                AND k.public_id = expected.key AND k.version = expected.value::bigint))
+) AS current
+`
+
+type CheckDraftReferencesParams struct {
+	OrgID               int64
+	DestinationID       int64
+	Channel             string
+	DestinationVersion  int64
+	ConnectionID        int64
+	ConnectionVersion   int64
+	OrganizationVersion int64
+	Chat                string
+	Profile             string
+	ProfileVersion      int64
+	Route               string
+	RouteVersion        int64
+	AlertGroup          string
+	Now                 time.Time
+	Snapshot            string
+	Rules               []byte
+}
+
+// A test may have waited in the interactive limiter. Check the binding and
+// every selected revision in one snapshot before handing it to the adapter.
+func (q *Queries) CheckDraftReferences(ctx context.Context, arg CheckDraftReferencesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, checkDraftReferences,
+		arg.OrgID,
+		arg.DestinationID,
+		arg.Channel,
+		arg.DestinationVersion,
+		arg.ConnectionID,
+		arg.ConnectionVersion,
+		arg.OrganizationVersion,
+		arg.Chat,
+		arg.Profile,
+		arg.ProfileVersion,
+		arg.Route,
+		arg.RouteVersion,
+		arg.AlertGroup,
+		arg.Now,
+		arg.Snapshot,
+		arg.Rules,
+	)
+	var current bool
+	err := row.Scan(&current)
+	return current, err
+}
+
 const dependentRouteOverrides = `-- name: DependentRouteOverrides :many
 SELECT r.message_overrides
 FROM routes r

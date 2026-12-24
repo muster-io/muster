@@ -81,6 +81,8 @@ const (
 // name of who acknowledged an acknowledged Alert Group, made safe, set only in CommonMark for the `owner` of a
 // bridge's layout (C-29.FR-8), so that the Desired states of the other markups keep their hashes too.
 type Message struct {
+	// Only the private storage codec writes the optional reduction plan.
+	plan *profilePlan
 	// direct retains field boundaries only while fitting a private Page.
 	// It never enters the Desired state of a Root message or a bridge payload.
 	direct *directText

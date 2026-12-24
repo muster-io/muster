@@ -23,13 +23,15 @@ type BlockDiagnostic struct {
 // Fitting makes no calls to the database, sandbox or delivery.
 type profileFit struct {
 	*ProfilePreview
-	src    *Source
-	in     ProfileRequest
-	data   profileData
-	set    settings
-	frame  Message
-	event  ProfileBlock
-	thread *threadInput
+	src      *Source
+	in       ProfileRequest
+	data     profileData
+	set      settings
+	frame    Message
+	event    ProfileBlock
+	thread   *threadInput
+	recorder *profilePlan
+	replay   *profilePlan
 }
 
 func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profileData, set settings, frame Message, thread *threadInput) {
@@ -42,18 +44,29 @@ func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profile
 			p.Diagnostics = append(p.Diagnostics, BlockDiagnostic{id, "render", section.Diagnostic})
 		}
 	}
-	p.Budget = in.measure(*p)
-	if p.Budget.Fits {
-		return
-	}
+
 	in.Blocks = slices.Clone(in.Blocks)
 	f := profileFit{ProfilePreview: p, src: src, in: in, data: data, set: set, frame: frame, thread: thread}
 	if p.ThreadEvent != nil {
 		f.event = p.Message.Blocks[0]
 	}
+	if in.prepare {
+		f.prepareProfile()
+		return
+	}
+	p.Budget = in.measure(*p)
+	if p.Budget.Fits {
+		return
+	}
 	// Required areas have no removal step. They remain in every candidate,
 	// so the first fit includes the space they actually need.
-	if f.optional() || f.links() || f.assignees() || f.notices() || f.title() {
+	if !f.optional() {
+		f.finish()
+	}
+}
+
+func (f *profileFit) finish() {
+	if f.links() || f.assignees() || f.notices() || f.title() {
 		return
 	}
 	f.minimum()
@@ -82,12 +95,22 @@ func (f *profileFit) compose() {
 			p.Output = text
 		}
 	}
+	if f.replay != nil {
+		if len(p.Message.Blocks) > 0 && p.Message.Blocks[0].Header != nil && p.Message.Heading != nil {
+			applyHeader(&p.Message, p.Message.Blocks[0].Header)
+		}
+		p.Message.Body = &Body{Text: p.Message.ProfileBody(f.in.Format), Markup: f.in.Format}
+	}
 	p.Budget = f.in.measure(*p)
 }
 
 func (f *profileFit) changed(id, stage, reason string) bool {
 	f.Diagnostics = append(f.Diagnostics, BlockDiagnostic{id, stage, reason})
 	f.compose()
+	if f.recorder != nil && stage == "optional" {
+		f.recorder.capture(f.ProfilePreview)
+		return false
+	}
 	return f.Budget.Fits
 }
 
@@ -221,12 +244,12 @@ func (f *profileFit) links() bool {
 
 func (f *profileFit) assignees() bool {
 	s, id := f.serviceArea()
-	if s == nil || len(f.src.Assignees) < 2 {
+	if s == nil || f.shortAssignees(false) == "" {
 		return false
 	}
 	for i, item := range s.Items {
 		if item.Field == "assignees" {
-			s.Items[i].Text = briefAssignees(f.src, false)
+			s.Items[i].Text = f.shortAssignees(false)
 			f.refreshService(f.in.Format)
 			return f.changed(id, "assignees", "assignees_counted")
 		}
@@ -266,7 +289,9 @@ func (f *profileFit) notices() bool {
 		item := &s.Items[i]
 		before := *item
 		item.Icon = ""
-		if f.src.AttachedTo != nil && item.Field == "warning" && item.Text == attachedNotice(f.src, false) {
+		if f.replay != nil && f.replay.Attachment != "" && i == f.replay.AttachmentIndex {
+			item.Text = f.replay.Attachment
+		} else if f.src.AttachedTo != nil && item.Field == "warning" && item.Text == attachedNotice(f.src, false) {
 			item.Text = attachedNotice(f.src, true)
 		}
 		if before != *item {
@@ -280,6 +305,9 @@ func (f *profileFit) notices() bool {
 }
 
 func (f *profileFit) essentialEvent() string {
+	if f.replay != nil {
+		return f.replay.Event
+	}
 	lang := f.Message.Language
 	if f.event.Source == Republication {
 		// The essential event is the original pointer itself.
@@ -416,7 +444,7 @@ func (f *profileFit) minimum() {
 	if s, serviceID := f.serviceArea(); s != nil {
 		for i, item := range s.Items {
 			if item.Field == "assignees" {
-				if text := briefAssignees(f.src, true); text != item.Text {
+				if text := f.shortAssignees(true); text != "" && text != item.Text {
 					s.Items[i].Text = text
 					f.Diagnostics = append(f.Diagnostics, BlockDiagnostic{serviceID, "minimum", "assignee_shortened"})
 				}

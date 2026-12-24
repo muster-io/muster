@@ -302,7 +302,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 			return rd, nil
 		}
 	}
-	in := ProfileRequest{BridgeLimit: bridgeMaximum, PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
+	in := ProfileRequest{prepare: !p.Legacy, BridgeLimit: bridgeMaximum, PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
 	if p.Line != "" {
 		for i, b := range in.Blocks {
 			if b.Kind == "alerts" {
@@ -336,6 +336,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	set := settings{exclusions: p.Exclusions, teamLabel: p.TeamLabel, severityLabel: p.SeverityLabel}
 	out := r.renderProfile(ProfilePreview{}, src, in, data, set, m)
 	if !p.Legacy {
+		m.plan = out.Message.plan
 		m.RequiredService = out.Message.RequiredService
 		// Buttons still come from the signed frame and the Destination.
 		// An editor's button labels must not become a second action list.
@@ -372,6 +373,11 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	}) {
 		service, _ := out.serviceArea()
 		m.fitService(service)
+	}
+	if m.plan != nil {
+		// The service area already carries all profile notices. Notes appended
+		// by delivery afterwards are an independent, required part of the fit.
+		m.plan.frameNotices = len(m.Notices)
 	}
 	return Rendered{Message: m, KeyID: key}, nil
 }

@@ -7820,14 +7820,22 @@ type DestinationTestPress struct {
 // DestinationTestPressAction The Command of the button pressed, or of the Text command.
 type DestinationTestPressAction string
 
-// DestinationTestRequest defines model for DestinationTestRequest.
+// DestinationTestRequest Supply exactly one of source and profile_draft (400 otherwise). With a draft omit the
+// outer route_id and message_layout, including null. The original source variant keeps
+// its permissions and semantics. Sending a draft without source prevents an earlier
+// server from accidentally sending an ordinary test.
 type DestinationTestRequest struct {
 	// MessageLayout The unsaved message layout of the Route `route_id` that the message layout editor sends a test message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the Alert Group's Route, or Muster's default for the example, whatever the Default route saved (C-38.FR-7). It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message mentions nobody and changes no Desired state and no Route; the Audit log entry `destination.tested` records the layout as given, with the Route, and it is stored nowhere else. An outgoing webhook ignores the layout and runs its steps as before.
 	MessageLayout nullable.Nullable[RouteMessageLayout] `json:"message_layout,omitempty"`
 
+	// ProfileDraft Unsaved Root message input as in previewMessageProfile. Omit event, timeline_entry_id
+	// and republication. If supplied, destination_id must match the path. The same sample
+	// and parent ETag checks apply. Incompatible input returns 422.
+	ProfileDraft *MessageProfileDraft `json:"profile_draft,omitempty"`
+
 	// RouteId The Route the `message_layout` belongs to, one of the Destination's Routes; required with `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination's is refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.
 	RouteId nullable.Nullable[NullablePublicId] `json:"route_id,omitempty"`
-	Source  TestSource                          `json:"source"`
+	Source  *TestSource                         `json:"source,omitempty"`
 }
 
 // DestinationTestResult defines model for DestinationTestResult.
@@ -34209,6 +34217,22 @@ func (response TestDestination404ApplicationProblemPlusJSONResponse) VisitTestDe
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type TestDestination412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response TestDestination412ApplicationProblemPlusJSONResponse) VisitTestDestinationResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
 	_, err := buf.WriteTo(w)
 	return err
 }
