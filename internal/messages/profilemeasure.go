@@ -34,7 +34,7 @@ type ProfilePayload struct {
 const (
 	bridgeMinimum      = 500
 	bridgeMaximum      = 100000
-	bridgeRequestBytes = 1 << 20
+	bridgeRequestBytes = 4 << 20
 )
 
 // MeasureProfile counts the final units, not the unescaped source values.

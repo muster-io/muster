@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oapi-codegen/nullable"
+
+	"github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
 
@@ -43,13 +46,44 @@ func TestProfilePayloadBounds(t *testing.T) {
 			}
 			return raw
 		}
-		wire := envelope(strings.Repeat("x", (1<<20)-len(envelope(""))+delta))
-		if b := check(MarkupCommonMark, ProfilePayload{Body: "<…>&", Request: wire}); b.RequestBytes != (1<<20)+delta {
+		wire := envelope(strings.Repeat("x", (4<<20)-len(envelope(""))+delta))
+		if b := check(MarkupCommonMark, ProfilePayload{Body: "<…>&", Request: wire}); b.RequestBytes != (4<<20)+delta {
 			t.Fatalf("wire bytes %+v", b)
 		}
 	}
 	if MeasureProfile(MarkupHTML, 0, ProfilePayload{Body: "<b>unfinished"}).Fits {
 		t.Fatal("unclosed tag")
+	}
+}
+
+func TestProfileBridgeEscapedRequest(t *testing.T) {
+	// Each ampersand takes six bytes in JSON, both in the CommonMark
+	// body and in the structured copy of the same text.
+	body := strings.Repeat("&", 100000)
+	link := gen.Link{Label: "Open in Muster", Url: "https://muster.example.org/alert-groups/AGK7M3QX9P2RTA"}
+	input := gen.MessageInput{
+		ChannelId: "ch-alerts", Kind: "root", Status: "firing", Color: "#d32f2f", Emoji: "🔴",
+		Title: "#42 PodDown", Link: link, Body: body, Buttons: []gen.Button{}, Mentions: []gen.Mention{},
+		Layout: &gen.Layout{
+			Number: 42, Title: "PodDown", Status: gen.LayoutStatus{Key: "firing", Word: "Firing"},
+			Fields: []gen.LayoutField{}, Summary: body, Labels: []gen.LayoutLabel{}, Notices: []string{},
+			Alerts: nullable.NewNullNullable[gen.LayoutAlerts](), Assignees: []gen.LayoutPerson{},
+			Owner: nullable.NewNullNullable[gen.LayoutPerson](), Links: []gen.LayoutLink{{Label: link.Label, Url: link.Url}},
+		},
+	}
+	wire, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(wire) <= 1<<20 || len(wire) > 4<<20 {
+		t.Fatalf("expected an escaped request between 1 and 4 MiB, got %d bytes", len(wire))
+	}
+	payload := ProfilePayload{Request: wire, Body: input.Body, Title: input.Title}
+	for _, limit := range []int{100000, 99999} {
+		got := MeasureProfile(MarkupCommonMark, limit, payload)
+		if got.RequestBytes != len(wire) || got.Used != 100000 || got.Limit != limit || got.Fits != (limit == 100000) {
+			t.Fatalf("body limit %d: %+v", limit, got)
+		}
 	}
 }
 
@@ -109,7 +143,7 @@ func TestProfileBudgetNativeEnvelope(t *testing.T) {
 	in.NativePayload = func(out ProfilePreview) ProfilePayload {
 		calls++
 		body := T("en", "test.mark", nil) + "\n" + out.Sections[1].Output
-		wire, err := json.Marshal(map[string]string{"chat_id": "fake", "address": strings.Repeat("x", (1<<20)-125), "body": body, "fallback": body})
+		wire, err := json.Marshal(map[string]string{"chat_id": "fake", "address": strings.Repeat("x", (4<<20)-125), "body": body, "fallback": body})
 		if err != nil {
 			t.Fatal(err)
 		}
