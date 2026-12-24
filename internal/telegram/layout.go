@@ -430,6 +430,14 @@ func keyboard(bs []messages.Button) *inlineKeyboard {
 // may link real people only on delivery. Keep all HTML processing before
 // plain fallback, so entities are decoded just once.
 func profileMessage(m messages.Message, w writer, mentioned string, test, live bool) outgoing {
+	if w.plain {
+		// Add the pinned emoji before stripping HTML. A template may
+		// itself contain a strike, including on a firing Alert.
+		m.Blocks = slices.Clone(m.Blocks)
+		for i := range m.Blocks {
+			m.Blocks[i].ResolvedStyle = "emoji"
+		}
+	}
 	if live {
 		m = writer{}.withFooter(m)
 	}

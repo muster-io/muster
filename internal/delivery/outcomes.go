@@ -187,6 +187,16 @@ func (w *Worker) recordOutcome(ctx context.Context, q queries, org int64, a atte
 	logs *after) (bool, error) {
 	now := w.Lease.Clocks.Business.Now().UTC()
 	id := a.row.ID
+	if out.NotSent && out.TelegramAddressChanged {
+		refresh, err := refreshTelegramAddress(ctx, q, org, id, a.destination)
+		if err != nil {
+			return false, err
+		}
+		if refresh {
+			return w.retry(ctx, q, org, a, now.Add(TransientFirstStep), Outcome{}, now)
+		}
+		out.Kind = OutcomeUnknown
+	}
 	switch out.Kind {
 	case OutcomeOK:
 		if a.republish {
@@ -290,7 +300,7 @@ func (w *Worker) retired(ctx context.Context, q queries, org int64, a attempt, n
 		}
 	}
 	if edited && a.row.DestinationHealth == healthBroken {
-		return true, markHealthy(ctx, q, w.raiser(org), org, a.destination.ID, now, logs)
+		return true, markBoundHealthy(ctx, q, w.raiser(org), org, a.destination, now, logs)
 	}
 	return true, nil
 }
@@ -368,7 +378,7 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 		logs.add(w.markPublished(a.row.AlertGroupID, at, !a.row.PublishedByConfiguration))
 	}
 	if a.row.DestinationHealth == healthBroken {
-		return true, markHealthy(ctx, q, w.raiser(org), org, a.destination.ID, now, logs)
+		return true, markBoundHealthy(ctx, q, w.raiser(org), org, a.destination, now, logs)
 	}
 	return true, nil
 }
@@ -671,6 +681,19 @@ func (w *Worker) recordReplyOutcome(ctx context.Context, q queries, org int64, a
 	logs *after) (replyRecord, error) {
 	now := w.Lease.Clocks.Business.Now().UTC()
 	id := a.row.ID
+	if out.NotSent && out.TelegramAddressChanged {
+		refresh, err := refreshTelegramAddress(ctx, q, org, a.row.DeliveryID, a.destination)
+		if err != nil {
+			return replyNotRecorded, err
+		}
+		if refresh {
+			if _, ok, err := w.retryReply(ctx, q, org, id, now.Add(TransientFirstStep), false, Outcome{}, now); err != nil || !ok {
+				return replyNotRecorded, err
+			}
+			return replyAgain, nil
+		}
+		out.Kind = OutcomeUnknown
+	}
 	switch out.Kind {
 	case OutcomeOK:
 		n, err := q.RecordReplySent(ctx, dbgen.RecordReplySentParams{OrgID: org, ID: id, Owner: w.Lease.Owner,

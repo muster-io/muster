@@ -197,6 +197,9 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
+	// The Telegram adapter refused the prepared address before HTTP.
+	// A fresh binding can be retried without a messenger failure.
+	TelegramAddressChanged bool
 	// limitedAt is the real-clock receipt time for a Telegram chat's 429.
 	limitedAt time.Time
 	// heldUntil is the business deadline of a RetryAfter, captured at receipt before a shared

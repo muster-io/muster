@@ -556,3 +556,127 @@ func TestTelegramLatePublicationAfterMove(t *testing.T) {
 		t.Fatalf("published a second time %+v", e.rec.Calls())
 	}
 }
+
+// A save between preparation and the adapter's address check is not
+// the last Transient failure, even if both budgets are about to expire.
+func TestTelegramRefusedAddressAtBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name, method        string
+		channel, discussion int64
+		retry               bool
+	}{
+		{"unpublished", deliverytest.MethodPublish, -100811, -100812, true},
+		{"discussion", deliverytest.MethodReply, tgChannel, -100812, true},
+		{"different_post", deliverytest.MethodReply, -100811, -100812, false},
+		{"no_new_address", deliverytest.MethodPublish, tgChannel, tgGroup, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := telegramEnv(t)
+			ds := e.db.dests[destTG]
+			expired := business0.Add(-delivery.TransientBudgetTime - time.Second)
+			const attempts = delivery.TransientBudgetAttempts - 1
+			var state *string
+			var budgetKept func() bool
+			want := "delivered"
+			if tc.method == deliverytest.MethodPublish {
+				e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+				d := e.only(t)
+				d.attempts, d.firstFailed, state = attempts, at(expired), &d.state
+				budgetKept = func() bool { return d.attempts == attempts && d.firstFailed != nil && d.firstFailed.Equal(expired) }
+			} else {
+				e.publish(t)
+				e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+				e.newAlerts(t, 2, "fp2")
+				r := e.db.replies[0]
+				r.attempts, r.firstFailed, state = attempts, at(expired), &r.state
+				budgetKept = func() bool { return r.attempts == attempts && r.firstFailed != nil && r.firstFailed.Equal(expired) }
+				want = "sent"
+			}
+			e.rec.Reset()
+			e.rec.Script(tc.method, deliverytest.Answer{Outcome: delivery.Outcome{
+				Kind: delivery.OutcomeTransient, NotSent: true, TelegramAddressChanged: true, Error: "address changed",
+			}, Then: func() {
+				e.db.mu.Lock()
+				defer e.db.mu.Unlock()
+				ds.tgChannel, ds.tgGroup = &tc.channel, &tc.discussion
+			}})
+			e.round(t)
+			if e.rec.Count(tc.method) != 1 || ds.health != "healthy" {
+				t.Fatalf("refusal broke the replacement: %+v %+v", ds, e.rec.Calls())
+			}
+			if !tc.retry {
+				e.business.Advance(delivery.CopyWait)
+				e.round(t)
+				if *state != "not_delivered" || e.rec.Count(tc.method) != 1 {
+					t.Fatalf("repeated unusable address %s %+v", *state, e.rec.Calls())
+				}
+				return
+			}
+			if *state != "pending" || !budgetKept() {
+				t.Fatalf("spent a failure: %s %+v", *state, e.rec.Calls())
+			}
+			if tc.method == deliverytest.MethodReply {
+				if err := e.svc.LearnCopy(t.Context(), delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, DiscussionChatID: tc.discussion, PostID: 501, CopyID: 72, LearnedFrom: delivery.LearnedFromComment}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.rec.Reset()
+			e.rec.Script(tc.method, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "777"}})
+			e.business.Advance(delivery.TransientFirstStep)
+			e.round(t)
+			calls := e.rec.Calls()
+			if tc.method == deliverytest.MethodReply {
+				calls = e.replies()
+			}
+			if len(calls) != 1 || calls[0].Destination.TelegramChannel != tc.channel || calls[0].Destination.TelegramDiscussion != tc.discussion ||
+				tc.method == deliverytest.MethodReply && calls[0].Root.ThreadAnchorID != "72" || *state != want || ds.health != "healthy" {
+				t.Fatalf("no fresh attempt: %s %+v", *state, calls)
+			}
+		})
+	}
+}
+
+func TestTelegramLateHealthResult(t *testing.T) {
+	for _, method := range []string{deliverytest.MethodPublish, deliverytest.MethodReply, deliverytest.MethodCheck} {
+		for _, broken := range []bool{false, true} {
+			e := telegramEnv(t)
+			ds := e.db.dests[destTG]
+			out := delivery.Outcome{Kind: delivery.OutcomeFatal, Error: "old failure"}
+			switch method {
+			case deliverytest.MethodPublish:
+				e.enqueue(t, e.group(groups.StatusFiring, "a"), groups.System, created())
+			case deliverytest.MethodReply:
+				e.publish(t)
+				e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+				e.newAlerts(t, 2, "fp2")
+			case deliverytest.MethodCheck:
+				e.breakDest(destTG, "first")
+				e.business.Advance(delivery.BrokenProbeInterval)
+				if broken {
+					out = delivery.Outcome{Kind: delivery.OutcomeOK}
+				}
+			}
+			e.rec.Reset()
+			e.rec.Script(method, deliverytest.Answer{Outcome: out, Then: func() {
+				e.db.mu.Lock()
+				defer e.db.mu.Unlock()
+				next := int64(-100832)
+				ds.tgGroup = &next
+				if broken || method == deliverytest.MethodCheck {
+					e.breakDest(destTG, "replacement")
+				}
+			}})
+			e.round(t)
+			if e.rec.Count(method) != 1 {
+				t.Fatalf("%s calls %+v", method, e.rec.Calls())
+			}
+			if broken || method == deliverytest.MethodCheck {
+				if ds.health != "broken" || str(ds.brokenReason) != "replacement" {
+					t.Fatalf("%s overwrote the replacement %+v", method, ds)
+				}
+			} else if ds.health != "healthy" || ds.brokenSince != nil || ds.brokenReason != nil {
+				t.Fatalf("%s broke the replacement %+v", method, ds)
+			}
+		}
+	}
+}

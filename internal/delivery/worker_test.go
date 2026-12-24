@@ -2175,7 +2175,7 @@ func (f *fakeDB) ClaimBrokenProbes(_ context.Context, arg dbgen.ClaimBrokenProbe
 		}
 		ds.nextProbe, ds.probeOnNext = at(arg.NextProbe), false
 		out = append(out, dbgen.ClaimBrokenProbesRow{ID: ds.id, PublicID: ds.publicID, Name: ds.name, Type: ds.typ,
-			ConnectionID: nullInt(ds.connection)})
+			ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup)})
 	}
 	return out, nil
 }
@@ -2220,6 +2220,11 @@ func (f *fakeDB) MarkProbeOnNextDelivery(_ context.Context, arg dbgen.MarkProbeO
 	return nil
 }
 
+func (d *fakeDest) matchesTelegram(connection pgtype.Int8, channel, discussion int64) bool {
+	return d.typ != delivery.TypeTelegram || nullInt(d.connection) == connection &&
+		nullInt(d.tgChannel).Int64 == channel && nullInt(d.tgGroup).Int64 == discussion
+}
+
 func (f *fakeDB) BreakDestination(_ context.Context, arg dbgen.BreakDestinationParams) (dbgen.BreakDestinationRow,
 	error) {
 	f.mu.Lock()
@@ -2228,7 +2233,7 @@ func (f *fakeDB) BreakDestination(_ context.Context, arg dbgen.BreakDestinationP
 		return dbgen.BreakDestinationRow{}, err
 	}
 	ds := f.dests[arg.ID]
-	if ds.health != "healthy" {
+	if ds.health != "healthy" || !ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		return dbgen.BreakDestinationRow{}, pgx.ErrNoRows
 	}
 	ds.health, ds.brokenSince, ds.brokenCause, ds.brokenReason = "broken", at(arg.Now), &arg.Cause, &arg.Reason
@@ -2242,7 +2247,7 @@ func (f *fakeDB) UpdateBrokenReason(_ context.Context, arg dbgen.UpdateBrokenRea
 	if err := f.call("UpdateBrokenReason"); err != nil {
 		return err
 	}
-	if ds := f.dests[arg.ID]; ds.health == "broken" {
+	if ds := f.dests[arg.ID]; ds.health == "broken" && ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		ds.brokenReason = &arg.Reason
 		if arg.Cause.Valid {
 			ds.brokenCause = &arg.Cause.String
@@ -2278,7 +2283,7 @@ func (f *fakeDB) MarkDestinationHealthy(_ context.Context, arg dbgen.MarkDestina
 		return dbgen.MarkDestinationHealthyRow{}, err
 	}
 	ds := f.dests[arg.ID]
-	if ds.health != "broken" {
+	if ds.health != "broken" || arg.CheckTelegram && !ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		return dbgen.MarkDestinationHealthyRow{}, pgx.ErrNoRows
 	}
 	since := *ds.brokenSince

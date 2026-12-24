@@ -63,10 +63,13 @@ type brokenQueries interface {
 func breakDestination(ctx context.Context, q queries, raiser *internalalerts.Raiser, org int64, d Destination, cause,
 	reason string, now time.Time, logs *after) error {
 	row, err := q.BreakDestination(ctx, dbgen.BreakDestinationParams{OrgID: org, ID: d.ID, Cause: cause,
-		Reason: reason, Now: now, NextProbe: now.Add(BrokenProbeInterval)})
+		Reason: reason, Now: now, NextProbe: now.Add(BrokenProbeInterval),
+		TelegramConnectionID: nullInt(d.Connection), TelegramChannel: d.TelegramChannel,
+		TelegramDiscussion: d.TelegramDiscussion})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := q.UpdateBrokenReason(ctx, dbgen.UpdateBrokenReasonParams{OrgID: org, ID: d.ID, Reason: reason,
-			Cause: nonEmpty(cause)}); err != nil {
+			Cause: nonEmpty(cause), TelegramConnectionID: nullInt(d.Connection),
+			TelegramChannel: d.TelegramChannel, TelegramDiscussion: d.TelegramDiscussion}); err != nil {
 			return fmt.Errorf("record the reason of broken destination %s: %w", d.PublicID, err)
 		}
 		return nil
@@ -106,7 +109,17 @@ func breakDestination(ctx context.Context, q queries, raiser *internalalerts.Rai
 // sends no hint and logs nothing.
 func markHealthy(ctx context.Context, q queries, raiser *internalalerts.Raiser, org, id int64, now time.Time,
 	logs *after) error {
-	row, err := q.MarkDestinationHealthy(ctx, dbgen.MarkDestinationHealthyParams{OrgID: org, ID: id})
+	return markBoundHealthy(ctx, q, raiser, org, Destination{ID: id}, now, logs)
+}
+
+// A worker can complete an earlier Telegram call while a save is in
+// progress. Compare the address under the same lock as the health change.
+func markBoundHealthy(ctx context.Context, q queries, raiser *internalalerts.Raiser, org int64, d Destination, now time.Time,
+	logs *after) error {
+	id := d.ID
+	row, err := q.MarkDestinationHealthy(ctx, dbgen.MarkDestinationHealthyParams{OrgID: org, ID: id,
+		CheckTelegram: d.Type == TypeTelegram, TelegramConnectionID: nullInt(d.Connection),
+		TelegramChannel: d.TelegramChannel, TelegramDiscussion: d.TelegramDiscussion})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -213,7 +226,8 @@ func (w *Worker) probe(ctx context.Context, org int64) error {
 		}
 		for _, r := range rows {
 			d := Destination{ID: r.ID, PublicID: r.PublicID, Name: r.Name, Type: r.Type,
-				Connection: int8Of(r.ConnectionID)}
+				Connection: int8Of(r.ConnectionID), TelegramChannel: r.TelegramChannelChatID.Int64,
+				TelegramDiscussion: r.TelegramDiscussionChatID.Int64}
 			if err := w.probeOne(ctx, org, d); err != nil && ctx.Err() == nil {
 				w.Log.Log(ctx, logging.DeliveryWorkFailed, logging.F("work", "probe"), logging.F("error", err.Error()))
 			}
@@ -270,10 +284,11 @@ func (w *Worker) probeOne(ctx context.Context, org int64, d Destination) error {
 		logs = nil
 		now := w.Lease.Clocks.Business.Now().UTC()
 		if out.Kind == OutcomeOK {
-			return markHealthy(ctx, q, w.raiser(org), org, d.ID, now, &logs)
+			return markBoundHealthy(ctx, q, w.raiser(org), org, d, now, &logs)
 		}
 		return q.UpdateBrokenReason(ctx, dbgen.UpdateBrokenReasonParams{OrgID: org, ID: d.ID,
-			Reason: failure(out, string(out.Kind)), Cause: pgtype.Text{}})
+			Reason: failure(out, string(out.Kind)), Cause: pgtype.Text{}, TelegramConnectionID: nullInt(d.Connection),
+			TelegramChannel: d.TelegramChannel, TelegramDiscussion: d.TelegramDiscussion})
 	})
 	if err != nil {
 		return fmt.Errorf("record the probe of %s: %w", d.PublicID, err)

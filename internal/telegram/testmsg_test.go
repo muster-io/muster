@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -285,5 +286,40 @@ func TestTelegramProfileTest(t *testing.T) {
 	plain := e.fake.Messages(faketelegram.ChannelID)[1]
 	if plain.ParseMode != "" || plain.Text != messages.TestMark("en")+"\n🔥 #7 Fire\nfirst & second" {
 		t.Fatalf("plain %q", plain.Text)
+	}
+}
+
+func TestTelegramProfileMixedPlainRetry(t *testing.T) {
+	e := newTesterEnv(t)
+	m := messages.Message{Kind: messages.KindRoot, Language: "en",
+		StatusStyles: &messageprofiles.Styles{Resolved: messageprofiles.StatusStyle{Emoji: "🟪"}},
+		Blocks: []messages.ProfileBlock{
+			{ID: "title", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Mixed", URL: groupPage, Emoji: "🔥"}},
+			{ID: "rows", Kind: "alerts", Format: "d", ResolvedStyle: "strike", Firing: 1, Resolved: 1, Rows: []messages.ProfileRow{
+				{Line: "<s>running</s>"},
+				{Resolved: true, Line: "<b>done &amp; gone</b>\nsecond"},
+			}},
+		},
+	}
+	original := profileMessage(m, writer{}, "", true, false)
+	if !strings.Contains(original.Text, "<s>running</s>\n<s><b>done &amp; gone</b></s>\n<s>second</s>") {
+		t.Fatal(original.Text)
+	}
+	checks := 0
+	binding := delivery.ProfileTest{Message: m, ConnectionID: 5, Chat: fmt.Sprint(faketelegram.ChannelID), Discussion: fmt.Sprint(faketelegram.GroupID), Check: func(context.Context) error { checks++; return nil }}
+	fault(t, e.fake, "sendMessage", 400, rejectedHTML, 1)
+	steps, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: testDest, Profile: &binding})
+	if err != nil || len(steps) != 1 || !steps[0].OK() || checks != 2 {
+		t.Fatalf("retry %+v %v checks %d", steps, err, checks)
+	}
+	got := only(t, e.fake)
+	if got.Text != messages.TestMark("en")+"\n🔥 #7 Mixed\nrunning\n🟪 done & gone\nsecond" || !got.DisableNotification || got.ParseMode != "" {
+		t.Fatalf("plain %q", got.Text)
+	}
+	if live := profileMessage(m, writer{plain: true}, "", false, true); live.Text != "🔥 #7 Mixed\nrunning\n🟪 done & gone\nsecond" {
+		t.Fatalf("delivery %q", live.Text)
+	}
+	if retained := profileMessage(m, writer{}, "", true, false); retained.Text != original.Text {
+		t.Fatalf("changed original %q", retained.Text)
 	}
 }

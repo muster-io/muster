@@ -2277,11 +2277,18 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   invalidates the old addresses at read time, with no delivery locks in a save. Preserve the post and reply
   history. A new channel never inherits another channel's message number. An unmatched attempt ends
   Not delivered and does not break the Destination. A changed discussion waits for its own matching copy.
-  The nullable columns support earlier writers. There is no bulk backfill. A missing binding needs proof
-  that the Destination is still at version one or that its last change predates the creation or Publication
-  start of that delivery. For a reply use its own creation time. The public link of the exact numeric
-  channel post can independently prove the channel, never its discussion. A username and the time a
-  response was recorded cannot prove an address. Clearing a post resets its bindings for old writers too.
+  The nullable columns support earlier writers. There is no bulk backfill. Without a recorded binding,
+  an unchanged Destination at version one can prove the original address. A numeric permalink containing
+  the exact post number independently identifies the channel, never its discussion. Neither a username
+  nor a timestamp proves which committed setting the sender could read.
+
+  `deliveries.telegram_thread_revision` starts at zero. The new writer advances the revision when
+  it sets the copy or chain with a verified discussion. A trigger invalidates a binding on a write
+  by an older replica, including a write of the same number. A missing discussion at a nonzero
+  revision is unverified even at Destination version one. New Root edits and reconciliation preserve
+  a binding when they keep the same Thread. Clearing a post resets the bindings and revision too.
+  Delivery records a Telegram health result only against the Connection, channel and discussion of
+  that attempt. A save never locks those deliveries.
 - **`bridge_events_seen`** (migration 0011, C-22.FR-11) — the ids of the Bridge events a Connection handled, keyed by
   `(org_id, connection_id, event_id)` (`event_id` checked as 1 to 200 printable ASCII characters), with `seen_at` on
   the business clock. An event is claimed in a transaction that takes the claim's advisory lock (section 5) and looks

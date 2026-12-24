@@ -32,6 +32,7 @@ files_touched:
   - internal/delivery/threads.go
   - internal/delivery/worker.go
   - internal/delivery/outcomes.go
+  - internal/delivery/broken.go
   - internal/delivery/copies.go
   - internal/delivery/copies_test.go
   - internal/delivery/worker_test.go
@@ -116,8 +117,18 @@ the old post and its history remain intact, that no edit or reply targets an unr
 Publication on the second channel works. Exercise a Destination save against a concurrent fatal reply
 with a two-transaction barrier. Check 0094 up, down and up, the 0.2.5 upgrade, ambiguous old rows
 and a late answer from an older writer. Retain editability of a verified old Publication. Invalidate
-anchors at read time, with no delivery locks in the Destination save. Check late refusals as well
-as success when the address changes during delivery. Verify real comments in S-276.
+anchors at read time, with no delivery locks in the Destination save. Hold a channel change uncommitted
+while an old replica publishes in the original channel. A timestamp that precedes the send is no proof
+of the new address. Reject edits, replies and presses on the unrelated post. Run the old SQL that
+rewrites a copy or chain after moving the discussion from A to B and then return to A. Reusing a number
+must not confirm the old address. Verify that normal new-writer Root edits preserve a valid copy.
+
+Check a refused send at the last Transient attempt, for both a Root and a Thread reply. Re-read a
+changed address without spending the failure budget. A post that cannot be verified ends Not delivered.
+Check a Fatal result against a concurrent save and assert both the lack of a deadlock and the health
+of the replacement. A late failure must not replace the current reason when already Broken.
+Reject HTML for a message containing firing and resolved Alerts. Check that plain fallback uses
+the pinned resolved emoji only for the resolved entries and still fits. Verify real comments in S-276.
 
 **Failure check.** A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced.
 
@@ -137,6 +148,9 @@ None.
   own this path. The copy buffer lives in delivery. Correct its scoped queries and the saved-address
   checks together. Use the recorded discussion when settling a dropped Thread reply. A Destination
   save must never wait on a delivery that may itself have to mark the Destination Broken.
+  Guard health transitions in the same SQL statements that write them. A comparison before the
+  update would allow a stale result to win after waiting on the Destination. Migration 0094 tracks
+  writes that prove the discussion because an older writer can set the same message number again.
   The existing Telegram fake already records both chats, delivers synthetic updates
   and enforces parsed HTML length and keyboard limits. Keep the existing test for an unready channel
   by naming one that has not been enabled.

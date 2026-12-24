@@ -241,3 +241,22 @@ func idText(id int64) string { return strconv.FormatInt(id, 10) }
 func unverifiedTelegramPost() Outcome {
 	return Outcome{Kind: OutcomeUnknown, NotSent: true, Error: "the Telegram post does not have a verified address in this channel"}
 }
+
+// Reprepare once a different, usable address is available. A post tied
+// to the old channel cannot follow the move. Retrying an unchanged
+// address after a refusal would only repeat the same call indefinitely.
+func refreshTelegramAddress(ctx context.Context, q queries, org, id int64, prepared Destination) (bool, error) {
+	th, err := q.LockDeliveryThread(ctx, dbgen.LockDeliveryThreadParams{OrgID: org, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check the current Telegram address: %w", err)
+	}
+	if th.WrongTelegramChannel || !th.ConnectionID.Valid || th.TelegramChannelChatID.Int64 == 0 || th.TelegramDiscussionChatID.Int64 == 0 ||
+		th.TelegramChannelChatID.Int64 == th.TelegramDiscussionChatID.Int64 {
+		return false, nil
+	}
+	return th.ConnectionID != nullInt(prepared.Connection) || th.TelegramChannelChatID.Int64 != prepared.TelegramChannel ||
+		th.TelegramDiscussionChatID.Int64 != prepared.TelegramDiscussion, nil
+}

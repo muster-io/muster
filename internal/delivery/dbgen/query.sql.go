@@ -156,16 +156,17 @@ const attachCopy = `-- name: AttachCopy :many
 UPDATE deliveries d
 SET thread_state = 'attached', thread_anchor_id = $1::text, thread_chain_last_id = NULL,
     telegram_channel_chat_id = ds.telegram_channel_chat_id,
+    telegram_thread_revision = d.telegram_thread_revision + 1,
     telegram_discussion_chat_id = ds.telegram_discussion_chat_id, updated_at = $2::timestamptz
 FROM destinations ds
 WHERE d.org_id = $3 AND ds.org_id = $3 AND ds.id = d.destination_id AND ds.type = 'telegram'
   AND ds.connection_id = $4::bigint AND ds.telegram_channel_chat_id = $5::bigint
   AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = $6::bigint
   AND d.message_id = $7::text AND d.alert_group_id IS NOT NULL
-  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
-  AND (NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id)
+  AND (NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                              ds.version = 1 AND d.telegram_thread_revision = 0, NULL, NULL)
        OR (d.thread_state <> 'attached' AND d.thread_anchor_id IS DISTINCT FROM $1::text))
 RETURNING coalesce((SELECT g.public_id
                     FROM alert_groups g
@@ -218,16 +219,23 @@ UPDATE destinations
 SET health = 'broken', broken_since = $1::timestamptz, broken_cause = $2::text, broken_reason = $3::text,
     next_probe_at = $4::timestamptz
 WHERE org_id = $5 AND id = $6 AND health = 'healthy'
+  AND (type <> 'telegram' OR (
+          connection_id IS NOT DISTINCT FROM $7::bigint
+      AND telegram_channel_chat_id IS NOT DISTINCT FROM nullif($8::bigint, 0)
+      AND telegram_discussion_chat_id IS NOT DISTINCT FROM nullif($9::bigint, 0)))
 RETURNING public_id, name
 `
 
 type BreakDestinationParams struct {
-	Now       time.Time
-	Cause     string
-	Reason    string
-	NextProbe time.Time
-	OrgID     int64
-	ID        int64
+	Now                  time.Time
+	Cause                string
+	Reason               string
+	NextProbe            time.Time
+	OrgID                int64
+	ID                   int64
+	TelegramConnectionID pgtype.Int8
+	TelegramChannel      int64
+	TelegramDiscussion   int64
 }
 
 type BreakDestinationRow struct {
@@ -236,7 +244,8 @@ type BreakDestinationRow struct {
 }
 
 // BreakDestination makes a healthy Destination Broken (C-11.FR-9, FR-18), probed first at @next_probe. No row when it
-// is Broken already.
+// is Broken already or the Telegram pair changed. Compare the attempted address in the UPDATE
+// itself so PostgreSQL rechecks it after waiting for a concurrent save.
 func (q *Queries) BreakDestination(ctx context.Context, arg BreakDestinationParams) (BreakDestinationRow, error) {
 	row := q.db.QueryRow(ctx, breakDestination,
 		arg.Now,
@@ -245,6 +254,9 @@ func (q *Queries) BreakDestination(ctx context.Context, arg BreakDestinationPara
 		arg.NextProbe,
 		arg.OrgID,
 		arg.ID,
+		arg.TelegramConnectionID,
+		arg.TelegramChannel,
+		arg.TelegramDiscussion,
 	)
 	var i BreakDestinationRow
 	err := row.Scan(&i.PublicID, &i.Name)
@@ -424,7 +436,8 @@ WITH due AS MATERIALIZED (
 UPDATE destinations ds
 SET next_probe_at = $1::timestamptz
 WHERE ds.org_id = $2 AND ds.id = ANY (ARRAY(SELECT due.id FROM due))
-RETURNING ds.id, ds.public_id, ds.name, ds.type, ds.connection_id
+RETURNING ds.id, ds.public_id, ds.name, ds.type, ds.connection_id,
+          ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id
 `
 
 type ClaimBrokenProbesParams struct {
@@ -436,11 +449,13 @@ type ClaimBrokenProbesParams struct {
 }
 
 type ClaimBrokenProbesRow struct {
-	ID           int64
-	PublicID     string
-	Name         string
-	Type         string
-	ConnectionID pgtype.Int8
+	ID                       int64
+	PublicID                 string
+	Name                     string
+	Type                     string
+	ConnectionID             pgtype.Int8
+	TelegramChannelChatID    pgtype.Int8
+	TelegramDiscussionChatID pgtype.Int8
 }
 
 // ClaimBrokenProbes claims the Broken Destinations whose probe is due (C-11.FR-9, schema.md §5): next_probe_at has
@@ -468,6 +483,8 @@ func (q *Queries) ClaimBrokenProbes(ctx context.Context, arg ClaimBrokenProbesPa
 			&i.Name,
 			&i.Type,
 			&i.ConnectionID,
+			&i.TelegramChannelChatID,
+			&i.TelegramDiscussionChatID,
 		); err != nil {
 			return nil, err
 		}
@@ -2454,8 +2471,8 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
-       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
        g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
@@ -2604,10 +2621,10 @@ const getLeasedReply = `-- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
        r.event_data, o.retention_alert_details_days, r.created_at, ds.version AS destination_version,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
-       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
-       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                              ds.version = 1 AND d.telegram_thread_revision = 0, NULL, NULL))::boolean AS changed_discussion,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
@@ -3388,8 +3405,8 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = $3::bigint AND g.public_id = $4
-  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id)
   AND d.message_id = $5::text
 ORDER BY d.id
 LIMIT 1
@@ -3444,10 +3461,10 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_discussion_chat_id = $3::bigint AND g.public_id = $4
-  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id)
   AND telegram_chat_matches(t.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
-                            ds.version, ds.updated_at, t.created_at, NULL, NULL)
+                            ds.version = 1, NULL, NULL)
   AND t.event = 'reminder' AND t.state = 'sent' AND t.message_id = $5::text
 ORDER BY t.id
 LIMIT 1
@@ -4386,10 +4403,10 @@ func (q *Queries) ListEntryTeams(ctx context.Context, arg ListEntryTeamsParams) 
 }
 
 const listGroupDeliveries = `-- name: ListGroupDeliveries :many
-SELECT d.state, CASE WHEN ds.type = 'telegram' AND NOT (telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
-                   AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)) THEN 'none'
+SELECT d.state, CASE WHEN ds.type = 'telegram' AND NOT (telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id)
+                   AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                              ds.version = 1 AND d.telegram_thread_revision = 0, NULL, NULL)) THEN 'none'
                      ELSE d.thread_state END::text AS thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
        d.entries, d.withheld_reason,
        ds.public_id AS destination_public_id, ds.name AS destination_name, ds.type AS destination_type, ds.health,
@@ -5519,10 +5536,10 @@ func (q *Queries) LockButtonKey(ctx context.Context, arg LockButtonKeyParams) er
 const lockDeliveryThread = `-- name: LockDeliveryThread :one
 SELECT d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.message_id,
        ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
-       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
-       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                              ds.version = 1 AND d.telegram_thread_revision = 0, NULL, NULL))::boolean AS changed_discussion
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 WHERE d.org_id = $1 AND d.id = $2
@@ -6124,6 +6141,10 @@ SET health = 'healthy', broken_since = NULL, broken_cause = NULL, broken_reason 
 FROM (SELECT x.id, x.broken_since
       FROM destinations x
       WHERE x.org_id = $1 AND x.id = $2 AND x.health = 'broken'
+        AND (NOT $3::boolean OR (
+                x.connection_id IS NOT DISTINCT FROM $4::bigint
+            AND x.telegram_channel_chat_id IS NOT DISTINCT FROM nullif($5::bigint, 0)
+            AND x.telegram_discussion_chat_id IS NOT DISTINCT FROM nullif($6::bigint, 0)))
       FOR NO KEY UPDATE OF x) AS old
 WHERE d.org_id = $1 AND d.id = old.id
 RETURNING d.public_id, d.name, old.broken_since::timestamptz AS was_broken_since,
@@ -6131,8 +6152,12 @@ RETURNING d.public_id, d.name, old.broken_since::timestamptz AS was_broken_since
 `
 
 type MarkDestinationHealthyParams struct {
-	OrgID int64
-	ID    int64
+	OrgID                int64
+	ID                   int64
+	CheckTelegram        bool
+	TelegramConnectionID pgtype.Int8
+	TelegramChannel      int64
+	TelegramDiscussion   int64
 }
 
 type MarkDestinationHealthyRow struct {
@@ -6143,9 +6168,17 @@ type MarkDestinationHealthyRow struct {
 }
 
 // MarkDestinationHealthy ends the Broken state of a Destination and tells whether it is deleted. No row when it is
-// healthy already.
+// healthy already. Worker results check the Telegram address under the lock.
+// A manual check already holds its own binding lock.
 func (q *Queries) MarkDestinationHealthy(ctx context.Context, arg MarkDestinationHealthyParams) (MarkDestinationHealthyRow, error) {
-	row := q.db.QueryRow(ctx, markDestinationHealthy, arg.OrgID, arg.ID)
+	row := q.db.QueryRow(ctx, markDestinationHealthy,
+		arg.OrgID,
+		arg.ID,
+		arg.CheckTelegram,
+		arg.TelegramConnectionID,
+		arg.TelegramChannel,
+		arg.TelegramDiscussion,
+	)
 	var i MarkDestinationHealthyRow
 	err := row.Scan(
 		&i.PublicID,
@@ -6820,6 +6853,8 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
     telegram_channel_chat_id = coalesce($7::bigint, d.telegram_channel_chat_id),
     message_url         = coalesce($8::text, d.message_url),
     thread_anchor_id    = coalesce($9::text, d.thread_anchor_id),
+    -- Preserve the existing Telegram Thread on a Root edit. Only a bridge supplies thread_ref.
+    telegram_thread_revision = d.telegram_thread_revision + CASE WHEN d.thread_state <> 'none' THEN 1 ELSE 0 END,
     published_at        = CASE
                               WHEN $10::boolean THEN coalesce(d.published_at,
                                   CASE WHEN $1::boolean THEN d.publication_started_at END, $11::timestamptz)
@@ -7737,6 +7772,7 @@ SET message_id               = CASE WHEN state IN ('retired', 'withheld') THEN N
     thread_state             = CASE WHEN state IN ('retired', 'withheld') THEN 'none' ELSE thread_state END,
     thread_anchor_id         = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE thread_anchor_id END,
     thread_chain_last_id     = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE thread_chain_last_id END,
+    telegram_thread_revision = telegram_thread_revision + CASE WHEN thread_state <> 'none' THEN 1 ELSE 0 END,
     publication_started_at   = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE publication_started_at END,
     republication_started_at = CASE WHEN state IN ('retired', 'withheld') THEN NULL ELSE republication_started_at END,
     publication_loud         = CASE WHEN state IN ('retired', 'withheld') THEN $1::boolean ELSE publication_loud END,
@@ -8895,6 +8931,7 @@ const setThread = `-- name: SetThread :exec
 UPDATE deliveries
 SET thread_state = $1::text, thread_anchor_id = $2::text,
     telegram_discussion_chat_id = $3::bigint,
+    telegram_thread_revision = telegram_thread_revision + 1,
     thread_chain_last_id = $4::text, updated_at = $5::timestamptz
 WHERE org_id = $6 AND id = $7
 `
@@ -9529,13 +9566,20 @@ const updateBrokenReason = `-- name: UpdateBrokenReason :exec
 UPDATE destinations
 SET broken_reason = $1::text, broken_cause = coalesce($2::text, broken_cause)
 WHERE org_id = $3 AND id = $4 AND health = 'broken'
+  AND (type <> 'telegram' OR (
+          connection_id IS NOT DISTINCT FROM $5::bigint
+      AND telegram_channel_chat_id IS NOT DISTINCT FROM nullif($6::bigint, 0)
+      AND telegram_discussion_chat_id IS NOT DISTINCT FROM nullif($7::bigint, 0)))
 `
 
 type UpdateBrokenReasonParams struct {
-	Reason string
-	Cause  pgtype.Text
-	OrgID  int64
-	ID     int64
+	Reason               string
+	Cause                pgtype.Text
+	OrgID                int64
+	ID                   int64
+	TelegramConnectionID pgtype.Int8
+	TelegramChannel      int64
+	TelegramDiscussion   int64
 }
 
 // UpdateBrokenReason keeps a Broken Destination Broken with the error of its last failure as the reason, and its cause
@@ -9546,6 +9590,9 @@ func (q *Queries) UpdateBrokenReason(ctx context.Context, arg UpdateBrokenReason
 		arg.Cause,
 		arg.OrgID,
 		arg.ID,
+		arg.TelegramConnectionID,
+		arg.TelegramChannel,
+		arg.TelegramDiscussion,
 	)
 	return err
 }
@@ -9559,10 +9606,10 @@ WHERE r.org_id = $2 AND d.org_id = $2 AND d.id = r.delivery_id AND ds.type = 'te
   AND ds.connection_id = $3::bigint AND ds.telegram_channel_chat_id = $4::bigint
   AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = $5::bigint
   AND d.message_id = $6::text AND d.thread_state = 'attached' AND r.state = 'pending'
-  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
-  AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
-                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
+                              ds.version = 1, d.message_url, d.message_id)
+  AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                              ds.version = 1 AND d.telegram_thread_revision = 0, NULL, NULL)
   AND r.next_attempt_at > $1::timestamptz AND r.last_error_class IS NULL
 `
 

@@ -810,7 +810,7 @@ func TestTelegramProfileDelivery(t *testing.T) {
 		if id == 5 {
 			c.Destination.TelegramDiscussion--
 		}
-		if refused := e.adapter.Reply(ctx, c, rootID, reply); !refused.NotSent || refused.Kind != delivery.OutcomeTransient || len(e.fake.Messages(faketelegram.GroupID)) != 2 {
+		if refused := e.adapter.Reply(ctx, c, rootID, reply); !refused.NotSent || !refused.TelegramAddressChanged || refused.Kind != delivery.OutcomeTransient || len(e.fake.Messages(faketelegram.GroupID)) != 2 {
 			t.Fatalf("sent to changed chat %+v", refused)
 		}
 	}

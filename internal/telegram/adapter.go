@@ -283,7 +283,7 @@ func (a *Adapter) target(ctx context.Context, c delivery.Call) (Target, *deliver
 	}
 	if d := c.Destination; d.TelegramChannel != 0 || d.TelegramDiscussion != 0 {
 		if d.Connection == nil || *d.Connection != t.ConnectionID || t.ChannelID != d.TelegramChannel || t.GroupID != d.TelegramDiscussion {
-			return Target{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, Error: MessageMoved}
+			return Target{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, TelegramAddressChanged: true, Error: MessageMoved}
 		}
 	}
 	return t, nil

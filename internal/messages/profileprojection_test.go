@@ -339,3 +339,44 @@ func TestTelegramShortenedLabelLink(t *testing.T) {
 		}
 	}
 }
+
+// A draft test at the exact HTML limit can require a shorter resolved
+// entry on the plain retry. The second fit has no source or templates.
+func TestTelegramProfileDraftRetryBudget(t *testing.T) {
+	g := source(ColourFiring, 2)
+	g.Alerts[0].Labels["pod"] = "worker"
+	g.Alerts[1].Labels["pod"] = "finished"
+	g.Alerts[1].Firing = false
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{Test: true, PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: g.PublicID},
+		Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			optionalText("text", "high", strings.Repeat("y", 2100)),
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "resolved_style": "strike",
+				"template": `{{ if eq .Labels.pod "finished" }}` + strings.Repeat("x", 2100) + `{{ else }}worker{{ end }}`}},
+		},
+	}
+	payload := func(p ProfilePreview) ProfilePayload {
+		m := p.Message
+		return ProfilePayload{Body: TestMark("en") + "\n" + m.ProfileText(m.Blocks[0], MarkupHTML) + "\n" + m.ProfileBody(MarkupHTML)}
+	}
+	in.NativePayload = payload
+	initial, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || !initial.Message.HasProfile() || !initial.Budget.Fits || initial.Budget.Used != 4096 || !strings.Contains(payload(initial).Body, "worker\n<s>xxx") {
+		t.Fatalf("HTML %v %+v", err, initial.Budget)
+	}
+	g.Alerts = nil
+	var body string
+	_, b, err := initial.Message.ProjectProfile(ProfileRequest{Format: MarkupHTML, NativePayload: func(p ProfilePreview) ProfilePayload {
+		p.Message.Blocks = slices.Clone(p.Message.Blocks)
+		for i := range p.Message.Blocks {
+			p.Message.Blocks[i].ResolvedStyle = "emoji"
+		}
+		plain := payload(p)
+		body = plain.Body
+		return plain
+	}})
+	if err != nil || !b.Fits || b.Used != 4096 || !strings.Contains(body, "worker\n"+StatusEmoji(ColourResolved)+" xxx") || !strings.HasSuffix(body, "…") {
+		t.Fatalf("plain %v %+v %.150s", err, b, body)
+	}
+}

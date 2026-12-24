@@ -8163,7 +8163,7 @@ func TestIntegrationTelegramPublicationMigration(t *testing.T) {
 		for pass := range 2 {
 			e.step(t, 1)
 			if e.count(t, `SELECT count(*) FROM deliveries WHERE message_id='501' AND telegram_channel_chat_id IS NULL
-			AND telegram_discussion_chat_id IS NULL AND thread_anchor_id='91'`) != 1 {
+			AND telegram_discussion_chat_id IS NULL AND telegram_thread_revision=0 AND thread_anchor_id='91'`) != 1 {
 				t.Fatal("bulk rewrite of legacy Publication")
 			}
 			if pass == 0 {
@@ -8213,8 +8213,12 @@ func TestIntegrationTelegramPublicationMigration(t *testing.T) {
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+		// An old writer can set an identical number. This is a new
+		// unverified assignment even at Destination version one.
+		e.exec(t, `UPDATE deliveries SET thread_anchor_id='91'`)
+		check(false, true)
 		e.exec(t, `UPDATE destinations SET version=2,updated_at='2026-12-08'`)
-		check(false, false)
+		check(true, true)
 		// The save is strictly between start and completion. A username
 		// and even an unchanged post number prove neither address.
 		e.exec(t, `UPDATE destinations SET version=3,updated_at='2026-12-09 12:00:00+00',
@@ -8231,7 +8235,7 @@ func TestIntegrationTelegramPublicationMigration(t *testing.T) {
 		e.exec(t, `UPDATE deliveries SET message_id=NULL,message_url=NULL,publication_started_at='2026-12-11'`)
 		e.exec(t, `UPDATE destinations SET version=4,updated_at='2026-12-12',telegram_channel_chat_id=-100555`)
 		e.exec(t, `UPDATE deliveries SET message_id='501',published_at='2026-12-13',message_url='https://t.me/alerts/501'`)
-		if e.count(t, `SELECT count(*) FROM deliveries WHERE telegram_channel_chat_id IS NULL AND telegram_discussion_chat_id IS NULL`) != 1 {
+		if e.count(t, `SELECT count(*) FROM deliveries WHERE telegram_channel_chat_id IS NULL AND telegram_discussion_chat_id IS NULL AND telegram_thread_revision=0`) != 1 {
 			t.Fatal("an old writer inherited the preceding Publication")
 		}
 		check(true, true)

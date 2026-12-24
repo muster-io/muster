@@ -132,6 +132,25 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	if !b.Fits || b.Used != 4096 || !strings.Contains(clipped.Text, "…"+endTags+"</s>\n<s>"+open+"second"+endTags+"</s>") {
 		t.Fatalf("long message %+v %s", b, clipped.Text)
 	}
+	// The HTML consumed exactly 4096 units. The retry must spend the
+	// extra units for the pinned emoji without splitting the entry.
+	tg.fake(http.MethodPost, tg.ftg+"/faults", draftJSON(t, profileJSON{
+		"path": "/bot*/sendMessage", "status": 400, "times": 1,
+		"body": `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unsupported start tag"}`,
+	}))
+	n := len(channel())
+	retry := send(api, draft, http.StatusOK)
+	if len(channel()) != n+1 {
+		t.Fatalf("plain retry %v", retry)
+	}
+	plain := channel()[n]
+	plainBudget := messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: messages.EscapeHTML(plain.Text)})
+	if !plainBudget.Fits || plainBudget.Used != 4096 || plain.ParseMode != "" || !plain.DisableNotification ||
+		!strings.HasPrefix(plain.Text, messages.TestMark("en")+"\n") ||
+		!strings.Contains(plain.Text, "\nworker\nsecond\n"+messages.StatusEmoji(messages.ColourResolved)+" xxx") ||
+		!strings.HasSuffix(plain.Text, "…\nsecond") {
+		t.Fatalf("plain retry %+v %q", plainBudget, plain.Text)
+	}
 	if h.count(t, changes) != state || len(tg.botReplies()) != replies || strings.Contains(channel()[0].Text, "Draft") {
 		t.Fatal("a test changed the Alert Group")
 	}
@@ -146,7 +165,7 @@ func TestTelegramMessageProfiles(t *testing.T) {
 		}
 		return false
 	})
-	if len(channel()) != before+4 {
+	if len(channel()) != before+5 {
 		t.Fatal("a reply went into the channel")
 	}
 }
