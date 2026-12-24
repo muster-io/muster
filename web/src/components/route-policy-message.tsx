@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next";
 import { previewTemplate } from "../api/gen/endpoints/templates/templates";
 import type { Language, ProblemError, RoutePolicy, RouteTemplates } from "../api/gen/model";
 import { fieldErrorText, problemText } from "../lib/api";
+import { useMessageProfilesReady } from "../lib/message-profiles";
 import { useCan } from "./app-shell";
 import { DocsLink } from "./docs-link";
 import { DEFAULT_SAMPLE, type Sample, SamplePicker } from "./sample-picker";
@@ -270,9 +271,28 @@ function TemplateField({
   );
 }
 
+export function RouteProfileLink({ routeId }: { routeId: string }) {
+  const { t } = useTranslation();
+  const ready = useMessageProfilesReady();
+  const read = useCan("message-profiles:read");
+  const readRoutes = useCan("routes:read");
+  if (!ready || !read || !readRoutes) return null;
+  return (
+    <Link
+      to="/routes/$routeId/message-layout"
+      params={{ routeId }}
+      search={{ profile: true }}
+      className="w-fit text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
+    >
+      {t("profileEditor.openRoute")}
+    </Link>
+  );
+}
+
 export function RoutePolicyMessage({
   id,
   routeId,
+  profileAvailable,
   value,
   onChange,
   errors,
@@ -283,6 +303,7 @@ export function RoutePolicyMessage({
   id: string;
   /** The stored Route of an edit, whose recent Stored Snapshots the previews render against. */
   routeId?: string;
+  profileAvailable?: boolean;
   value: MessageValues;
   onChange?: (value: MessageValues) => void;
   /** "Labels in the message": the form's value and what it needs. */
@@ -361,6 +382,7 @@ export function RoutePolicyMessage({
             {t("routes.messageLayout.title")}
           </Link>
           <p className="text-sm text-muted-foreground">{t("routes.messageLayout.linkHint")}</p>
+          {profileAvailable && <RouteProfileLink routeId={routeId} />}
         </div>
       )}
       <MessageLabelsEditor

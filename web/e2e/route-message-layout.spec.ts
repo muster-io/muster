@@ -296,7 +296,7 @@ test("the Admin edits, applies and resets the message layout of a Route", async 
     await expect(row(page, name).getByTestId("layout-block-handle")).toBeVisible();
   }
   await expect(page.getByTestId("layout-fields-hint")).toHaveText(
-    "In Mattermost the fields always show under the text",
+    "In Mattermost, fields in a Message profile follow the block order. Fields in the attachment grid always appear below the text.",
   );
   await expect(page.getByText("Open in Muster — always shown", { exact: true })).toBeVisible();
   // "Labels in the message" sit in place under Key labels, once.
@@ -649,7 +649,7 @@ test("a Viewer reads the layout; 360 px and Russian", async ({ browser }) => {
       await expect(page.getByTestId("layout-apply")).toHaveText("Применить к маршруту");
       await expect(page.getByTestId("layout-reset")).toHaveText("Сбросить к умолчанию");
       await expect(page.getByTestId("layout-fields-hint")).toHaveText(
-        "В Mattermost поля всегда показываются под текстом",
+        "В Mattermost поля профиля сообщений следуют порядку блоков. Поля в таблице вложения всегда идут под текстом.",
       );
       await expect(page.getByRole("switch", { name: "Прочие ссылки" })).toBeVisible();
       await expect(

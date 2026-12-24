@@ -675,6 +675,7 @@ export function RouteForm({
         <RoutePolicyMessage
           id={`${ID}-message`}
           routeId={route?.id}
+          profileAvailable={route?.message_profile !== undefined}
           value={messageValues(base.policy)}
           readOnly
           labels={{
@@ -1029,6 +1030,7 @@ export function RouteForm({
           <RoutePolicyMessage
             id={`${ID}-message`}
             routeId={route?.id}
+            profileAvailable={route?.message_profile !== undefined}
             value={field.value}
             errors={templateErrors}
             languageError={languageError}

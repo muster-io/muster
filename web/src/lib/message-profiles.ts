@@ -52,7 +52,7 @@ export function profileProblem(t: TFunction, error: unknown): string {
 
 // Both selectors must include choices past the first cursor. Retain the catalogue's
 // default alongside its summaries so readers need no Organization settings request.
-async function allPages<P extends { items: unknown[]; next_cursor: string | null }>(
+export async function allPages<P extends { items: unknown[]; next_cursor: string | null }>(
   read: (cursor?: string) => Promise<P>,
 ): Promise<P> {
   const first = await read();
@@ -87,7 +87,7 @@ export function useProfileTeams(enabled: boolean) {
   });
 }
 
-function referencesRules(layer: ProfileOverride): boolean {
+export function referencesRules(layer: ProfileOverride): boolean {
   return (
     layer.blocks?.some(
       ({ settings }) => Array.isArray(settings.rules) && settings.rules.length > 0,

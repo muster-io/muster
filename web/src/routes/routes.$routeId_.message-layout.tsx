@@ -14,19 +14,30 @@ import { useGetRoute } from "../api/gen/endpoints/routes/routes";
 import { RequirePermission } from "../components/app-shell";
 import { PageTitle } from "../components/docs-link";
 import { MessageLayoutEditor, PAGE_TITLE_ID } from "../components/message-layout-editor";
+import { MessageProfileEditor } from "../components/message-profile-editor";
+import { RouteProfileLink } from "../components/route-policy-message";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { buttonVariants } from "../components/ui/button";
 import { problemText } from "../lib/api";
+import { profileReadData } from "../lib/message-profiles";
 
 export const Route = createFileRoute("/routes/$routeId_/message-layout")({
   staticData: { shell: true },
+  validateSearch: (search: Record<string, unknown>): { profile?: boolean } =>
+    search.profile === true ? { profile: true } : {},
   component: MessageLayoutRoute,
 });
 
-export function MessageLayoutPage({ routeId }: { routeId: string }) {
+export function MessageLayoutPage({
+  routeId,
+  profile = false,
+}: {
+  routeId: string;
+  profile?: boolean;
+}) {
   const { t } = useTranslation();
   const query = useGetRoute(routeId);
-  const route = query.data;
+  const route = profile ? profileReadData(query) : query.data;
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex min-w-0 flex-col gap-2">
@@ -49,6 +60,18 @@ export function MessageLayoutPage({ routeId }: { routeId: string }) {
         <p className="text-sm text-muted-foreground" data-testid="message-layout-hint">
           {t("routes.messageLayout.hint")}
         </p>
+        {profile ? (
+          <Link
+            to="/routes/$routeId/message-layout"
+            params={{ routeId }}
+            search={{}}
+            className="w-fit text-sm font-medium text-primary underline"
+          >
+            {t("profileEditor.layout")}
+          </Link>
+        ) : route?.message_profile !== undefined ? (
+          <RouteProfileLink routeId={routeId} />
+        ) : null}
       </div>
       {query.isError && route !== undefined && (
         <Alert variant="destructive" data-testid="route-read-error">
@@ -61,6 +84,8 @@ export function MessageLayoutPage({ routeId }: { routeId: string }) {
         <p className="text-sm text-muted-foreground" role="status">
           {query.isError ? problemText(t, query.error) : t("common.loading")}
         </p>
+      ) : profile ? (
+        <MessageProfileEditor route={route} />
       ) : (
         <MessageLayoutEditor current={route} />
       )}
@@ -70,9 +95,10 @@ export function MessageLayoutPage({ routeId }: { routeId: string }) {
 
 function MessageLayoutRoute() {
   const { routeId } = Route.useParams();
+  const { profile } = Route.useSearch();
   return (
     <RequirePermission permission="routes:read">
-      <MessageLayoutPage routeId={routeId} />
+      <MessageLayoutPage routeId={routeId} profile={profile} />
     </RequirePermission>
   );
 }

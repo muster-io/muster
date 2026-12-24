@@ -7,24 +7,34 @@ layer: L2
 depends_on: [S-276, S-277, S-218]
 covers: [C-44.FR-24, C-44.FR-30, C-44.FR-34, C-44.AC-24]
 files_touched:
+  - web/src/components/message-profile-list.tsx
+  - web/src/components/message-profile-list.test.tsx
   - web/src/components/message-profile-editor.tsx
   - web/src/components/message-profile-editor.test.tsx
   - web/src/components/message-block-tree.tsx
   - web/src/components/message-block-tree.test.tsx
+  - web/src/components/message-block-properties.tsx
   - web/src/components/message-profile-preview.tsx
   - web/src/components/message-profile-preview.test.tsx
-  - web/src/components/message-layout-editor.tsx
-  - web/src/components/message-layout-editor.test.tsx
+  - web/src/components/message-profile-sample.tsx
+  - web/src/components/message-profile-test.tsx
   - web/src/routes/message-profiles.$profileId.tsx
   - web/src/routes/routes.$routeId_.message-layout.tsx
+  - web/src/lib/message-profiles.ts
   - web/src/lib/message-profile-state.ts
   - web/src/lib/message-profile-state.test.ts
+  - web/src/lib/message-profile-requests.ts
+  - web/src/test/fixtures/message-profiles.ts
+  - web/src/components/message-layout-fields.test.tsx
+  - web/e2e/route-message-layout.spec.ts
   - web/e2e/route-message-layout-preview.spec.ts
+  - web/src/components/route-form.tsx
   - web/src/components/route-policy-message.tsx
   - web/src/components/route-policy-message.test.tsx
   - web/src/locales/en.json
   - web/src/locales/ru.json
   - web/e2e/visual-message-profile-editor.spec.ts
+  - web/e2e/visual-message-profile-fixtures.ts
 acceptance:
   - "[C-44.FR-24, C-44.AC-24] Moving a block with the keyboard or pointer changes the unsaved preview. A draft with two label blocks, a channel override, a Route difference and an Alert line can be previewed and tested on all four channels before saving."
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-24] A slow response for an older draft never replaces a later preview. If-Match failure retains input. Viewing a draft never sends or saves it. A test requires the appropriate permissions."
@@ -48,22 +58,28 @@ issue: 1007
 ## Contracts
 
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-24, C-44.FR-30, C-44.FR-34, C-44.AC-24.
-- `previewMessageProfile`, `testDestination`, `getRoute`, `updateRoute`, `/message-profiles/{profile_id}`, `/routes/{route_id}/message-layout`.
+- `getMe`, `listMessageProfiles`, `getMessageProfile`, `updateMessageProfile`, `listRoutes`, `getRoute`, `updateRoute`, `listAlertGroups`, `listDestinations`, `previewMessageProfile`, `testDestination`, `/message-profiles/{profile_id}`, `/routes/{route_id}/message-layout`.
+- The original Route address keeps C-38. Open the same address with `?profile=true` from the Route or its layout to edit the local order. On the catalogue page preview an assigned Route without changing where the profile order saves. Both views identify the edited layer and the layers of the effective preview.
+- Use `Me.message_profiles_ready` plus each applicable Permission. Resolve a null assignment from the catalogue default. An omitted Route presentation is unavailable. A Route ID supplies context and a validator only. Send the document, both applicable ETags, existing sparse layers, and the same sample, channel, language and Destination for preview and test. A test sends only `profile_draft` for a Root message without event fields.
 - Use the generated API client, translated text in both locales, accessible controls and the existing query and form conventions.
 
 ## Steps
 
 1. Open the current page with read-only and editing permissions. Verify the generated operations needed by the controls exist and record the original state.
 2. Share the document state and selection by ID. Test stale requests, focus restoration, inherited source hints, diagnostics and the legacy entry point. Verify C-38 test results against the current draft revision.
-3. Prove the successful and refused or degraded cases in `web/e2e/route-message-layout-preview.spec.ts`. Check the rendered text and outgoing request. Finish with `make ci e2e`.
+3. Prove the successful and refused or degraded cases in `web/e2e/visual-message-profile-editor.spec.ts` and keep the C-38 checks in `web/e2e/route-message-layout-preview.spec.ts`. Check the rendered text and outgoing request. Finish with `make ci e2e`.
 
 ## Verification
 
-Use Playwright against `muster dev` in English and Russian at desktop width and 360 px. Check keyboard focus, no page-level horizontal scroll and visible result text.
+Use Playwright against `muster dev` in English and Russian at 1280 px and 360 px. Check focus, three independent scrolling areas, preserved selection and scroll after switching panels, visible result text and no horizontal page scroll. Capture both widths in both languages.
 
-Open Message profiles → Operations. Select Common Labels from the preview and verify Properties highlights its source. Move it before Alerts, switch to the Route view and send a marked C-38 test. Reload before saving, then save an equivalent edit and reopen.
+1. Before edits verify the generated operations and run `route-message-layout-preview.spec.ts` on the starting binary for Admin, Viewer, Responder, all four channels, Russian at both widths and expired details. Verify the catalogue baseline as well.
+2. Create a profile through the API with two Labels blocks, Common Labels initially after Alerts, an Alert line and a channel difference. Create an assigned Route with a local difference and a Destination on each fake. Open the profile from the catalogue. Select Common Labels in the preview and inspect its source. Select the other Labels occurrence in Structure. Move by keyboard and pointer and check the new preview order before saving.
+3. Select the Route as preview context. Verify both stored ETags, the untouched sparse differences and the order in the preview request. Check the same Root draft in a marked Destination test on Mattermost, Telegram, Slack and Bridge. Inspect all four fakes. Read the unchanged Route and profile before saving. Reload to discard the edit, repeat and save the equivalent change, reopen, and compare the four results with the saved version. Check the separate local order through the Route link. Clean up fixtures and restore changed defaults.
+4. Exercise the unchanged C-38 link and tests, including `route-message-layout.spec.ts` and `phone-width.spec.ts`. Keep the Message layout link used by the Routes and templates screenshot guide. Compare an older delayed response with the current result, and discard a test outcome after another edit.
+5. On the active Compact profile, check the Mattermost field order and values in the text of one Root message. Track its post ID, link and edits through a C-38 save, a change to the Alert list limit, a concurrent edit, an independent reset and removal of a template with an order change in one save. Check the fields hint in English and Russian. Run `TestRouteMessageLayoutRender` on its existing `legacyLayouts` fixture to verify the original field grid, order, limits and Quiet edits before activation.
 
-**Failure check.** A slow response for an older draft never replaces a later preview. If-Match failure retains input. Viewing a draft never sends or saves it. A test requires the appropriate permissions.
+**Failure checks.** Viewing never sends or saves. Separate profile, Route, preview, sample, Link rule and Destination permissions. Exercise absent readiness, absent presentation and unsupported operations. Keep the draft on a failed write or stale parent, including a second session changing the Organization default without changing the old profile or the inheriting Route ETag. Recheck parents before testing and saving. Never automatically replay a write or confirm dependent effects.
 
 ## Open questions
 
@@ -72,6 +88,10 @@ None.
 ## Notes
 
 - The browser check must cover an allowed user and the corresponding unavailable action. Preserve unsaved input on a failed request.
+- Catalogue links and Route search state keep the old layout available without mounting two editors. The existing C-38 component stays intact. The shared draft helpers separate the order being edited from effective sections, the sample, read permissions and parent checks. Properties show effective values and sources. The sample and test controls use separate components because a preview never dispatches a test.
+- The Route form knows whether the saved read includes a presentation. Pass that availability to both instances of the Message section so an omitted field never becomes a link to an inferred default.
+- Use isolated live fixtures and the existing fake APIs. The built-in Detailed order can already put Common Labels before Alerts. Start with the reverse order so a move has a visible effect. Parameter and channel editing follow in S-279 and S-280. Impact confirmation belongs to S-281.
+- The original C-38 screen serves both generations of messages. A new Compact Root message puts Mattermost fields in its ordered text and links the count of remaining firing Alerts. Its attachment grid is empty. Keep the pre-activation grid assertions in the live Go fixture and describe both renderers in the existing fields hint. Legacy writes still update the original open Alert Group, while changes in the profile editor apply to future Alert Groups.
 - Suggested commit — `feat(web): edit structure beside a live Message profile preview`.
 
 ## Coverage

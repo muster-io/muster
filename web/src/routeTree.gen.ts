@@ -37,6 +37,7 @@ import { Route as IntegrationsIndexRouteImport } from './routes/integrations.ind
 import { Route as IntegrationsNewRouteImport } from './routes/integrations.new'
 import { Route as MaintenanceWindowsIndexRouteImport } from './routes/maintenance-windows.index'
 import { Route as MessageProfilesIndexRouteImport } from './routes/message-profiles.index'
+import { Route as MessageProfilesProfileIdRouteImport } from './routes/message-profiles.$profileId'
 import { Route as RoutesIndexRouteImport } from './routes/routes.index'
 import { Route as RoutesRouteIdRouteImport } from './routes/routes.$routeId'
 import { Route as RoutesNewRouteImport } from './routes/routes.new'
@@ -212,6 +213,12 @@ const MessageProfilesIndexRoute = MessageProfilesIndexRouteImport.update({
   path: '/message-profiles/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MessageProfilesProfileIdRoute =
+  MessageProfilesProfileIdRouteImport.update({
+    id: '/message-profiles/$profileId',
+    path: '/message-profiles/$profileId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const RoutesIndexRoute = RoutesIndexRouteImport.update({
   id: '/routes/',
   path: '/routes/',
@@ -420,6 +427,7 @@ export interface FileRoutesByFullPath {
   '/escalation-chains/$chainId': typeof EscalationChainsChainIdRoute
   '/escalation-chains/new': typeof EscalationChainsNewRoute
   '/integrations/new': typeof IntegrationsNewRoute
+  '/message-profiles/$profileId': typeof MessageProfilesProfileIdRoute
   '/routes/$routeId': typeof RoutesRouteIdRoute
   '/routes/new': typeof RoutesNewRoute
   '/schedules/$scheduleId': typeof SchedulesScheduleIdRoute
@@ -480,6 +488,7 @@ export interface FileRoutesByTo {
   '/escalation-chains/$chainId': typeof EscalationChainsChainIdRoute
   '/escalation-chains/new': typeof EscalationChainsNewRoute
   '/integrations/new': typeof IntegrationsNewRoute
+  '/message-profiles/$profileId': typeof MessageProfilesProfileIdRoute
   '/routes/$routeId': typeof RoutesRouteIdRoute
   '/routes/new': typeof RoutesNewRoute
   '/schedules/$scheduleId': typeof SchedulesScheduleIdRoute
@@ -544,6 +553,7 @@ export interface FileRoutesById {
   '/escalation-chains/$chainId': typeof EscalationChainsChainIdRoute
   '/escalation-chains/new': typeof EscalationChainsNewRoute
   '/integrations/new': typeof IntegrationsNewRoute
+  '/message-profiles/$profileId': typeof MessageProfilesProfileIdRoute
   '/routes/$routeId': typeof RoutesRouteIdRoute
   '/routes/new': typeof RoutesNewRoute
   '/schedules/$scheduleId': typeof SchedulesScheduleIdRoute
@@ -609,6 +619,7 @@ export interface FileRouteTypes {
     | '/escalation-chains/$chainId'
     | '/escalation-chains/new'
     | '/integrations/new'
+    | '/message-profiles/$profileId'
     | '/routes/$routeId'
     | '/routes/new'
     | '/schedules/$scheduleId'
@@ -669,6 +680,7 @@ export interface FileRouteTypes {
     | '/escalation-chains/$chainId'
     | '/escalation-chains/new'
     | '/integrations/new'
+    | '/message-profiles/$profileId'
     | '/routes/$routeId'
     | '/routes/new'
     | '/schedules/$scheduleId'
@@ -732,6 +744,7 @@ export interface FileRouteTypes {
     | '/escalation-chains/$chainId'
     | '/escalation-chains/new'
     | '/integrations/new'
+    | '/message-profiles/$profileId'
     | '/routes/$routeId'
     | '/routes/new'
     | '/schedules/$scheduleId'
@@ -796,6 +809,7 @@ export interface RootRouteChildren {
   EscalationChainsChainIdRoute: typeof EscalationChainsChainIdRoute
   EscalationChainsNewRoute: typeof EscalationChainsNewRoute
   IntegrationsNewRoute: typeof IntegrationsNewRoute
+  MessageProfilesProfileIdRoute: typeof MessageProfilesProfileIdRoute
   RoutesRouteIdRoute: typeof RoutesRouteIdRoute
   RoutesNewRoute: typeof RoutesNewRoute
   SchedulesScheduleIdRoute: typeof SchedulesScheduleIdRoute
@@ -1014,6 +1028,13 @@ declare module '@tanstack/react-router' {
       path: '/message-profiles'
       fullPath: '/message-profiles/'
       preLoaderRoute: typeof MessageProfilesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/message-profiles/$profileId': {
+      id: '/message-profiles/$profileId'
+      path: '/message-profiles/$profileId'
+      fullPath: '/message-profiles/$profileId'
+      preLoaderRoute: typeof MessageProfilesProfileIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/routes/': {
@@ -1354,6 +1375,7 @@ const rootRouteChildren: RootRouteChildren = {
   EscalationChainsChainIdRoute: EscalationChainsChainIdRoute,
   EscalationChainsNewRoute: EscalationChainsNewRoute,
   IntegrationsNewRoute: IntegrationsNewRoute,
+  MessageProfilesProfileIdRoute: MessageProfilesProfileIdRoute,
   RoutesRouteIdRoute: RoutesRouteIdRoute,
   RoutesNewRoute: RoutesNewRoute,
   SchedulesScheduleIdRoute: SchedulesScheduleIdRoute,
