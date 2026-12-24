@@ -240,7 +240,19 @@ func callMentions(c delivery.Call, m messages.Message) []string {
 	if c.Loudness != groups.Loud {
 		return nil
 	}
-	return mentionText(c.Targets, templateTokens(m))
+	targets := c.Targets
+	if m.HasProfile() && m.Kind == messages.KindReply && len(m.Blocks) > 0 && m.Blocks[0].Source == messages.EventReminder {
+		// A Reminder already names the Owner. Suppress only a matching
+		// display name, never a Slack Mention or a different recipient.
+		notice := m.Blocks[0].Text
+		targets = slices.DeleteFunc(slices.Clone(targets), func(t mentions.Target) bool {
+			if t.Kind != mentions.TargetUser || t.User == nil || slackUserID.MatchString(t.User.ExternalID) {
+				return false
+			}
+			return notice == messages.T(m.Language, "reply.reminder", messages.Args{"user": messages.Value(t.User.Name)})
+		})
+	}
+	return mentionText(targets, templateTokens(m))
 }
 
 // layout is the request of m with the rendered mentions, empty for a Quiet message: as text alone after Slack

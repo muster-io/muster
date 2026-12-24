@@ -720,3 +720,55 @@ func TestSlackProfileMentionBudget(t *testing.T) {
 		t.Fatalf("local failure %+v", fail)
 	}
 }
+
+func TestSlackProfileReminder(t *testing.T) {
+	e := newAdapterEnv(t)
+	post := e.adapter.Publish(t.Context(), slackCall(destAlerts), storedSlack(t, slackProfile()))
+	if post.Kind != delivery.OutcomeOK {
+		t.Fatalf("publish %+v", post)
+	}
+	owner := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice Smith"}}
+	linked := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice Smith", ExternalID: "U0FAKEALICE"}}
+	other := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice"}}
+	for _, lang := range []string{"en", "ru"} {
+		m := e.render.reminder(t, lang)
+		notice := m.Lines[0]
+		messages.StructureThread(&m, messages.EventReminder)
+		m = storedSlack(t, m)
+		for _, tc := range []struct {
+			call   delivery.Call
+			prefix string
+		}{
+			{loudCall(owner), ""},
+			{loudCall(linked), "<@U0FAKEALICE>\n"},
+			{loudCall(owner, hereTarget, other), "<!here> Alice\n"},
+			{slackCall(destAlerts), ""},
+		} {
+			for _, plain := range []bool{false, true} {
+				c := tc.call
+				c.Plain = plain
+				sent := e.adapter.Reply(t.Context(), c, delivery.Root{MessageID: post.MessageID}, m)
+				if sent.Kind != delivery.OutcomeOK {
+					t.Fatalf("reply %+v", sent)
+				}
+				replies := e.messages()[0].Replies
+				got := replies[len(replies)-1]
+				want := tc.prefix + notice
+				var blocks []block
+				if err := json.Unmarshal(got.Blocks, &blocks); err != nil {
+					t.Fatal(err)
+				}
+				if !plain {
+					want += "\n" + m.Buttons[0].Label + " · " + m.Buttons[1].Label
+					if len(blocks) != 2+strings.Count(tc.prefix, "\n") || blocks[len(blocks)-1].BlockID != blockActions ||
+						blocks[len(blocks)-2].Text.Text != notice || tc.prefix != "" && blocks[0].Text.Text+"\n" != tc.prefix {
+						t.Fatalf("Reminder blocks %s", got.Blocks)
+					}
+				}
+				if got.Text != want || plain && len(blocks) != 0 {
+					t.Fatalf("Reminder text %q, want %q, blocks %s", got.Text, want, got.Blocks)
+				}
+			}
+		}
+	}
+}

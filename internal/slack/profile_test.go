@@ -357,9 +357,9 @@ func checkProfileRetry(t *testing.T, kind, fill string, n int) {
 	// The first post can include the optional block. Only the text retry
 	// needs to drop it, and only when over 3,000 bytes.
 	m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "pad", Kind: "custom_text", Text: "x"}, m.Blocks[3]}
-	size := n - len(profileRequest(m, l, nil).Text) + 1
+	size := n - len(profileRequest(m, l).Text) + 1
 	m.Blocks[1].Text = strings.Repeat(fill, size/len(fill)) + strings.Repeat("x", size%len(fill))
-	initial := profileRequest(m, l, nil).Text
+	initial := profileRequest(m, l).Text
 	if len(initial) != n {
 		t.Fatalf("fixture length %d, want %d", len(initial), n)
 	}
@@ -367,7 +367,7 @@ func checkProfileRetry(t *testing.T, kind, fill string, n int) {
 	if n > plainLimit {
 		short := m
 		short.Blocks = []messages.ProfileBlock{m.Blocks[0], m.Blocks[2]}
-		want = profileRequest(short, l, nil).Text
+		want = profileRequest(short, l).Text
 	}
 	m = storedSlack(t, m, "pad")
 	e.fault(t, method, http.StatusOK, 0, `{"ok":false,"error":"invalid_blocks"}`)

@@ -89,6 +89,8 @@ Use `muster dev` with the [development fixtures](README.md#5-verification). Use 
    and the first 98 visible durations with their original signed arguments. The notification names the same options.
    On `invalid_blocks` exercise text alone at 2,999, 3,000 and 3,001 bytes including multibyte text in a post,
    update and draft test. Keep the marker, link and per-line strikes when a lower priority block can be dropped.
+   Run `TestSlack/deleted_root` and `TestSlackProfileReminder`. A Reminder names an unlinked Owner once
+   in its notice and notification. Keep linked Mentions, different recipients and the Reminder’s controls.
 3. In `TestSlackMessageProfiles` preview and test boundary and over-budget Root drafts on the dev Slack Destination.
    Inspect `/_fake/requests` on port 18097 for the channel, marker, notification, blocks and buttons. Compare
    normalized content, the shortening explanation and a single accepted `chat.postMessage`. Press a test button

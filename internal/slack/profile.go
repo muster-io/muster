@@ -26,7 +26,7 @@ func ProfilePayload(version, channel string, test bool) func(messages.ProfilePre
 				m.Buttons[i].ActionID = "preview"
 			}
 		}
-		return measuredProfile(profileRequest(m, l, nil))
+		return measuredProfile(profileRequest(m, l))
 	}
 }
 
@@ -35,12 +35,12 @@ func ProfilePayload(version, channel string, test bool) func(messages.ProfilePre
 func DeliveryProfilePayload(version, space string) func(messages.ProfilePreview) messages.ProfilePayload {
 	l := look{version: strings.TrimPrefix(version, "v"), space: space}
 	return func(p messages.ProfilePreview) messages.ProfilePayload {
-		return measuredProfile(profileRequest(p.Message, l, nil))
+		return measuredProfile(profileRequest(p.Message, l))
 	}
 }
 
-func profileRequest(m messages.Message, l look, names []string) outgoing {
-	full, plain := profileLayout(m, l, names)
+func profileRequest(m messages.Message, l look) outgoing {
+	full, plain := profileLayout(m, l, nil)
 	if l.plain {
 		return plain
 	}

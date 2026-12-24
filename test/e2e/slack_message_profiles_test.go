@@ -206,7 +206,7 @@ func TestSlackMessageProfiles(t *testing.T) {
 	base := int(preview(boundary)["budget"].(profileJSON)["blocks"].(float64))
 	for _, size := range []int{49, 50, 51} {
 		items := []profileJSON{blocks[0]}
-		for i := 0; i < size-base; i++ {
+		for i := range size - base {
 			items = append(items, block(100+i, "custom_text", profileJSON{"text": fmt.Sprintf("part-%02d", i)}))
 		}
 		boundary["document"] = profileJSON{"blocks": append(items, blocks[5])}

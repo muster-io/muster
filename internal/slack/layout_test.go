@@ -1314,7 +1314,7 @@ func TestSlackProfileOrder(t *testing.T) {
 	m.Buttons = []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Ack", ActionID: strings.Repeat("v", 2000)},
 		{Command: buttons.CommandSnooze, Label: "later", ActionID: strings.Repeat("я", 150)}}
 	m.SnoozeSeconds = []int64{3600}
-	o := profileRequest(m, look{version: "1.2.3"}, nil)
+	o := profileRequest(m, look{version: "1.2.3"})
 	p := measuredProfile(o)
 	if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, p).Fits || len(o.Blocks) != 1 || len(o.Attachments) != 1 || o.Attachments[0].Color != "#123456" ||
 		len(p.Fields) != 2 || p.Fields[0] != "Team: ops\nwest" || len(p.Slack.ActionIDs) != 1 || len(p.Slack.OptionValues) != 1 ||
@@ -1339,8 +1339,8 @@ func TestSlackProfileOrder(t *testing.T) {
 		t.Fatalf("unsigned preview %s", preview.Request)
 	}
 	m.Buttons = nil
-	plain := profileRequest(m, look{plain: true, version: "1.2.3"}, nil)
-	if len(plain.Blocks)+len(plain.Attachments) != 0 || plain.Text != profileRequest(m, look{version: "1.2.3"}, nil).Text ||
+	plain := profileRequest(m, look{plain: true, version: "1.2.3"})
+	if len(plain.Blocks)+len(plain.Attachments) != 0 || plain.Text != profileRequest(m, look{version: "1.2.3"}).Text ||
 		strings.Contains(plain.Text, "Ack") || !strings.Contains(plain.Text, "~second line~") {
 		t.Fatalf("plain retry %+v", plain)
 	}
