@@ -2678,6 +2678,8 @@
     "open": "Open catalogue",
     "owner": "Owner",
     "ownerHint": "A Team profile can be used only on Routes owned by that Team.",
+    "ownerRequired": "Choose another owner before saving.",
+    "ownerUnavailable": "Selected Team unavailable",
     "picker": "Pick a colour for {{status}}",
     "rename": "Rename",
     "renameTitle": "Rename {{name}}",
@@ -2690,7 +2692,7 @@
     "styleHint": "Set one emoji and a colour for each status. Colours use six hexadecimal digits after #.",
     "styles": "Status styles",
     "team": "Team {{name}}",
-    "teamsUnavailable": "Team names are unavailable.",
+    "teamsUnavailable": "Could not refresh the list of Teams.",
     "unavailable": "Message profiles are unavailable. Reload after the server upgrade.",
     "usageUnavailable": "Route usage is unavailable."
   },

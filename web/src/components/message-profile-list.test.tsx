@@ -21,6 +21,7 @@ import {
   getListMessageProfilesQueryKey,
 } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
+import { getListTeamsQueryKey } from "../api/gen/endpoints/teams/teams";
 import type { Permission } from "../api/gen/model";
 import i18n from "../i18n";
 import { applyHint } from "../lib/live";
@@ -227,6 +228,104 @@ describe("Message profile catalogue", () => {
     seedSession(client, PETR, "admin", [read, "message-profiles:write", "link-rules:read"]);
     await expect.element(button("Copy")).toBeVisible();
     await expect.element(button("Rename")).toBeVisible();
+  });
+
+  describe.each(["Create profile", "Copy"])("%s owner", (action) => {
+    test.each(["503", "removed", "revoked", "no permission"])(
+      "posts only the visible choice after a Team read with %s",
+      async (scenario) => {
+        const permissions: Permission[] = [read, "message-profiles:write"];
+        const product = { id: "TM000000000002", name: "Product" };
+        const posts: unknown[] = [];
+        let refresh = false;
+        const client = await show(
+          scenario === "no permission" ? permissions : [...permissions, "teams:read"],
+          true,
+          (url, init) => {
+            if (refresh && url.pathname === "/api/v1/teams") {
+              return scenario === "503"
+                ? reply(503, problem(503))
+                : reply(200, { items: [product], next_cursor: null });
+            }
+            if (url.pathname === profiles && init.method === "POST") {
+              posts.push(typeof init.body === "string" ? JSON.parse(init.body) : null);
+              return reply(201, {
+                ...detailed,
+                id: "MP000000000003",
+                name: "Operations",
+                system_key: null,
+              });
+            }
+            return undefined;
+          },
+        );
+        if (action === "Copy") await userEvent.click(button("Detailed"));
+        await userEvent.click(button(action));
+        const dialog = page.getByRole("dialog");
+        const owner = dialog.getByRole("combobox", { name: "Owner" });
+        const input = dialog.getByLabelText("Profile name");
+        const save = dialog.getByRole("button", { name: "Save", exact: true });
+        if (scenario !== "no permission") {
+          await expect.element(dialog.getByRole("option", { name: "Finance" })).toBeInTheDocument();
+          owner.element().focus();
+          await owner.selectOptions("TM000000000001");
+          await expect.element(owner).toHaveDisplayValue("Finance");
+        }
+        await userEvent.fill(input, "Operations");
+        await expect.element(input).toHaveFocus();
+        if (scenario === "no permission") {
+          expect(owner.elements()).toHaveLength(0);
+          expect(calls.some((call) => call.includes("/api/v1/teams"))).toBe(false);
+        } else {
+          if (scenario === "revoked") {
+            seedSession(client, PETR, "admin", permissions);
+          } else {
+            refresh = true;
+            await client.invalidateQueries({ queryKey: getListTeamsQueryKey() });
+          }
+          if (scenario === "503") {
+            await vi.waitFor(() =>
+              expect(document.body.textContent).toContain("Could not refresh the list of Teams."),
+            );
+            await expect.element(owner).toHaveDisplayValue("Finance");
+          } else {
+            await expect.element(owner).toHaveDisplayValue("Selected Team unavailable");
+            await expect.element(owner).toHaveAttribute("aria-invalid", "true");
+            await expect
+              .element(owner)
+              .toHaveAccessibleDescription(
+                "A Team profile can be used only on Routes owned by that Team. Choose another owner before saving.",
+              );
+            expect(dialog.getByRole("option", { name: "Finance" }).elements()).toHaveLength(0);
+            await expect.element(save).toBeDisabled();
+            await userEvent.keyboard("{Enter}");
+            expect(posts).toEqual([]);
+            await owner.selectOptions(scenario === "removed" ? product.id : "");
+            await expect
+              .element(owner)
+              .toHaveDisplayValue(scenario === "removed" ? "Product" : "Organization");
+          }
+        }
+        await expect.element(save).toBeEnabled();
+        await userEvent.click(save);
+        await expect.element(dialog).not.toBeInTheDocument();
+        const expected =
+          scenario === "503" ? managed.owning_team_id : scenario === "removed" ? product.id : null;
+        expect(posts).toEqual([
+          {
+            name: "Operations",
+            ...(expected ? { owning_team_id: expected } : {}),
+            ...(action === "Copy"
+              ? { source_id: detailed.id, source_etag: detailed.etag }
+              : {
+                  document: {
+                    blocks: [{ id: expect.stringMatching(/^MB/), kind: "heading", settings: {} }],
+                  },
+                }),
+          },
+        ]);
+      },
+    );
   });
 
   test("a pending rename cannot be dismissed and a late read cannot replace the new ETag", async () => {

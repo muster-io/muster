@@ -120,7 +120,7 @@ export function MessageProfileList() {
     );
   }
   const { items, default_message_profile_id: defaultId } = data;
-  const owners = canReadTeams && teams.isSuccess ? teams.data.items : [];
+  const owners = canReadTeams ? (profileReadData(teams)?.items ?? []) : [];
   const usage =
     canReadRoutes && routes.isSuccess ? profileUsage(routes.data.items, defaultId) : undefined;
   const onSaved = (profile: MessageProfile) => {

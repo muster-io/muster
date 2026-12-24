@@ -8,7 +8,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { CopyIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useController, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
@@ -114,7 +114,6 @@ export function MessageProfileForm({ action, teams, onSaved }: Props) {
 
 function useProfileSave(onSaved: Props["onSaved"]) {
   const client = useQueryClient();
-  const canReadTeams = useCan("teams:read");
   return useMutation({
     mutationFn: ({ action, name, owning_team_id }: Values & { action: Action }) => {
       if (action.kind === "rename") {
@@ -126,7 +125,7 @@ function useProfileSave(onSaved: Props["onSaved"]) {
       }
       return createMessageProfile({
         name,
-        ...(canReadTeams && owning_team_id ? { owning_team_id } : {}),
+        ...(owning_team_id ? { owning_team_id } : {}),
         ...(action.kind === "copy"
           ? { source_id: action.profile.id, source_etag: action.profile.etag }
           : { document: blankProfile() }),
@@ -160,6 +159,13 @@ function EditName({
     },
   });
   const { errors } = form.formState;
+  // A native select falls back to its first option when the selected Team
+  // disappears. Keep the draft and require an explicit replacement instead.
+  const owner = useController({ control: form.control, name: "owning_team_id" });
+  const selected = owner.field.value;
+  const available = canReadTeams ? teams : [];
+  const ownerMissing = !!selected && !available.some((team) => team.id === selected);
+  const showOwner = owner.fieldState.isTouched || canReadTeams || ownerMissing;
   const onError = (error: unknown) => {
     if (isApiError(error) && error.code === "name_taken") {
       form.setError("name", { message: "name_taken" }, { shouldFocus: true });
@@ -168,6 +174,7 @@ function EditName({
     }
   };
   const blocked =
+    ownerMissing ||
     save.isPending ||
     isStale(save.error) ||
     (isApiError(save.error) &&
@@ -197,7 +204,9 @@ function EditName({
         noValidate
         className="flex min-w-0 flex-col gap-4"
         onSubmit={form.handleSubmit((values) => {
-          if (!blocked) save.mutate({ action, ...values }, { onError });
+          if (!blocked && values.owning_team_id === selected) {
+            save.mutate({ action, ...values }, { onError });
+          }
         })}
       >
         <Field
@@ -220,26 +229,34 @@ function EditName({
             />
           )}
         </Field>
-        {action.kind !== "rename" && canReadTeams && (
+        {action.kind !== "rename" && showOwner && (
           <Field
             id={`${id}-owner`}
             label={t("messageProfiles.owner")}
             hint={t("messageProfiles.ownerHint")}
             error={
-              errors.owning_team_id
-                ? fieldErrorText(t, errors.owning_team_id.message ?? "")
-                : undefined
+              ownerMissing
+                ? t("messageProfiles.ownerRequired")
+                : errors.owning_team_id
+                  ? fieldErrorText(t, errors.owning_team_id.message ?? "")
+                  : undefined
             }
           >
             {(control) => (
               <NativeSelect
                 {...control}
-                {...form.register("owning_team_id")}
+                {...owner.field}
+                value={ownerMissing ? "unavailable" : (selected ?? "")}
                 className="w-full"
                 disabled={save.isPending}
               >
+                {ownerMissing && (
+                  <NativeSelectOption value="unavailable" disabled>
+                    {t("messageProfiles.ownerUnavailable")}
+                  </NativeSelectOption>
+                )}
                 <NativeSelectOption value="">{t("nav.organization")}</NativeSelectOption>
-                {teams.map((team) => (
+                {available.map((team) => (
                   <NativeSelectOption key={team.id} value={team.id}>
                     {team.name}
                   </NativeSelectOption>
