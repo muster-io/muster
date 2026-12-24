@@ -131,6 +131,7 @@ type (
 		actualVersion                       int64
 		actualHash                          []byte
 		messageID, messageURL               *string
+		tgPostChannel, tgThreadGroup        int64
 		publishedAt, lastDelivered, started *time.Time
 		publications, attempts              int64
 		batchUntil                          *time.Time
@@ -853,7 +854,7 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 		ThreadOpened: d.threadOpened, PublicationStartedAt: tz(d.started), Attempts: d.attempts, DestinationID: ds.id,
 		DestinationPublicID: ds.publicID, DestinationName: ds.name, DestinationType: ds.typ,
 		ConnectionID: nullInt(ds.connection), DestinationHealth: ds.health, GroupCreatedAt: d.updated,
-		TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup),
+		TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup), WrongTelegramChannel: d.wrongChannel(ds),
 		DestinationDeleted: ds.deleted,
 		ActualButtonKeyID:  txt(d.actualKey), ThreadAnchorID: txt(d.anchorID), ActualStatus: txt(d.actualStatus),
 		PastEditWindow: d.pastEditWindow, RepublicationStartedAt: tz(d.restarted), Urgent: d.urgent,
@@ -1092,6 +1093,9 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.actualVersion, d.actualHash, d.receivedAt, d.actualStatus = arg.Version, arg.Hash, nil, strOf(arg.ActualStatus)
 	}
 	d.actualKey = strOf(arg.ButtonKeyID)
+	if arg.TelegramChannelChatID.Valid {
+		d.tgPostChannel = arg.TelegramChannelChatID.Int64
+	}
 	if arg.MessageID.Valid {
 		d.messageID = strOf(arg.MessageID)
 	}
@@ -1483,7 +1487,7 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 		ThreadChainLastID: txt(d.chainLastID), RepublishedAfterDelete: d.republished,
 		PublicationStartedAt: tz(d.started), DestinationID: ds.id,
 		DestinationPublicID: ds.publicID, DestinationName: ds.name, DestinationType: ds.typ,
-		ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel),
+		ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), WrongTelegramChannel: d.wrongChannel(ds), ChangedDiscussion: d.changedDiscussion(ds),
 		TelegramDiscussionChatID: nullInt(ds.tgGroup), AlertGroupPublicID: g.publicID, Number: g.number, Title: g.title,
 		Status: g.status, Urgent: g.urgent, Language: f.routes[g.route].language, DesiredPayload: d.payload,
 		PublishedAt:    tz(d.publishedAt),
@@ -2035,6 +2039,7 @@ func (f *fakeDB) ResetForRepublish(_ context.Context, arg dbgen.ResetForRepublis
 		return 0, nil
 	}
 	d.messageID, d.messageURL, d.actualVersion, d.actualHash, d.started = nil, nil, 0, nil, nil
+	d.tgPostChannel, d.tgThreadGroup = 0, 0
 	d.publishedAt, d.responseValues, d.threadOpened, d.actualKey = nil, nil, false, nil
 	d.actualStatus, d.pastEditWindow, d.restarted = nil, false, nil
 	d.threadState, d.anchorID, d.chainLastID, d.republished, d.configOnly = "none", nil, nil, true, false

@@ -1559,6 +1559,9 @@ func (w *Worker) publicationState(ctx context.Context, q queries, org, id int64)
 // send is one adapter call of a prepared delivery: a Publication, an edit, or the final edit of a Root message past
 // its edit window as a Thread reply; a type no adapter serves is an unknown response (D277).
 func (w *Worker) send(ctx context.Context, a attempt, c Call) Outcome {
+	if a.row.WrongTelegramChannel {
+		return unverifiedTelegramPost()
+	}
 	switch adapter := w.Adapters[a.destination.Type]; {
 	case adapter == nil:
 		return Outcome{Kind: OutcomeUnknown, Error: outbound.Untrusted("no adapter for the destination type " +

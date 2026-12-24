@@ -13,6 +13,7 @@ import (
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -88,7 +89,7 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 	if fail != nil {
 		return *fail
 	}
-	out, fail := a.prepared(c, m, chatRef(t.channel()), 0, nil)
+	out, left, fail := a.prepared(c, m, chatRef(t.channel()), 0, nil)
 	if fail != nil {
 		return *fail
 	}
@@ -97,7 +98,11 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 		return *held
 	}
 	sent, r := t.Client.sendMessage(ctx, c.Class, out)
-	return a.sent(ctx, t, chat, r, sent)
+	o := a.sent(ctx, t, chat, r, sent)
+	if o.Kind == delivery.OutcomeOK {
+		o.LeftOut = left
+	}
+	return o
 }
 
 // Update edits the Root message messageID to m, always with the whole keyboard of its new state (C-14.FR-15, F-011),
@@ -114,7 +119,7 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown,
 			Error: outbound.Untrusted("the root message id " + strconv.Quote(messageID) + " is not a Telegram message id")}
 	}
-	out, fail := a.prepared(c, m, chatRef(t.channel()), id, nil)
+	out, _, fail := a.prepared(c, m, chatRef(t.channel()), id, nil)
 	if fail != nil {
 		return *fail
 	}
@@ -157,7 +162,7 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 		}
 		reply = &replyParameters{MessageID: id}
 	}
-	out, fail := a.prepared(c, m, t.GroupID, 0, reply)
+	out, left, fail := a.prepared(c, m, t.GroupID, 0, reply)
 	if fail != nil {
 		return *fail
 	}
@@ -166,7 +171,11 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 		return *held
 	}
 	sent, r := t.Client.sendMessage(ctx, c.Class, out)
-	return a.sent(ctx, t, chat, r, sent)
+	o := a.sent(ctx, t, chat, r, sent)
+	if o.Kind == delivery.OutcomeOK {
+		o.LeftOut = left
+	}
+	return o
 }
 
 // Check runs the Destination check of C-14.FR-14 at once, in the client class of c: the Broken probe calls it in the
@@ -195,15 +204,20 @@ func (a *Adapter) message(c delivery.Call, w writer, m delivery.Message, mention
 	return out
 }
 
-// sent is the outcome of a new message: an ok one names the message and its link; a success without a message id is
-// unknown.
+// A message number is meaningful only in its chat. A username may
+// resolve to a numeric chat that the Destination has not yet learned.
 func (a *Adapter) sent(ctx context.Context, t Target, chat string, r Result, m sentMessage) delivery.Outcome {
 	o := a.outcome(ctx, t, chat, r)
 	switch {
 	case o.Kind != delivery.OutcomeOK:
 		return o
-	case m.MessageID == 0:
+	case m.MessageID <= 0:
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Error: "the message was answered without its id"}
+	case m.Chat.ID == 0:
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Error: "the message was answered without its chat id"}
+	}
+	if id, err := strconv.ParseInt(chat, 10, 64); err == nil && m.Chat.ID != id {
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Error: "Telegram answered with a different chat"}
 	}
 	o.MessageID, o.MessageURL = strconv.FormatInt(m.MessageID, 10), permalink(m.Chat, m.MessageID)
 	return o
@@ -289,7 +303,7 @@ func permalink(chat Chat, id int64) string {
 
 // Project at the last possible point. The visible content of a Loud
 // post, an edit and a reply can differ even for the same stored input.
-func (a *Adapter) prepared(c delivery.Call, m delivery.Message, chat any, edit int64, reply *replyParameters) (outgoing, *delivery.Outcome) {
+func (a *Adapter) prepared(c delivery.Call, m delivery.Message, chat any, edit int64, reply *replyParameters) (outgoing, []string, *delivery.Outcome) {
 	w := writer{plain: c.Plain}
 	mentioned := ""
 	if edit == 0 && c.Loudness == groups.Loud {
@@ -306,15 +320,60 @@ func (a *Adapter) prepared(c delivery.Call, m delivery.Message, chat any, edit i
 		return out
 	}
 	if !m.HasProfile() {
-		return address(a.message(c, w, m, mentioned)), nil
+		return address(a.message(c, w, m, mentioned)), nil, nil
 	}
 	var wire outgoing
-	_, _, err := m.ProjectProfile(messages.ProfileRequest{Format: messages.MarkupHTML, NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
-		wire = address(profileMessage(p.Message, w, mentioned, false, true))
-		return measuredMessage(wire, p.Message, true)
+	var last messages.Message
+	_, budget, err := m.ProjectProfile(messages.ProfileRequest{Format: messages.MarkupHTML, NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
+		last = p.Message
+		wire = address(profileMessage(last, w, mentioned, false, true))
+		return measuredMessage(wire, last, true)
 	}})
-	if err != nil {
-		return outgoing{}, &delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true, Error: "the Message profile cannot fit this Telegram message"}
+	if err == nil {
+		return wire, nil, nil
 	}
-	return wire, nil
+	if budget.Minimum && mentioned != "" {
+		// Only the protected minimum remains. Never cut through a user
+		// link or reintroduce any of the optional content just discarded.
+		head, left := remainingMentions(last, w, c.Targets)
+		wire = address(profileMessage(last, w, head, false, true))
+		if messages.MeasureProfile(messages.MarkupHTML, 0, measuredMessage(wire, last, true)).Fits {
+			return wire, left, nil
+		}
+	}
+	return outgoing{}, nil, &delivery.Outcome{Kind: delivery.OutcomeUnknown, NotSent: true, Error: "the Message profile cannot fit this Telegram message"}
+}
+
+// remainingMentions spends only the space after the required text and
+// Lead. Preserve the order of complete user links and report all omitted
+// people to delivery for message_too_long and Page settlement.
+func remainingMentions(m messages.Message, w writer, targets []mentions.Target) (string, []string) {
+	base := profileMessage(m, w, "", false, true)
+	measure := func(text string) int {
+		if w.plain {
+			return length(text)
+		}
+		return messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: text}).Used
+	}
+	room := LengthLimit - measure(base.Text) - measure(m.MentionLine([]string{""}, " ", w.esc))
+	if base.Text != "" {
+		room--
+	}
+	var kept, left []string
+	seen := map[string]bool{}
+	for _, target := range targets {
+		part := mentionText([]mentions.Target{target}, w)
+		if part == "" || seen[part] {
+			continue
+		}
+		size := measure(part)
+		if size > room {
+			left = append(left, target.User.PublicID)
+			continue
+		}
+		seen[part] = true
+		room -= size + 1
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, " "), left
 }

@@ -307,3 +307,35 @@ func TestTelegramProfileResolvedRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramShortenedLabelLink(t *testing.T) {
+	g := linkSample()
+	g.Alerts[1].Firing = false
+	g.Alerts[1].Labels["pod"] = strings.Repeat("x", 4096)
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "label")
+	in.Blocks[1].Settings["format"] = "b"
+	in.Blocks[1].Settings["show_resolved"] = true
+	got := mustLinkPreview(t, r, in)
+	rows := got.Sections[1].Block.Rows
+	if len(rows) != 2 || !got.Budget.Fits || !strings.Contains(got.Sections[1].Output, "<s>") || !strings.Contains(got.Sections[1].Output, "…</a>") {
+		t.Fatalf("shortening budget %+v rows %d %.160s", got.Budget, len(rows), got.Sections[1].Output)
+	}
+	links := got.Sections[2].Links.Items
+	if len(links) != 4 {
+		t.Fatalf("links %+v", links)
+	}
+	for _, l := range links {
+		if l.RowIndex == nil || l.LabelIndex == nil || l.ValueIndex == nil || *l.RowIndex >= len(rows) {
+			t.Fatalf("incomplete target %+v", l)
+		}
+		row := rows[*l.RowIndex]
+		if *l.LabelIndex >= len(row.Labels) || *l.ValueIndex >= len(row.Labels[*l.LabelIndex].Values) {
+			t.Fatalf("dangling label link %+v", l)
+		}
+		value := row.Labels[*l.LabelIndex].Values[*l.ValueIndex]
+		if row.Resolved && !strings.HasSuffix(value, "…") || l.Inline && !strings.Contains(got.Output, `<a href="`+l.Href+`">`+value+"</a>") {
+			t.Fatalf("mismatched link %+v to %.80q", l, value)
+		}
+	}
+}

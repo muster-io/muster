@@ -9,6 +9,14 @@ covers: [C-44.FR-17, C-44.FR-30, C-44.FR-34, C-44.AC-17, C-16.FR-1]
 files_touched:
   - api/README.md
   - design/db/schema.md
+  - design/stories/README.md
+  - design/stories/S-287-mark-test-destinations.md
+  - design/stories/S-288-editor-test-root-sessions.md
+  - design/stories/S-295-retain-message-profile-versions.md
+  - internal/db/migrations/0094_telegram_publications.up.sql
+  - internal/db/migrations/0094_telegram_publications.down.sql
+  - internal/db/db_test.go
+  - internal/db/migrate_test.go
   - internal/telegram/layout.go
   - internal/telegram/layout_test.go
   - internal/telegram/preview.go
@@ -26,6 +34,7 @@ files_touched:
   - internal/delivery/outcomes.go
   - internal/delivery/copies.go
   - internal/delivery/copies_test.go
+  - internal/delivery/worker_test.go
   - internal/delivery/copies_integration_test.go
   - internal/delivery/query.sql
   - internal/destinations/test.go
@@ -93,12 +102,22 @@ success cannot recover a different binding. Retain the old source test and C-42 
 
 Check 4,095, 4,096 and 4,097 UTF-16 units after parsing, with astral emoji, combining marks,
 entities, nested tags, multiline strike, named links and callback data of 63, 64 and 65 bytes.
+Verify that a shortened resolved Alert in format B retains the label and value addressed by every
+inline Link rule. With 100 long Mentions retain whole user links in order after reserving the minimum,
+report the people left out and send the next Alert Group normally. Validate the returned message ID
+and numeric chat of each send, preserving username addressing.
 Check Publication, edit with the full replacement keyboard, retry, plain fallback and actual
 Thread replies to the discussion copy. The same numeric message ID in two chats is not sufficient
 to match a copy. Before and after the Publication response, accept a correct copy after an unrelated
 one and keep the first matching copy on duplicates. On PostgreSQL 14 and 17 exercise a changed
-discussion, a stale buffered copy, loss, late association and a reply chain. Check late refusals as well
-as success when a Destination save has taken the delivery lock. Verify real comments in S-276.
+discussion, a stale buffered copy, loss, late association and a reply chain. On both database versions
+move between channels with the same post number, with copies before and after the save. Check that
+the old post and its history remain intact, that no edit or reply targets an unrelated post and that a new
+Publication on the second channel works. Exercise a Destination save against a concurrent fatal reply
+with a two-transaction barrier. Check 0094 up, down and up, the 0.2.5 upgrade, ambiguous old rows
+and a late answer from an older writer. Retain editability of a verified old Publication. Invalidate
+anchors at read time, with no delivery locks in the Destination save. Check late refusals as well
+as success when the address changes during delivery. Verify real comments in S-276.
 
 **Failure check.** A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced.
 
@@ -108,10 +127,17 @@ None.
 
 ## Notes
 
+- A Telegram post number is unique within one channel. The saved Destination is mutable and cannot
+  identify an earlier Publication. Keep migration 0094, the delivery and press checks and the save race
+  together so no reader treats an unverified number as a current address. Only the proposed numbers
+  for S-287, S-288 and S-295 move one place. S-287 follows S-271 through S-283 and S-276, S-288
+  follows S-287 and S-295 follows S-288 through S-291, S-290, S-302 and S-289.
+
 - The actual adapter, test sender, shared draft checks, post-template projection and runtime wiring
   own this path. The copy buffer lives in delivery. Correct its scoped queries and the saved-address
-  checks together. The refusal path for a dropped Thread reply must also read the binding after
-  obtaining the delivery lock. The existing Telegram fake already records both chats, delivers synthetic updates
+  checks together. Use the recorded discussion when settling a dropped Thread reply. A Destination
+  save must never wait on a delivery that may itself have to mark the Destination Broken.
+  The existing Telegram fake already records both chats, delivers synthetic updates
   and enforces parsed HTML length and keyboard limits. Keep the existing test for an unready channel
   by naming one that has not been enabled.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.

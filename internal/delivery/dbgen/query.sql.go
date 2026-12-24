@@ -155,15 +155,18 @@ func (q *Queries) AppendDeliveryEntries(ctx context.Context, arg AppendDeliveryE
 const attachCopy = `-- name: AttachCopy :many
 UPDATE deliveries d
 SET thread_state = 'attached', thread_anchor_id = $1::text, thread_chain_last_id = NULL,
-    updated_at = $2::timestamptz
-FROM (SELECT ds.id FROM destinations ds
-      WHERE ds.org_id = $3 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
-        AND ds.connection_id = $5::bigint AND ds.telegram_channel_chat_id = $6::bigint
-        AND ds.telegram_discussion_chat_id = $7::bigint
-      FOR SHARE OF ds) checked
-WHERE d.org_id = $3 AND checked.id = d.destination_id AND d.message_id = $4::text
-  AND d.alert_group_id IS NOT NULL AND d.thread_state <> 'attached'
-  AND d.thread_anchor_id IS DISTINCT FROM $1::text
+    telegram_channel_chat_id = ds.telegram_channel_chat_id,
+    telegram_discussion_chat_id = ds.telegram_discussion_chat_id, updated_at = $2::timestamptz
+FROM destinations ds
+WHERE d.org_id = $3 AND ds.org_id = $3 AND ds.id = d.destination_id AND ds.type = 'telegram'
+  AND ds.connection_id = $4::bigint AND ds.telegram_channel_chat_id = $5::bigint
+  AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = $6::bigint
+  AND d.message_id = $7::text AND d.alert_group_id IS NOT NULL
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND (NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
+       OR (d.thread_state <> 'attached' AND d.thread_anchor_id IS DISTINCT FROM $1::text))
 RETURNING coalesce((SELECT g.public_id
                     FROM alert_groups g
                     WHERE g.org_id = $3 AND g.id = d.alert_group_id), '')::text AS alert_group_public_id
@@ -173,10 +176,10 @@ type AttachCopyParams struct {
 	CopyMessageID    string
 	Now              time.Time
 	OrgID            int64
-	MessageID        string
 	ConnectionID     int64
 	ChannelChatID    int64
 	DiscussionChatID int64
+	MessageID        string
 }
 
 // AttachCopy attaches to the copy @copy_message_id the Threads of the Alert Group deliveries, to the Telegram
@@ -187,10 +190,10 @@ func (q *Queries) AttachCopy(ctx context.Context, arg AttachCopyParams) ([]strin
 		arg.CopyMessageID,
 		arg.Now,
 		arg.OrgID,
-		arg.MessageID,
 		arg.ConnectionID,
 		arg.ChannelChatID,
 		arg.DiscussionChatID,
+		arg.MessageID,
 	)
 	if err != nil {
 		return nil, err
@@ -2451,6 +2454,8 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
        g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
@@ -2509,6 +2514,7 @@ type GetLeasedDeliveryRow struct {
 	TelegramChannelChatID       pgtype.Int8
 	TelegramDiscussionChatID    pgtype.Int8
 	DestinationDeleted          bool
+	WrongTelegramChannel        bool
 	AlertGroupPublicID          string
 	Number                      int64
 	GroupStatus                 string
@@ -2581,6 +2587,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 		&i.TelegramChannelChatID,
 		&i.TelegramDiscussionChatID,
 		&i.DestinationDeleted,
+		&i.WrongTelegramChannel,
 		&i.AlertGroupPublicID,
 		&i.Number,
 		&i.GroupStatus,
@@ -2597,6 +2604,10 @@ const getLeasedReply = `-- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
        r.event_data, o.retention_alert_details_days, r.created_at, ds.version AS destination_version,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
@@ -2638,6 +2649,8 @@ type GetLeasedReplyRow struct {
 	ThreadAnchorID            pgtype.Text
 	ThreadChainLastID         pgtype.Text
 	RepublishedAfterDelete    bool
+	WrongTelegramChannel      bool
+	ChangedDiscussion         bool
 	PublicationStartedAt      pgtype.Timestamptz
 	PublishedAt               pgtype.Timestamptz
 	DesiredPayload            []byte
@@ -2694,6 +2707,8 @@ func (q *Queries) GetLeasedReply(ctx context.Context, arg GetLeasedReplyParams) 
 		&i.ThreadAnchorID,
 		&i.ThreadChainLastID,
 		&i.RepublishedAfterDelete,
+		&i.WrongTelegramChannel,
+		&i.ChangedDiscussion,
 		&i.PublicationStartedAt,
 		&i.PublishedAt,
 		&i.DesiredPayload,
@@ -3373,6 +3388,8 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = $3::bigint AND g.public_id = $4
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
   AND d.message_id = $5::text
 ORDER BY d.id
 LIMIT 1
@@ -3427,6 +3444,10 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_discussion_chat_id = $3::bigint AND g.public_id = $4
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(t.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                            ds.version, ds.updated_at, t.created_at, NULL, NULL)
   AND t.event = 'reminder' AND t.state = 'sent' AND t.message_id = $5::text
 ORDER BY t.id
 LIMIT 1
@@ -3709,8 +3730,7 @@ WHERE EXISTS (
     SELECT 1 FROM destinations ds
     WHERE ds.org_id = $4 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
       AND ds.connection_id = $1 AND ds.telegram_channel_chat_id = $2
-      AND ds.telegram_discussion_chat_id = $5
-    FOR SHARE OF ds)
+      AND ds.telegram_discussion_chat_id = $5)
 ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO UPDATE
 SET discussion_chat_id = excluded.discussion_chat_id, copy_message_id = excluded.copy_message_id,
     learned_from = excluded.learned_from, received_at = excluded.received_at
@@ -4366,7 +4386,11 @@ func (q *Queries) ListEntryTeams(ctx context.Context, arg ListEntryTeamsParams) 
 }
 
 const listGroupDeliveries = `-- name: ListGroupDeliveries :many
-SELECT d.state, d.thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
+SELECT d.state, CASE WHEN ds.type = 'telegram' AND NOT (telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+                   AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)) THEN 'none'
+                     ELSE d.thread_state END::text AS thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
        d.entries, d.withheld_reason,
        ds.public_id AS destination_public_id, ds.name AS destination_name, ds.type AS destination_type, ds.health,
        ds.broken_since, ds.broken_reason
@@ -5494,7 +5518,11 @@ func (q *Queries) LockButtonKey(ctx context.Context, arg LockButtonKeyParams) er
 
 const lockDeliveryThread = `-- name: LockDeliveryThread :one
 SELECT d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.message_id,
-       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id
+       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 WHERE d.org_id = $1 AND d.id = $2
@@ -5514,6 +5542,8 @@ type LockDeliveryThreadRow struct {
 	ConnectionID             pgtype.Int8
 	TelegramChannelChatID    pgtype.Int8
 	TelegramDiscussionChatID pgtype.Int8
+	WrongTelegramChannel     bool
+	ChangedDiscussion        bool
 }
 
 // LockDeliveryThread reads, and locks, the Thread of a delivery with the Root message it belongs to.
@@ -5528,6 +5558,8 @@ func (q *Queries) LockDeliveryThread(ctx context.Context, arg LockDeliveryThread
 		&i.ConnectionID,
 		&i.TelegramChannelChatID,
 		&i.TelegramDiscussionChatID,
+		&i.WrongTelegramChannel,
+		&i.ChangedDiscussion,
 	)
 	return i, err
 }
@@ -6785,22 +6817,23 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
     actual_status       = CASE WHEN $1::boolean THEN NULL ELSE $4::text END,
     actual_button_key_id = $5::text,
     message_id          = coalesce($6::text, d.message_id),
-    message_url         = coalesce($7::text, d.message_url),
-    thread_anchor_id    = coalesce($8::text, d.thread_anchor_id),
+    telegram_channel_chat_id = coalesce($7::bigint, d.telegram_channel_chat_id),
+    message_url         = coalesce($8::text, d.message_url),
+    thread_anchor_id    = coalesce($9::text, d.thread_anchor_id),
     published_at        = CASE
-                              WHEN $9::boolean THEN coalesce(d.published_at,
-                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $10::timestamptz)
+                              WHEN $10::boolean THEN coalesce(d.published_at,
+                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $11::timestamptz)
                               ELSE d.published_at
                           END,
-    possible_duplicate  = d.possible_duplicate OR $11::boolean,
-    publications        = d.publications + CASE WHEN $9::boolean THEN 1 ELSE 0 END,
-    republication_started_at = CASE WHEN $9::boolean THEN NULL ELSE d.republication_started_at END,
+    possible_duplicate  = d.possible_duplicate OR $12::boolean,
+    publications        = d.publications + CASE WHEN $10::boolean THEN 1 ELSE 0 END,
+    republication_started_at = CASE WHEN $10::boolean THEN NULL ELSE d.republication_started_at END,
     response_values     = CASE
-                              WHEN $9::boolean THEN coalesce($12::jsonb, '{}'::jsonb)
+                              WHEN $10::boolean THEN coalesce($13::jsonb, '{}'::jsonb)
                               ELSE d.response_values
                           END,
-    thread_opened       = d.thread_opened AND NOT $9::boolean,
-    last_delivered_at   = $10::timestamptz,
+    thread_opened       = d.thread_opened AND NOT $10::boolean,
+    last_delivered_at   = $11::timestamptz,
     state               = CASE
                               WHEN f.ended AND NOT f.raced THEN d.state
                               WHEN f.raced AND d.storm_id IS NOT NULL THEN 'retired'
@@ -6814,10 +6847,10 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
                                                     OR d.desired_retire OR $1::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
     desired_received_at = CASE WHEN $1::boolean THEN d.desired_received_at END,
-    held_by_maintenance = d.held_by_maintenance AND NOT $9::boolean,
+    held_by_maintenance = d.held_by_maintenance AND NOT $10::boolean,
     next_attempt_at     = CASE
-                              WHEN d.held_by_maintenance AND NOT $9::boolean THEN d.next_attempt_at
-                              ELSE $10::timestamptz
+                              WHEN d.held_by_maintenance AND NOT $10::boolean THEN d.next_attempt_at
+                              ELSE $11::timestamptz
                           END,
     attempts            = 0,
     first_failed_at     = NULL,
@@ -6825,11 +6858,11 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
     last_error          = NULL,
     lease_owner         = NULL,
     lease_until         = NULL,
-    updated_at          = $10::timestamptz
+    updated_at          = $11::timestamptz
 FROM (SELECT x.id,
              x.state IN ('withheld', 'retired', 'deleted_in_messenger') AS ended,
              (x.state IN ('withheld', 'retired', 'deleted_in_messenger') AND x.published_at IS NULL
-              AND $9::boolean) AS raced,
+              AND $10::boolean) AS raced,
              (EXISTS (SELECT 1
                       FROM destinations ds
                       WHERE ds.org_id = x.org_id AND ds.id = x.destination_id AND ds.deleted_at IS NOT NULL)
@@ -6846,27 +6879,28 @@ FROM (SELECT x.id,
                                   WHERE g.org_id = x.org_id AND g.id = x.alert_group_id
                                     AND td.destination_id = x.destination_id))) AS left_destination
       FROM deliveries x
-      WHERE x.org_id = $13 AND x.id = $15) AS f
-WHERE d.org_id = $13 AND d.id = f.id AND d.lease_owner = $14::text
+      WHERE x.org_id = $14 AND x.id = $16) AS f
+WHERE d.org_id = $14 AND d.id = f.id AND d.lease_owner = $15::text
 RETURNING d.state, d.published_at
 `
 
 type RecordDeliveredParams struct {
-	Replayed          bool
-	Version           int64
-	Hash              []byte
-	ActualStatus      pgtype.Text
-	ButtonKeyID       pgtype.Text
-	MessageID         pgtype.Text
-	MessageUrl        pgtype.Text
-	ThreadRef         pgtype.Text
-	Published         bool
-	Now               time.Time
-	PossibleDuplicate bool
-	ResponseValues    []byte
-	OrgID             int64
-	Owner             string
-	ID                int64
+	Replayed              bool
+	Version               int64
+	Hash                  []byte
+	ActualStatus          pgtype.Text
+	ButtonKeyID           pgtype.Text
+	MessageID             pgtype.Text
+	TelegramChannelChatID pgtype.Int8
+	MessageUrl            pgtype.Text
+	ThreadRef             pgtype.Text
+	Published             bool
+	Now                   time.Time
+	PossibleDuplicate     bool
+	ResponseValues        []byte
+	OrgID                 int64
+	Owner                 string
+	ID                    int64
 }
 
 type RecordDeliveredRow struct {
@@ -6908,6 +6942,7 @@ func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams
 		arg.ActualStatus,
 		arg.ButtonKeyID,
 		arg.MessageID,
+		arg.TelegramChannelChatID,
 		arg.MessageUrl,
 		arg.ThreadRef,
 		arg.Published,
@@ -7268,19 +7303,21 @@ func (q *Queries) RecordReplyRetry(ctx context.Context, arg RecordReplyRetryPara
 const recordReplySent = `-- name: RecordReplySent :execrows
 UPDATE thread_replies
 SET state = 'sent', sent_at = $1::timestamptz, message_id = $2::text,
-    button_key_id = $3::text, last_error_class = NULL, last_error = NULL, lease_owner = NULL,
-    lease_until = NULL, paged_user_ids = coalesce($4::bigint[], paged_user_ids)
-WHERE org_id = $5 AND id = $6 AND lease_owner = $7::text
+    telegram_discussion_chat_id = $3::bigint,
+    button_key_id = $4::text, last_error_class = NULL, last_error = NULL, lease_owner = NULL,
+    lease_until = NULL, paged_user_ids = coalesce($5::bigint[], paged_user_ids)
+WHERE org_id = $6 AND id = $7 AND lease_owner = $8::text
 `
 
 type RecordReplySentParams struct {
-	Now          time.Time
-	MessageID    pgtype.Text
-	ButtonKeyID  pgtype.Text
-	PagedUserIds []int64
-	OrgID        int64
-	ID           int64
-	Owner        string
+	Now                      time.Time
+	MessageID                pgtype.Text
+	TelegramDiscussionChatID pgtype.Int8
+	ButtonKeyID              pgtype.Text
+	PagedUserIds             []int64
+	OrgID                    int64
+	ID                       int64
+	Owner                    string
 }
 
 // RecordReplySent records a Thread reply the messenger accepted, with its message id and the key that signed its
@@ -7291,6 +7328,7 @@ func (q *Queries) RecordReplySent(ctx context.Context, arg RecordReplySentParams
 	result, err := q.db.Exec(ctx, recordReplySent,
 		arg.Now,
 		arg.MessageID,
+		arg.TelegramDiscussionChatID,
 		arg.ButtonKeyID,
 		arg.PagedUserIds,
 		arg.OrgID,
@@ -8856,17 +8894,19 @@ func (q *Queries) SetStormTimer(ctx context.Context, arg SetStormTimerParams) er
 const setThread = `-- name: SetThread :exec
 UPDATE deliveries
 SET thread_state = $1::text, thread_anchor_id = $2::text,
-    thread_chain_last_id = $3::text, updated_at = $4::timestamptz
-WHERE org_id = $5 AND id = $6
+    telegram_discussion_chat_id = $3::bigint,
+    thread_chain_last_id = $4::text, updated_at = $5::timestamptz
+WHERE org_id = $6 AND id = $7
 `
 
 type SetThreadParams struct {
-	ThreadState string
-	AnchorID    pgtype.Text
-	ChainLastID pgtype.Text
-	Now         time.Time
-	OrgID       int64
-	ID          int64
+	ThreadState      string
+	AnchorID         pgtype.Text
+	DiscussionChatID int64
+	ChainLastID      pgtype.Text
+	Now              time.Time
+	OrgID            int64
+	ID               int64
 }
 
 // SetThread sets the Thread of a delivery: its state, the copy it is attached to, or lost, and the last reply of its
@@ -8875,6 +8915,7 @@ func (q *Queries) SetThread(ctx context.Context, arg SetThreadParams) error {
 	_, err := q.db.Exec(ctx, setThread,
 		arg.ThreadState,
 		arg.AnchorID,
+		arg.DiscussionChatID,
 		arg.ChainLastID,
 		arg.Now,
 		arg.OrgID,
@@ -9518,6 +9559,10 @@ WHERE r.org_id = $2 AND d.org_id = $2 AND d.id = r.delivery_id AND ds.type = 'te
   AND ds.connection_id = $3::bigint AND ds.telegram_channel_chat_id = $4::bigint
   AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = $5::bigint
   AND d.message_id = $6::text AND d.thread_state = 'attached' AND r.state = 'pending'
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
   AND r.next_attempt_at > $1::timestamptz AND r.last_error_class IS NULL
 `
 

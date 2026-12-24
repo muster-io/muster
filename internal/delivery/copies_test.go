@@ -82,7 +82,7 @@ func (f *fakeDB) GetPostCopy(_ context.Context, arg dbgen.GetPostCopyParams) (db
 // whose Root message is the post; f.mu is held.
 func (f *fakeDB) telegramPostOf(d *fakeDelivery, conn, channel int64, post string) (*fakeDest, bool) {
 	ds := f.dests[d.dest]
-	return ds, ds.typ == delivery.TypeTelegram && ds.connection != nil && *ds.connection == conn &&
+	return ds, !d.wrongChannel(ds) && ds.typ == delivery.TypeTelegram && ds.connection != nil && *ds.connection == conn &&
 		ds.tgChannel != nil && *ds.tgChannel == channel && d.messageID != nil && *d.messageID == post
 }
 
@@ -96,9 +96,10 @@ func (f *fakeDB) AttachCopy(_ context.Context, arg dbgen.AttachCopyParams) ([]st
 	for _, d := range f.deliveries {
 		ds, ok := f.telegramPostOf(d, arg.ConnectionID, arg.ChannelChatID, arg.MessageID)
 		if !ok || ds.tgGroup == nil || *ds.tgGroup != arg.DiscussionChatID || d.group == 0 ||
-			d.threadState == "attached" || (d.anchorID != nil && *d.anchorID == arg.CopyMessageID) {
+			!d.changedDiscussion(ds) && (d.threadState == "attached" || (d.anchorID != nil && *d.anchorID == arg.CopyMessageID)) {
 			continue
 		}
+		d.tgPostChannel, d.tgThreadGroup = arg.ChannelChatID, arg.DiscussionChatID
 		d.threadState, d.anchorID, d.chainLastID, d.updated = "attached", at2(arg.CopyMessageID), nil, arg.Now
 		out = append(out, f.groups[d.group].publicID)
 	}
@@ -136,7 +137,7 @@ func (f *fakeDB) LockDeliveryThread(_ context.Context, arg dbgen.LockDeliveryThr
 		return dbgen.LockDeliveryThreadRow{}, pgx.ErrNoRows
 	}
 	ds := f.dests[d.dest]
-	return dbgen.LockDeliveryThreadRow{ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup), ThreadState: d.threadState, ThreadAnchorID: txt(d.anchorID),
+	return dbgen.LockDeliveryThreadRow{ChangedDiscussion: d.changedDiscussion(ds), WrongTelegramChannel: d.wrongChannel(ds), ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup), ThreadState: d.threadState, ThreadAnchorID: txt(d.anchorID),
 		ThreadChainLastID: txt(d.chainLastID), MessageID: txt(d.messageID)}, nil
 }
 
@@ -147,6 +148,7 @@ func (f *fakeDB) SetThread(_ context.Context, arg dbgen.SetThreadParams) error {
 		return err
 	}
 	if d := f.delivery(arg.ID); d != nil {
+		d.tgThreadGroup = arg.DiscussionChatID
 		d.threadState, d.anchorID, d.chainLastID, d.updated = arg.ThreadState, strOf(arg.AnchorID),
 			strOf(arg.ChainLastID), arg.Now
 	}
@@ -475,27 +477,82 @@ func TestTelegramChangedDiscussion(t *testing.T) {
 	e := telegramEnv(t)
 	d := e.publish(t)
 	e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
-	// Mirror a save that invalidated the anchors, with the old automatic
+	// A save invalidates the anchors at read time, with the old automatic
 	// forward still buffered. A reply starts a chain in the new chat.
 	change := func(id int64) {
 		e.db.mu.Lock()
 		defer e.db.mu.Unlock()
 		e.db.dests[destTG].tgGroup = &id
-		d.threadState, d.anchorID, d.chainLastID = "waiting_for_copy", nil, nil
+
 	}
 	change(-42)
 	e.business.Set(business0.Add(delivery.CopyWait))
 	e.newAlerts(t, 2, "fp2")
 	e.rec.Script(deliverytest.MethodReply, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "72"}, Then: func() { change(-43) }})
 	e.round(t)
-	if r := e.replies(); len(r) != 1 || r[0].Destination.TelegramDiscussion != -42 || r[0].Root != (delivery.Root{MessageID: tgPost}) || d.chainLastID != nil || d.threadState != "waiting_for_copy" {
+	if r := e.replies(); len(r) != 1 || r[0].Destination.TelegramDiscussion != -42 || r[0].Root != (delivery.Root{MessageID: tgPost}) || d.chainLastID != nil || str(d.anchorID) != "9001" {
 		t.Fatalf("late reply %+v thread %+v", r, d)
 	}
 	e.learn(t, tgCopy, delivery.LearnedFromComment)
-	if d.anchorID != nil {
+	if str(d.anchorID) != "9001" || !d.changedDiscussion(e.db.dests[destTG]) {
 		t.Fatal("stale reply attached")
 	}
 	if err := e.svc.LearnCopy(t.Context(), delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, PostID: 501, DiscussionChatID: -43, CopyID: 72, LearnedFrom: delivery.LearnedFromComment}); err != nil || str(d.anchorID) != "72" {
 		t.Fatalf("late association %v %+v", err, d)
+	}
+}
+
+func (d *fakeDelivery) wrongChannel(ds *fakeDest) bool {
+	return d.tgPostChannel != 0 && (ds.tgChannel == nil || *ds.tgChannel != d.tgPostChannel)
+}
+func (d *fakeDelivery) changedDiscussion(ds *fakeDest) bool {
+	return d.tgThreadGroup != 0 && (ds.tgGroup == nil || *ds.tgGroup != d.tgThreadGroup)
+}
+
+func TestTelegramChannelMove(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		e := telegramEnv(t)
+		d := e.publish(t)
+		e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+		target := e.db.dests[destTG]
+		second := int64(-100991)
+		learn := func() {
+			if err := e.svc.LearnCopy(t.Context(), delivery.Copy{ConnectionID: connID, ChannelChatID: second, PostID: 501, DiscussionChatID: tgGroup, CopyID: 501, LearnedFrom: delivery.LearnedFromComment}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if before {
+			learn()
+		}
+		target.tgChannel = &second
+		learn()
+		if str(d.anchorID) != "9001" || !d.wrongChannel(target) {
+			t.Fatalf("foreign post attached %+v", d)
+		}
+		e.newAlerts(t, 2, "fp2")
+		e.round(t)
+		if len(e.rec.Calls()) != 0 || target.health != "healthy" || len(e.db.replies) != 1 || e.db.replies[0].state != "not_delivered" {
+			t.Fatalf("before=%t calls %+v replies %+v health %s", before, e.rec.Calls(), e.db.replies, target.health)
+		}
+	}
+}
+
+func TestTelegramLatePublicationAfterMove(t *testing.T) {
+	e := telegramEnv(t)
+	target := e.db.dests[destTG]
+	next := int64(-100991)
+	e.rec.Reset()
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: tgPost}, Then: func() {
+		e.db.mu.Lock()
+		defer e.db.mu.Unlock()
+		target.tgChannel = &next
+	}})
+	d := e.publish(t)
+	if d.tgPostChannel != tgChannel || !d.wrongChannel(target) || d.anchorID != nil || d.tgThreadGroup != 0 || d.state != "delivered" {
+		t.Fatalf("late answer overwrote the new channel %+v", d)
+	}
+	e.round(t)
+	if len(e.rec.Calls()) != 0 {
+		t.Fatalf("published a second time %+v", e.rec.Calls())
 	}
 }

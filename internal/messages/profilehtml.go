@@ -74,23 +74,18 @@ func (f *profileFit) shortenTelegramRow(i, last int) bool {
 	if !row.Resolved {
 		return false
 	}
-	text := profileRowText(row, saved.Block.Format, MarkupHTML)
-	if text == "" {
-		return false
-	}
-	text = templates.ReplaceTokens(text, func(t templates.Token) string { return Neutralize(EscapeHTML(tokenText(t))) })
+	// A Line template already owns its HTML. Built-in rows must keep
+	// the positions of linked values in the preview and on replay.
+	text := templates.ReplaceTokens(row.Line, func(t templates.Token) string { return Neutralize(EscapeHTML(tokenText(t))) })
 	emoji := Message{Colour: ColourResolved, StatusStyles: f.Message.StatusStyles}.profileEmoji()
 	section.Block.Rows = slices.Clone(saved.Block.Rows)
-	// A rendered Line supersedes the original values. Format A retains
-	// the first key for the prefix shared by all rows.
-	if saved.Block.Format == "a" && len(row.Labels) > 0 {
-		row.Labels = []ProfileValue{{Key: row.Labels[0].Key}}
-	} else {
-		row.Labels = nil
-	}
-	row.Annotations = nil
 	try := func(n int) bool {
-		row.Line = telegramLine(text, n)
+		if text != "" {
+			row.Line = telegramLine(text, n)
+		} else {
+			row.Labels = shortTelegramValues(saved.Block.Rows[last].Labels, n)
+			row.Annotations = shortTelegramValues(saved.Block.Rows[last].Annotations, n)
+		}
 		section.Block.Rows[last] = row
 		section.Alerts, section.Output = profileAlertText(section.Block, f.Message.Language, MarkupHTML, emoji)
 		f.compose()
@@ -127,4 +122,15 @@ func (f *profileFit) shortenBeforeRemoval(step []blockChange) bool {
 		}
 	}
 	return false
+}
+
+func shortTelegramValues(values []ProfileValue, n int) []ProfileValue {
+	out := slices.Clone(values)
+	for i, v := range values {
+		out[i].Values = slices.Clone(v.Values)
+		for j, value := range v.Values {
+			out[i].Values[j], _ = fitGraphemes(value, n, 0)
+		}
+	}
+	return out
 }

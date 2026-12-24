@@ -637,6 +637,9 @@ func (w *Worker) sendReply(ctx context.Context, org int64, a replyAttempt) (ende
 
 // sendReplyCall is one adapter call of a prepared Thread reply; a type no adapter serves is an unknown response.
 func (w *Worker) sendReplyCall(ctx context.Context, a replyAttempt, c Call) Outcome {
+	if a.row.WrongTelegramChannel {
+		return unverifiedTelegramPost()
+	}
 	adapter := w.Adapters[a.destination.Type]
 	if adapter == nil {
 		return Outcome{Kind: OutcomeUnknown, Error: outbound.Untrusted("no adapter for the destination type " +
@@ -652,16 +655,17 @@ func (w *Worker) sendReplyCall(ctx context.Context, a replyAttempt, c Call) Outc
 func telegramThread(ctx context.Context, q queries, org int64, row dbgen.GetLeasedReplyRow, now time.Time) (
 	Root, bool, time.Time, error) {
 	root := Root{MessageID: row.MessageID.String}
+	if row.WrongTelegramChannel {
+		return Root{}, false, time.Time{}, nil
+	}
 	state, anchor, chain := row.ThreadState, row.ThreadAnchorID.String, row.ThreadChainLastID.String
+	if row.ChangedDiscussion {
+		state, anchor, chain = threadWaiting, "", ""
+	}
 	if state != threadAttached && state != threadUnattached {
 		if p, ok := telegramPost(row.ConnectionID, row.TelegramChannelChatID, row.TelegramDiscussionChatID,
 			row.MessageID.String); ok {
 			if err := lockPost(ctx, q, p); err != nil {
-				return root, false, time.Time{}, err
-			}
-			// A concurrent Destination save also updates this delivery. Take
-			// its lock before reading the current pair in a new statement.
-			if err := lockReplyDelivery(ctx, q, org, row.ID); err != nil {
 				return root, false, time.Time{}, err
 			}
 			th, err := q.LockDeliveryThread(ctx, dbgen.LockDeliveryThreadParams{OrgID: org, ID: row.DeliveryID})
@@ -672,13 +676,16 @@ func telegramThread(ctx context.Context, q queries, org int64, row dbgen.GetLeas
 				return root, false, now, nil
 			}
 			state, anchor, chain = th.ThreadState, th.ThreadAnchorID.String, th.ThreadChainLastID.String
+			if th.ChangedDiscussion {
+				state, anchor, chain = threadWaiting, "", ""
+			}
 			if state != threadAttached && state != threadUnattached {
 				known, err := knownCopy(ctx, q, org, p)
 				if err != nil {
 					return root, false, time.Time{}, err
 				}
 				if known != "" {
-					if err := setThread(ctx, q, org, row.DeliveryID, threadAttached, known, "", now); err != nil {
+					if err := setThread(ctx, q, org, row.DeliveryID, p.discussion, threadAttached, known, "", now); err != nil {
 						return root, false, time.Time{}, err
 					}
 					state, anchor = threadAttached, known
@@ -723,13 +730,17 @@ func lockThread(ctx context.Context, q queries, org int64, a replyAttempt) (dbge
 	if err != nil {
 		return th, fmt.Errorf("read the thread of the delivery: %w", err)
 	}
+	if th.ChangedDiscussion {
+		th.ThreadState, th.ThreadAnchorID, th.ThreadChainLastID = threadWaiting, pgtype.Text{}, pgtype.Text{}
+	}
 	return th, nil
 }
 
 // An accepted reply in an old group remains part of the history. Its
 // message ID must not become an anchor or chain link in the new group.
 func sameTelegramAddress(th dbgen.LockDeliveryThreadRow, row dbgen.GetLeasedReplyRow) bool {
-	return th.ConnectionID == row.ConnectionID && th.TelegramChannelChatID == row.TelegramChannelChatID && th.TelegramDiscussionChatID == row.TelegramDiscussionChatID
+	return !th.WrongTelegramChannel && th.MessageID == row.MessageID && th.ConnectionID == row.ConnectionID &&
+		th.TelegramChannelChatID == row.TelegramChannelChatID && th.TelegramDiscussionChatID == row.TelegramDiscussionChatID
 }
 
 // recordThread records, after the outcome of a Telegram Thread reply, what it did to the Thread th, locked before:
@@ -739,7 +750,7 @@ func sameTelegramAddress(th dbgen.LockDeliveryThreadRow, row dbgen.GetLeasedRepl
 // a Root message that was published again meanwhile leaves the new Thread alone.
 func (w *Worker) recordThread(ctx context.Context, q queries, org int64, a replyAttempt, th dbgen.LockDeliveryThreadRow,
 	out Outcome, lost *Outcome, now time.Time) error {
-	if !sameTelegramAddress(th, a.row) || th.MessageID.String != a.row.MessageID.String ||
+	if !sameTelegramAddress(th, a.row) ||
 		(th.ThreadState == threadAttached && (lost == nil || th.ThreadAnchorID.String != a.anchor)) {
 		return nil
 	}
@@ -747,7 +758,7 @@ func (w *Worker) recordThread(ctx context.Context, q queries, org int64, a reply
 	if out.Kind == OutcomeOK {
 		chain = out.MessageID
 	}
-	if err := setThread(ctx, q, org, a.row.DeliveryID, threadUnattached, th.ThreadAnchorID.String, chain,
+	if err := setThread(ctx, q, org, a.row.DeliveryID, a.row.TelegramDiscussionChatID.Int64, threadUnattached, th.ThreadAnchorID.String, chain,
 		now); err != nil {
 		return err
 	}

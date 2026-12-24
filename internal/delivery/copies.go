@@ -192,8 +192,8 @@ func knownCopy(ctx context.Context, q queries, org int64, p post) (string, error
 }
 
 // setThread sets the Thread of the delivery id.
-func setThread(ctx context.Context, q queries, org, id int64, state, anchor, chain string, now time.Time) error {
-	if err := q.SetThread(ctx, dbgen.SetThreadParams{ThreadState: state, AnchorID: nonEmpty(anchor),
+func setThread(ctx context.Context, q queries, org, id, discussion int64, state, anchor, chain string, now time.Time) error {
+	if err := q.SetThread(ctx, dbgen.SetThreadParams{DiscussionChatID: discussion, ThreadState: state, AnchorID: nonEmpty(anchor),
 		ChainLastID: nonEmpty(chain), Now: now, OrgID: org, ID: id}); err != nil {
 		return fmt.Errorf("set the thread of the delivery: %w", err)
 	}
@@ -218,8 +218,10 @@ func publishedThread(ctx context.Context, q queries, org, id int64, p post, now 
 	if err != nil {
 		return fmt.Errorf("read the published Telegram address: %w", err)
 	}
-	if th.ConnectionID.Int64 != p.connection || th.TelegramChannelChatID.Int64 != p.channel {
-		return errors.New("the Telegram publication address changed")
+	if th.WrongTelegramChannel || th.ConnectionID.Int64 != p.connection || th.TelegramChannelChatID.Int64 != p.channel {
+		// The post belongs to the original channel even if the response
+		// arrived after a move. Keep its history without publishing again.
+		return nil
 	}
 	p.discussion = th.TelegramDiscussionChatID.Int64
 	anchor, err := knownCopy(ctx, q, org, p)
@@ -227,9 +229,15 @@ func publishedThread(ctx context.Context, q queries, org, id int64, p post, now 
 		return err
 	}
 	if anchor != "" {
-		return setThread(ctx, q, org, id, threadAttached, anchor, "", now)
+		return setThread(ctx, q, org, id, p.discussion, threadAttached, anchor, "", now)
 	}
-	return setThread(ctx, q, org, id, threadWaiting, "", "", now)
+	return setThread(ctx, q, org, id, p.discussion, threadWaiting, "", "", now)
 }
 
 func idText(id int64) string { return strconv.FormatInt(id, 10) }
+
+// The number might name another post in the current channel. This
+// concerns only this delivery. Never mark the Destination Broken.
+func unverifiedTelegramPost() Outcome {
+	return Outcome{Kind: OutcomeUnknown, NotSent: true, Error: "the Telegram post does not have a verified address in this channel"}
+}

@@ -815,3 +815,57 @@ func TestTelegramProfileDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramProfileManyMentions(t *testing.T) {
+	e := newAdapter(t)
+	m := storedTelegram(t, false)
+	m.Buttons = root(messages.ColourFiring).Buttons
+	var targets []mentions.Target
+	for i := range 100 {
+		targets = append(targets, mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{PublicID: fmt.Sprintf("SR%012d", i), Name: strings.Repeat("x", 40) + fmt.Sprintf("%02d", i), ExternalID: fmt.Sprint(100 + i)}})
+	}
+	o := e.adapter.Publish(t.Context(), loud(targets...), m)
+	if o.Kind != delivery.OutcomeOK || len(o.LeftOut) == 0 || len(o.LeftOut) == len(targets) {
+		t.Fatalf("oversize Mentions %+v", o)
+	}
+	post := only(t, e.fake)
+	b := messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: post.Text})
+	kept := len(targets) - len(o.LeftOut)
+	if !b.Fits || b.Used <= LengthLimit-43 || !strings.Contains(post.Text, "🔥") || !strings.Contains(post.Text, "https://example.org/7") || !strings.Contains(post.Text, mentionText(targets[:kept], writer{})) || strings.Count(post.Text, "tg://user?id=") != kept || len(post.ReplyMarkup) == 0 || post.DisableNotification {
+		t.Fatalf("minimum %+v %.200s", b, post.Text)
+	}
+	for i, id := range o.LeftOut {
+		if id != targets[kept+i].User.PublicID {
+			t.Fatalf("omission %d %q", i, id)
+		}
+	}
+	next := e.adapter.Publish(t.Context(), loud(targets[0]), m)
+	if next.Kind != delivery.OutcomeOK || len(next.LeftOut) > 0 || len(e.fake.Messages(faketelegram.ChannelID)) != 2 {
+		t.Fatalf("next group %+v", next)
+	}
+}
+
+func TestTelegramNumericSendResult(t *testing.T) {
+	e := newAdapter(t)
+	for _, result := range []string{
+		fmt.Sprintf(`{"message_id":501,"chat":{"id":%d}}`, faketelegram.GroupID),
+		`{"message_id":501}`,
+		fmt.Sprintf(`{"message_id":-1,"chat":{"id":%d}}`, faketelegram.ChannelID),
+	} {
+		fault(t, e.fake, "sendMessage", 200, `{"ok":true,"result":`+result+`}`, 1)
+		if o := e.adapter.Publish(t.Context(), call(1), storedTelegram(t, false)); o.Kind != delivery.OutcomeUnknown || o.MessageID != "" || o.MessageURL != "" {
+			t.Errorf("accepted mismatched send %+v", o)
+		}
+	}
+	fault(t, e.fake, "sendMessage", 200, `{"ok":true,"result":{"message_id":501}}`, 1)
+	if o := e.adapter.Publish(t.Context(), call(2), storedTelegram(t, false)); o.Kind != delivery.OutcomeUnknown {
+		t.Fatalf("accepted a post without its chat %+v", o)
+	}
+	fault(t, e.fake, "sendMessage", 200, fmt.Sprintf(`{"ok":true,"result":{"message_id":501,"chat":{"id":%d}}}`, faketelegram.ChannelID), 1)
+	if o := e.adapter.Reply(t.Context(), call(1), delivery.Root{}, storedTelegram(t, true)); o.Kind != delivery.OutcomeUnknown || o.MessageID != "" {
+		t.Fatalf("accepted a comment in the channel %+v", o)
+	}
+	if o := e.adapter.Publish(t.Context(), call(2), storedTelegram(t, false)); o.Kind != delivery.OutcomeOK {
+		t.Fatalf("username address %+v", o)
+	}
+}

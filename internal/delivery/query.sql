@@ -530,6 +530,8 @@ SELECT d.id, coalesce(d.alert_group_id, 0)::bigint AS alert_group_id, d.storm_id
        ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.health AS destination_health, ds.telegram_channel_chat_id,
        ds.telegram_discussion_chat_id, (ds.deleted_at IS NOT NULL)::boolean AS destination_deleted,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
        coalesce(g.public_id, '')::text AS alert_group_public_id, coalesce(g.number, 0)::bigint AS number,
        coalesce(g.status, '')::text AS group_status, coalesce(g.created_at, d.created_at)::timestamptz AS group_created_at,
        g.resolved_at AS group_resolved_at, (g.id IS NOT NULL AND g.first_published_at IS NULL)::boolean AS group_unpublished,
@@ -653,6 +655,7 @@ SET actual_version      = CASE WHEN @replayed::boolean THEN d.actual_version ELS
     actual_status       = CASE WHEN @replayed::boolean THEN NULL ELSE sqlc.narg('actual_status')::text END,
     actual_button_key_id = sqlc.narg('button_key_id')::text,
     message_id          = coalesce(sqlc.narg('message_id')::text, d.message_id),
+    telegram_channel_chat_id = coalesce(sqlc.narg('telegram_channel_chat_id')::bigint, d.telegram_channel_chat_id),
     message_url         = coalesce(sqlc.narg('message_url')::text, d.message_url),
     thread_anchor_id    = coalesce(sqlc.narg('thread_ref')::text, d.thread_anchor_id),
     published_at        = CASE
@@ -1268,6 +1271,10 @@ FOR NO KEY UPDATE OF d;
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
        r.event_data, o.retention_alert_details_days, r.created_at, ds.version AS destination_version,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        ds.type AS destination_type, ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
@@ -1372,6 +1379,7 @@ RETURNING ds.public_id;
 -- name: RecordReplySent :execrows
 UPDATE thread_replies
 SET state = 'sent', sent_at = @now::timestamptz, message_id = sqlc.narg('message_id')::text,
+    telegram_discussion_chat_id = sqlc.narg('telegram_discussion_chat_id')::bigint,
     button_key_id = sqlc.narg('button_key_id')::text, last_error_class = NULL, last_error = NULL, lease_owner = NULL,
     lease_until = NULL, paged_user_ids = coalesce(sqlc.narg('paged_user_ids')::bigint[], paged_user_ids)
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
@@ -1822,7 +1830,11 @@ WHERE org_id = @org_id AND public_id = @public_id;
 -- ListGroupDeliveries reads the delivery state of an Alert Group per Destination, with the entries that reached each
 -- and the reason a withheld one was withheld for, by Destination name.
 -- name: ListGroupDeliveries :many
-SELECT d.state, d.thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
+SELECT d.state, CASE WHEN ds.type = 'telegram' AND NOT (telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+                   AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)) THEN 'none'
+                     ELSE d.thread_state END::text AS thread_state, d.possible_duplicate, d.past_edit_window, d.message_url, d.last_error, d.updated_at,
        d.entries, d.withheld_reason,
        ds.public_id AS destination_public_id, ds.name AS destination_name, ds.type AS destination_type, ds.health,
        ds.broken_since, ds.broken_reason
@@ -2833,6 +2845,8 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = @chat_id::bigint AND g.public_id = @group_public_id
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
   AND d.message_id = @message_id::text
 ORDER BY d.id
 LIMIT 1;
@@ -2870,6 +2884,10 @@ JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 WHERE d.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_discussion_chat_id = @chat_id::bigint AND g.public_id = @group_public_id
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(t.telegram_discussion_chat_id, ds.telegram_discussion_chat_id,
+                            ds.version, ds.updated_at, t.created_at, NULL, NULL)
   AND t.event = 'reminder' AND t.state = 'sent' AND t.message_id = @message_id::text
 ORDER BY t.id
 LIMIT 1;
@@ -3029,8 +3047,7 @@ WHERE EXISTS (
     SELECT 1 FROM destinations ds
     WHERE ds.org_id = @org_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
       AND ds.connection_id = @connection_id AND ds.telegram_channel_chat_id = @channel_chat_id
-      AND ds.telegram_discussion_chat_id = @discussion_chat_id
-    FOR SHARE OF ds)
+      AND ds.telegram_discussion_chat_id = @discussion_chat_id)
 ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO UPDATE
 SET discussion_chat_id = excluded.discussion_chat_id, copy_message_id = excluded.copy_message_id,
     learned_from = excluded.learned_from, received_at = excluded.received_at
@@ -3050,15 +3067,18 @@ WHERE org_id = @org_id AND connection_id = @connection_id AND channel_chat_id = 
 -- name: AttachCopy :many
 UPDATE deliveries d
 SET thread_state = 'attached', thread_anchor_id = @copy_message_id::text, thread_chain_last_id = NULL,
-    updated_at = @now::timestamptz
-FROM (SELECT ds.id FROM destinations ds
-      WHERE ds.org_id = @org_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
-        AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
-        AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint
-      FOR SHARE OF ds) checked
-WHERE d.org_id = @org_id AND checked.id = d.destination_id AND d.message_id = @message_id::text
-  AND d.alert_group_id IS NOT NULL AND d.thread_state <> 'attached'
-  AND d.thread_anchor_id IS DISTINCT FROM @copy_message_id::text
+    telegram_channel_chat_id = ds.telegram_channel_chat_id,
+    telegram_discussion_chat_id = ds.telegram_discussion_chat_id, updated_at = @now::timestamptz
+FROM destinations ds
+WHERE d.org_id = @org_id AND ds.org_id = @org_id AND ds.id = d.destination_id AND ds.type = 'telegram'
+  AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
+  AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint
+  AND d.message_id = @message_id::text AND d.alert_group_id IS NOT NULL
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND (NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
+       OR (d.thread_state <> 'attached' AND d.thread_anchor_id IS DISTINCT FROM @copy_message_id::text))
 RETURNING coalesce((SELECT g.public_id
                     FROM alert_groups g
                     WHERE g.org_id = @org_id AND g.id = d.alert_group_id), '')::text AS alert_group_public_id;
@@ -3074,12 +3094,20 @@ WHERE r.org_id = @org_id AND d.org_id = @org_id AND d.id = r.delivery_id AND ds.
   AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
   AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint
   AND d.message_id = @message_id::text AND d.thread_state = 'attached' AND r.state = 'pending'
+  AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id)
+  AND telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL)
   AND r.next_attempt_at > @now::timestamptz AND r.last_error_class IS NULL;
 
 -- LockDeliveryThread reads, and locks, the Thread of a delivery with the Root message it belongs to.
 -- name: LockDeliveryThread :one
 SELECT d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.message_id,
-       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id
+       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id,
+       (ds.type = 'telegram' AND d.message_id IS NOT NULL AND NOT telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), d.message_url, d.message_id))::boolean AS wrong_telegram_channel,
+       (ds.type = 'telegram' AND NOT telegram_chat_matches(d.telegram_discussion_chat_id, ds.telegram_discussion_chat_id, ds.version,
+                              ds.updated_at, greatest(d.created_at, d.publication_started_at), NULL, NULL))::boolean AS changed_discussion
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 WHERE d.org_id = @org_id AND d.id = @id
@@ -3090,6 +3118,7 @@ FOR NO KEY UPDATE OF d;
 -- name: SetThread :exec
 UPDATE deliveries
 SET thread_state = @thread_state::text, thread_anchor_id = sqlc.narg('anchor_id')::text,
+    telegram_discussion_chat_id = @discussion_chat_id::bigint,
     thread_chain_last_id = sqlc.narg('chain_last_id')::text, updated_at = @now::timestamptz
 WHERE org_id = @org_id AND id = @id;
 

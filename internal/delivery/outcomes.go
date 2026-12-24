@@ -313,7 +313,8 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 	duplicate := a.duplicate(out)
 	r, err := q.RecordDelivered(ctx, dbgen.RecordDeliveredParams{OrgID: org, ID: a.row.ID, Owner: w.Lease.Owner,
 		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, MessageID: nonEmpty(out.MessageID),
-		MessageUrl: nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
+		TelegramChannelChatID: a.row.TelegramChannelChatID,
+		MessageUrl:            nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
 		Replayed: a.replayed(out), PossibleDuplicate: duplicate, ResponseValues: valuesJSON(out.Values),
 		ButtonKeyID: nonEmpty(key), ActualStatus: nonEmpty(shownStatus(a.message)), Now: now})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -631,11 +632,6 @@ func (w *Worker) recordRefusals(ctx context.Context, org int64, a replyAttempt, 
 	}
 	return w.Store.inTx(ctx, func(q queries) error {
 		if lost != nil {
-			// As in recordReply, read the current Telegram pair in a new
-			// statement after waiting for a concurrent Destination save.
-			if err := lockReplyDelivery(ctx, q, org, a.row.ID); err != nil {
-				return err
-			}
 			th, err := lockThread(ctx, q, org, a)
 			if err != nil {
 				return err
@@ -679,7 +675,7 @@ func (w *Worker) recordReplyOutcome(ctx context.Context, q queries, org int64, a
 	case OutcomeOK:
 		n, err := q.RecordReplySent(ctx, dbgen.RecordReplySentParams{OrgID: org, ID: id, Owner: w.Lease.Owner,
 			MessageID: nonEmpty(out.MessageID), ButtonKeyID: nonEmpty(buttonKeyOf(a.message)),
-			PagedUserIds: a.reached(out), Now: now})
+			TelegramDiscussionChatID: a.row.TelegramDiscussionChatID, PagedUserIds: a.reached(out), Now: now})
 		if err != nil {
 			return replyNotRecorded, fmt.Errorf("record the sent thread reply: %w", err)
 		}

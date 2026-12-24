@@ -150,3 +150,59 @@ func TestTelegramMessageProfiles(t *testing.T) {
 		t.Fatal("a reply went into the channel")
 	}
 }
+
+// Structured references in the preview must describe the clipped text
+// the Telegram adapter actually sends, including the resolved row.
+func TestTelegramProfileLabelPreview(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	rule := api.json(http.MethodPost, "/api/v1/link-rules", draftJSON(t, profileJSON{
+		"name": "Pod logs", "scope": profileJSON{"type": "label_value", "label": "pod"}, "matchers": []profileJSON{},
+		"url_template": `https://example.org/{{ if eq .Value "worker" }}live{{ else }}done{{ end }}`,
+	}), http.StatusCreated)
+	c.routeOf("Telegram labels", "telelabels", []string{"alertname"}, dests[1:2], "")
+	labels := func(pod string) map[string]string {
+		return map[string]string{"category": "telelabels", "cluster": "east", "pod": pod}
+	}
+	finished := labels(strings.Repeat("z", 1600))
+	group := c.fire("tlabels", "TeleLabels", map[string]string{}, labels("worker"), finished)
+	c.alert("tlabels", "tlabels-1", draftJSON(t, finished), `,"status":"resolved"`)
+	c.notify("tlabels", "partial resolution")
+	c.settled()
+	blocks := []profileJSON{
+		{"id": "MB000000000001", "kind": "heading", "settings": profileJSON{}},
+		{"id": "MB000000000002", "kind": "custom_text", "settings": profileJSON{"priority": "high", "text": strings.Repeat("y", 2800)}},
+		{"id": "MB000000000003", "kind": "alerts", "settings": profileJSON{"format": "b", "labels": []string{"pod"}, "order": "label", "order_label": "pod", "show_resolved": true, "resolved_style": "strike"}},
+		{"id": "MB000000000004", "kind": "links", "settings": profileJSON{"rules": []any{rule["id"]}, "placement": "label"}},
+	}
+	draft := profileJSON{"document": profileJSON{"blocks": blocks}, "channel": "telegram", "alert_group_id": group, "destination_id": dests[1]}
+	out := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+	sections := out["sections"].([]any)
+	rows := sections[2].(profileJSON)["rows"].([]any)
+	items := sections[3].(profileJSON)["links"].(profileJSON)["items"].([]any)
+	if len(rows) != 2 || len(items) != 2 {
+		t.Fatalf("missing rows or links %v", out)
+	}
+	shortened := false
+	for _, v := range items {
+		item := v.(profileJSON)
+		if item["inline"] != true || item["block_id"] != blocks[2]["id"] || item["label_index"] != float64(0) || item["value_index"] != float64(0) ||
+			item["row_index"] != float64(0) && item["row_index"] != float64(1) {
+			t.Fatalf("incorrect link %v", item)
+		}
+		row := rows[int(item["row_index"].(float64))].(profileJSON)
+		label := row["labels"].([]any)[0].(profileJSON)
+		value := label["values"].([]any)[0].(string)
+		link := `<a href="` + item["href"].(string) + `">` + value + "</a>"
+		if label["key"] != "pod" || !strings.Contains(out["output"].(string), link) {
+			t.Fatalf("wrong linked value %v", row)
+		}
+		if row["resolved"] == true && strings.HasSuffix(value, "…") {
+			shortened = true
+		}
+	}
+	if !shortened {
+		t.Fatalf("resolved row was not clipped %v", rows)
+	}
+}
