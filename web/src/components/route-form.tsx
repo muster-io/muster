@@ -366,6 +366,7 @@ export function RouteForm({
   const available = ready === true && canReadProfiles && route?.message_profile !== undefined;
   const [impact, setImpact] = useState<"assign_route" | "change_route_owner">();
   const [applied, setApplied] = useState(false);
+  const [adoptionConflict, setAdoptionConflict] = useState(false);
   const [serverMatcherErrors, setServerMatcherErrors] = useState<Map<number, MatcherRowErrors>>(
     () => new Map(),
   );
@@ -576,8 +577,8 @@ export function RouteForm({
     }
   }, [autoFocus, readOnly, form]);
 
-  const dirty = form.formState.isDirty || !!keyDraft || !!impact;
   const { dirtyFields } = form.formState;
+  const dirty = form.formState.isDirty || !!keyDraft || !!impact || adoptionConflict;
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -594,7 +595,8 @@ export function RouteForm({
     isApiError(submit.error) &&
     ((submit.error.status === 409 && submit.error.code === "name_taken") ||
       (Boolean(submit.error.errors?.length) && unmatched.length === 0));
-  const showStale = (stale === true && !submit.isPending) || isStale(submit.error);
+  const showStale =
+    adoptionConflict || (stale === true && !submit.isPending) || isStale(submit.error);
   const preview: PreviewQuery = {
     route_id: route?.id,
     matchers: isDefault ? undefined : matchersOf(rows),
@@ -711,6 +713,7 @@ export function RouteForm({
       noValidate
       className="flex flex-col gap-6"
       onSubmit={form.handleSubmit((v) => {
+        if (adoptionConflict) return;
         if (available && v.owning_team_id !== defaultValues.owning_team_id) {
           setImpact("change_route_owner");
           return;
@@ -730,31 +733,44 @@ export function RouteForm({
           activeKey={routeKey}
           separate={impact === "change_route_owner"}
           close={() => setImpact(undefined)}
-          onApplied={({ route: fresh }) => {
+          onApplied={({ route: fresh, expectedRoute }) => {
             setImpact(undefined);
             setApplied(true);
-            if (!fresh) return;
+            if (!fresh || fresh.id !== route.id || !expectedRoute) {
+              setAdoptionConflict(true);
+              return;
+            }
             const updated = formValues(fresh, fresh);
-            // Owner and assignment can reset legacy labels. Keep any independent
-            // edits, but leave the old base stale if a different writer intervened.
+            // Only the confirmed result can tell us whether the operation
+            // reset the Route's own labels. A later GET may include another edit.
             const expected = {
               ...defaultValues,
-              owning_team_id: updated.owning_team_id,
-              labels: updated.labels,
+              owning_team_id: expectedRoute.owning_team_id ?? "",
+              labels: {
+                own: expectedRoute.message_labels !== undefined,
+                names: expectedRoute.message_labels ?? [],
+              },
             };
             if (
-              (impact === "change_route_owner" && updated.owning_team_id !== owningTeamId) ||
+              fresh.message_profile?.profile_id !== expectedRoute.profile_id ||
               hashKey([inputOf(base, expected, "", isDefault)]) !==
                 hashKey([inputOf(fresh, updated, "", isDefault)])
-            )
+            ) {
+              setAdoptionConflict(true);
               return;
+            }
             submit.reset();
             setDefaultValues(updated);
             setDefaultLabels(fresh.own_message_labels ? null : [...fresh.message_labels]);
-            const labelsChanged = !!dirtyFields.labels;
-            form.reset(updated, { keepDirtyValues: true });
+            // keepDirtyValues merges array indices, which could reintroduce
+            // removed labels. Restore this editor's complete value as one field.
+            const draftLabels = form.getValues("labels");
+            const nextLabels = sameLabels(draftLabels, defaultValues.labels)
+              ? updated.labels
+              : { own: draftLabels.own, names: [...draftLabels.names] };
+            form.reset(updated, { keepDirtyValues: Object.keys(dirtyFields).length > 0 });
             form.setValue("owning_team_id", updated.owning_team_id, { shouldDirty: true });
-            if (!labelsChanged) form.setValue("labels", updated.labels, { shouldDirty: true });
+            form.setValue("labels", nextLabels, { shouldDirty: true });
             onAdopt?.(fresh);
           }}
         />
@@ -1169,7 +1185,7 @@ export function RouteForm({
         </Alert>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={submit.isPending}>
+        <Button type="submit" disabled={submit.isPending || adoptionConflict}>
           {submitLabel}
         </Button>
         <Button type="button" variant="outline" onClick={onCancel}>

@@ -12,14 +12,11 @@ import {
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  analyzeMessageProfileChange,
-  applyMessageProfileChange,
-} from "../api/gen/endpoints/message-profiles/message-profiles";
+import { applyMessageProfileChange } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { MessageProfile, ProfileChange, ProfileImpact, Route } from "../api/gen/model";
 import { isApiError } from "../lib/api";
-import { type AppliedChange, readApplied } from "../lib/message-profile-impact";
+import { type AppliedChange, readApplied, reviewChange } from "../lib/message-profile-impact";
 import { ProfileOffline, useProfileCheck } from "../lib/message-profile-requests";
 import {
   profileProblem,
@@ -74,11 +71,11 @@ export function MessageProfileImpact(props: Props) {
   const returnFocus = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const [change, setChange] = useState(initial);
+  const [proposal, setChange] = useState(initial);
   const [attempt, setAttempt] = useState(0);
   const [conflict, setConflict] = useState(false);
   const [applied, setApplied] = useState<ProfileImpact>();
-  const { action } = change;
+  const { action } = proposal;
   const id = useId();
   const client = useQueryClient();
   const ready = useMessageProfilesReady();
@@ -93,7 +90,11 @@ export function MessageProfileImpact(props: Props) {
   const allowed =
     ready === true &&
     read &&
-    (routeAction ? readRoutes && writeRoutes : action === "change_default" ? writeOrg : write);
+    (routeAction
+      ? readRoutes && writeRoutes
+      : action === "change_default"
+        ? writeOrg && readRoutes
+        : write);
   const catalogue = useProfileCatalogue(allowed);
   const data = allowed ? profileReadData(catalogue) : undefined;
   const teams = useProfileTeams(!!data && readTeams);
@@ -103,17 +104,19 @@ export function MessageProfileImpact(props: Props) {
   const owners = readTeams ? (profileReadData(teams)?.items ?? []) : [];
   const items = readRoutes ? (profileReadData(routes)?.items ?? []) : [];
   const transfer = action === "transfer_profile";
-  const subject = data?.items.find((p) => p.id === change.profile_id);
+  const subject = data?.items.find((p) => p.id === proposal.profile_id);
   const assign = action === "assign_route";
   const choiceMissing =
-    (transfer && change.owning_team_id === undefined) ||
-    (assign && change.profile_id === undefined);
+    (transfer && proposal.owning_team_id === undefined) ||
+    (assign && proposal.profile_id === undefined);
   const ownerMissing =
-    transfer && !!change.owning_team_id && !owners.some((tm) => tm.id === change.owning_team_id);
+    transfer &&
+    !!proposal.owning_team_id &&
+    !owners.some((tm) => tm.id === proposal.owning_team_id);
   const selectable = !!data && !choiceMissing && !ownerMissing && !props.disabled;
   const analysis = useQuery({
-    queryKey: ["profile-impact", id, attempt, change, allowed, readRoutes, writeRoutes, writeOrg],
-    queryFn: ({ signal }) => analyzeMessageProfileChange(change, { signal }),
+    queryKey: ["profile-impact", id, attempt, proposal, allowed, readRoutes, writeRoutes, writeOrg],
+    queryFn: ({ signal }) => reviewChange(proposal, signal),
     enabled: selectable && !applied,
     gcTime: 0,
     retry: false,
@@ -123,7 +126,8 @@ export function MessageProfileImpact(props: Props) {
     refetchOnMount: false,
     placeholderData: keepPreviousData,
   });
-  const result = selectable ? analysis.data : undefined;
+  const result = selectable ? analysis.data?.impact : undefined;
+  const change = analysis.isPlaceholderData ? proposal : (analysis.data?.change ?? proposal);
   const denied =
     !!result &&
     ((result.routes.length > 0 && !readRoutes) ||
@@ -153,16 +157,8 @@ export function MessageProfileImpact(props: Props) {
     !analysis.isFetching &&
     !applied;
   const begin = useProfileCheck(complete && hashKey([change, result?.confirmation]));
-  const primary = (): ProfileChange =>
-    transfer
-      ? { ...initial, owning_team_id: change.owning_team_id }
-      : assign
-        ? { ...initial, profile_id: change.profile_id }
-        : initial;
   const review = () => {
-    // Preserve selected replacements on a conflict. Only a rejected proposal
-    // (for example, a now-compatible Route) needs to rebuild its choices.
-    if (isApiError(analysis.error) && analysis.error.status === 422) setChange(primary());
+    setChange(change);
     setAttempt((n) => n + 1);
     void catalogue.refetch();
     if (readRoutes) void routes.refetch();

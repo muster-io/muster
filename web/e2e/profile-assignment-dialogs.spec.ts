@@ -213,6 +213,51 @@ test("a new Route and a changed assignment invalidate the whole transfer before 
   ).toContainText(teamX);
 });
 
+test("a now-compatible Route drops only its replacement and retains the new default", async ({
+  page,
+}) => {
+  await seed.setDefault(seed.shared.id);
+  const moved = await seed.add("Moved", seed.y, { profile_id: seed.shared.id });
+  const other = await seed.add("Retained", null, { profile_id: seed.shared.id });
+  await signInAdmin(page);
+  await openCatalogue(page);
+  await button(page, "Transfer profile").click();
+  await dialog(page).getByLabel("New owner", { exact: true }).selectOption(seed.x);
+  const replacementDefault = dialog(page).getByLabel("Replacement Organization default");
+  await replacementDefault.selectOption(seed.original);
+  await replacement(page, moved).selectOption("inherit");
+  await replacement(page, other).selectOption(seed.original);
+  await expect(confirm(page)).toBeEnabled();
+  await apply(admin, { action: "change_route_owner", route_id: moved.id, owning_team_id: seed.x });
+  const before = await seed.snapshot([moved, other]);
+  const obsolete = page.waitForResponse(
+    (res) => res.url().endsWith(changes + "/preview") && res.status() === 422,
+  );
+  const refused = await commit(page, 409);
+  await obsolete;
+  await expect(dialog(page).getByRole("alert")).toContainText("Review changes again");
+  await expect(affected(page, moved)).toContainText("Keep the current choice");
+  await expect(replacement(page, moved)).toHaveCount(0);
+  await expect(replacementDefault).toHaveValue(seed.original);
+  await expect(replacement(page, other)).toHaveValue(seed.original);
+  await expect(confirm(page)).toBeEnabled();
+  expect(await seed.snapshot([moved, other])).toEqual(before);
+  const accepted = await commit(page);
+  expect(accepted.request().postDataJSON().confirmation).not.toBe(
+    refused.request().postDataJSON().confirmation,
+  );
+  expect(accepted.request().postDataJSON().change).toEqual({
+    action: "transfer_profile",
+    profile_id: seed.shared.id,
+    owning_team_id: seed.x,
+    default_profile_id: seed.original,
+    replacements: [{ route_id: other.id, profile_id: seed.original }],
+  });
+  expect(await seed.read(moved)).toEqual(before.routes[0]);
+  expect((await seed.read(other)).message_profile?.profile_id).toBe(seed.original);
+  expect((await seed.organization()).default_message_profile_id).toBe(seed.original);
+});
+
 test("default pins an order, resets Thread and leaves clean and explicit Routes unchanged", async ({
   page,
 }) => {
@@ -243,6 +288,108 @@ test("default pins an order, resets Thread and leaves clean and explicit Routes 
   expect((await seed.read(reset)).message_profile).toEqual({ profile_id: null });
   expect((await seed.read(clean)).etag).toBe(clean.etag);
   expect((await seed.read(keep)).etag).toBe(keep.etag);
+});
+
+async function ownLabels(route: Route, names: string[]) {
+  const { name, matchers, group_key, policy, etag } = route;
+  return admin.call<Route>(
+    "PUT",
+    routes + "/" + route.id,
+    {
+      name,
+      matchers,
+      group_key,
+      policy,
+      owning_team_id: route.owning_team?.id ?? null,
+      own_message_labels: true,
+      message_labels: names,
+    },
+    { "If-Match": etag },
+  );
+}
+
+for (const clear of [false, true]) {
+  test(
+    "own label removals survive a compatible owner change, clear all " + clear,
+    async ({ page }) => {
+      const route = await ownLabels(await seed.add("Labels", null, { profile_id: seed.original }), [
+        "pod",
+        "cluster",
+      ]);
+      await signInAdmin(page);
+      await openRoute(page, route);
+      await button(page, "Remove cluster from the message").click();
+      if (clear) await button(page, "Remove pod from the message").click();
+      const expected = clear ? [] : ["pod"];
+      await page.getByLabel("Owning Team", { exact: true }).selectOption(seed.x);
+      await button(page, "Save").click();
+      await commit(page);
+      const fresh = await seed.read(route);
+      expect(fresh.owning_team?.id).toBe(seed.x);
+      expect(fresh.message_labels).toEqual(["pod", "cluster"]);
+      await expect(page.getByTestId("message-label")).toHaveText(expected);
+      if (clear) await expect(page.getByTestId("message-labels-empty")).toBeVisible();
+      const put = page.waitForRequest(
+        (req) => req.method() === "PUT" && req.url().endsWith(routes + "/" + route.id),
+      );
+      await button(page, "Save").click();
+      const request = await put;
+      expect(await request.headerValue("If-Match")).toBe(fresh.etag);
+      expect(request.postDataJSON()).toMatchObject({
+        own_message_labels: true,
+        message_labels: expected,
+      });
+      await expect(page).toHaveURL(/\/routes$/);
+      expect(await seed.read(route)).toMatchObject({
+        own_message_labels: true,
+        message_labels: expected,
+      });
+    },
+  );
+}
+
+test("a second label save before the delayed owner read leaves the first draft stale", async ({
+  page,
+}) => {
+  const route = await ownLabels(await seed.add("Label race", null, { profile_id: seed.original }), [
+    "pod",
+    "cluster",
+  ]);
+  await signInAdmin(page);
+  await openRoute(page, route);
+  await page
+    .getByTestId("message-labels")
+    .getByRole("button", { name: "Reset to default" })
+    .click();
+  await page.locator("#route-description").fill("Unsaved draft");
+  await page.getByLabel("Owning Team", { exact: true }).selectOption(seed.x);
+  await button(page, "Save").click();
+  await expect(confirm(page)).toBeEnabled();
+  const applied = page.waitForResponse(
+    (res) => res.url().endsWith(changes) && res.request().method() === "POST",
+  );
+  let second: Promise<Route> | undefined;
+  const puts: string[] = [];
+  await page.route("**" + routes + "/" + route.id, async (request) => {
+    if (request.request().method() === "GET") {
+      await applied;
+      second ??= seed.read(route).then((fresh) => ownLabels(fresh, ["zone"]));
+      await second;
+    } else if (request.request().method() === "PUT") puts.push(request.request().url());
+    await request.continue();
+  });
+  await commit(page);
+  await expect(page.getByText("This route was changed elsewhere.", { exact: true })).toBeVisible();
+  await expect(page.locator("#route-description")).toHaveValue("Unsaved draft");
+  await expect(page.getByTestId("message-labels-unknown")).toBeVisible();
+  await expect(button(page, "Save")).toBeDisabled();
+  await page.locator("#route-name").press("Enter");
+  expect(puts).toEqual([]);
+  expect(await seed.read(route)).toMatchObject({
+    owning_team: { id: seed.x },
+    own_message_labels: true,
+    message_labels: ["zone"],
+  });
 });
 
 test("Route owner removal and replacement are atomic, only the next Save writes the description", async ({

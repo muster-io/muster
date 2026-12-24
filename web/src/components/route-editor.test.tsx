@@ -17,6 +17,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useParams,
 } from "@tanstack/react-router";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -24,12 +25,16 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { getGetRouteQueryKey } from "../api/gen/endpoints/routes/routes";
+import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { Permission, Route, Session } from "../api/gen/model";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
+import { readApplied } from "../lib/message-profile-impact";
 import { mattermostConnection } from "../test/fixtures/connections";
 import { mattermostDestination } from "../test/fixtures/destinations";
 import { RouteEditor } from "../routes/routes.$routeId";
+// oxlint-disable-next-line import/no-unassigned-import -- position the dialog above Base UI's inert backdrop
+import "../styles.css";
 
 const ID = "RT0000000000IN";
 const CONNECTION = mattermostConnection({ id: "CN000000000MMA", name: "mm-lab" });
@@ -123,6 +128,11 @@ interface Server {
 }
 
 let server: Server;
+const second = routeOf({
+  id: "RT0000000000BB",
+  name: "Billing",
+  message_profile: { profile_id: null },
+});
 
 function reply(status: number, body: unknown): Promise<Response> {
   return Promise.resolve(
@@ -139,6 +149,7 @@ beforeEach(async () => {
   vi.spyOn(window, "fetch").mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? "GET";
+    if (url === "/api/v1/routes/" + second.id) return reply(200, second);
     if (url === `/api/v1/routes/${ID}`) {
       if (method === "PUT") {
         const raw = init?.body;
@@ -173,6 +184,11 @@ afterEach(async () => {
   await i18n.changeLanguage("en");
 });
 
+function Editor() {
+  const { routeId } = useParams({ from: "/routes/$routeId" });
+  return <RouteEditor routeId={routeId} />;
+}
+
 async function renderEditor(
   permissions: Permission[] = ["routes:read", "routes:write", "destinations:read"],
 ) {
@@ -192,16 +208,17 @@ async function renderEditor(
     ended: false,
   };
   queryClient.setQueryData(SESSION_QUERY_KEY, read);
+  queryClient.setQueryData(getGetMeQueryKey(), { message_profiles_ready: true });
   const root = createRootRoute({ component: () => <Outlet /> });
   const editor = createRoute({
     getParentRoute: () => root,
-    path: "/",
-    component: () => <RouteEditor routeId={ID} />,
+    path: "/routes/$routeId",
+    component: Editor,
   });
   const list = createRoute({ getParentRoute: () => root, path: "/routes", component: () => null });
   const router = createRouter({
     routeTree: root.addChildren([editor, list]),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({ initialEntries: ["/routes/" + ID] }),
   });
   await render(
     <I18nextProvider i18n={i18n}>
@@ -216,6 +233,72 @@ async function renderEditor(
 const condition = (id: string) => page.getByTestId(`route-destination-condition-${id}`);
 
 describe("the page of a Route", () => {
+  test.each([false, true])(
+    "cached Routes with identical ETags have independent forms (dialog open %s)",
+    async (opened) => {
+      server.route = routeOf({ message_profile: { profile_id: null } });
+      const { queryClient, router } = await renderEditor([
+        "routes:read",
+        "routes:write",
+        "destinations:read",
+        "message-profiles:read",
+      ]);
+      const key = getGetRouteQueryKey(second.id);
+      queryClient.setQueryData(key, second);
+      const name = page.getByRole("textbox", { name: "Name", exact: true });
+      await expect.element(name).toHaveValue(server.route.name);
+      if (opened) {
+        await page.getByRole("button", { name: "Assign Message profile" }).click();
+        await expect.element(page.getByRole("dialog")).toBeVisible();
+      }
+      await router.navigate({ to: "/routes/$routeId", params: { routeId: second.id } });
+      await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      await expect.element(name).toHaveValue(second.name);
+      expect(queryClient.getQueryData(key)).toEqual(second);
+      expect(server.puts).toHaveLength(0);
+    },
+  );
+
+  test("a late applied Route cannot populate the active key of another Route", async () => {
+    const first = routeOf({ message_profile: { profile_id: null } });
+    const queryClient = new QueryClient();
+    const key = getGetRouteQueryKey(second.id);
+    queryClient.setQueryData(key, second);
+    const id = "MP000000000001";
+    server.route = { ...first, etag: '"2"', message_profile: { profile_id: id } };
+    const before = { profile_id: null, effective_profile_id: id, owning_team_id: null };
+    await readApplied(
+      queryClient,
+      {
+        action: "assign_route",
+        target_id: first.id,
+        etag: first.etag,
+        organization_id: "RG000000000001",
+        organization_etag: '"1"',
+        default_profile_id: id,
+        new_default_profile_id: id,
+        default_required: false,
+        complete: true,
+        applied: true,
+        profiles: [],
+        teams: [],
+        routes: [
+          {
+            id: first.id,
+            etag: first.etag,
+            effect: "replace",
+            before,
+            after: { ...before, profile_id: id },
+          },
+        ],
+      },
+      false,
+      key,
+    );
+    expect(queryClient.getQueryData(key)).toEqual(second);
+    expect(queryClient.getQueryData(getGetRouteQueryKey(first.id))).toEqual(server.route);
+  });
+
   test("a save sends the version it was read at, with the Destinations and the option as shown", async () => {
     const { router } = await renderEditor();
     await expect.element(condition(CRITICAL.id)).toHaveValue("critical");

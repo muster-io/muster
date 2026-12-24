@@ -16,8 +16,11 @@ files_touched:
   - web/src/components/message-block-properties.tsx
   - web/src/components/message-profile-list.tsx
   - web/src/components/message-template-transfer.tsx
+  - web/src/components/message-template-comparison.tsx
+  - web/src/components/message-template-transfer.test.tsx
   - web/src/routes/admin.organization.alert-handling.tsx
   - web/src/components/route-form.tsx
+  - web/src/components/route-editor.test.tsx
   - web/src/routes/teams.$teamId.tsx
   - web/src/routes/routes.$routeId.tsx
   - web/src/locales/en.json
@@ -69,6 +72,8 @@ Check the generated analyze and apply calls for exactly one operation, a complet
 
 Exercise a required replacement default in the same transfer, an owner removal with a substitute, pin and reset, explicit assignment and inheritance, deletion of an in-use profile and removal of one saved block. Verify unrelated edits survive a separate confirmation without an implicit PUT. Resume a template transfer after assignment with its slot still enabled. Cover interrupted requests and permission loss in the browser component suite.
 
+Delay the Route read after confirmation and edit its own labels in a second session. The first form must keep its draft and show a conflict. Also check that removing the last label or the whole list survives a compatible owner change and a separate save. Navigate between two cached Routes with equal ETags, including with an open dialog. After a conflict makes one replacement obsolete, retain every applicable choice and confirm a fresh analysis. Delay or degrade the comparison of an updated template target after a refused assignment. Check the Organization default with and without permission to read the Default route.
+
 **Failure check.** Cancelling keeps every previous value. A concurrent assignment invalidates the old confirmation and displays a new analysis. Team deletion remains blocked until even unused profiles have been moved or deleted.
 
 ## Open questions
@@ -79,6 +84,7 @@ None.
 
 - The shared dialog separates consequences from request and refresh logic. The Organization page owns submission, the Team page owns deletion and the block panel owns the removal control. The template transfer can now resume an assignment that needs confirmation. These entry points replace the originally listed passive fields. Their live suites cover the changed actions and the shared browser tests exercise confirmation failures.
 - The Alert handling permission test now checks the default change request and a separate unrelated save against the reread Organization revision.
+- The Route editor tests control warm query caches across navigation. The template comparison owns the validity of both previews, so its browser tests also exercise the later review step. These cases protect the identity and revision of the confirmed change across reads.
 - One confirmation covers one saved operation. A changed default or Route owner leaves other form edits pending for a separate save. A saved block can be removed only from a clean profile. Newly inserted blocks remain local until saved. Team deletion continues to use its own API and server-side dependency check.
 
 - The browser check must cover an allowed user and the corresponding unavailable action. Preserve unsaved input on a failed request.

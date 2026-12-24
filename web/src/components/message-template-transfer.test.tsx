@@ -7,6 +7,7 @@ import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import { getGetMessageProfileQueryKey } from "../api/gen/endpoints/message-profiles/message-profiles";
+import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfileDraft } from "../api/gen/model";
 import i18n from "../i18n";
 import { defaults, operations, opsRoute, profilePreview } from "../test/fixtures/message-profiles";
@@ -36,10 +37,12 @@ afterEach(() => {
 async function show(
   problemKind: "source" | "sample" | "impact" | "version" | "ok",
   readSaved?: () => Promise<Response>,
+  previewChanged?: Promise<Response>,
 ) {
   await i18n.changeLanguage("en");
   const writes: unknown[] = [];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(getGetMeQueryKey(), { message_profiles_ready: true });
   seedSession(client, PETR, "admin", [
     "message-profiles:read",
     "message-profiles:write",
@@ -68,6 +71,7 @@ async function show(
       );
     if (key === "/api/v1/message-profile-previews") {
       comparisons.push(body);
+      if (previewChanged && body.profile_etag === '"6"') return previewChanged;
       return Promise.resolve(
         reply(200, {
           ...profilePreview(source),
@@ -76,7 +80,43 @@ async function show(
         }),
       );
     }
+    if (key === "/api/v1/message-profile-changes/preview") {
+      const parent = {
+        owning_team_id: null,
+        profile_id: profile.id,
+        effective_profile_id: profile.id,
+      };
+      return Promise.resolve(
+        reply(200, {
+          action: "assign_route",
+          target_id: route.id,
+          etag: route.etag,
+          organization_id: "RG000000000001",
+          organization_etag: '"1"',
+          default_profile_id: defaults.default_message_profile_id,
+          new_default_profile_id: defaults.default_message_profile_id,
+          complete: true,
+          applied: false,
+          confirmation: "current",
+          profiles: [
+            { id: profile.id, etag: profile.etag },
+            { id: saved.id, etag: comparisons.at(-1)?.profile_etag },
+          ],
+          teams: [],
+          routes: [
+            {
+              id: route.id,
+              etag: route.etag,
+              effect: "replace",
+              before: parent,
+              after: { ...parent, profile_id: saved.id, effective_profile_id: saved.id },
+            },
+          ],
+        }),
+      );
+    }
     if (method === "GET") {
+      if (key === "/api/v1/routes") return Promise.resolve(reply(200, { items: [route] }));
       if (key === catalogue)
         return Promise.resolve(
           reply(200, { ...defaults, items: [profile, saved], next_cursor: null }),
@@ -145,6 +185,45 @@ test.each(["impact", "version"] as const)(
       .not.toBeInTheDocument();
   },
 );
+
+test("after a refused assignment only a fresh, successful comparison can open confirmation", async () => {
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const { client, comparisons, writes } = await show("impact", undefined, delayed);
+  await page.getByLabelText("Transfer to").selectOptions("existing");
+  await page.getByLabelText("Message profile", { exact: true }).selectOptions(saved.id);
+  await button("Assign Saved copy to this Route").click();
+  await expect.element(page.getByRole("alert")).toMatchTextContent("needs impact confirmation");
+  const review = button("Review changes");
+  const confirm = button("Confirm changes");
+  await review.click();
+  await expect.element(confirm).toBeEnabled();
+  const key = getGetMessageProfileQueryKey(saved.id);
+  client.setQueryData(key, { ...saved, etag: '"6"' });
+  await expect.poll(() => comparisons.at(-1)?.profile_etag).toBe('"6"');
+  await expect.element(confirm).not.toBeInTheDocument();
+  await expect.element(review).not.toBeInTheDocument();
+  finish(
+    reply(200, {
+      ...profilePreview(source),
+      profile_etag: '"6"',
+      thread_event: { kind: "ack_timeout", degraded: true, notice: source },
+    }),
+  );
+  await expect.element(page.getByText(/The same sample/)).toBeVisible();
+  await expect.element(review).not.toBeInTheDocument();
+  await expect.element(confirm).not.toBeInTheDocument();
+  client.setQueryData(key, { ...saved, etag: '"7"' });
+  await expect.poll(() => comparisons.at(-1)?.profile_etag).toBe('"7"');
+  await expect.element(review).toBeEnabled();
+  await expect.element(confirm).not.toBeInTheDocument();
+  await review.click();
+  await expect.element(confirm).toBeEnabled();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ method: "PUT", key: path });
+});
 
 test("a match needs an explicit review and offline confirmation cannot queue a later write", async () => {
   const { writes } = await show("ok");

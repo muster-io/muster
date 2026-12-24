@@ -22,6 +22,7 @@ import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { Permission } from "../api/gen/model";
 import i18n from "../i18n";
 import { Route as AlertHandling } from "../routes/admin.organization.alert-handling";
+import { layoutRoute } from "../test/fixtures/message-layout";
 import { defaults, detailed, managed, styles } from "../test/fixtures/message-profiles";
 import { newRulesApi, organizationOf } from "../test/fixtures/notification-rules";
 import { PETR, problem, reply, seedSession } from "../test/fixtures/schedules";
@@ -34,6 +35,13 @@ const label = () => page.getByRole("textbox", { name: "Instance labels, entry 1"
 const choice = () => page.getByRole("combobox", { name: "Default Message profile" });
 const save = () => page.getByRole("button", { name: "Save", exact: true });
 const other = { ...managed, owning_team_id: null };
+const fallback = layoutRoute({
+  id: "RT000000000001",
+  name: "Default",
+  matchers: [],
+  is_default: true,
+  message_profile: { profile_id: null },
+});
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -63,6 +71,18 @@ async function show(permissions: Permission[], ready = true) {
       typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
       location.origin,
     );
+    if (url.pathname === "/api/v1/route-profiles")
+      return Promise.resolve(
+        permissions.includes("routes:read")
+          ? reply(200, { items: [{ id: "paging", policy: fallback.policy }] })
+          : reply(403, problem(403)),
+      );
+    if (url.pathname === "/api/v1/routes")
+      return Promise.resolve(
+        permissions.includes("routes:read")
+          ? reply(200, { items: [fallback] })
+          : reply(403, problem(403)),
+      );
     if (url.pathname === "/api/v1/message-profiles") {
       server.reads++;
       const status = server.catalogueStatus;
@@ -81,6 +101,7 @@ async function show(permissions: Permission[], ready = true) {
     ) {
       const apply = !url.pathname.endsWith("/preview");
       changes.push(JSON.parse(init.body));
+      if (!permissions.includes("routes:read")) return Promise.resolve(reply(403, problem(403)));
       if (apply) {
         versions.push(new Headers(init.headers).get("If-Match"));
         server.organization = {
@@ -101,7 +122,15 @@ async function show(permissions: Permission[], ready = true) {
           new_default_profile_id: other.id,
           profiles: [],
           teams: [],
-          routes: [],
+          routes: [
+            {
+              id: fallback.id,
+              etag: fallback.etag,
+              effect: "follow",
+              before: { profile_id: null, effective_profile_id: detailed.id, owning_team_id: null },
+              after: { profile_id: null, effective_profile_id: other.id, owning_team_id: null },
+            },
+          ],
           applied: apply,
           complete: true,
           confirmation: "reviewed",
@@ -154,12 +183,15 @@ describe("Alert handling and Message profiles", () => {
   });
 
   test("profile read without profile write can select an Organization default", async () => {
-    const { server } = await show([write, read]);
+    const { server } = await show([write, read, "routes:read"]);
     await expect.element(choice()).toHaveValue(detailed.id);
     await userEvent.selectOptions(choice(), other.id);
     await userEvent.fill(label(), "zone");
     await userEvent.click(save());
     const confirm = page.getByRole("button", { name: "Confirm changes" });
+    await expect
+      .element(page.getByTestId("impact-route"))
+      .toMatchTextContent("Follow the new default");
     await expect.element(confirm).toBeEnabled();
     await confirm.click();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
@@ -169,6 +201,22 @@ describe("Alert handling and Message profiles", () => {
     await expect.element(label()).toHaveValue("zone");
     await saveLabels(server.puts);
     expect(server.versions).toEqual(['"1"', '"2"']);
+  });
+
+  test("the Default route requires route read access even on a clean inheritance change", async () => {
+    const { server } = await show([write, read]);
+    await userEvent.selectOptions(choice(), other.id);
+    await userEvent.fill(label(), "zone");
+    await userEvent.click(save());
+    await expect
+      .element(page.getByRole("dialog").getByRole("alert"))
+      .toMatchTextContent("permission");
+    await expect.element(page.getByRole("button", { name: "Confirm changes" })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(choice()).toHaveValue(other.id);
+    await expect.element(label()).toHaveValue("zone");
+    expect(server.changes).toEqual([]);
+    expect(server.puts).toEqual([]);
   });
 
   test("activation at the same ETag seeds only the newly visible fields", async () => {

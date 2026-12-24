@@ -75,6 +75,45 @@ type Mode = "copy" | "local" | "existing" | "assigned";
 type Action = "create" | "assign" | "override" | "disable";
 type Progress = { profile: MessageProfile; route?: Route; done?: boolean };
 
+// Mount the action inside the successful comparison. A new version, sample
+// or failed preview disposes of the dialog and its confirmation together.
+function AssignmentReview({
+  route,
+  target,
+  parent,
+  disabled,
+  onAssigned,
+}: {
+  route: Route;
+  target: MessageProfile;
+  parent: MessageProfile;
+  disabled: boolean;
+  onAssigned: (fresh: Route) => void;
+}) {
+  const { t } = useTranslation();
+  const [review, setReview] = useState(false);
+  return (
+    <>
+      <Button type="button" variant="outline" disabled={disabled} onClick={() => setReview(true)}>
+        {t("profileImpact.review")}
+      </Button>
+      {review && (
+        <MessageProfileImpact
+          change={{ action: "assign_route", route_id: route.id, profile_id: target.id }}
+          etag={route.etag}
+          compared={{ target, parent }}
+          disabled={disabled}
+          close={() => setReview(false)}
+          onApplied={({ route: fresh }) => {
+            setReview(false);
+            if (fresh) onAssigned(fresh);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 export function MessageTemplateTransfer(props: TransferProps) {
   const { t } = useTranslation();
   const available = slots.filter((slot) => !!props.route.policy.templates[slot]);
@@ -143,7 +182,6 @@ function Transfer({
   const [mode, setMode] = useState<Mode>("copy");
   const [choice, setChoice] = useState("");
   const [progress, setProgress] = useState<Progress>();
-  const [review, setReview] = useState<MessageProfile>();
   const { control } = useForm({ defaultValues: { name: "" } });
   const { field } = useController({ control, name: "name" });
   const name = field.value.trim();
@@ -292,7 +330,9 @@ function Transfer({
   const error =
     check?.aborted && !(check.reason instanceof ProfileOffline) ? undefined : mutation.error;
   const conflict = isStale(error) || stale;
-  const held = isApiError(error) && error.code === "profile_impact_required";
+  // The comparison's signal expires on a version change. A completed
+  // assignment refusal still requires review for the refreshed comparison.
+  const held = isApiError(mutation.error) && mutation.error.code === "profile_impact_required";
   const canSubmit =
     !pending &&
     !conflict &&
@@ -302,24 +342,6 @@ function Transfer({
       (!!name && CreateMessageProfileBody.shape.name.safeParse(name).success));
   return (
     <div className="grid min-w-0 gap-3 wrap-anywhere">
-      {review && (
-        <MessageProfileImpact
-          change={{ action: "assign_route", route_id: current.id, profile_id: review.id }}
-          etag={current.etag}
-          compared={{ target: review, parent }}
-          disabled={
-            stale || !allowed || !matches || target.etag !== review.etag || target.id !== review.id
-          }
-          close={() => setReview(undefined)}
-          onApplied={({ route: fresh }) => {
-            setReview(undefined);
-            if (!fresh) return;
-            mutation.reset();
-            setProgress({ profile: review, route: fresh });
-            onChanged(fresh);
-          }}
-        />
-      )}
       <fieldset className="grid min-w-0 gap-2" disabled={frozen}>
         <Label htmlFor="transfer-slot">{t("templateTransfer.slot")}</Label>
         <NativeSelect
@@ -432,16 +454,6 @@ function Transfer({
               {t("templateTransfer.held")}
             </p>
           )}
-          {held && action === "assign" && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={stale || !allowed || !matches}
-              onClick={() => setReview(target)}
-            >
-              {t("profileImpact.review")}
-            </Button>
-          )}
           {error && !conflict && !held && <ProfileIssues error={error} />}
           {destinationPicker ? (
             destinationPicker
@@ -458,6 +470,29 @@ function Transfer({
               slot={slot}
               onDestinationChanged={onDestinationChanged}
             >
+              {held && action === "assign" && (
+                <AssignmentReview
+                  key={hashKey([
+                    current.id,
+                    current.etag,
+                    parent.id,
+                    parent.etag,
+                    target.id,
+                    target.etag,
+                    sample,
+                    slot,
+                  ])}
+                  route={current}
+                  parent={parent}
+                  target={target}
+                  disabled={stale || pending}
+                  onAssigned={(fresh) => {
+                    mutation.reset();
+                    setProgress({ profile: target, route: fresh });
+                    onChanged(fresh);
+                  }}
+                />
+              )}
               {action === "disable" && (
                 <p className="text-xs text-muted-foreground">
                   {t("templateTransfer.warning", { route: current.name })}

@@ -100,7 +100,7 @@ function EditForm({ current, routeId }: { current: RouteModel; routeId: string }
         onReload={() => {
           setReloadError(null);
           queryClient
-            .fetchQuery({ ...getGetRouteQueryOptions(base.id), staleTime: 0 })
+            .fetchQuery({ ...getGetRouteQueryOptions(routeId), staleTime: 0 })
             .then((fresh) => {
               setDirty(false);
               setReplaced(false);
@@ -160,7 +160,7 @@ export function RouteEditor({ routeId }: { routeId: string }) {
             maintenance={route.maintenance}
             className="rounded-lg border p-4"
           />
-          <EditForm current={route} routeId={routeId} />
+          <EditForm key={route.id} current={route} routeId={routeId} />
         </>
       )}
     </div>
