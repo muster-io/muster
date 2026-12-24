@@ -32,6 +32,7 @@ files_touched:
   - internal/delivery/query.sql
   - internal/delivery/render.go
   - internal/delivery/profile_integration_test.go
+  - internal/delivery/rounds_test.go
   - internal/destinations/query.sql
   - internal/destinations/test.go
   - internal/destinations/testruns_integration_test.go
@@ -135,6 +136,10 @@ generation. Compare the spec with the parent using the pinned oasdiff and the CI
   reliably. Check 429 and 403 on info refresh before sending, including a refresh after a hold check. Revoke blocks
   before a post and an edit and check one body. Press the latest reply buttons after replacement and removal in
   `TestThreadReplyEditedButtons`.
+- In `TestBridgeProfileInfoFailure` and `TestBridgeInfoGoneKeepsPublication`, check an invalid `gone` from
+  `getInfo` with missing and expired snapshots, including a refresh after the hold check. Keep the Root address
+  and the Thread anchor. In `TestBridgeInfoGoneAndMessageGone` confirm that an actual edit or reply can still
+  report a deleted Root.
 - For the SDK handoff record the exact candidate revision, matching spec URL, immutable local image and digests.
   Run the previous 0.2.5 and candidate combinations with the old and new example on the isolated host as the SDKs
   land, verifying each digest before use. Preserve the normal published workflow. No publication is needed for this check.
@@ -145,6 +150,8 @@ None.
 
 ## Notes
 
+- The worker regression uses the delivery round fixtures to check that an `info` failure cannot trigger a new
+  Publication. The same failure classification applies before the first snapshot and on a required refresh.
 - The profile preview needs the same Route durations as the Bridge adapter. The fake dispatches button presses
   from its events handler. Both paths are included to check the controls actually available in a message.
   Convert only unambiguous CommonMark Lines to a plain structured field without adding a parser dependency.

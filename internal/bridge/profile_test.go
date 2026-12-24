@@ -797,6 +797,7 @@ func TestBridgeProfileInfoFailure(t *testing.T) {
 	}{
 		{429, answerJSON(429, problemJSON, `{"class":"rate_limited","scope":"bot"}`, "Retry-After", "7"), delivery.OutcomeRetryAfter},
 		{403, answerJSON(403, problemJSON, `{"class":"forbidden","detail":"refused"}`), delivery.OutcomeFatal},
+		{404, answerJSON(404, problemJSON, `{"class":"gone"}`), delivery.OutcomeUnknown},
 	} {
 		for _, after := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/after-hold=%t", tc.status, after), func(t *testing.T) {
@@ -825,6 +826,45 @@ func TestBridgeProfileInfoFailure(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestBridgeInfoGoneAndMessageGone(t *testing.T) {
+	gone := answerJSON(404, problemJSON, `{"class":"gone"}`)
+	for _, profile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("profile=%t", profile), func(t *testing.T) {
+			e := newAdapterEnv(t, profileFlags(true, false))
+			c := call(groups.Quiet, "reply")
+			root := delivery.Root{MessageID: "m1", ThreadAnchorID: "t-1"}
+			edit, reply := rootMessage(t, messages.ColourFiring), replyMessage("New alerts")
+			if profile {
+				edit, reply = bridgeProfileMessage(t, false), bridgeProfileMessage(t, true)
+			}
+
+			// No cached info yet. This refusal cannot describe a message.
+			e.bridge.answer("info", gone)
+			o := e.adapter.Reply(t.Context(), c, root, reply)
+			if o.Kind != delivery.OutcomeUnknown || !o.NotSent || o.Unanswered || o.Status != 404 ||
+				len(e.bridge.seen()) != 1 || len(e.bridge.requests("info")) != 1 {
+				t.Fatalf("missing info %+v, requests %+v", o, e.bridge.seen())
+			}
+
+			e.bridge.answer("info", answerJSON(200, "application/json", string(validInfo(t, profileFlags(true, false)))))
+			e.bridge.answer("edit", gone)
+			e.bridge.answer("reply", gone)
+			if o = e.adapter.Update(t.Context(), c, root.MessageID, edit); o.Kind != delivery.OutcomeGone || o.NotSent {
+				t.Fatalf("actual edit %+v", o)
+			}
+			if o = e.adapter.Reply(t.Context(), c, root, reply); o.Kind != delivery.OutcomeGone || o.NotSent {
+				t.Fatalf("actual reply %+v", o)
+			}
+			edits, replies := e.bridge.requests("edit"), e.bridge.requests("reply")
+			if len(edits) != 1 || edits[0].Path != "/v1/messages/m1" || len(replies) != 1 ||
+				replies[0].Path != "/v1/messages/m1/thread-replies" || decode(t, replies[0])["thread_ref"] != "t-1" ||
+				len(e.bridge.requests("post")) != 0 {
+				t.Fatalf("unexpected message requests %+v", e.bridge.seen())
+			}
+		})
 	}
 }
 

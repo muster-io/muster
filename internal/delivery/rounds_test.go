@@ -3509,6 +3509,55 @@ func (pageKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
 	return make([]byte, 32), "k-0123456789abcdef", nil
 }
 
+// The Bridge can still have the Root even when getInfo responds with a
+// problem class reserved for a missing message.
+type goneInfoTargets struct{ bridge.Targets }
+
+func (goneInfoTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: bridge.Conn{ID: connID}, ChannelID: "alerts"}, nil
+}
+
+func (goneInfoTargets) BridgeInfo(context.Context, bridge.Conn, outbound.Class) (bridge.Info, bridge.Result) {
+	return bridge.Info{}, bridge.Result{Status: http.StatusNotFound, Classification: bridge.Classification{Class: bridge.ClassGone}}
+}
+
+func TestBridgeInfoGoneKeepsPublication(t *testing.T) {
+	for _, method := range []string{deliverytest.MethodUpdate, deliverytest.MethodReply} {
+		t.Run(method, func(t *testing.T) {
+			e, d, healthy := publishedWindowed(t)
+			e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: goneInfoTargets{}}
+			if method == deliverytest.MethodReply {
+				e.takeover(t, 2)
+			} else {
+				e.retitled(t, groups.StatusFiring, "b", 2)
+			}
+			e.round(t)
+			if d.republished || d.publications != 1 || d.messageID == nil || *d.messageID != "m1" ||
+				d.anchorID == nil || *d.anchorID != "t-1" || !slices.Equal(e.eventKinds(), []string{"not_delivered"}) {
+				t.Fatalf("getInfo changed the Publication: %+v, events %v", d, e.eventKinds())
+			}
+
+			// Once info recovers, another event must use the original
+			// address without a Publication or a new Thread.
+			e.w.Adapters[delivery.TypeBridge] = healthy
+			if method == deliverytest.MethodReply {
+				if len(e.db.replies) != 1 || e.db.replies[0].state != "not_delivered" {
+					t.Fatalf("unexpected Thread queue %+v", e.db.replies)
+				}
+				e.takeover(t, 3)
+			} else {
+				e.retitled(t, groups.StatusFiring, "c", 3)
+			}
+			e.round(t)
+			calls := e.rec.Calls()
+			if len(calls) != 1 || calls[0].Method != method || calls[0].MessageID != "m1" || d.publications != 1 ||
+				method == deliverytest.MethodReply && calls[0].Root.ThreadAnchorID != "t-1" {
+				t.Fatalf("unexpected calls after recovery %+v, delivery %+v", calls, d)
+			}
+		})
+	}
+}
+
 type holdReadTargets struct {
 	bridge.Targets
 	db   *fakeDB

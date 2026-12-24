@@ -340,10 +340,7 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 		return Target{}, Info{}, fail
 	}
 	t.Conn.profile = profile
-	i, result, fail := a.info(ctx, t, c)
-	if profile && !result.OK() {
-		return Target{}, Info{}, profileInfoFailure(result)
-	}
+	i, _, fail := a.info(ctx, t, c)
 	if fail != nil {
 		return Target{}, Info{}, fail
 	}
@@ -356,9 +353,9 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 		if c.CheckConnectionHold != nil {
 			// The hold check can race a refresh on another replica. Consult
 			// the winning versioned row again before using optional features.
-			i, result = a.Targets.BridgeInfo(ctx, t.Conn, c.Class)
-			if !result.OK() {
-				return Target{}, Info{}, profileInfoFailure(result)
+			i, _, fail = a.info(ctx, t, c)
+			if fail != nil {
+				return Target{}, Info{}, fail
 			}
 		}
 		if !i.HasRole(RoleMessenger) {
@@ -376,22 +373,18 @@ func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile b
 	return t, i, nil
 }
 
-// A failed refresh precludes a profile send even if a stale copy exists.
-// Preserve the Connection's rate limit or refusal. No message was posted.
-func profileInfoFailure(r Result) *delivery.Outcome {
-	o := r.Outcome()
-	o.NotSent, o.Unanswered = true, false
-	return &o
-}
-
-// info is the info of the Connection of t and how its read ended, or also the outcome of a call that cannot be made:
-// an info that cannot be read, without an earlier copy, ends the call as its read classifies it; that read posted
-// nothing, so its outcome is never Unanswered.
+// A profile requires current capabilities even if a stale copy exists.
+// Other operations can use the earlier copy when a refresh fails.
 func (a *Adapter) info(ctx context.Context, t Target, c delivery.Call) (Info, Result, *delivery.Outcome) {
 	i, r := a.Targets.BridgeInfo(ctx, t.Conn, c.Class)
-	if !r.OK() && i.ProtocolVersion == "" {
+	if !r.OK() && (t.Conn.profile || i.ProtocolVersion == "") {
 		o := r.Outcome()
-		o.Unanswered = false
+		o.NotSent, o.Unanswered = t.Conn.profile, false
+		// Only a message operation can report a missing Root. An invalid
+		// gone on getInfo must never reset the Publication or its Thread.
+		if o.Kind == delivery.OutcomeGone {
+			o.Kind, o.NotSent = delivery.OutcomeUnknown, true
+		}
 		return Info{}, r, &o
 	}
 	return i, r, nil
