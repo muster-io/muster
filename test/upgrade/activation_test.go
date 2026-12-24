@@ -8,7 +8,9 @@ package upgrade
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -240,6 +242,44 @@ func (f *fixture) previousSnooze(root string) object {
 	return nil
 }
 
+// This Route already owns a layout and an empty label list from 0.2.5.
+// Replacing its parent requires confirmation of the loss of both choices.
+func (a api) replacePreviousProfile(t *testing.T, route, profile string) object {
+	t.Helper()
+	path := "/api/v1/routes/" + route
+	r := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+	direct := maps.Clone(r.body)
+	for _, k := range []string{"id", "position", "etag"} {
+		delete(direct, k)
+	}
+	direct["message_profile"] = object{"profile_id": profile}
+	if res := a.call(t.Context(), http.MethodPut, path, direct, r.etag); res.err != nil || res.status != http.StatusConflict {
+		t.Fatalf("unconfirmed profile assignment %d %v", res.status, res.err)
+	}
+	const changes = "/api/v1/message-profile-changes"
+	change := object{"action": "assign_route", "route_id": route, "profile_id": profile}
+	plan := a.request(t, http.MethodPost, changes+"/preview", change, http.StatusOK).body
+	token, _ := plan["confirmation"].(string)
+	routes := plan["routes"].([]any)
+	if plan["complete"] != true || plan["applied"] != false || plan["target_id"] != route ||
+		plan["etag"] != r.etag || token == "" || len(routes) != 1 {
+		t.Fatal("expected a complete preview for just the unchanged 0.2.5 Route")
+	}
+	effect := routes[0].(object)
+	before, after := effect["before"].(object), effect["after"].(object)
+	if effect["id"] != route || effect["effect"] != "replace" || before["profile_id"] != nil ||
+		!reflect.DeepEqual(before["message_layout"], r.body["message_layout"]) || !reflect.DeepEqual(before["message_labels"], []any{}) ||
+		after["profile_id"] != profile || after["message_layout"] != nil || after["message_labels"] != nil {
+		t.Fatal("preview did not identify the previous layout and explicit empty labels")
+	}
+	res := a.call(t.Context(), http.MethodPost, changes, object{"change": change, "confirmation": token}, plan["etag"].(string))
+	if res.err != nil || res.status != http.StatusOK || res.body["applied"] != true || res.body["confirmation"] != nil ||
+		!reflect.DeepEqual(res.body["routes"], routes) || !reflect.DeepEqual(res.body["profiles"], plan["profiles"]) {
+		t.Fatalf("confirmed assignment differs from preview: %d %v", res.status, res.err)
+	}
+	return r.body
+}
+
 // Queue an explicit reset on the historical presentation. While the
 // real claim waits, press the actual button issued by the previous writer.
 // Both the event and the later wake-up must see the same per-channel choice.
@@ -263,22 +303,44 @@ func (f *fixture) resetPreviousLabels(a api, route, root, ingest string, button 
 		t.Fatalf("edit profile %d %v", res.status, res.err)
 	}
 	path := "/api/v1/routes/" + route
-	save := func(change func(object)) {
+	original := a.replacePreviousProfile(t, route, p.body["id"].(string))
+	save := func(ownLabels bool) {
 		t.Helper()
 		r := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+		restored := !ownLabels
+		if r.body["message_profile"].(object)["profile_id"] != p.body["id"] ||
+			r.body["own_message_labels"] != restored || r.body["own_message_layout"] != restored {
+			t.Fatal("unexpected parent or local choices before the legacy edit")
+		}
 		for _, k := range []string{"id", "position", "etag", "message_profile"} {
 			delete(r.body, k)
 		}
-		change(r.body)
+		if ownLabels {
+			// Reapply the previous choices through the old API before
+			// resetting only labels to the new Mattermost parent.
+			r.body["own_message_layout"], r.body["message_layout"] = true, original["message_layout"]
+			r.body["message_labels"] = original["message_labels"]
+		}
+		r.body["own_message_labels"] = ownLabels
 		if res := a.call(t.Context(), http.MethodPut, path, r.body, r.etag); res.err != nil || res.status != http.StatusOK {
-			t.Fatalf("change labels %d %v", res.status, res.err)
+			t.Fatalf("change labels own=%t: %d %v", ownLabels, res.status, res.err)
 		}
 	}
-	save(func(m object) { m["message_profile"] = object{"profile_id": p.body["id"]} })
-	save(func(m object) { m["own_message_labels"], m["message_labels"] = true, []string{} })
+	save(true)
 	f.until("previous explicit empty labels", func() bool { return f.updates() == 0 && f.pending() == 0 })
 	check := func(want bool) int64 {
 		t.Helper()
+		got := a.request(t, http.MethodGet, path, nil, http.StatusOK).body
+		ownLabels := !want
+		if got["message_profile"].(object)["profile_id"] != p.body["id"] || got["own_message_labels"] != ownLabels ||
+			ownLabels && !reflect.DeepEqual(got["message_labels"], []any{}) {
+			t.Fatalf("wrong Route label selection, region=%t", want)
+		}
+		for _, field := range []string{"policy", "group_key", "matchers", "destination_entries", "own_message_layout", "message_layout"} {
+			if !reflect.DeepEqual(got[field], original[field]) {
+				t.Fatalf("changed previous Route %s, region=%t", field, want)
+			}
+		}
 		ok := scalar[bool](f, `SELECT message_id=$2 AND state='delivered' AND desired_version=actual_version
 			AND CASE WHEN $3 THEN jsonb_array_length(desired_payload->'key_labels')=1
 				AND desired_payload#>>'{key_labels,0,name}'='region' AND desired_payload#>>'{key_labels,0,value}'='displaybeta'
@@ -308,7 +370,7 @@ func (f *fixture) resetPreviousLabels(a api, route, root, ingest string, button 
 		FOR EACH ROW WHEN (NEW.presentation_work AND NEW.leased_by IS NOT NULL)
 		EXECUTE FUNCTION pause_presentation_claim()`)
 	held := f.hold("SELECT pg_advisory_xact_lock(301,1)")
-	save(func(m object) { m["own_message_labels"] = false })
+	save(false)
 	held.observe("upgrade-candidate", "ClaimOpenGroupUpdate")
 	if !scalar[bool](f, `SELECT p.legacy AND c.desired_revision>c.applied_revision AND c.fields->'/message_labels'->>'reset'='true'
 		AND c.fields->'/message_labels'->'value'->'mattermost'='["region"]'::jsonb
