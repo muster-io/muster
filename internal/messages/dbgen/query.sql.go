@@ -12,6 +12,35 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimProfileAttempt = `-- name: ClaimProfileAttempt :one
+SELECT t.org_id, t.attempt, t.alert_group_id, t.route_id, t.profile_id, t.content_revision, t.legacy, t.revision, t.document_hash, t.rendered_at, t.outcomes FROM profile_template_results t
+WHERE t.org_id = $1 AND NOT EXISTS (
+    SELECT FROM profile_template_results earlier
+    WHERE earlier.org_id = $1 AND earlier.alert_group_id = t.alert_group_id
+        AND earlier.attempt < t.attempt)
+ORDER BY t.attempt LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+`
+
+// Skip an entire group while its oldest committed attempt is in flight.
+func (q *Queries) ClaimProfileAttempt(ctx context.Context, orgID int64) (ProfileTemplateResult, error) {
+	row := q.db.QueryRow(ctx, claimProfileAttempt, orgID)
+	var i ProfileTemplateResult
+	err := row.Scan(
+		&i.OrgID,
+		&i.Attempt,
+		&i.AlertGroupID,
+		&i.RouteID,
+		&i.ProfileID,
+		&i.ContentRevision,
+		&i.Legacy,
+		&i.Revision,
+		&i.DocumentHash,
+		&i.RenderedAt,
+		&i.Outcomes,
+	)
+	return i, err
+}
+
 const clearTemplateError = `-- name: ClearTemplateError :many
 UPDATE routes r
 SET template_error_since = NULL, template_error = NULL, template_error_template = NULL
@@ -53,16 +82,68 @@ func (q *Queries) ClearTemplateError(ctx context.Context, arg ClearTemplateError
 	return items, nil
 }
 
+const currentProfileAttempt = `-- name: CurrentProfileAttempt :one
+SELECT g.route_id, p.profile_id, p.content_revision, p.legacy,
+       coalesce(c.desired_revision, 0)::bigint AS revision,
+       sha256(convert_to(coalesce(c.document, p.document)::text, 'UTF8'))::bytea AS document_hash
+FROM alert_group_presentations p
+JOIN alert_groups g ON g.org_id = $1 AND g.id = p.alert_group_id
+JOIN organizations o ON o.id = $1
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
+WHERE p.org_id = $1 AND p.alert_group_id = $2
+  AND (NOT p.legacy OR EXISTS (SELECT FROM message_profile_upgrade u
+       WHERE u.org_id = $1 AND u.phase = 'active'))
+  AND (g.resolved_at IS NULL OR g.resolved_at >= $3::timestamptz - o.retention_alert_details_days * interval '24 hours')
+`
+
+type CurrentProfileAttemptParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	ClockTime    time.Time
+}
+
+type CurrentProfileAttemptRow struct {
+	RouteID         int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	Revision        int64
+	DocumentHash    []byte
+}
+
+func (q *Queries) CurrentProfileAttempt(ctx context.Context, arg CurrentProfileAttemptParams) (CurrentProfileAttemptRow, error) {
+	row := q.db.QueryRow(ctx, currentProfileAttempt, arg.OrgID, arg.AlertGroupID, arg.ClockTime)
+	var i CurrentProfileAttemptRow
+	err := row.Scan(
+		&i.RouteID,
+		&i.ProfileID,
+		&i.ContentRevision,
+		&i.Legacy,
+		&i.Revision,
+		&i.DocumentHash,
+	)
+	return i, err
+}
+
 const expireProfileAttempts = `-- name: ExpireProfileAttempts :many
-DELETE FROM profile_template_failures f USING alert_groups g, organizations o
-WHERE f.org_id = $1 AND g.org_id = $1 AND g.id = f.alert_group_id
-  AND o.id = $1 AND g.status = 'resolved'
-  AND g.resolved_at < $2::timestamptz - o.retention_alert_details_days * interval '24 hours'
+WITH expired AS (
+    SELECT f.alert_group_id, f.channel, f.block_id, f.slot
+    FROM profile_template_failures f
+    JOIN alert_groups g ON g.org_id = $1 AND g.id = f.alert_group_id
+    JOIN organizations o ON o.id = $1
+    WHERE f.org_id = $1 AND f.route_id = $2 AND g.status = 'resolved'
+      AND g.resolved_at < $3::timestamptz - o.retention_alert_details_days * interval '24 hours'
+    ORDER BY g.id, f.channel, f.block_id, f.slot LIMIT 100 FOR NO KEY UPDATE OF g
+)
+DELETE FROM profile_template_failures f USING expired e
+WHERE f.org_id = $1 AND f.alert_group_id = e.alert_group_id AND f.channel = e.channel
+  AND f.slot = e.slot AND f.block_id = e.block_id
 RETURNING f.route_id, f.since
 `
 
 type ExpireProfileAttemptsParams struct {
 	OrgID     int64
+	RouteID   int64
 	ClockTime time.Time
 }
 
@@ -72,7 +153,7 @@ type ExpireProfileAttemptsRow struct {
 }
 
 func (q *Queries) ExpireProfileAttempts(ctx context.Context, arg ExpireProfileAttemptsParams) ([]ExpireProfileAttemptsRow, error) {
-	rows, err := q.db.Query(ctx, expireProfileAttempts, arg.OrgID, arg.ClockTime)
+	rows, err := q.db.Query(ctx, expireProfileAttempts, arg.OrgID, arg.RouteID, arg.ClockTime)
 	if err != nil {
 		return nil, err
 	}
@@ -89,6 +170,41 @@ func (q *Queries) ExpireProfileAttempts(ctx context.Context, arg ExpireProfileAt
 		return nil, err
 	}
 	return items, nil
+}
+
+const expiredProfileRoute = `-- name: ExpiredProfileRoute :one
+SELECT f.route_id FROM profile_template_failures f
+JOIN alert_groups g ON g.org_id = $1 AND g.id = f.alert_group_id
+JOIN organizations o ON o.id = $1
+WHERE f.org_id = $1 AND g.status = 'resolved'
+  AND g.resolved_at < $2::timestamptz - o.retention_alert_details_days * interval '24 hours'
+ORDER BY g.resolved_at, g.id LIMIT 1
+`
+
+type ExpiredProfileRouteParams struct {
+	OrgID     int64
+	ClockTime time.Time
+}
+
+func (q *Queries) ExpiredProfileRoute(ctx context.Context, arg ExpiredProfileRouteParams) (int64, error) {
+	row := q.db.QueryRow(ctx, expiredProfileRoute, arg.OrgID, arg.ClockTime)
+	var route_id int64
+	err := row.Scan(&route_id)
+	return route_id, err
+}
+
+const finishProfileAttempt = `-- name: FinishProfileAttempt :exec
+DELETE FROM profile_template_results WHERE org_id = $1 AND attempt = $2
+`
+
+type FinishProfileAttemptParams struct {
+	OrgID   int64
+	Attempt int64
+}
+
+func (q *Queries) FinishProfileAttempt(ctx context.Context, arg FinishProfileAttemptParams) error {
+	_, err := q.db.Exec(ctx, finishProfileAttempt, arg.OrgID, arg.Attempt)
+	return err
 }
 
 const getGroupIDByPublicID = `-- name: GetGroupIDByPublicID :one
@@ -199,7 +315,7 @@ WITH latest AS (
     WHERE m.org_id = $1 AND m.alert_group_id = $2
     ORDER BY m.alert_id, m.episode DESC
 ), eligible AS MATERIALIZED (
-    SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations,
+    SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations, a.generator_url,
            m.starts_at, m.ended_at, m.state = 'firing' AS firing
     FROM latest m
     JOIN alerts a ON a.org_id = $1 AND a.id = m.alert_id
@@ -280,7 +396,7 @@ WITH latest AS (
     FROM ranked
     GROUP BY annotation, key
 ), displayed AS (
-    SELECT e.alert_id, e.integration_id, e.fingerprint, e.episode, e.labels, e.annotations,
+    SELECT e.alert_id, e.integration_id, e.fingerprint, e.episode, e.labels, e.annotations, e.generator_url,
            e.starts_at, e.ended_at, e.firing, o.pos
     FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT $15) o ON o.alert_id = e.alert_id
 )
@@ -877,51 +993,54 @@ func (q *Queries) ListRouteSnapshots(ctx context.Context, arg ListRouteSnapshots
 	return items, nil
 }
 
-const lockProfileAttempt = `-- name: LockProfileAttempt :one
-SELECT g.route_id, p.profile_id, p.content_revision, p.legacy,
-       coalesce(c.desired_revision, 0)::bigint AS revision
-FROM alert_group_presentations p
-JOIN alert_groups g ON g.org_id = $1 AND g.id = p.alert_group_id
-LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
-WHERE p.org_id = $1 AND p.alert_group_id = $2
-FOR NO KEY UPDATE OF g, p
+const lockProfileGroup = `-- name: LockProfileGroup :one
+SELECT public_id FROM alert_groups WHERE org_id = $1 AND id = $2
+FOR NO KEY UPDATE
 `
 
-type LockProfileAttemptParams struct {
+type LockProfileGroupParams struct {
 	OrgID        int64
 	AlertGroupID int64
 }
 
-type LockProfileAttemptRow struct {
-	RouteID         int64
-	ProfileID       string
-	ContentRevision int64
-	Legacy          bool
-	Revision        int64
+// Routes in ID order, then the group, then the pin. The following identity
+// read must be another statement to see changes committed during either wait.
+func (q *Queries) LockProfileGroup(ctx context.Context, arg LockProfileGroupParams) (string, error) {
+	row := q.db.QueryRow(ctx, lockProfileGroup, arg.OrgID, arg.AlertGroupID)
+	var public_id string
+	err := row.Scan(&public_id)
+	return public_id, err
 }
 
-// The group and its pin serialize moves, overlay saves and completion.
-func (q *Queries) LockProfileAttempt(ctx context.Context, arg LockProfileAttemptParams) (LockProfileAttemptRow, error) {
-	row := q.db.QueryRow(ctx, lockProfileAttempt, arg.OrgID, arg.AlertGroupID)
-	var i LockProfileAttemptRow
-	err := row.Scan(
-		&i.RouteID,
-		&i.ProfileID,
-		&i.ContentRevision,
-		&i.Legacy,
-		&i.Revision,
-	)
-	return i, err
+const lockProfilePin = `-- name: LockProfilePin :one
+SELECT alert_group_id FROM alert_group_presentations
+WHERE org_id = $1 AND alert_group_id = $2 FOR NO KEY UPDATE
+`
+
+type LockProfilePinParams struct {
+	OrgID        int64
+	AlertGroupID int64
+}
+
+func (q *Queries) LockProfilePin(ctx context.Context, arg LockProfilePinParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockProfilePin, arg.OrgID, arg.AlertGroupID)
+	var alert_group_id int64
+	err := row.Scan(&alert_group_id)
+	return alert_group_id, err
 }
 
 const lockProfileRoutes = `-- name: LockProfileRoutes :many
 SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous
-FROM routes WHERE org_id = $1 AND id = ANY($2::bigint[]) ORDER BY id FOR NO KEY UPDATE
+FROM routes r WHERE r.org_id = $1 AND (r.id = ANY($2::bigint[]) OR r.id IN (
+    SELECT f.route_id FROM profile_template_failures f
+    WHERE f.org_id = $1 AND f.alert_group_id = $3 AND f.since IS NOT NULL))
+ORDER BY id FOR NO KEY UPDATE
 `
 
 type LockProfileRoutesParams struct {
-	OrgID    int64
-	RouteIds []int64
+	OrgID        int64
+	RouteIds     []int64
+	AlertGroupID int64
 }
 
 type LockProfileRoutesRow struct {
@@ -934,7 +1053,7 @@ type LockProfileRoutesRow struct {
 // Lock the affected Routes in the same order on every replica, before taking
 // the fresh READ COMMITTED snapshot for each oldest outstanding cause.
 func (q *Queries) LockProfileRoutes(ctx context.Context, arg LockProfileRoutesParams) ([]LockProfileRoutesRow, error) {
-	rows, err := q.db.Query(ctx, lockProfileRoutes, arg.OrgID, arg.RouteIds)
+	rows, err := q.db.Query(ctx, lockProfileRoutes, arg.OrgID, arg.RouteIds, arg.AlertGroupID)
 	if err != nil {
 		return nil, err
 	}
@@ -1025,9 +1144,9 @@ WITH oldest AS (
     ORDER BY f.since, f.alert_group_id, f.channel, f.block_id, f.slot LIMIT 1
 )
 UPDATE routes r SET
-    template_error_since = (SELECT since FROM oldest),
-    template_error = (SELECT diagnostic FROM oldest),
-    template_error_template = (SELECT kind FROM oldest)
+    template_error_since = CASE WHEN r.deleted_at IS NULL THEN (SELECT since FROM oldest) END,
+    template_error = CASE WHEN r.deleted_at IS NULL THEN (SELECT diagnostic FROM oldest) END,
+    template_error_template = CASE WHEN r.deleted_at IS NULL THEN (SELECT kind FROM oldest) END
 WHERE r.org_id = $1 AND r.id = $2
 RETURNING coalesce(r.template_error_template,'')::text AS current_kind
 `
@@ -1042,6 +1161,45 @@ func (q *Queries) ProjectProfileCause(ctx context.Context, arg ProjectProfileCau
 	var current_kind string
 	err := row.Scan(&current_kind)
 	return current_kind, err
+}
+
+const queueProfileAttempt = `-- name: QueueProfileAttempt :exec
+INSERT INTO profile_template_results (org_id, attempt, alert_group_id, route_id, profile_id,
+        content_revision, legacy, revision, document_hash, rendered_at, outcomes)
+VALUES ($1, $2, $3, $4, $5,
+        $6, $7, $8, $9, $10, $11)
+ON CONFLICT (org_id, attempt) DO NOTHING
+`
+
+type QueueProfileAttemptParams struct {
+	OrgID           int64
+	Attempt         int64
+	AlertGroupID    int64
+	RouteID         int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	Revision        int64
+	DocumentHash    []byte
+	RenderedAt      time.Time
+	Outcomes        []byte
+}
+
+func (q *Queries) QueueProfileAttempt(ctx context.Context, arg QueueProfileAttemptParams) error {
+	_, err := q.db.Exec(ctx, queueProfileAttempt,
+		arg.OrgID,
+		arg.Attempt,
+		arg.AlertGroupID,
+		arg.RouteID,
+		arg.ProfileID,
+		arg.ContentRevision,
+		arg.Legacy,
+		arg.Revision,
+		arg.DocumentHash,
+		arg.RenderedAt,
+		arg.Outcomes,
+	)
+	return err
 }
 
 const retireProfilePart = `-- name: RetireProfilePart :exec

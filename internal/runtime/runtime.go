@@ -1695,7 +1695,7 @@ func (p *process) startWork(ctx context.Context) func(context.Context) {
 	presentationTicks, stopPresentationTicks := every(time.Second)
 	wg.Go(func() {
 		defer stopPresentationTicks()
-		p.groups.RunPresentationBackfill(ctx, presentationTicks)
+		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer)
 	})
 	wg.Go(func() { p.deliverer.Run(ctx) })
 	wg.Go(func() { p.gatewaySender.Run(ctx) })

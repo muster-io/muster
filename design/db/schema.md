@@ -2870,7 +2870,17 @@ An empty block ID reserves a slot outside the ordered document. The profile publ
 revision, legacy flag and effective overlay revision identify the source. A source digest preserves
 unresolved, unchanged parts across compatible edits. Never store source text or Alert values here.
 
-Reserve an attempt before executing a template. Check the pin, Route and revision again at settlement.
+Reserve an attempt before executing a template. In the delivery transaction insert a compact row in
+`profile_template_results`, keyed by Organization and attempt. Include Alert Group and Route IDs, the
+profile and overlay identity, a digest of the effective document, time and per-slot digests and outcome
+flags. No source text, rendered data or document is queued. An index by Organization, Alert Group and
+attempt gives each group its order. The existing presentation loop claims the oldest committed result
+of a group with SKIP LOCKED. It locks affected Routes by ID before the Alert Group and pin. A separate
+statement checks current content, revision, Route and detail retention after the wait. A temporary
+legacy document is unavailable until activation. A missing or stale pin discards the result.
+A valid result applies to the journal, Timeline, Route and Internal alert atomically with removal from
+the queue. A crash before commit leaves the result eligible for retry. Counters and logs follow commit.
+Cleanup processes bounded batches. No delivery transaction upgrades its shared Route lock.
 A null `since` records a successful slot's last accepted attempt to reject late failures.
 Retire a removed slot after validating the effective pin revision.
 Ordinary renders with no templates and no existing causes need no row. Retire causes before Alert Group detail

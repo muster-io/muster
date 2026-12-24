@@ -209,3 +209,32 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		}
 	})
 }
+
+func TestIntegrationPresentationLegacyRead(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupPrune(t, s).env
+		ctx, pool := t.Context(), e.d.Pool
+		if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		r := e.route(t, "db", "db", "alertname")
+		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "a"))
+		reconcilePresentations(t, e)
+		id := e.count(t, "SELECT id FROM alert_group_presentations p JOIN alert_groups g ON g.id=p.alert_group_id WHERE p.org_id=$1 AND p.legacy AND p.route_id=$2", e.orgID, r.ID)
+		// An old writer commits while the next sweep is paused.
+		if _, err := pool.Exec(ctx, "UPDATE routes SET template_root_message='replacement',version=version+1 WHERE org_id=$1 AND id=$2", e.orgID, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		if p, _, err := groups.ReadPresentation(ctx, pool, e.orgID, id); err != nil || p != nil {
+			t.Fatalf("temporary legacy document visible: %+v %v", p, err)
+		}
+		reconcilePresentations(t, e)
+		if _, err := pool.Exec(ctx, "UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", e.orgID); err != nil {
+			t.Fatal(err)
+		}
+		p, rev, err := groups.ReadPresentation(ctx, pool, e.orgID, id)
+		if err != nil || p == nil || !p.Legacy || rev != 0 || p.Root != "replacement" || len(p.DocumentHash) != 32 {
+			t.Fatalf("published legacy pin: %+v %v", p, err)
+		}
+	})
+}

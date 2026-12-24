@@ -60,7 +60,9 @@ func TestMessageProfileTemplateRecovery(t *testing.T) {
 	}
 	status := func(want ...string) {
 		t.Helper()
-		eventually(t, "individual template failures", func() bool { return active() == int64(len(want)) })
+		eventually(t, "individual template failures", func() bool {
+			return active() == int64(len(want)) && h.count(t, "SELECT count(*) FROM profile_template_results") == 0
+		})
 		st := api.json(http.MethodGet, "/api/v1/system-status", "", http.StatusOK)
 		var got []string
 		for _, item := range st["profile_template_failures"].([]any) {
@@ -135,5 +137,82 @@ func TestMessageProfileTemplateRecovery(t *testing.T) {
 		post := c.root(c.number(group))
 		text := post.attachment(t).Text
 		return post.ID == root.ID && strings.Contains(text, "first pod") && strings.Contains(text, "second pod") && !strings.Contains(text, "draft ")
+	})
+}
+
+func TestMessageProfileLegacyLine(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	rt := impactRoute(t, h, c.api, c.routeOf("Line", "line", []string{"alertname"}, dests[:1], ""))
+	savedProfileRoute(rt, func(o profileJSON) {
+		delete(o, "message_profile")
+		o["policy"].(profileJSON)["templates"] = profileJSON{"line": `{{ mention "all" }} {{ .GeneratorURL }} {{ .Labels.pod }} @here`}
+	})
+	c.group("line", "LegacyLine")
+	for _, pod := range []string{"first", "second"} {
+		c.alert("line", pod, draftJSON(t, profileJSON{"cluster": "line", "category": "line", "pod": pod}), `,"generator_url":"https://prom.example.org/`+pod+`"`)
+	}
+	c.notify("line", "first notification")
+	number := c.number(c.groupOf("line"))
+	post := c.root(number)
+	check := func(p mmPost, want string) {
+		t.Helper()
+		mentions, body := p.mentionsAndBody()
+		if p.ID != post.ID || mentions != want || strings.Contains(body, "@here") || strings.Contains(body, "@all") ||
+			strings.Count(body, "@\u200ball") != 2 || strings.Count(body, "@\u200bhere") != 2 ||
+			!strings.Contains(body, "https://prom.example.org/first first") || !strings.Contains(body, "https://prom.example.org/second second") {
+			t.Fatalf("mentions %q, body %q", mentions, body)
+		}
+	}
+	check(post, "@all")
+	savedProfileRoute(rt, func(o profileJSON) {
+		delete(o, "message_profile")
+		o["policy"].(profileJSON)["language"] = "ru"
+	})
+	c.settled()
+	check(c.root(number), "")
+}
+
+func TestMessageProfileTemplateOnDestinationGain(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	preset := readBuiltinProfiles(t, api)["compact"]
+	profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": preset["id"], "name": "New channel"}), http.StatusCreated)
+	doc := profile["document"].(profileJSON)
+	const id = "MB0000000000TG"
+	doc["profile_channels"] = profileJSON{"telegram": profileJSON{"blocks": []profileJSON{
+		{"id": id, "kind": "custom_text", "settings": profileJSON{"template": "{{ (index .Alerts 1).Labels.pod }}"}},
+	}}}
+	profile = api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+	route := c.routeOf("New channel", "gain", []string{"alertname"}, dests[:1], "")
+	rt := impactRoute(t, h, api, route)
+	savedProfileRoute(rt, func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+	group := c.fire("gain", "NewChannel", nil, map[string]string{"category": "gain", "pod": "one"})
+	c.root(c.number(group))
+	c.settled()
+	metric := func() int {
+		var total int
+		for _, rep := range h.Replicas {
+			n, _ := strconv.Atoi(rep.Metric(t, `muster_template_errors_total{route="`+route+`",destination="",template="root_message"}`))
+			total += n
+		}
+		return total
+	}
+	entries := func() int64 {
+		return h.count(t, `SELECT count(*) FROM timeline_entries e JOIN alert_groups g ON g.id=e.alert_group_id WHERE g.public_id='`+group+`' AND e.system_event='fallback_template_used'`)
+	}
+	if metric() != 0 || entries() != 0 {
+		t.Fatal("Telegram template ran before joining")
+	}
+	savedProfileRoute(rt, func(o profileJSON) {
+		delete(o, "destination_ids")
+		o["destination_entries"] = append(o["destination_entries"].([]any), profileJSON{"destination_id": dests[1], "severity_condition": "any"})
+	})
+	c.settled()
+	eventually(t, "Telegram failure on membership gain", func() bool {
+		return h.count(t, `SELECT count(*) FROM profile_template_failures f JOIN alert_groups g ON g.id=f.alert_group_id
+ WHERE g.public_id='`+group+`' AND f.channel='telegram' AND f.block_id='`+id+`' AND f.since IS NOT NULL`) == 1 &&
+			h.count(t, "SELECT count(*) FROM profile_template_results") == 0 && entries() == 1 && metric() == 1
 	})
 }

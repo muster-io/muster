@@ -453,12 +453,8 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		// Route has no messenger. There is no new render to claim success.
 		if moved {
 			if renderer, ok := s.renderer.(MessageRenderer); ok {
-				after, err := renderer.MoveProfileAttempts(ctx, tx, g.ID)
-				if err != nil {
+				if err := renderer.MoveProfileAttempts(ctx, tx, g.ID); err != nil {
 					return err
-				}
-				if after != nil {
-					later(after)
 				}
 			}
 		}

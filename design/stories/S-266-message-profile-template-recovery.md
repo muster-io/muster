@@ -20,6 +20,7 @@ files_touched:
   - internal/messages/templatefailures.go
   - internal/messages/templatefailures_test.go
   - internal/messages/templatefailures_integration_test.go
+  - internal/messages/templateconcurrency_integration_test.go
   - internal/messages/query.sql
   - internal/messages/render.go
   - internal/messages/replies.go
@@ -33,6 +34,9 @@ files_touched:
   - internal/messageprofiles/templates.go
   - internal/messageprofiles/validate.go
   - internal/messageprofiles/upgrade_test.go
+  - internal/groups/presentation.go
+  - internal/groups/presentation_test.go
+  - internal/groups/presentationchanges_integration_test.go
   - internal/groups/presentationchanges.go
   - internal/groups/query.sql
   - internal/delivery/render.go
@@ -77,7 +81,7 @@ issue: 995
 ## Contracts
 
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-12, C-44.FR-33, C-44.AC-12.
-- `previewMessageProfile`, `TemplateBlock`, `profile_template_failures`, `routes`, `timeline_entries`, `MusterTemplateError`, `muster_template_errors_total`, `ADR-0012`, `getSystemStatus`, `TemplateKind`, `ProfileTemplateFailure`.
+- `previewMessageProfile`, `TemplateBlock`, `profile_template_results`, `profile_template_failures`, `profile_result_failed`, `routes`, `timeline_entries`, `MusterTemplateError`, `muster_template_errors_total`, `ADR-0012`, `getSystemStatus`, `TemplateKind`, `ProfileTemplateFailure`.
 - Use flat domain packages and scoped queries. For a new operation update OpenAPI before generation. For a database change use expand/contract, update the schema and do not edit an applied migration.
 
 ## Steps
@@ -106,6 +110,16 @@ unsigned buttons. Show that an unreadable pin and a broken root cannot reveal ex
 restore hidden buttons. Compare the isolated development renderer and the preceding fallback. Verify
 the queue, the fake messenger, system status, Timeline and metrics before and after preview.
 
+Use synchronized PostgreSQL sessions holding shared Route locks and the Alert Group counter.
+Commit the first warning without a lock upgrade. Hold a concurrent presentation edit while applying
+an Ack timeout result. Verify a separate read after the wait rejects the earlier revision. Pause
+backfill for a temporary legacy pin, edit its Route, refresh a document with unchanged version
+columns and reject a late result. Exercise a later Telegram Destination, rollback, restart and two
+replicas draining results in attempt order. Verify the old Ack timeout flag survives a successful
+Root message and clears on its own success. Delay a result past bounded retention cleanup. Compare
+GeneratorURL and trusted template Mentions on Loud and Quiet Mattermost messages. Verify a successful
+legacy body also recovers its separate Heading and keeps the selected buttons and exclusions.
+
 **Failure check.** A preview failure is local to the editor. A stale successful render cannot clear a newer error. A broken root never calls itself recursively or publishes all excluded labels.
 
 ## Open questions
@@ -113,6 +127,15 @@ the queue, the fake messenger, system status, Timeline and metrics before and af
 None.
 
 ## Notes
+
+- The review found a lock upgrade between grouping and Route error projection, and delivery paths
+  without a shared after-commit callback. Expand 0092 with a durable result recorded in the same
+  transaction as the message. Use the existing presentation loop in development. It processes bounded
+  batches after commit, locks Routes before Alert Groups and pins, checks identity and retention in a
+  fresh statement and commits Timeline, causes, Route and Internal alert together with result deletion.
+  This also covers a later Destination, button refresh and key rotation. No extra Leader task or setting.
+  Pending results contain IDs, digests, attempt numbers and outcome flags only. A temporary legacy
+  document remains a backfill input until activation.
 
 - The original scope omitted the reads of the frozen document, the dispatcher-to-delivery result,
   schema-version checks, observability registries and previews affected by template execution.

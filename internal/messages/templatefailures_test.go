@@ -26,14 +26,14 @@ func TestProfileAttemptVersionAndRetirement(t *testing.T) {
 		}}
 	}
 	a := &ProfileAttempt{src: src, serial: 42, results: map[templatePart]templateResult{}}
-	v := dbgen.LockProfileAttemptRow{RouteID: src.Route.ID, ProfileID: p.ProfileID, Legacy: p.Legacy, ContentRevision: p.ContentRevision, Revision: p.Revision}
+	v := dbgen.CurrentProfileAttemptRow{RouteID: src.Route.ID, ProfileID: p.ProfileID, Legacy: p.Legacy, ContentRevision: p.ContentRevision, Revision: p.Revision}
 	if !a.current(v) {
 		t.Fatal("lost current identity")
 	}
-	for _, mutate := range []func(*dbgen.LockProfileAttemptRow){
-		func(v *dbgen.LockProfileAttemptRow) { v.RouteID++ }, func(v *dbgen.LockProfileAttemptRow) { v.ProfileID += "x" },
-		func(v *dbgen.LockProfileAttemptRow) { v.Legacy = false }, func(v *dbgen.LockProfileAttemptRow) { v.ContentRevision++ },
-		func(v *dbgen.LockProfileAttemptRow) { v.Revision++ },
+	for _, mutate := range []func(*dbgen.CurrentProfileAttemptRow){
+		func(v *dbgen.CurrentProfileAttemptRow) { v.RouteID++ }, func(v *dbgen.CurrentProfileAttemptRow) { v.ProfileID += "x" },
+		func(v *dbgen.CurrentProfileAttemptRow) { v.Legacy = false }, func(v *dbgen.CurrentProfileAttemptRow) { v.ContentRevision++ },
+		func(v *dbgen.CurrentProfileAttemptRow) { v.Revision++ }, func(v *dbgen.CurrentProfileAttemptRow) { v.DocumentHash = []byte("new") },
 	} {
 		other := v
 		mutate(&other)
@@ -65,7 +65,7 @@ func TestProfileAttemptVersionAndRetirement(t *testing.T) {
 	}
 	checkStale()
 	a.serial--
-	a.results = map[templatePart]templateResult{one: {"a", false}}
+	a.results = map[templatePart]templateResult{one: {sourceHash("a"), false}}
 	checkStale()
 	a.serial = 43
 	p.Revision++
@@ -79,7 +79,7 @@ func TestProfileAttemptVersionAndRetirement(t *testing.T) {
 	if len(changes.retire) != 1 || changes.retire[0].Channel != "telegram" || len(changes.transfer) != 1 {
 		t.Fatalf("retirement: %+v", changes)
 	}
-	a.results = map[templatePart]templateResult{one: {"a", true}}
+	a.results = map[templatePart]templateResult{one: {sourceHash("a"), true}}
 	changes = a.changes(1, t0, rows)
 	if len(changes.started) != 0 || len(changes.failed) != 1 {
 		t.Fatalf("retry duplicate: %+v", changes)

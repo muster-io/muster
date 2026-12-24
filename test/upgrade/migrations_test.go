@@ -87,11 +87,11 @@ func TestUpgradeMigrations(t *testing.T) {
 				t.Fatalf("schema %d guards=%d metadata=%d", want, guards, metadata)
 			}
 			checkPresentationChanges(t, d.Pool, want)
-			var causes, attempts bool
+			var causes, attempts, results bool
 			if err := d.Pool.QueryRow(t.Context(), `SELECT to_regclass('profile_template_failures') IS NOT NULL,
-                to_regclass('profile_template_attempt') IS NOT NULL`).Scan(&causes, &attempts); err != nil ||
-				causes != (want >= 92) || attempts != (want >= 92) {
-				t.Fatalf("schema %d template causes=%t attempts=%t: %v", want, causes, attempts, err)
+                to_regclass('profile_template_attempt') IS NOT NULL, to_regclass('profile_template_results') IS NOT NULL`).Scan(&causes, &attempts, &results); err != nil ||
+				causes != (want >= 92) || attempts != (want >= 92) || results != (want >= 92) {
+				t.Fatalf("schema %d template causes=%t attempts=%t results=%t: %v", want, causes, attempts, results, err)
 			}
 			expected := 2 * (min(want, 89) - baselineSchema)
 			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {

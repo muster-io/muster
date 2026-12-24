@@ -1075,12 +1075,18 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 const effectivePresentation = `-- name: EffectivePresentation :one
 SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
        p.profile_id, p.content_revision, p.legacy, p.format_version,
-       EXISTS (SELECT FROM profile_template_failures f
-               WHERE f.org_id = $1 AND f.alert_group_id = p.alert_group_id
-                  AND (f.slot <> 'profile' OR f.since IS NOT NULL)) AS tracked
+       (EXISTS (SELECT FROM profile_template_failures f
+                WHERE f.org_id = $1 AND f.alert_group_id = p.alert_group_id
+                  AND (f.slot <> 'profile' OR f.since IS NOT NULL))
+        OR EXISTS (SELECT FROM profile_template_results t
+                   WHERE t.org_id = $1 AND t.alert_group_id = p.alert_group_id))::boolean AS tracked
 FROM alert_group_presentations p
 LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE p.org_id = $1 AND p.alert_group_id = $2
+  -- A legacy backfill copy can lag a compatible Route edit. Continue using
+  -- the preceding reader until the copy has actually become authoritative.
+  AND (NOT p.legacy OR EXISTS (SELECT FROM message_profile_upgrade u
+       WHERE u.org_id = $1 AND u.phase = 'active'))
 `
 
 type EffectivePresentationParams struct {

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 func TestProfileTemplatePreview(t *testing.T) {
@@ -127,5 +129,70 @@ func TestProfileRootFallback(t *testing.T) {
 	a, got = run()
 	if got.Message.Heading.Title != "" || got.Message.Body != nil || !a.results[templatePart{"mattermost", "", "profile"}].failed {
 		t.Fatalf("minimum: %+v", got)
+	}
+}
+
+func TestProfileLegacyLine(t *testing.T) {
+	src := source("firing", 2)
+	src.Alerts[1].Firing = true
+	src.Alerts[0].GeneratorURL = "https://prom.example.org/first"
+	src.Alerts[1].GeneratorURL = "https://prom.example.org/second"
+	const line = `{{ mention "all" }} {{ .GeneratorURL }} {{ .Labels.pod }} @here`
+	src.Route.Line = new(line)
+	r := withFake(t, &fakeQueries{group: src})
+	old, fail := r.alertsLine(src, MarkupMarkdown, false)
+	if fail != nil || old == nil || len(old.Lines) != 2 {
+		t.Fatalf("old lines: %+v %+v", old, fail)
+	}
+	src.usePresentation(&Presentation{Language: "en", Line: line, InstanceLabels: src.InstanceLabels, Channels: map[string]messageprofiles.Channel{
+		"mattermost": {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "l", Kind: "alerts"}}},
+	}})
+	a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+	got, err := r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+	if err != nil || got.Message.Body == nil {
+		t.Fatalf("new lines: %+v %v", got, err)
+	}
+	text := got.Message.Body.Text
+	for _, v := range old.Lines {
+		if !strings.Contains(text, v.Text) {
+			t.Fatalf("lost line %q in %q", v.Text, text)
+		}
+	}
+	tokens := templates.Tokens(text)
+	if len(tokens) != 2 || tokens[0].Name != "all" || tokens[1].Name != "all" || strings.Contains(text, "@here") {
+		t.Fatalf("bad mentions: %q", text)
+	}
+}
+
+func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
+	layout := routing.DefaultMessageLayout()
+	layout.Fields = append(layout.Fields, routing.LayoutField{Field: routing.FieldLabel, Label: "secret"})
+	p := &Presentation{Language: "en", Root: "body {{ (index .Alerts 1).Labels.pod }}", Exclusions: []string{"secret"}, Layouts: map[string]routing.MessageLayout{"mattermost": layout}, Channels: map[string]messageprofiles.Channel{
+		"mattermost": {Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading", Settings: map[string]any{"template": "heading {{ (index .Alerts 1).Labels.pod }}"}},
+			{ID: "a", Kind: "alerts"}, {ID: "b", Kind: "buttons", Settings: map[string]any{"enabled": false}}}},
+	}}
+	for _, n := range []int{1, 2} {
+		src := source("firing", n)
+		src.CommonLabels["secret"] = "hidden-value"
+		src.Alerts[0].Labels["secret"] = "hidden-value"
+		if n == 2 {
+			src.Alerts[1].Firing = true
+		}
+		src.usePresentation(p)
+		r := withFake(t, &fakeQueries{group: src})
+		a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+		got, err := r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+		if err != nil || len(got.Message.Buttons) > 0 || got.KeyID != "" || strings.Contains(got.Message.Text(), "hidden-value") {
+			t.Fatalf("unsafe frame %+v %v", got, err)
+		}
+		for _, k := range []templatePart{{"mattermost", "", TemplateRootMessage}, {"mattermost", "h", "heading"}} {
+			if v, ok := a.results[k]; !ok || v.failed != (n == 1) {
+				t.Fatalf("%d alerts: %+v %+v", n, k, a.results)
+			}
+		}
+		if n == 2 && (got.Message.Heading.Title != "heading p2" || got.Message.Body == nil || got.Message.Body.Text != "body p2") {
+			t.Fatalf("recovered frame: %+v", got.Message)
+		}
 	}
 }

@@ -10,6 +10,24 @@ SET LOCAL statement_timeout = '5min';
 -- no known Alert Group or channel and is reconciled on the next live render.
 CREATE SEQUENCE profile_template_attempt AS bigint;
 
+-- A delivery only appends its outcomes. Do not couple its commit or group
+-- retention to a worker holding this row. Missing pins retire their work.
+CREATE TABLE profile_template_results (
+    org_id bigint NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    attempt bigint NOT NULL CHECK (attempt > 0),
+    alert_group_id bigint NOT NULL,
+    route_id bigint NOT NULL,
+    profile_id text NOT NULL,
+    content_revision bigint NOT NULL,
+    legacy boolean NOT NULL,
+    revision bigint NOT NULL CHECK (revision >= 0),
+    document_hash bytea NOT NULL CHECK (octet_length(document_hash) = 32),
+    rendered_at timestamptz NOT NULL,
+    outcomes jsonb NOT NULL CHECK (jsonb_typeof(outcomes) = 'array'),
+    PRIMARY KEY (org_id, attempt)
+);
+CREATE INDEX profile_template_result_order ON profile_template_results (org_id, alert_group_id, attempt);
+
 -- A successful attempt also fences delayed results for the same part. The
 -- base identity and overlay revision advance in place for unchanged parts.
 CREATE TABLE profile_template_failures (

@@ -291,7 +291,8 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 		if source != builtin {
 			attempt.record(templatePart{channel, "", TemplateAckTimeoutNotice}, source, len(failures) != 0)
 		}
-		failures, after, err = r.SettleProfile(ctx, db, attempt)
+		err = r.QueueProfileAttempt(ctx, db, attempt)
+		failures = nil
 	} else {
 		after, err = r.Settle(ctx, db, src, failures, rendered)
 	}
@@ -303,10 +304,12 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 			in.Fallback(f.Detail())
 		}
 	}
-	if in.After != nil {
-		in.After(after)
-	} else {
-		after(ctx)
+	if after != nil {
+		if in.After != nil {
+			in.After(after)
+		} else {
+			after(ctx)
+		}
 	}
 	return Message{Kind: KindReply, Language: lang, TimeZone: src.TimeZone, Colour: src.Status, Buttons: []Button{},
 		Body: &Body{Text: Neutralize(text), Markup: markup},

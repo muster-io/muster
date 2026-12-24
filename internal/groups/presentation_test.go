@@ -196,7 +196,7 @@ func TestPresentationCheckpoint(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	d.stop = cancel
-	h.svc.RunPresentationBackfill(ctx, nil)
+	h.svc.RunPresentationBackfill(ctx, nil, nil)
 	if d.cursor.Finished || d.cursor.AfterGroupID != 7 {
 		t.Fatal(d.cursor)
 	}

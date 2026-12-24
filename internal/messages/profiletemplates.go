@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -122,7 +123,13 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 				failed = true
 				continue
 			}
-			line := Neutralize(templates.StripTokens(text))
+			// SafeLine already stripped tokens from Alert input. Keep only
+			// tokens produced by the sandbox for the live adapter, which
+			// decides whether the post is Loud or Quiet.
+			if in.attempt == nil {
+				text = templates.StripTokens(text)
+			}
+			line := Neutralize(text)
 			block.Rows[j] = profileRow(a)
 			block.Rows[j].Line = line
 		}
@@ -183,6 +190,11 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 		rd := r.Root(src, markup)
 		a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
 		if rd.Failure == nil {
+			// The Route controls only the body. Its success must not
+			// bypass a separately templated Heading or leak label fields.
+			if err := r.profileRootFrame(ctx, db, a, ch, markup, &rd.Message); err != nil {
+				return Rendered{}, err
+			}
 			if !buttons {
 				rd.Message.Buttons = nil
 				rd.KeyID = ""
@@ -226,7 +238,7 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 		switch in.Blocks[i].Kind {
 		case "heading":
 			if part.Block.Header != nil {
-				m.Heading.Title = strings.TrimSpace(strings.TrimPrefix(part.Block.Header.Text, "#"+strconv.FormatInt(m.Heading.Number, 10)))
+				applyHeader(&m, part.Block.Header)
 			}
 		case "service", "buttons":
 		default:
@@ -242,6 +254,50 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 		m.Notices = append([]string{T(m.Language, "fallback.notice", nil)}, m.Notices...)
 	}
 	return Rendered{Message: m, KeyID: key}, nil
+}
+
+func applyHeader(m *Message, h *HeaderBlock) {
+	title := h.Text
+	if h.ShowNumber {
+		title = strings.TrimSpace(strings.TrimPrefix(title, "#"+strconv.FormatInt(m.Heading.Number, 10)))
+	}
+	m.Heading.Title = title
+}
+
+func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAttempt, ch messageprofiles.Channel, markup Markup, m *Message) error {
+	src := a.src
+	p := src.presentation
+	// A compatibility projection can still include a field naming a
+	// label that the pinned Organization now excludes.
+	layout := src.forMarkup(markup).Route.layout()
+	labels := profileLabels{exclusions: p.Exclusions}
+	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
+		return f.Field == routing.FieldLabel && !labels.allowed(nil, f.Label)
+	})
+	m.Fields = fields(src, m.Language, layout)
+	if len(ch.Blocks) == 0 {
+		return nil
+	}
+	heading := ch.Blocks[0]
+	if heading.Kind != "heading" {
+		return nil
+	}
+	if heading.Settings["template"] == nil {
+		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		return nil
+	}
+	data, err := r.loadProfileData(ctx, r.q(db), src, ch.Blocks, p.Exclusions)
+	if err != nil {
+		return err
+	}
+	sample := *src
+	sample.Alerts = data.rows
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: []messageprofiles.Block{heading}, attempt: a}
+	part := r.profileTemplate(&sample, *m, &in, 0)
+	if part.Block.Header != nil {
+		applyHeader(m, part.Block.Header)
+	}
+	return nil
 }
 
 // No value from an unreadable document or from an unfiltered Alert enters

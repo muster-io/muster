@@ -8048,11 +8048,11 @@ func TestIntegrationProfileTemplateFailuresMigration(t *testing.T) {
 				false, 60, 60, false, created_at, updated_at, '{}' FROM organizations`)
 		e.exec(t, `UPDATE routes SET template_error='old', template_error_since=created_at, template_error_template='line' WHERE name='r'`)
 		for pass := range 2 {
-			if e.count(t, `SELECT count(*) FROM pg_class WHERE relname IN ('profile_template_failures','profile_template_attempt')`) != 0 {
+			if e.count(t, `SELECT count(*) FROM pg_class WHERE relname IN ('profile_template_failures','profile_template_attempt','profile_template_results')`) != 0 {
 				t.Fatal("left profile error objects")
 			}
 			e.step(t, 1)
-			if e.count(t, `SELECT count(*) FROM profile_template_failures`) != 0 ||
+			if e.count(t, `SELECT count(*) FROM profile_template_failures`) != 0 || e.count(t, `SELECT count(*) FROM profile_template_results`) != 0 ||
 				e.count(t, `SELECT count(*) FROM routes WHERE template_error='old' AND template_error_template='line'`) != 1 {
 				t.Fatal("lost a pre-existing Route warning or invented a cause")
 			}

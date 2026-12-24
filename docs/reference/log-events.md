@@ -348,7 +348,7 @@ A run of an Escalation chain stopped before its last step: group is the public_i
 
 WARN · fields: `route`, `group`, `template`, `error` · C-12
 
-A template of a Route failed. An active Message profile substitutes only the failed part and reports its channel, block and slot in error. Earlier messages use the Fallback template. Route is the public_id of the Route, group the public_id of the Alert Group, template the kind of template and error what failed, with its line and column. The Route shows a template error and MusterTemplateError fires until the last failure recovers or retires. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.
+A template of a Route failed. An active Message profile substitutes only the failed part and reports its channel, block and slot in error. Earlier messages use the Fallback template and may report a line and column. The route and group fields hold public IDs. The template field holds a compatible kind. The Route shows a template error and MusterTemplateError fires until the last failure recovers or retires. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.
 
 ### `gateway_acknowledge_refused`
 
@@ -704,6 +704,12 @@ INFO · no fields · C-02
 
 The server process stopped after a graceful shutdown.
 
+### `profile_result_failed`
+
+WARN · no fields · C-44
+
+A Message profile result could not be applied. The next batch retries the committed result.
+
 ### `public_url_insecure`
 
 WARN · fields: `host` · C-03
@@ -936,7 +942,7 @@ A Telegram Connection was saved in the webhook update mode and setWebhook set it
 
 INFO · fields: `route`, `template` · C-12
 
-A template of a Route that kept failing rendered again: route is the public_id of the Route and template the kind of template. The Route's template error is cleared and MusterTemplateError resolves. Logged once the change committed.
+The last failing part of a Route recovered or left use. The route field holds the public ID and template the previous kind. The Route warning clears and MusterTemplateError resolves. Logged once the change committed.
 
 ### `timer_failed`
 

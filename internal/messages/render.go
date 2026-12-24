@@ -282,7 +282,7 @@ type SourceAlert struct {
 	Annotations   map[string]string
 	StartsAt      time.Time  `json:"starts_at"`
 	EndsAt        *time.Time `json:"ended_at"`
-	GeneratorURL  string
+	GeneratorURL  string     `json:"generator_url"`
 	Firing        bool
 }
 
@@ -378,6 +378,7 @@ func (r *Renderer) linkInput(src *Source) links.Input {
 // selects the previous heading, Alert lines and template semantics. A later
 // Destination uses its own channel from the same creation, even after Reopen.
 type Presentation struct {
+	DocumentHash []byte `json:"-"`
 	// These columns are read next to the document. The document cannot
 	// choose its own version or claim an earlier attempt.
 	ProfileID       string                             `json:"-"`

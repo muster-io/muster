@@ -464,6 +464,10 @@ var TimerFired = newEvent("timer_fired", LevelInfo, "C-17",
 var PresentationBackfillFailed = newEvent("presentation_backfill_failed", LevelWarn, "C-44",
 	"An Alert Group presentation batch failed. A replica retries from the last committed checkpoint.")
 
+// ProfileResultFailed records a retry without the result or Alert data.
+var ProfileResultFailed = newEvent("profile_result_failed", LevelWarn, "C-44",
+	"A Message profile result could not be applied. The next batch retries the committed result.")
+
 // OpenGroupUpdateDone is logged when a change of configuration reached every open Alert Group of its scope
 // (C-26.FR-9).
 var OpenGroupUpdateDone = newEvent("open_group_update_done", LevelInfo, "C-26",
@@ -1343,9 +1347,8 @@ func validate(infos []EventInfo) error {
 // Muster's default stood in for it (C-38.FR-1).
 var FallbackTemplateUsed = newEvent("fallback_template_used", LevelWarn, "C-12",
 	"A template of a Route failed. An active Message profile substitutes only the failed part and reports its "+
-		"channel, block and slot in error. Earlier messages use the Fallback template. Route is the public_id of "+
-		"the Route, group the public_id of the "+
-		"Alert Group, template the kind of template and error what failed, with its line and column. The Route shows "+
+		"channel, block and slot in error. Earlier messages use the Fallback template and may report a line and column. "+
+		"The route and group fields hold public IDs. The template field holds a compatible kind. The Route shows "+
 		"a template error and MusterTemplateError fires until the last failure recovers or retires. With template "+
 		"message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the "+
 		"Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error "+
@@ -1354,8 +1357,8 @@ var FallbackTemplateUsed = newEvent("fallback_template_used", LevelWarn, "C-12",
 
 // TemplateRecovered is logged when a template of a Route that kept failing rendered again (C-12.FR-6).
 var TemplateRecovered = newEvent("template_recovered", LevelInfo, "C-12",
-	"A template of a Route that kept failing rendered again: route is the public_id of the Route and template the kind "+
-		"of template. The Route's template error is cleared and MusterTemplateError resolves. Logged once the change "+
+	"The last failing part of a Route recovered or left use. The route field holds the public ID and template "+
+		"the previous kind. The Route warning clears and MusterTemplateError resolves. Logged once the change "+
 		"committed.",
 	"route", "template")
 

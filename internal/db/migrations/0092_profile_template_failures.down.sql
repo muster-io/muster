@@ -7,6 +7,7 @@ SET LOCAL statement_timeout = '5min';
 
 -- Leave the compatible Route summary in place for the previous reader.
 DROP TABLE profile_template_failures;
+DROP TABLE profile_template_results;
 DROP SEQUENCE profile_template_attempt;
 
 COMMIT;

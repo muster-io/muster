@@ -126,7 +126,8 @@ type Renderer interface {
 }
 
 // MessageRenderer is the Renderer of messages.Renderer: a Root message is rendered once per markup and the template
-// error state of its Route settled in the same transaction (C-12.FR-6).
+// error state of its Route settled in the same transaction (C-12.FR-6). A pinned profile instead records
+// outcomes in that transaction for the presentation worker to apply after commit.
 type MessageRenderer struct {
 	*messages.Renderer
 }
@@ -169,7 +170,7 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		rendered = append(rendered, rd.Rendered...)
 	}
 	if attempt != nil {
-		out.Failures, out.After, err = r.SettleProfile(ctx, db, attempt)
+		err = r.QueueProfileAttempt(ctx, db, attempt)
 	} else {
 		out.After, err = r.Settle(ctx, db, src, out.Failures, rendered)
 	}
