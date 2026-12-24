@@ -89,9 +89,10 @@ func (s *SlackControls) fits() bool {
 }
 
 const (
-	bridgeMinimum      = 500
-	bridgeMaximum      = 100000
-	bridgeRequestBytes = 4 << 20
+	bridgeMinimum = 500
+	bridgeMaximum = 100000
+	// BridgeRequestBytes includes all UTF-8 JSON bytes of a Root or Thread request.
+	BridgeRequestBytes = 4 << 20
 )
 
 // MeasureProfile counts the final units, not the unescaped source values.
@@ -119,7 +120,7 @@ func MeasureProfile(format Markup, bridgeLimit int, p ProfilePayload) ProfileRen
 		b.Used = utf8.RuneCountInString(p.Body)
 		b.RequestBytes = len(p.Request)
 		b.TitleLength = utf8.RuneCountInString(p.Title)
-		b.Fits = b.RequestBytes <= bridgeRequestBytes && b.TitleLength <= 512
+		b.Fits = b.RequestBytes <= BridgeRequestBytes && b.TitleLength <= 512
 	default:
 		b.Limit, b.Used = 16383, utf8.RuneCountInString(p.Body)
 	}

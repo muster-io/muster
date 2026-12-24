@@ -213,7 +213,7 @@ func (a *Adapter) EditWindow(ctx context.Context, c delivery.Call) (time.Duratio
 // groups and mentions of everyone whose Mentions the line left out for the body's length and the people it named by
 // the plain name, without a marker; a truncated body is delivered.
 func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Message) delivery.Outcome {
-	t, i, fail := a.prepare(ctx, c)
+	t, i, fail := a.prepareMessage(ctx, c, usesProfileInfo(m))
 	if fail != nil {
 		return *fail
 	}
@@ -221,12 +221,22 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 	if m.Kind == messages.KindStorm {
 		kind = gen.StormSummary
 	}
-	tokens := withTemplateTokens(c, m)
-	head, list := mentionsOf(tokens, i)
-	m, list, refs := withFooterMention(m, t.Conn.ID, i, list)
-	in := postInput(kind, t.ChannelID, content(m, i, head), c.Loudness == groups.Loud)
-	in.Mentions = marked(list, in.Body)
-	withPeopleRefs(in.Layout, refs, in.Mentions)
+	var tokens delivery.Call
+	var in gen.MessageInput
+	if m.HasProfile() || len(m.Blocks) != 0 {
+		wire, err := (profileTarget{info: i, call: c, channel: t.ChannelID, connection: t.Conn.ID}).fit(m)
+		if err != nil {
+			return profileFailure()
+		}
+		in, tokens = wire.post, wire.recipients
+	} else {
+		tokens = withTemplateTokens(c, m)
+		head, list := mentionsOf(tokens, i)
+		footer, list, refs := withFooterMention(m, t.Conn.ID, i, list)
+		in = postInput(kind, t.ChannelID, content(footer, i, head), c.Loudness == groups.Loud)
+		in.Mentions = marked(list, in.Body)
+		withPeopleRefs(in.Layout, refs, in.Mentions)
+	}
 	out, r := t.Conn.Client.PostMessage(ctx, c.Class, c.Key, in)
 	o := r.Outcome()
 	if r.OK() {
@@ -242,11 +252,21 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 // Connection's identity space, so that the Owner in its layout has no ref. An edit refused as gone only because of the message's age, with the reason
 // edit_window_closed, is OutcomeEditWindowClosed, not a deleted Root message (C-22.FR-8).
 func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string, m delivery.Message) delivery.Outcome {
-	t, i, fail := a.prepare(ctx, c)
+	t, i, fail := a.prepareMessage(ctx, c, usesProfileInfo(m))
 	if fail != nil {
 		return *fail
 	}
-	_, r := t.Conn.Client.EditMessage(ctx, c.Class, messageID, content(withFooterIn(m, t.Conn.ID), i, nil))
+	var in gen.MessageContent
+	if m.HasProfile() || len(m.Blocks) != 0 {
+		wire, err := (profileTarget{info: i, connection: t.Conn.ID, edit: true}).fit(m)
+		if err != nil {
+			return profileFailure()
+		}
+		in = wire.edit
+	} else {
+		in = content(withFooterIn(m, t.Conn.ID), i, nil)
+	}
+	_, r := t.Conn.Client.EditMessage(ctx, c.Class, messageID, in)
 	o := r.Outcome()
 	switch {
 	case r.OK():
@@ -262,14 +282,24 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 // people, groups and mentions of everyone whose Mentions the line left out and the people it named without a marker. A
 // Reminder carries its buttons when the bridge has them.
 func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root, m delivery.Message) delivery.Outcome {
-	t, i, fail := a.prepare(ctx, c)
+	t, i, fail := a.prepareMessage(ctx, c, usesProfileInfo(m))
 	if fail != nil {
 		return *fail
 	}
-	tokens := withTemplateTokens(c, m)
-	head, list := mentionsOf(tokens, i)
-	in := replyInput(root.ThreadAnchorID, withFooterIn(m, t.Conn.ID), i, head, list, c.Loudness == groups.Loud)
-	in.Mentions = marked(in.Mentions, in.Body)
+	var tokens delivery.Call
+	var in gen.ThreadReplyInput
+	if m.HasProfile() || len(m.Blocks) != 0 {
+		wire, err := (profileTarget{info: i, call: c, connection: t.Conn.ID, threadRef: root.ThreadAnchorID}).fit(m)
+		if err != nil {
+			return profileFailure()
+		}
+		in, tokens = wire.reply, wire.recipients
+	} else {
+		tokens = withTemplateTokens(c, m)
+		head, list := mentionsOf(tokens, i)
+		in = replyInput(root.ThreadAnchorID, withFooterIn(m, t.Conn.ID), i, head, list, c.Loudness == groups.Loud)
+		in.Mentions = marked(in.Mentions, in.Body)
+	}
 	out, r := t.Conn.Client.ReplyInThread(ctx, c.Class, root.MessageID, c.Key, in)
 	o := r.Outcome()
 	if r.OK() {
@@ -297,17 +327,44 @@ func (a *Adapter) Check(ctx context.Context, c delivery.Call) delivery.Outcome {
 // prepare is the Target of the call's Destination and the info of its Connection, or the outcome of a call that cannot
 // be made.
 func (a *Adapter) prepare(ctx context.Context, c delivery.Call) (Target, Info, *delivery.Outcome) {
+	return a.prepareMessage(ctx, c, false)
+}
+
+func usesProfileInfo(m delivery.Message) bool {
+	return m.HasProfile() || len(m.Blocks) != 0 || m.Heading != nil && m.Heading.HideNumber
+}
+
+func (a *Adapter) prepareMessage(ctx context.Context, c delivery.Call, profile bool) (Target, Info, *delivery.Outcome) {
 	t, fail := a.target(ctx, c)
 	if fail != nil {
 		return Target{}, Info{}, fail
 	}
-	i, _, fail := a.info(ctx, t, c)
+	t.Conn.profile = profile
+	i, result, fail := a.info(ctx, t, c)
 	if fail != nil {
 		return Target{}, Info{}, fail
 	}
 	if c.CheckConnectionHold != nil {
 		if held := c.CheckConnectionHold(ctx); held != nil {
 			return Target{}, Info{}, held
+		}
+	}
+	if profile {
+		if c.CheckConnectionHold != nil && result.OK() {
+			// The hold check can race a refresh on another replica. Consult
+			// the winning versioned row again before using optional features.
+			i, result = a.Targets.BridgeInfo(ctx, t.Conn, c.Class)
+		}
+		if !result.OK() || !i.HasRole(RoleMessenger) {
+			return Target{}, Info{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, Error: "the current Bridge features are unavailable"}
+		}
+		current, fail := a.target(ctx, c)
+		if fail != nil {
+			return Target{}, Info{}, fail
+		}
+		if current.ChannelID != t.ChannelID || current.Conn.ID != t.Conn.ID || current.Conn.Version != t.Conn.Version ||
+			(c.Destination.Connection != nil && *c.Destination.Connection != t.Conn.ID) {
+			return Target{}, Info{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, Error: "the Bridge target changed"}
 		}
 	}
 	return t, i, nil
@@ -338,4 +395,45 @@ func (a *Adapter) target(ctx context.Context, c delivery.Call) (Target, *deliver
 			Error: "the connection of the destination could not be read"}
 	}
 	return t, nil
+}
+
+// ReplyAddress is retained by the caller at the original reply. The ID and
+// Thread reference come from the same successful replyInThread response.
+type ReplyAddress struct {
+	Connection, Version            int64
+	Channel, Parent, ThreadRef, ID string
+	Age                            time.Duration
+}
+
+// EditThreadReply is optional and deliberately outside delivery.Adapter.
+// The caller owns any subsequent operation. A failed edit cannot post.
+func (a *Adapter) EditThreadReply(ctx context.Context, c delivery.Call, ref ReplyAddress, m delivery.Message) delivery.Outcome {
+	t, i, fail := a.prepareMessage(ctx, c, true)
+	if fail != nil {
+		return *fail
+	}
+	if !i.editsReplies() || t.Conn.ID != ref.Connection || t.Conn.Version != ref.Version ||
+		t.ChannelID != ref.Channel || m.Kind != messages.KindReply {
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, NotSent: true, Error: "the original Bridge reply cannot be edited"}
+	}
+	if n, err := i.Limits.EditMaxAgeSeconds.Get(); err == nil && ref.Age/time.Second >= time.Duration(n) {
+		return delivery.Outcome{Kind: delivery.OutcomeEditWindowClosed, NotSent: true}
+	}
+	wire, err := (profileTarget{info: i, connection: t.Conn.ID, edit: true, replyAddress: &ref}).fit(m)
+	if err != nil {
+		return profileFailure()
+	}
+	_, result := t.Conn.Client.EditThreadReply(ctx, c.Class, ref.ID, wire.replyEdit)
+	o := result.Outcome()
+	switch {
+	case result.OK():
+		o.MessageID, o.ThreadRef = ref.ID, ref.ThreadRef
+	case result.Classification.Class == ClassGone && result.Classification.Reason == ReasonEditWindowClosed:
+		o.Kind = delivery.OutcomeEditWindowClosed
+	}
+	return o
+}
+
+func profileFailure() delivery.Outcome {
+	return delivery.Outcome{Kind: delivery.OutcomeUnknown, NotSent: true, Error: outbound.Untrusted(errInvalidProfile.Error())}
 }

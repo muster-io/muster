@@ -229,6 +229,7 @@ SELECT EXISTS (
       AND o.version = @organization_version
       AND ((d.type = 'mattermost' AND d.mattermost_channel_id = @chat::text)
            OR (d.type = 'slack' AND d.slack_channel_id = @chat)
+           OR (d.type = 'bridge' AND d.bridge_channel_id = @chat)
            OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = @chat
                AND d.telegram_discussion_chat_id::text = @discussion::text))
       AND (@profile::text = '' OR EXISTS (

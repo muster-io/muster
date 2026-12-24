@@ -21,6 +21,13 @@ func Spec() []byte {
 	return spec
 }
 
+//go:embed bridge.yaml
+var bridgeSpec []byte
+
+// BridgeSpec is the exact protocol checked by the development fake.
+// Callers must not modify the shared bytes.
+func BridgeSpec() []byte { return bridgeSpec }
+
 // PathTemplates returns the keys of the specification's paths object, such as /alert-groups/{alert_group_id}, in
 // the order of the file. It reads the lines of the document instead of parsing it, so that the metric registry can
 // call it at start-up; a test compares the result with the parsed document.

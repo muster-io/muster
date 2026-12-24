@@ -112,10 +112,20 @@ func (i Info) EveryoneMentions() []string {
 	return out
 }
 
+// A missing flag means false, even on a bridge offering the other operation.
+func (i Info) structured() bool {
+	return i.Capabilities.StructuredBlocks != nil && *i.Capabilities.StructuredBlocks
+}
+
+func (i Info) editsReplies() bool {
+	return i.Capabilities.EditThreadReplies != nil && *i.Capabilities.EditThreadReplies
+}
+
 // Features are the names of the optional features the info declares, sorted.
 func (i Info) Features() []string {
 	c := i.Capabilities
 	present := map[string]bool{
+		"structured_blocks": i.structured(), "edit_thread_replies": i.editsReplies(),
 		"buttons":           c.Buttons != nil,
 		"thread_messages":   c.ThreadMessages != nil,
 		"direct_messages":   c.DirectMessages != nil,
@@ -291,7 +301,8 @@ var infoShape = shape{
 		"messenger": {required: []string{"name"}},
 		"capabilities": {
 			optional: []string{"buttons", "thread_messages", "direct_messages", "private_answers", "native_mentions",
-				"group_mentions", "everyone_mentions", "quiet_messages", "status_color", "delete", "deletion_events"},
+				"group_mentions", "everyone_mentions", "quiet_messages", "status_color", "delete", "deletion_events",
+				"structured_blocks", "edit_thread_replies"},
 			nested: map[string]shape{
 				"buttons":         {required: []string{"max_per_message", "max_per_row", "data_max_bytes", "styles"}},
 				"direct_messages": {required: []string{"bot_can_start"}, optional: []string{"pages"}},
@@ -524,6 +535,9 @@ type Conn struct {
 	// A Page depends on the capabilities other replicas may have just
 	// read. Start from the versioned row, even within the cache lifetime.
 	page bool
+	// Optional message features also start from the versioned copy. A new
+	// Connection may still need its first successful read.
+	profile bool
 }
 
 // kept is a copy in memory, with the version of the Connection it was read for.
@@ -613,7 +627,7 @@ func (ic *InfoCache) keep(ctx context.Context, conn Conn, observed Stored, i Inf
 		if !ok {
 			// The Connection was deleted or replaced. A check can report
 			// the answer it got but a Page must not use the old client.
-			if conn.page {
+			if conn.page || conn.profile {
 				return Info{}, errors.New("the bridge connection changed during getInfo")
 			}
 			return i, nil
@@ -637,7 +651,7 @@ func (ic *InfoCache) copy(ctx context.Context, conn Conn) (Stored, bool, error) 
 	ic.mu.Lock()
 	k, ok := ic.copies[conn.ID]
 	ic.mu.Unlock()
-	if ok && k.version == conn.Version && !conn.page && ic.business.Now().Sub(k.stored.ReadAt) < ic.maxAge {
+	if ok && k.version == conn.Version && !conn.page && !conn.profile && ic.business.Now().Sub(k.stored.ReadAt) < ic.maxAge {
 		return k.stored, true, nil
 	}
 	cur, ok, err := ic.store.StoredInfo(ctx, conn)

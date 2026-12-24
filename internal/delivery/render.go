@@ -331,12 +331,14 @@ func (s *Service) desiredOf(ctx context.Context, db dbgen.DBTX, d Destination, r
 			target := s.profileTarget(d)
 			if target.NativePayload != nil {
 				m := messages.ShownButtons(rd.Message, d.Buttons, roots.SnoozeSeconds)
-				if d.Type == TypeBridge && d.Connection != nil && target.BridgeLimit == 0 {
-					limit, err := dbgen.New(db).ProfileConnectionLimit(ctx, dbgen.ProfileConnectionLimitParams{OrgID: s.orgID, ID: *d.Connection})
+				if d.Type == TypeBridge && d.Connection != nil && d.BridgeInfo == "" {
+					current, err := dbgen.New(db).ProfileBridgeTarget(ctx, dbgen.ProfileBridgeTargetParams{
+						OrgID: s.orgID, DestinationID: d.ID, ConnectionID: *d.Connection})
 					if err != nil {
-						return encoded{}, fmt.Errorf("read the Bridge profile limit: %w", err)
+						return encoded{}, fmt.Errorf("read the Bridge profile target: %w", err)
 					}
-					target.BridgeLimit = int(limit)
+					d.BridgeInfo, d.BridgeChannel = string(current.BridgeInfo), current.BridgeChannelID
+					target = s.profileTarget(d)
 				}
 				shown, hash, err := projectProfile(m, target)
 				if err != nil {
@@ -403,6 +405,7 @@ func (s *Service) compareStored(stored dbgen.GetDesiredMessageRow, msg encoded, 
 		return true, false
 	}
 	d.Type, d.Connection = stored.DestinationType, int8Of(stored.ConnectionID)
+	d.BridgeInfo, d.BridgeChannel = string(stored.BridgeInfo), stored.BridgeChannelID
 	if msg.profile && s.profileTarget != nil {
 		target := s.profileTarget(d)
 		if target.NativePayload != nil {

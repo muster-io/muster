@@ -358,7 +358,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		if b.DestinationId != nil && publicid.Normalize(*b.DestinationId) != publicid.Normalize(sendTo) {
 			return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select the Destination in the request path.")
 		}
-		if b.Channel != "mattermost" && b.Channel != "telegram" && b.Channel != "slack" {
+		if b.Channel != "mattermost" && b.Channel != "telegram" && b.Channel != "slack" && b.Channel != "bridge" {
 			return nil, errNoTester
 		}
 	}
@@ -447,6 +447,9 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	if b.Channel == "telegram" {
 		input.NativePayload = telegram.ProfilePayload(deref(d.TelegramChannelChatID), send)
 	}
+	if b.Channel == "bridge" && d.BridgeChannelID != nil {
+		input.NativePayload = bridge.ProfilePayload(target.info, *d.BridgeChannelID, send)
+	}
 	if b.Channel == "slack" {
 		input.NativePayload = slack.ProfilePayload(buildinfo.Version, deref(d.SlackChannelID), send)
 	}
@@ -472,8 +475,16 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 
-	if (b.Channel == "telegram" || b.Channel == "slack") && !send {
+	if (b.Channel == "telegram" || b.Channel == "slack" || b.Channel == "bridge") && !send && input.NativePayload != nil {
 		preview.Output = input.NativePayload(preview).Body
+		// A Bridge carries the linked title outside the CommonMark body.
+		if b.Channel == "bridge" && len(preview.Message.Blocks) != 0 && preview.Message.Blocks[0].Header != nil {
+			title := preview.Message.ProfileText(preview.Message.Blocks[0], format)
+			if preview.Output != "" {
+				title += "\n\n" + preview.Output
+			}
+			preview.Output = title
+		}
 	}
 	return &renderedDraft{out, resolved, preview, format, access}, nil
 }

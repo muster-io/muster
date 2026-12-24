@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getkin/kin-openapi/openapi3"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -290,5 +291,81 @@ func TestBridgeSchemaCopiesCompareMappings(t *testing.T) {
 	if diffs := compareCopies(api("BridgePress", "integer"), bridge); !slices.Contains(diffs,
 		`BridgePress differs from Press of bridge.yaml at "/properties/description/type"`) {
 		t.Fatalf("a property named description: %q", diffs)
+	}
+}
+
+// TestBridgeProfileContract parses the same schemas that the SDKs consume.
+// The legacy order stays closed even as structured kinds remain extensible.
+func TestBridgeProfileContract(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromFile("bridge.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, value any, valid bool) {
+		t.Helper()
+		s := doc.Components.Schemas[name]
+		if s == nil || s.Value == nil {
+			t.Fatalf("missing schema %s", name)
+		}
+		if err := s.Value.VisitJSON(value); (err == nil) != valid {
+			t.Errorf("%s with %#v: want valid=%t, got %v", name, value, valid, err)
+		}
+	}
+	for _, field := range []string{"structured_blocks", "edit_thread_replies"} {
+		check("Capabilities", map[string]any{field: true}, true)
+		check("Capabilities", map[string]any{field: "true"}, false)
+	}
+	check("Capabilities", map[string]any{}, true)
+	check("Capabilities", map[string]any{"structured_blocks": true, "edit_thread_replies": true}, true)
+	for _, kind := range []string{"fields", "text", "labels", "alerts"} {
+		check("LayoutBlock", kind, true)
+	}
+	check("LayoutBlock", "future", false)
+	blocks := []any{map[string]any{"id": "a", "kind": "future", "format": "plain", "fallback": "visible"}}
+	thread := map[string]any{"blocks": blocks}
+	root := map[string]any{"blocks": blocks, "show_number": false, "show_status_word": false}
+	compact := map[string]any{
+		"number": float64(7), "title": "DiskFull", "status": map[string]any{"key": "firing", "word": "Firing"},
+		"fields": []any{}, "summary": "", "description": "", "labels": []any{}, "alerts": nil, "notices": []any{},
+		"assignees": []any{}, "owner": nil, "links": []any{},
+	}
+	check("ThreadLayout", thread, true)
+	check("ThreadLayout", root, false)
+	check("ChannelLayout", thread, false)
+	check("ChannelLayout", root, true)
+	check("ChannelLayout", compact, true)
+	check("PageLayout", compact, true)
+	compact["blocks"] = blocks
+	check("ChannelLayout", compact, false)
+	maps.Copy(compact, root)
+	check("ChannelLayout", compact, true)
+	check("PageLayout", compact, false)
+	check("ThreadLayout", map[string]any{"blocks": append(blocks,
+		map[string]any{"id": "b", "kind": "future", "format": "plain", "fallback": "   "})}, false)
+
+	edit := map[string]any{"channel_id": "c", "message_id": "parent", "thread_ref": "t", "body": "edited", "buttons": []any{}}
+	check("ThreadReplyEditInput", edit, true)
+	edit["layout"] = thread
+	check("ThreadReplyEditInput", edit, true)
+	for _, key := range []string{"channel_id", "message_id", "thread_ref", "body", "buttons"} {
+		in := maps.Clone(edit)
+		delete(in, key)
+		check("ThreadReplyEditInput", in, false)
+	}
+	for k, v := range map[string]any{"notify": false, "mentions": []any{}} {
+		in := maps.Clone(edit)
+		in[k] = v
+		check("ThreadReplyEditInput", in, false)
+	}
+	testBridgeEditResponses(t)
+}
+
+func testBridgeEditResponses(t *testing.T) {
+	t.Helper()
+	paths := bridgeDoc(t)["paths"].(map[string]any)
+	root := paths["/v1/messages/{message_id}"].(map[string]any)["patch"].(map[string]any)
+	reply := paths["/v1/thread-replies/{reply_id}"].(map[string]any)["patch"].(map[string]any)
+	if reply["operationId"] != "editThreadReply" || !reflect.DeepEqual(root["responses"], reply["responses"]) {
+		t.Fatalf("Thread edit must share the Root edit success and problem contracts: %v", reply)
 	}
 }

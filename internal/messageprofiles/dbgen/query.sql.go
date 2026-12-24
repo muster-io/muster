@@ -128,6 +128,7 @@ SELECT EXISTS (
       AND o.version = $7
       AND ((d.type = 'mattermost' AND d.mattermost_channel_id = $8::text)
            OR (d.type = 'slack' AND d.slack_channel_id = $8)
+           OR (d.type = 'bridge' AND d.bridge_channel_id = $8)
            OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = $8
                AND d.telegram_discussion_chat_id::text = $9::text))
       AND ($10::text = '' OR EXISTS (

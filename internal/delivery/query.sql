@@ -227,9 +227,11 @@ RETURNING state;
 -- name: GetDesiredMessage :one
 SELECT d.desired_payload,
        (d.published_at IS NOT NULL OR (d.publication_started_at IS NOT NULL AND d.state = 'pending'))::boolean AS shown,
-       ds.type AS destination_type, ds.connection_id
+       ds.type AS destination_type, ds.connection_id, coalesce(ds.bridge_channel_id, '')::text AS bridge_channel_id,
+       c.bridge_info
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
+LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = ds.connection_id AND ds.type = 'bridge'
 WHERE d.org_id = @org_id AND d.id = @id;
 
 -- RefreshDesiredMessage writes the text and payload of a rendering that reads as the stored Desired state, whose hash
@@ -3937,10 +3939,13 @@ WHERE m.org_id = @org_id AND (c.type NOT IN ('slack', 'bridge') OR m.snooze_butt
   AND a.identity_space = @identity_space AND a.external_id = @external_id
 FOR SHARE OF m, u, r
 FOR KEY SHARE OF c;
--- name: ProfileConnectionLimit :one
-SELECT coalesce((bridge_info->'limits'->>'max_body_length')::bigint, 0)::bigint AS max_body_length
-FROM connections
-WHERE org_id = @org_id AND id = @id;
+
+-- Read the address and negotiated capabilities once for the whole projection, including all shortening attempts.
+-- name: ProfileBridgeTarget :one
+SELECT coalesce(d.bridge_channel_id, '')::text AS bridge_channel_id, c.bridge_info
+FROM destinations d
+JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
+WHERE d.org_id = @org_id AND d.id = @destination_id AND d.connection_id = @connection_id::bigint AND d.type = 'bridge';
 
 -- Keep the numeric event keys intact for mixed workers and Timeline previews.
 -- name: StoreReplyProfile :execrows

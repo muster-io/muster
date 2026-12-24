@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
@@ -172,6 +173,72 @@ func TestIntegrationProfileAccountLinks(t *testing.T) {
 		m, err := messages.ReadStoredMessage(payload)
 		if err != nil || stable() != before || m.FooterUsers[mentions.IdentitySpace(delivery.TypeMattermost, &f.conn)].Username != "alice_new" {
 			t.Fatalf("unrelated post lost retry data or scheduled an edit: %v %+v", err, m.FooterUsers)
+		}
+	})
+}
+
+// The negotiated Bridge copy is part of the target. A worker can repeat
+// the projection from JSONB after a capability change, even with no source.
+func TestIntegrationBridgeProfileProjection(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := setupLive(t, s)
+		conn, dest := l.bridgeDestination(t)
+		l.attach(t, dest)
+		l.a.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		l.b.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		const small = `{"capabilities":{},"limits":{"max_body_length":500}}`
+		const big = `{"capabilities":{"structured_blocks":true},"limits":{"max_body_length":1000}}`
+		save := func(info string) {
+			l.exec(t, `UPDATE connections SET bridge_info=$1::jsonb,bridge_info_read_at=$2 WHERE org_id=$3 AND id=$4`, info, t0, l.orgID, conn)
+		}
+		save(small)
+		low := map[string]any{"priority": "low", "text": strings.Repeat("界", 510)}
+		blocks := []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "details", Kind: "custom_text", Settings: low},
+			{ID: "keep", Kind: "custom_text", Settings: map[string]any{"text": "keep", "priority": "high"}}, {ID: "actions", Kind: "buttons"}}
+		l.renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) {
+			return &messages.Presentation{TimeZone: "UTC", Language: "en", Channels: map[string]messageprofiles.Channel{"bridge": {Blocks: blocks}}}, nil
+		})
+		l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business, Log: l.logger,
+			Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
+		l.groups.SetRerender(l.svc.Enqueue)
+		l.fire(t, "bridge", "Projection/a")
+		l.round(t, l.a)
+		read := func() (int64, messages.Message) {
+			t.Helper()
+			var version int64
+			var raw []byte
+			if err := l.d.Pool.QueryRow(t.Context(), `SELECT desired_version, desired_payload FROM deliveries WHERE org_id=$1 AND destination_id=$2`, l.orgID, dest).Scan(&version, &raw); err != nil {
+				t.Fatal(err)
+			}
+			m, err := messages.ReadStoredMessage(raw)
+			if err != nil || !m.HasProfile() {
+				t.Fatalf("%s: %v", raw, err)
+			}
+			return version, m
+		}
+		first, m := read()
+		if m.Body == nil || m.Body.Text != "keep" {
+			t.Fatalf("small %+v", m)
+		}
+		l.rec.Reset()
+		updates := l.updates()
+		low["text"] = strings.Repeat("林", 510)
+		l.rerender(t, updates, dest, `[]`)
+		version, saved := read()
+		if version != first || l.marked(t, dest) != 0 {
+			t.Fatal("private data caused an edit")
+		}
+		next := bridge.DeliveryProfileRequest(delivery.Destination{Connection: &conn, BridgeInfo: big})
+		wide, _, err := saved.ProjectProfile(next)
+		if err != nil || !strings.Contains(wide.Body.Text, "林") || strings.Contains(wide.Body.Text, "界") {
+			t.Fatalf("restart %v %+v", err, wide)
+		}
+		save(big)
+		l.rerender(t, updates, dest, `[]`)
+		l.round(t, l.b)
+		version, m = read()
+		if version != first+1 || l.rec.Count(deliverytest.MethodUpdate) != 1 || !strings.Contains(m.Body.Text, "林") {
+			t.Fatalf("changed budget %d %+v", version, m)
 		}
 	})
 }

@@ -396,9 +396,11 @@ func (m Message) FooterText(esc func(string) string) string {
 
 // Heading is #N and the title of the Alert Group, linked to its page.
 type Heading struct {
-	Number int64  `json:"number"`
-	Title  string `json:"title"`
-	URL    string `json:"url"`
+	Number int64 `json:"number"`
+	// A legacy Root template keeps its machine number even if a Bridge heading hides it.
+	HideNumber bool   `json:"hide_number,omitempty"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
 }
 
 // Label is a label or an annotation.

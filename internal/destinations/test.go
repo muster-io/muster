@@ -314,6 +314,8 @@ func (d Destination) ProfileAddress() (string, string) {
 		return deref(d.MattermostChannelID), ""
 	case TypeSlack:
 		return deref(d.SlackChannelID), ""
+	case TypeBridge:
+		return deref(d.BridgeChannelID), ""
 	case TypeTelegram:
 		channel, discussion := deref(d.TelegramChannelChatID), deref(d.TelegramDiscussionGroupID)
 		if channel != "" && channel != "0" && discussion != "" && discussion != "0" && channel != discussion {

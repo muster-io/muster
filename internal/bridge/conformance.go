@@ -128,6 +128,7 @@ type conformance struct {
 	postIn     gen.MessageInput
 	postID     string
 	threadRef  string
+	replyID    string
 	buttonsID  string
 	buttonData []string
 	person     *gen.Person
@@ -216,7 +217,9 @@ func (cn *conformance) steps() []conformanceStep {
 		{"replayed_key", m, cn.replayedKey}, {"buttons", m, cn.buttons}, {"edit", m, cn.edit},
 		{"thread_reply", m, cn.threadReply}, {"thread_ref", m, cn.threadRefStep},
 		{"forbidden_channel", m, cn.forbiddenChannel}, {"user_lookup", m, cn.userLookup},
-		{"direct_message", m, cn.directMessage}, {"direct_message_page", m, cn.directPage}, {"delete", m, cn.deleteStep}, {"poll", "", cn.poll},
+		{"direct_message", m, cn.directMessage}, {"direct_message_page", m, cn.directPage},
+		{"structured_blocks", m, cn.structuredBlocks}, {"edit_thread_reply", m, cn.editThreadReply},
+		{"delete", m, cn.deleteStep}, {"poll", "", cn.poll},
 		{"", "", cn.openListener}, {"press", m, cn.press}, {"push", m, cn.push}, {"answer", "", cn.answer},
 		{"notification", g, cn.notification}, {"notification_acknowledged", g, cn.notificationAcknowledged}}
 }
@@ -367,8 +370,12 @@ func (cn *conformance) reply(step, threadRef string) gen.ThreadReplyInput {
 	if threadRef != "" {
 		ref = nullable.NewNullableWithValue(threadRef)
 	}
-	return gen.ThreadReplyInput{ThreadRef: ref, Body: checkTitle + step, Buttons: []gen.Button{},
+	in := gen.ThreadReplyInput{ThreadRef: ref, Body: checkTitle + step, Buttons: []gen.Button{},
 		Mentions: []gen.Mention{}}
+	if cn.info.structured() {
+		in.Layout = checkThreadLayout(in.Body)
+	}
+	return in
 }
 
 // infoStep reads info and prints its roles after it passed.
@@ -464,7 +471,7 @@ func (cn *conformance) threadReply(ctx context.Context) {
 	}
 	out, r := cn.c.ReplyInThread(ctx, outbound.ClassInteractive, cn.postID, cn.key(step), cn.reply(step, ""))
 	if r.OK() {
-		cn.threadRef = out.ThreadRef
+		cn.threadRef, cn.replyID = out.ThreadRef, out.MessageId
 	}
 	if cn.status(step, r, http.StatusCreated) {
 		cn.pass(step)
@@ -479,6 +486,75 @@ func (cn *conformance) threadRefStep(ctx context.Context) {
 	}
 	_, r := cn.c.ReplyInThread(ctx, outbound.ClassInteractive, cn.postID, cn.key(step), cn.reply(step, cn.threadRef))
 	if cn.status(step, r, http.StatusCreated) {
+		cn.pass(step)
+	}
+}
+
+func checkThreadLayout(body string) *gen.ThreadLayout {
+	return &gen.ThreadLayout{Blocks: []gen.StructuredBlock{{Id: "event", Kind: "thread_event", Format: "plain", Text: &body, Fallback: body}}}
+}
+
+func (cn *conformance) currentFeature(ctx context.Context, step string, available func(Info) bool, feature string) (Info, bool) {
+	if !available(cn.info) {
+		cn.skip(step, "the bridge does not offer "+feature)
+		return Info{}, false
+	}
+	info, r := cn.c.GetInfo(ctx, outbound.ClassInteractive)
+	if !cn.status(step, r, http.StatusOK) {
+		return Info{}, false
+	}
+	if !info.HasRole(RoleMessenger) || !available(info) {
+		cn.skip(step, "the bridge no longer offers "+feature)
+		return Info{}, false
+	}
+	return info, true
+}
+
+func (cn *conformance) structuredBlocks(ctx context.Context) {
+	const step = "structured_blocks"
+	if _, ok := cn.currentFeature(ctx, step, Info.structured, step); !ok {
+		return
+	}
+	if cn.postID == "" {
+		cn.fail(step, "the post step failed")
+		return
+	}
+	in := cn.content(step, messages.ColourAcknowledged, []gen.Button{})
+	blocks := []gen.StructuredBlock{
+		{Id: "test_marker", Kind: "test_marker", Format: "plain", Text: new(messages.TestMark("en")), Fallback: messages.EscapeCommonMark(messages.TestMark("en"))},
+		{Id: "group", Kind: "labels", Format: "inline", Origin: new("group"), Items: &[]gen.StructuredItem{{Name: "cluster", Values: &[]gen.StructuredValue{{Value: "west"}}}}, Fallback: "cluster: west"},
+		{Id: "extension", Kind: "future_extension", Format: "plain", Fallback: checkBody},
+		{Id: "common", Kind: "labels", Format: "inline", Origin: new("common"), Items: &[]gen.StructuredItem{{Name: "region", Values: &[]gen.StructuredValue{{Value: "eu"}}}}, Fallback: "region: eu"},
+	}
+	in.Layout = &gen.Layout{Blocks: &blocks, ShowNumber: new(false), ShowStatusWord: new(false)}
+	var parts []string
+	for _, b := range blocks {
+		parts = append(parts, b.Fallback)
+	}
+	in.Body = strings.Join(parts, blockBreak)
+	_, r := cn.c.EditMessage(ctx, outbound.ClassInteractive, cn.postID, in)
+	if cn.status(step, r, http.StatusOK) {
+		cn.pass(step)
+	}
+}
+
+func (cn *conformance) editThreadReply(ctx context.Context) {
+	const step = "edit_thread_reply"
+	info, ok := cn.currentFeature(ctx, step, Info.editsReplies, "edit_thread_replies")
+	if !ok {
+		return
+	}
+	if cn.replyID == "" {
+		cn.fail(step, "the thread_reply step failed")
+		return
+	}
+	in := gen.ThreadReplyEditInput{ChannelId: cn.cfg.Channel, MessageId: cn.postID, ThreadRef: cn.threadRef,
+		Body: checkTitle + step, Buttons: []gen.Button{}}
+	if info.structured() {
+		in.Layout = checkThreadLayout(in.Body)
+	}
+	_, r := cn.c.EditThreadReply(ctx, outbound.ClassInteractive, cn.replyID, in)
+	if cn.status(step, r, http.StatusOK) {
 		cn.pass(step)
 	}
 }

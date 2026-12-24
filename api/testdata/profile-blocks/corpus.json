@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "features": [
+    {"structured_blocks":false,"edit_thread_replies":false,"root_layout":false,"thread_layout":false,"patch":false,"patch_layout":false},
+    {"structured_blocks":true,"edit_thread_replies":false,"root_layout":true,"thread_layout":true,"patch":false,"patch_layout":false},
+    {"structured_blocks":false,"edit_thread_replies":true,"root_layout":false,"thread_layout":false,"patch":true,"patch_layout":false},
+    {"structured_blocks":true,"edit_thread_replies":true,"root_layout":true,"thread_layout":true,"patch":true,"patch_layout":true}
+  ],
+  "refresh": [
+    {"case":"withdraw_edit","structured_blocks":true,"edit_thread_replies":false,"patch":false,"patch_layout":false},
+    {"case":"withdraw_blocks","structured_blocks":false,"edit_thread_replies":true,"patch":true,"patch_layout":false}
+  ],
+  "requests": {
+    "postMessage": {
+      "channel_id": "ch-alerts", "kind": "root", "notify": true,
+      "status": "firing", "color": "#d32f2f", "emoji": "🔴", "title": "Disk full",
+      "link": {"url": "https://muster.example.org/a", "label": "Muster"},
+      "body": "Complete body", "buttons": [{"label": "Ack", "style": "primary", "data": "a1.k1.c2ln"}], "mentions": []
+    },
+    "editMessage": {
+      "status": "firing", "color": "#d32f2f", "emoji": "🔴", "title": "Disk full",
+      "link": {"url": "https://muster.example.org/a", "label": "Muster"},
+      "body": "Complete body", "buttons": [{"label": "Ack", "style": "primary", "data": "a1.k1.c2ln"}]
+    },
+    "replyInThread": {
+      "thread_ref": "t-m1", "body": "Complete body", "notify": false, "buttons": [], "mentions": []
+    },
+    "editThreadReply": {
+      "channel_id": "ch-alerts", "message_id": "m1", "thread_ref": "t-m1", "body": "Complete body", "buttons": []
+    }
+  },
+  "success": {"postMessage": 201, "editMessage": 200, "replyInThread": 201, "editThreadReply": 200},
+  "legacy": {
+    "number": 1, "title": "Disk full", "status": {"key": "firing", "word": "Firing"},
+    "fields": [], "summary": "Complete body", "description": "", "labels": [], "alerts": null,
+    "notices": [], "assignees": [], "owner": null, "links": [], "order": ["fields", "text", "labels", "alerts"]
+  },
+  "cases": [
+    {"name":"old-body", "expected":"body", "display":["Complete body"]},
+    {"name":"old-complete", "root_only":true, "legacy":true, "expected":"legacy", "display":["Complete body"]},
+    {"name":"attached", "root_only":true, "legacy":true,
+     "blocks":[{"id":"s","kind":"service","format":"plain","text":"Attached to #7","fallback":"Attached to #7"}],
+     "body":"Attached to #7", "expected":"blocks", "display":["Attached to #7"]},
+    {"name":"unknown-middle",
+     "blocks":[
+       {"id":"one","kind":"labels","format":"inline","origin":"group","items":[{"name":"cluster","values":[{"value":"west"}]}],"fallback":"cluster: west"},
+       {"id":"two","kind":"future_extension","format":"v9","fallback":"**Future**"},
+       {"id":"three","kind":"labels","format":"inline","origin":"common","items":[{"name":"zone","values":[{"value":"a"}]}],"fallback":"zone: a"}
+     ], "body":"cluster: west\n\n**Future**\n\nzone: a", "expected":"blocks", "fallback_ids":["two"], "display":["cluster: west","**Future**","zone: a"]},
+    {"name":"mixed",
+     "blocks":[{"id":"mixed","kind":"alerts","format":"b","resolved_style":"emoji","rows":[
+       {"resolved":false,"labels":[{"name":"pod","values":[{"value":"a","links":[{"label":"log","url":"https://example.org/log"}]}]}]},
+       {"resolved":true,"resolved_emoji":"✅","annotations":[{"name":"summary","values":[{"value":"finished"}]}]}
+     ],"fallback":"[a](https://example.org/log)\n✅ finished"}],
+     "body":"[a](https://example.org/log)\n✅ finished", "expected":"blocks", "display":["[a](https://example.org/log)\n✅ finished"]},
+    {"name":"damaged-last",
+     "blocks":[{"id":"one","kind":"custom_text","format":"plain","text":"First","fallback":"First"},
+               {"id":"two","kind":"alerts","format":"b","fallback":"Second","rows":[{"resolved":"false"}]}],
+     "expected":"body","display":["Complete body"]},
+    {"name":"missing-fallback","blocks":[{"id":"one","kind":"custom_text","format":"plain","fallback":"First"},
+      {"id":"two","kind":"future_extension","format":"plain"}],"expected":"body","display":["Complete body"]},
+    {"name":"empty-fallback","blocks":[{"id":"one","kind":"custom_text","format":"plain","fallback":"  "}],"expected":"body","display":["Complete body"]},
+    {"name":"duplicate-id","blocks":[{"id":"one","kind":"future_extension","format":"plain","fallback":"First"},{"id":"one","kind":"future_extension","format":"plain","fallback":"Second"}],"expected":"body","display":["Complete body"]},
+    {"name":"missing-emoji","blocks":[{"id":"one","kind":"alerts","format":"b","fallback":"Row","rows":[{"resolved":true}]}],"expected":"body","display":["Complete body"]},
+    {"name":"invalid-layout","layout":"not an object","expected":"body","display":["Complete body"]},
+    {"name":"missing-required","layout":"not an object","omit":"body","expected":"reject","status":400,"display":[]},
+    {"name":"wrong-required","layout":"not an object","buttons":"wrong type","expected":"reject","status":400,"display":[]}
+  ],
+  "limits": {
+    "json_bytes":[{"size":4194303,"fits":true},{"size":4194304,"fits":true},{"size":4194305,"fits":false}],
+    "title_code_points":[{"size":511,"fits":true},{"size":512,"fits":true},{"size":513,"fits":false}],
+    "body_code_points":[500,4000,100000]
+  }
+}

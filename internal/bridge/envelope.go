@@ -72,7 +72,10 @@ func content(m messages.Message, i Info, head []string) gen.MessageContent {
 		Emoji: messages.StatusEmoji(m.Colour), Buttons: buttonsOf(m, i)}
 	rest := m
 	if h := m.Heading; h != nil {
-		c.Title = "#" + strconv.FormatInt(h.Number, 10) + " " + templates.StripTokens(h.Title)
+		c.Title = templates.StripTokens(h.Title)
+		if !h.HideNumber {
+			c.Title = "#" + strconv.FormatInt(h.Number, 10) + " " + c.Title
+		}
 		c.Link = gen.Link{Url: h.URL, Label: messages.T(m.Language, "link.open", nil)}
 	} else {
 		if len(m.Lines) > 0 {
@@ -85,7 +88,14 @@ func content(m messages.Message, i Info, head []string) gen.MessageContent {
 	c.Title = cutEnd(strings.TrimSpace(c.Title), maxTitle)
 	var fit messages.Fit
 	c.Body, fit = fitted(rest, i, head)
-	if messages.HasLayout(m) {
+	if m.Heading != nil && m.Heading.HideNumber {
+		// A successful legacy template owns the whole CommonMark body.
+		// Reconstructing fields from its frame would restore hidden data.
+		if i.structured() && strings.TrimSpace(c.Body) != "" {
+			blocks := []gen.StructuredBlock{{Id: "root_message", Kind: "custom_text", Format: "commonmark", Fallback: c.Body}}
+			c.Layout = &gen.Layout{Blocks: &blocks, ShowNumber: new(false), ShowStatusWord: new(false)}
+		}
+	} else if messages.HasLayout(m) {
 		l := layoutOf(m, fit.Short)
 		c.Layout = &l
 	}
@@ -184,22 +194,25 @@ func postInput(kind gen.MessageKind, channel string, c gen.MessageContent, notif
 		Notify: notify}
 }
 
+func threadReference(ref string) nullable.Nullable[string] {
+	if ref == "" {
+		return nullable.NewNullNullable[string]()
+	}
+	return nullable.NewNullableWithValue(ref)
+}
+
 // replyInput is the Thread reply m for a bridge whose info is i, under the Thread threadRef, null when it is empty,
 // with head — its Mention line, inside the Lead of a Page: "Step 1: [@Ivan](muster-mention:m1), you are needed"
 // (C-32.FR-9) — before its body and the Mentions its markers name; notify is a Loud reply.
 func replyInput(threadRef string, m messages.Message, i Info, head []string, list []gen.Mention,
 	notify bool) gen.ThreadReplyInput {
-	ref := nullable.NewNullNullable[string]()
-	if threadRef != "" {
-		ref = nullable.NewNullableWithValue(threadRef)
-	}
 	if list == nil {
 		list = []gen.Mention{}
 	}
 	if len(head) > 0 {
 		head = []string{m.MentionLine(head, " ", messages.EscapeCommonMark)}
 	}
-	return gen.ThreadReplyInput{ThreadRef: ref, Body: bodyOf(m, i, head), Buttons: buttonsOf(m, i),
+	return gen.ThreadReplyInput{ThreadRef: threadReference(threadRef), Body: bodyOf(m, i, head), Buttons: buttonsOf(m, i),
 		Mentions: list, Notify: notify}
 }
 

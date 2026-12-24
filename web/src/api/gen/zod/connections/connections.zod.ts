@@ -185,6 +185,8 @@ export const ListConnectionsResponse = zod.object({
   "name": zod.string().min(1).max(listConnectionsResponseItemsItemThreeTwoInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(listConnectionsResponseItemsItemThreeTwoInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),
@@ -582,6 +584,8 @@ export const CreateConnectionResponse = zod.union([zod.object({
   "name": zod.string().min(1).max(createConnectionResponseThreeTwoInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(createConnectionResponseThreeTwoInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),
@@ -818,6 +822,8 @@ export const CheckConnectionDraftResponse = zod.object({
   "name": zod.string().min(1).max(checkConnectionDraftResponseInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(checkConnectionDraftResponseInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),
@@ -1034,6 +1040,8 @@ export const GetConnectionResponse = zod.union([zod.object({
   "name": zod.string().min(1).max(getConnectionResponseThreeTwoInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(getConnectionResponseThreeTwoInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),
@@ -1440,6 +1448,8 @@ export const UpdateConnectionResponse = zod.union([zod.object({
   "name": zod.string().min(1).max(updateConnectionResponseThreeTwoInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(updateConnectionResponseThreeTwoInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),
@@ -1645,6 +1655,8 @@ export const CheckConnectionResponse = zod.object({
   "name": zod.string().min(1).max(checkConnectionResponseInfoOneMessengerNameMax).describe('The messenger\'s name as people know it; Muster shows it on the Connection and the Destinations.')
 }),
   "capabilities": zod.object({
+  "structured_blocks": zod.boolean().optional().describe('The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.'),
+  "edit_thread_replies": zod.boolean().optional().describe('The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.'),
   "buttons": zod.object({
   "max_per_message": zod.int().min(checkConnectionResponseInfoOneCapabilitiesButtonsMaxPerMessageMin).describe('Muster sends at most this many, dropping Snooze buttons first: the Snooze presets, then the durations from the longest.'),
   "max_per_row": zod.int().min(1),

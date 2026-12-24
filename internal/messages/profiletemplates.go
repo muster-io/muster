@@ -154,6 +154,11 @@ func profilePreviewTokens(text string, format Markup, line bool) string {
 			return EscapeMrkdwn(tokenText(t))
 		}))
 	}
+	if format == MarkupCommonMark {
+		return templates.ReplaceTokens(text, func(t templates.Token) string {
+			return EscapeCommonMark(tokenText(t))
+		})
+	}
 	if format == MarkupHTML || line && format == MarkupMarkdown {
 		return templates.ReplaceTokens(text, tokenText)
 	}
@@ -445,6 +450,9 @@ func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAtte
 	heading := ch.Blocks[0]
 	if heading.Kind != "heading" {
 		return nil
+	}
+	if markup == MarkupCommonMark && heading.Settings["show_number"] == false {
+		m.Heading.HideNumber = true
 	}
 	if heading.Settings["template"] == nil {
 		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))

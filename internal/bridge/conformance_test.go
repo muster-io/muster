@@ -36,7 +36,8 @@ import (
 // whose info declares no roles.
 var everyFeature = slices.Concat([]string{"PASS info", "ROLES messenger", "PASS channel_check", "PASS post",
 	"PASS replayed_key", "PASS buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref", "PASS forbidden_channel",
-	"PASS user_lookup", "PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages", "PASS delete", "PASS poll", "SKIP press: --no-interactive",
+	"PASS user_lookup", "PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages",
+	"SKIP structured_blocks: the bridge does not offer structured_blocks", "SKIP edit_thread_reply: the bridge does not offer edit_thread_replies", "PASS delete", "PASS poll", "SKIP press: --no-interactive",
 	"SKIP push: --no-interactive", "PASS answer"}, noGateway)
 
 // noGateway are the last lines of a run against a bridge without the role gateway.
@@ -343,6 +344,7 @@ func TestConformanceReducedFeatures(t *testing.T) {
 		"SKIP forbidden_channel: no --forbidden-channel", "SKIP user_lookup: the bridge looks up nobody",
 		"SKIP direct_message: the bridge does not offer direct_messages",
 		"SKIP direct_message_page: the bridge does not offer direct_messages.pages",
+		"SKIP structured_blocks: the bridge does not offer structured_blocks", "SKIP edit_thread_reply: the bridge does not offer edit_thread_replies",
 		"SKIP delete: the bridge does not offer delete", "PASS poll", "SKIP press: the bridge does not offer buttons",
 		"SKIP push: the bridge does not offer push", "PASS answer"}, noGateway))
 	if failed {
@@ -504,7 +506,7 @@ func TestConformanceInteractive(t *testing.T) {
 	if failed || push < 0 || wait != push+1 || len(strings.Fields(lines[push])) != 3 {
 		t.Fatalf("failed %v, lines %q", failed, w.lines)
 	}
-	sameLines(t, slices.Delete(slices.Clone(lines), push, wait+1), slices.Concat(everyFeature[:15],
+	sameLines(t, slices.Delete(slices.Clone(lines), push, wait+1), slices.Concat(everyFeature[:17],
 		[]string{"PASS press", "PASS push", "PASS answer"}, noGateway))
 	answers := f.Answers()
 	if len(answers) != 1 || answers[0].Bot != 2 || answers[0].EventType != "press" || answers[0].ShownAs != "ephemeral" ||
@@ -734,7 +736,7 @@ func TestConformanceKeepsSecrets(t *testing.T) {
 		ForbiddenChannel: "f", Handle: "h", Log: logging.New(&log, logging.LevelInfo)}
 	lines, failed := run(t, cfg)
 	all := strings.Join(lines, "\n") + log.String()
-	if !failed || len(lines) != 20 || !strings.Contains(all, "[redacted]") || strings.Contains(all, testToken) ||
+	if !failed || len(lines) != 22 || !strings.Contains(all, "[redacted]") || strings.Contains(all, testToken) ||
 		strings.Contains(all, testPushSecret) {
 		t.Fatalf("lines %q, log %s", lines, log.String())
 	}
@@ -896,7 +898,8 @@ var gatewayLines = []string{"PASS info", "ROLES gateway", "SKIP channel_check: "
 	"SKIP post: " + notMessenger, "SKIP replayed_key: " + notMessenger, "SKIP buttons: " + notMessenger,
 	"SKIP edit: " + notMessenger, "SKIP thread_reply: " + notMessenger, "SKIP thread_ref: " + notMessenger,
 	"SKIP forbidden_channel: " + notMessenger, "SKIP user_lookup: " + notMessenger,
-	"SKIP direct_message: " + notMessenger, "SKIP direct_message_page: " + notMessenger, "SKIP delete: " + notMessenger, "PASS poll",
+	"SKIP direct_message: " + notMessenger, "SKIP direct_message_page: " + notMessenger,
+	"SKIP structured_blocks: " + notMessenger, "SKIP edit_thread_reply: " + notMessenger, "SKIP delete: " + notMessenger, "PASS poll",
 	"SKIP press: " + notMessenger, "SKIP push: " + notMessenger, "PASS answer"}
 
 // gatewayConf is a run against the fake's gateway bot with the contact, without a channel.
@@ -969,7 +972,7 @@ func TestConformanceBothRoles(t *testing.T) {
 	cfg := conf(f, nil)
 	cfg.Contact = "+10000000001"
 	lines, failed := run(t, cfg)
-	want := slices.Concat([]string{"PASS info", "ROLES messenger gateway"}, everyFeature[2:18],
+	want := slices.Concat([]string{"PASS info", "ROLES messenger gateway"}, everyFeature[2:20],
 		[]string{"PASS notification", "SKIP notification_acknowledged: --no-interactive"})
 	sameLines(t, lines, want)
 	if failed {
@@ -1222,6 +1225,86 @@ func TestConformanceRefusesInvalidPage(t *testing.T) {
 					t.Fatalf("the probe edited a Page after an invalid send response: %s", fault.Body)
 				}
 			}
+		}
+	}
+}
+
+func TestConformanceProfileFlags(t *testing.T) {
+	for mask := range 4 {
+		blocks, edit := mask&1 != 0, mask&2 != 0
+		t.Run(fmt.Sprintf("blocks=%t/edit=%t", blocks, edit), func(t *testing.T) {
+			f := startFake(t)
+			caps := fakebridge.DefaultConfig().Capabilities
+			caps.StructuredBlocks, caps.EditThreadReplies = new(blocks), new(edit)
+			raw, err := json.Marshal(caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			configure(t, f, `{"capabilities":`+string(raw)+`}`)
+			lines, failed := run(t, conf(f, nil))
+			want := slices.Clone(everyFeature)
+			if blocks {
+				want[13] = "PASS structured_blocks"
+			}
+			if edit {
+				want[14] = "PASS edit_thread_reply"
+			}
+			sameLines(t, lines, want)
+			if failed {
+				t.Fatal("conformance failed")
+			}
+			m := f.Messages()[0]
+			if len(m.Replies) != 2 || len(m.Replies[1].Edits) != 0 || (m.Replies[0].Input.Layout != nil) != blocks ||
+				(len(m.Replies[0].Edits) == 1) != edit || (len(m.Edits) == 2) != blocks {
+				t.Fatalf("conformance operations %+v", m)
+			}
+			if edit {
+				got := m.Replies[0].Edits[0]
+				if got.ChannelId != m.ChannelID || got.MessageId != m.ID || got.ThreadRef != m.Replies[0].ThreadRef ||
+					(got.Layout != nil) != blocks {
+					t.Fatalf("wrong reply edit %+v", got)
+				}
+			}
+		})
+	}
+}
+
+// A bridge can withdraw editing during a check. A declared edit without
+// its handler is a failure. Neither case may create a replacement reply.
+func TestConformanceReplyEditWithdrawal(t *testing.T) {
+	for _, withdraw := range []bool{true, false} {
+		f := startFake(t)
+		origin, err := url.Parse(f.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxy := httputil.NewSingleHostReverseProxy(origin)
+		var checks, edits atomic.Int64
+		advertised := string(validInfo(t, profileFlags(false, true)))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/v1/info" && (checks.Add(1) == 1 || !withdraw):
+				answerJSON(http.StatusOK, "application/json", advertised)(w, r)
+			case strings.HasPrefix(r.URL.Path, "/v1/thread-replies/"):
+				edits.Add(1)
+				http.NotFound(w, r)
+			default:
+				proxy.ServeHTTP(w, r)
+			}
+		}))
+		cfg := conf(f, nil)
+		cfg.BaseURL = srv.URL
+		lines, failed := run(t, cfg)
+		srv.Close()
+		if len(f.Messages()[0].Replies) != 2 {
+			t.Fatal("unexpected replacement")
+		}
+		if withdraw {
+			if failed || edits.Load() != 0 || !slices.Contains(lines, "SKIP edit_thread_reply: the bridge no longer offers edit_thread_replies") {
+				t.Fatalf("withdrawn: %v", lines)
+			}
+		} else if !failed || edits.Load() != 1 || !strings.Contains(strings.Join(lines, "\n"), "FAIL edit_thread_reply:") {
+			t.Fatalf("missing handler: %v", lines)
 		}
 	}
 }

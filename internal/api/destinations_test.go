@@ -2335,7 +2335,7 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 		{strings.Replace(request, `"channel"`, `"destination_id":"`+telegramID+`","channel"`, 1), 422},
 		{strings.Replace(request, "mattermost", "telegram", 1), 422},
 		{strings.Replace(request, "mattermost", "slack", 1), 422},
-		{strings.Replace(request, "mattermost", "bridge", 1), 501},
+		{strings.Replace(request, "mattermost", "bridge", 1), 422},
 	} {
 		if a := post(c.body); a.status != c.status {
 			t.Errorf("%s returned %d %s", c.body, a.status, a.body)
