@@ -336,7 +336,7 @@ func TestStatistics(t *testing.T) {
 	}
 
 	// C-09.AC-30: the item "Unknown" adds up with By Route; as for an Alert Group acknowledged before the upgrade.
-	h.exec(t, `UPDATE alert_groups SET first_acknowledged_by_user_id = NULL WHERE public_id = '`+g4+`'`)
+	h.fixtureWrite(t, `UPDATE alert_groups SET first_acknowledged_by_user_id = NULL WHERE public_id = '`+g4+`'`)
 	if got := short(people(A, S)); got != "alice:3:0 bob:0:2 terraform:0:1 unknown:1:0" {
 		t.Errorf("with unknown = %s", got)
 	}

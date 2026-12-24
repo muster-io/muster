@@ -7,6 +7,23 @@ layer: L2
 depends_on: [S-301, S-270, S-271, S-272, S-273, S-256, S-239]
 covers: [C-44.FR-22, C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22, C-12.FR-1, C-12.FR-6]
 files_touched:
+  - test/e2e/message_settings_test.go
+  - test/e2e/attach_messages_test.go
+  - test/e2e/mattermost_test.go
+  - test/e2e/statistics_test.go
+  - test/e2e/route_message_layout_render_test.go
+  - test/e2e/team_evaluation_test.go
+  - test/e2e/apply_legacy_message_changes_test.go
+  - test/e2e/manage_message_profiles_test.go
+  - test/e2e/maintenance_window_timers_test.go
+  - test/e2e/message_profile_template_recovery_test.go
+  - test/e2e/thread_presentation_test.go
+  - web/e2e/statistics.spec.ts
+  - web/e2e/route-message.spec.ts
+  - web/e2e/alert-group-page.spec.ts
+  - web/e2e/support.ts
+  - test/load/dashboard.go
+  - test/load/main_test.go
   - internal/delivery/threads_test.go
   - internal/messages/default.go
   - internal/messageprofiles/projection.go
@@ -163,6 +180,12 @@ issue: 1005
 
 ## Verification
 
+For the original C-29/C-38 layout assertions start an isolated dev database under a real drain. Register a support-0 replica and delete its row before bootstrap. Hold the Organization's backfill row with `FOR KEY SHARE` for the scenario and check that both the phase and `getMe` still report backfill at each end. Never set the phase or adjust clocks in these scenarios. Keep ordinary `Start` active. Verify the four new payloads and repeated Labels independently on fresh active groups. The legacy preview and test request must still work on the active API.
+
+Use the same load client with no profile flag on 0.2.5 and with `-message-profile=compact` and `-message-profile=detailed` on fresh active installations. Select by system key before sampling and verify the ID returned by the new Route. For each run keep the same 50 webhooks/s, one minute, 10,000 Alerts, 1,000 Alert Groups. A skipped test cannot supply evidence. Independently check `dashboard-data` on a small separate dev database. Check both Routes, one matching presentation per summary, no delivery work and no changes to older rows. Keep the refusal of a database without the development key.
+
+Run the affected E2E fixtures with the active guard, including the old Thread replay and the retention cases on both web pages. The two role checks, upgrade checks and unmarked writer refusals must continue to use their original identities.
+
 Check the mixed catalogue with a token holding `message-profiles:read` (501) and an otherwise authenticated identity missing it (403). Check `TestProfileThreadCompactPointer` and `TestIntegrationProfileCompactPointer` with an expired Bridge edit window. After restart the pointer under the original Thread is Quiet and links to the new Root. Preserve an old queued plain pointer across activation and structure the pointer of an actual new Compact group.
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
@@ -171,7 +194,7 @@ Run `make upgrade-check` with the S-300 fixture and distinct executables. On Pos
 
 While mixed, save limit 3 on the candidate then 7 on 0.2.5. Check all channels, independent false and empty choices, legacy templates, the Default route and later Destinations. After activation exercise A at 3, B at 10, a language change with A closed and then both open, Reopen, independent resets, changed parent, moves and repeated claims.
 
-In dev compare a draft with two independently configured Labels blocks, an Alert line and both Route and channel changes through preview, test and the saved equivalent on all fakes. Add and resolve an Alert. Verify the original Root IDs and Thread addresses, Quiet edits, test markers and inert actions, template failure and recovery, Attach, Detach, Pages and gateway isolation. Compare the order, rendered text and serialized Desired state of a successful historical Line with 0.2.5. A failed Line substitutes only that Alert, preserves the channel failure and records recovery only on execution. Check an event with no visible rows in between. Keep separate legacy and active expectations in TestCompactLayout, TestBridgeLayout, TestLayoutPreview, TestLayoutTestMessage and TestBridgeAttachedLine. Include `web/e2e/route-message-layout-preview.spec.ts` and prove readiness without operator rights. Check the original request and the rejected draft separately on 0.2.5 and before activation. Check 1,001 Alerts, 3,000 links, link ownership after reductions and constant database and sandbox work across size candidates.
+In dev compare a draft with two independently configured Labels blocks, an Alert line and both Route and channel changes through preview, test and the saved equivalent on all fakes. Add and resolve an Alert. Verify the original Root IDs and Thread addresses, Quiet edits, test markers and inert actions, template failure and recovery, Attach, Detach, Pages and gateway isolation. Compare the order, rendered text and serialized Desired state of a successful historical Line with 0.2.5. A failed Line substitutes only that Alert, preserves the channel failure and records recovery only on execution. Check an event with no visible rows in between. Keep the original expectations in TestCompactLayout, TestBridgeLayout, TestBridgeLayoutOrder, TestRouteMessageLayoutRender and TestBridgeAttachedLine. Run TestLayoutPreview and TestLayoutTestMessage with the original request on an active server. Check current profiles with TestCompactLayoutActive, TestActivateMessageProfileDelivery and TestBridgeAttachedLineActive, including the service line of the main group, the attached line and the republished Root after Detach. Include `web/e2e/route-message-layout-preview.spec.ts` and prove readiness without operator rights. Check the original request and the rejected draft separately on 0.2.5 and before activation. Check the isolated and existing transaction paths in `TestProfilePoolWrites`. Exercise a Telegram copy arriving after a reply was deferred in `TestIntegrationProfileCopyWake`. Check both the wake and a second copy after activation. Compare `TestMessageSettingsRerender` with `TestMessageSettingsRerenderActive` for the Organization label keys and time zone, same-value saves and a Team rename with an explicit Teams field. Compare `TestAttachMessages` with `TestAttachMessagesLegacy`. Require the exact current and historical headings. In `TestLegacyGroupKeyAndTeamLabel` verify the committed Team before its independent evaluation, the default Compact labels and the explicitly selected Teams field. For the web Route controls keep the C-38 preview and test assertions and verify one ordered edit on the same live Root, including an explicit reset. Use `TestProfileLinksBeyondSampleOwnership` and `TestProfileLinksProjected3000` for 1,001 Alerts, 3,000 links, link ownership after reductions, retry after restart and constant database and sandbox work across size candidates.
 
 **Required separate load evidence.** Run after the automated checks release their ports. Follow the two isolated environments in the nightly load job at the candidate revision. Start a fresh `muster dev` with fake Mattermost, wait for readiness, select the profile under test and run `make load-test` against it. Save the ingestion and handoff reports and stop this fixture. Separately start the compose example with the candidate image, the C-01.FR-15 database settings and its metrics listener bound to loopback. Confirm readiness and collect peak working sets while running `make load-test LOAD_TEST_FLAGS=-destination=none` with the compose test identity and metrics URL. Save both peaks and the sum, check the NFR-3 budget explicitly and tear down the isolated fixture. Compare 0.2.5 and both candidate presets on equivalent data. Missing samples do not pass. The extra large Alert Group case is measured separately.
 
@@ -183,6 +206,11 @@ None.
 
 ## Notes
 
+- `LearnCopy` wakes replies through the pool after committing the copy. Give that separate guarded write its own short writer transaction. Keep the wake outside the copy lock. In the historical Route test pause the actual legacy work item in the database. Its `presentation_work` flag is false during backfill.
+- The immutable Compact preset owns its ordered blocks, including Started in the body. Earlier groups retain their original native fields. Keep the previous assertions unchanged under the isolated backfill fixture and exercise new groups separately. In the second settings scenario select Teams explicitly so a renamed Team remains visible. The real 0.2.5 process remains in the upgrade suite.
+- Scope transaction-local support 2 to the fixture writes that seed or age rows directly after activation. In Go these are the Mattermost lease, Team evaluation, Maintenance and legacy change jobs, old profile and template-error fixtures, statistics and Thread replay including the held ingest claim. In web they are the two retention dates, attribution in statistics and the Route template error. Leave general readers, pre-activation data, older writers and actual HTTP operations unchanged.
+- The dashboard load fixture creates synthetic groups directly. Reuse the existing presentation logic once per Route and batch inside its dev-only transaction. Copy only to that run's new rows of the same Organization, number range and Route. Check the row count so no incomplete batch can commit. This keeps the previous load scenario usable without adding a production delivery path.
+- The optional profile selector belongs to the L1 load client only. The separate memory measurement uses two working-set peaks, their sum in bytes and a maximum of 256,000,000 bytes. Record the tested commits and any missing observations in the pull request.
 - S-271 took physical migration 0094. Use 0095 for the activation fence. Move only the three pending reservations of S-287, S-288 and S-295 and update the register. Record the contract changes for `stories-sync` in the pull request.
 - The original file list missed transactions outside delivery, registration, the schema, compatibility reads and the real upgrade fixtures. Keep the stages independently verifiable in one change. Publishing the support level separately could activate while a reader still uses live settings or a worker cannot record its outcome. Extend the explicit paths before touching each additional writer.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.

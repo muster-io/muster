@@ -86,7 +86,8 @@ func ownerOf(t *testing.T, l *gen.Layout) string {
 // carries no layout; a body cut to `max_body_length` cuts the layout with it; a Route with its own root_message template
 // sends no layout; and `muster bridge check` sends a layout that the fake keeps.
 func TestBridgeLayout(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
 	r := h.Replicas[0]
 	e := newBRD(t, h, r)
 	e.people()
@@ -273,11 +274,27 @@ func (e *brd) lastContent(id string) (gen.MessageContent, []fakebridge.Reply) {
 // its status again, Quietly, with its buttons, a pointer reply under the line and the reply "Detached from #M by @…"
 // under the new one (C-22.FR-9).
 func TestBridgeAttachedLine(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
+	bridgeAttachedLine(t, h, false)
+}
+
+func TestBridgeAttachedLineActive(t *testing.T) {
+	bridgeAttachedLine(t, Start(t, DevProcess), true)
+}
+
+func bridgeAttachedLine(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newBRD(t, h, r)
 	e.people()
 	dest, _ := e.windowed("att")
+	if active {
+		caps := fakebridge.DefaultConfig().Capabilities
+		caps.StructuredBlocks = new(true)
+		e.configure(`{"capabilities":` + mustJSON(caps) + `}`)
+		e.checkEverywhere()
+	}
 	e.route("attm", "attm", []string{dest}, calm)
 	gm := e.start("m1", "PostgresPrimaryDown", "attm", "m1")
 	ga := e.start("a1", "CheckoutLatencyHigh", "att", "a1")
@@ -307,7 +324,14 @@ func TestBridgeAttachedLine(t *testing.T) {
 	}
 	eventually(t, "the line of the main alert group", func() bool {
 		c, _ := e.lastContent(main.ID)
-		return c.Layout != nil && slices.Contains(c.Layout.Notices, fmt.Sprintf("Attached: #%d", na))
+		notice := fmt.Sprintf("Attached: #%d", na)
+		if active {
+			return c.Layout != nil && c.Layout.Blocks != nil && strings.Count(c.Body, notice) == 1 &&
+				slices.ContainsFunc(*c.Layout.Blocks, func(b gen.StructuredBlock) bool {
+					return b.Kind == "service" && strings.Contains(b.Fallback, notice)
+				})
+		}
+		return c.Layout != nil && slices.Contains(c.Layout.Notices, notice)
 	})
 	if _, r := e.lastContent(main.ID); len(r) != 0 {
 		t.Errorf("the thread of the main alert group %+v", r)
@@ -341,7 +365,8 @@ func TestBridgeAttachedLine(t *testing.T) {
 	e.settled()
 	cur := got[1]
 	if cur.Envelope.Notify || cur.Envelope.Status != "firing" || len(cur.Envelope.Buttons) == 0 ||
-		cur.Envelope.Layout == nil || slices.Contains(cur.Envelope.Layout.Notices, line) {
+		cur.Envelope.Layout == nil || slices.Contains(cur.Envelope.Layout.Notices, line) ||
+		active && (cur.Envelope.Layout.Blocks == nil || strings.Contains(cur.Envelope.Body, line)) {
 		t.Errorf("the Root message published again %+v", cur.Envelope)
 	}
 	eventually(t, "the detached reply", func() bool {

@@ -441,7 +441,7 @@ func TestMessageProfileWriteValidation(t *testing.T) {
 	saved := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Detailed rows", "document": document()}), http.StatusCreated)
 	// Simulate a profile from an earlier writer. This invalid document can no
 	// longer be created through the API. A copy must still validate its source.
-	h.exec(t, `INSERT INTO message_profiles(org_id,public_id,name,format_version,document,created_at,updated_at)
+	h.fixtureWrite(t, `INSERT INTO message_profiles(org_id,public_id,name,format_version,document,created_at,updated_at)
 		SELECT id,'MP0000000000BB','Earlier document',1,
 		'{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},
 		 {"id":"MB0000000000AB","kind":"alerts","settings":{"format":"a","template":"{{ println \"first\" }}second"}}]}',

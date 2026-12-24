@@ -493,3 +493,51 @@ func TestIntegrationProfileQueueActivation(t *testing.T) {
 		}
 	})
 }
+
+// A replica can learn a copy after a reply has been deferred and the
+// Organization has switched. The post-lock wake uses the pool, so a test
+// inside the original transaction would miss a missing writer mark.
+func TestIntegrationProfileCopyWake(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), newProfileQueue(t, s)
+		dest := l.telegramChannel(t)
+		conn := l.count(t, "SELECT connection_id FROM destinations WHERE org_id=$1 AND id=$2", l.orgID, dest)
+		l.a.Adapters[delivery.TypeTelegram] = l.rec
+		l.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "501"}})
+		l.fire(t, "copy", "Copy/a")
+		l.round(t, l.a)
+		l.fire(t, "copy", "Copy/a", "Copy/b")
+		l.round(t, l.a)
+		pending := func(at time.Time) bool {
+			t.Helper()
+			return l.count(t, `SELECT count(*) FROM thread_replies WHERE org_id=$1 AND destination_id=$2
+				AND state='pending' AND next_attempt_at=$3 AND lease_owner IS NULL`, l.orgID, dest, at) == 1
+		}
+		now := l.business.Now()
+		if !pending(now.Add(delivery.CopyWait)) || l.rec.Count(deliverytest.MethodReply) != 0 {
+			t.Fatalf("the reply did not wait for the copy: %s", l.log)
+		}
+		finishProfileBackfill(t, l)
+		if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active || !pending(now.Add(delivery.CopyWait)) {
+			t.Fatalf("activation with a deferred reply: %v %v", active, err)
+		}
+		copyPost := delivery.Copy{ConnectionID: conn, ChannelChatID: -1001000000011, PostID: 501,
+			DiscussionChatID: -1001000000012, CopyID: 91, LearnedFrom: delivery.LearnedFromAutomaticForward}
+		if err := l.svc.LearnCopy(ctx, copyPost); err != nil || !pending(now) {
+			t.Fatalf("the committed copy did not wake the reply: %v", err)
+		}
+		l.rec.Script(deliverytest.MethodReply, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "92"}})
+		l.round(t, l.a)
+		if err := l.svc.LearnCopy(ctx, copyPost); err != nil {
+			t.Fatal(err)
+		}
+		l.round(t, l.a)
+		replies := only(l.rec.Calls(), deliverytest.MethodReply)
+		if len(replies) != 1 || replies[0].Root != (delivery.Root{MessageID: "501", ThreadAnchorID: "91"}) ||
+			replies[0].Destination.TelegramDiscussion != copyPost.DiscussionChatID ||
+			l.count(t, `SELECT count(*) FROM thread_replies WHERE org_id=$1 AND destination_id=$2 AND state='sent'
+				AND message_id='92'`, l.orgID, dest) != 1 {
+			t.Fatalf("wrong copy or duplicate reply: %+v\n%s", replies, l.log)
+		}
+	})
+}

@@ -152,7 +152,8 @@ func (e *brd) botMessages(n int) []fakebridge.Message {
 // `order`, to which delivery keeps posting too. A Route with its own root_message template sends no layout, so no
 // order; a body cut to a limit of 1000 cuts the description from the layout too and keeps its order and its fields.
 func TestBridgeLayoutOrder(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
 	e := newBRD(t, h, h.Replicas[0])
 	t.Cleanup(func() { restore(t, http.MethodPut, e.fb+"/config", `{"ignore_order":false}`) })
 	dest := e.destination("alerts", fakebridge.ChannelAlerts)

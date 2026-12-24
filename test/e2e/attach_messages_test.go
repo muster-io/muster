@@ -315,7 +315,17 @@ func (e *attachMessages) mmAnswer(res fakemattermost.PressResult) string {
 //     while the window lasts, and at its end the line is published there Quietly and no reply "The Maintenance window
 //     ended" is sent for #A3.
 func TestAttachMessages(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkAttachMessages(t, Start(t, DevProcess), true)
+}
+
+func TestAttachMessagesLegacy(t *testing.T) {
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
+	checkAttachMessages(t, h, false)
+}
+
+func checkAttachMessages(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := &attachMessages{timersEnv: reminderEnv(t, h, r)}
 	_, e.ivan = e.responder("ivan")
@@ -472,8 +482,12 @@ func TestAttachMessages(t *testing.T) {
 	t.Run("detach", func(t *testing.T) {
 		e := e.on(t)
 		e.detach(ga)
-		p := e.mmRoot(na, "— Acknowledged")
-		if names := actionNames(p.attachment(t)); !slices.Contains(names, "Unack") ||
+		title := fmt.Sprintf("#%d CheckoutLatencyHigh — Acknowledged", na)
+		if active {
+			title = fmt.Sprintf("🟠 #%d CheckoutLatencyHigh", na)
+		}
+		p := e.mmRoot(na, title)
+		if names := actionNames(p.attachment(t)); p.ID != attRoot.ID || p.title() != title || !slices.Contains(names, "Unack") ||
 			!slices.Contains(names, "Resolve") || !slices.ContainsFunc(names, func(n string) bool {
 			return strings.HasPrefix(n, "Snooze")
 		}) || strings.Contains(p.attachment(t).Text, line) {
@@ -497,7 +511,11 @@ func TestAttachMessages(t *testing.T) {
 		e.ivan.json(http.MethodPost, "/api/v1/alert-groups/"+gm+"/resolve", `{}`, http.StatusOK)
 		e.settle()
 		p := e.mmRoot(na, fmt.Sprintf("Resolved with #%d", nm))
-		if a := p.attachment(t); a.Title != fmt.Sprintf("#%d CheckoutLatencyHigh — Resolved", na) ||
+		title := fmt.Sprintf("#%d CheckoutLatencyHigh — Resolved", na)
+		if active {
+			title = fmt.Sprintf("🟢 #%d CheckoutLatencyHigh", na)
+		}
+		if a := p.attachment(t); p.ID != attRoot.ID || a.Title != title ||
 			strings.Contains(a.Text, line) {
 			t.Errorf("resolved with the main alert group %+v", a)
 		}

@@ -1406,7 +1406,7 @@ func TestMattermostRestart(t *testing.T) {
 	r.Stop(t)
 	// The row's lease runs on the real clock, which the development clock does not move; ending it stands in for the
 	// minute a restarted replica would otherwise wait.
-	h.exec(t, `UPDATE deliveries SET lease_until = now() WHERE lease_until IS NOT NULL`)
+	h.fixtureWrite(t, `UPDATE deliveries SET lease_until = now() WHERE lease_until IS NOT NULL`)
 	r.Start(t)
 	eventually(t, "the second post", func() bool { return len(e.roots(n)) == 2 })
 	eventually(t, "the possible duplicate", func() bool {

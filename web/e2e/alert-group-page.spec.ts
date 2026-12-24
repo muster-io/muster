@@ -34,6 +34,7 @@ import {
   shot,
   signIn,
   signInAdmin,
+  fixtureWrite,
   sql,
   waitAssignees,
   watchCsp,
@@ -260,7 +261,7 @@ test("shows the header, notices, Alerts, labels, Timeline and previous Alert Gro
 
   // 7. Details removed by retention: the resolved g2 as 91 days old. The shared development clock is not moved that
   // far, as the later specs keep dates relative to the real time; test/e2e covers the clock path.
-  await sql(
+  await fixtureWrite(
     `UPDATE alert_groups SET created_at = created_at - interval '91 days',
        resolved_at = resolved_at - interval '91 days', last_changed_at = last_changed_at - interval '91 days'
      WHERE public_id = $1`,

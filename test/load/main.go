@@ -88,6 +88,7 @@ type options struct {
 	duration, settle          time.Duration
 	groups, alerts            int
 	destination               string
+	messageProfile            string
 	scenario                  string
 	teams, teamUsers          int
 	maintenanceTeams          int
@@ -113,6 +114,7 @@ func parse(args []string, stderr io.Writer) (options, int) {
 	flags.IntVar(&o.alerts, "alerts", 10_000, "Alerts to bring, the same number in every Alert Group")
 	flags.StringVar(&o.destination, "destination", destinationMattermost,
 		"`mattermost` delivers to the fake Mattermost server and checks the delivery latency; none creates no Destination")
+	flags.StringVar(&o.messageProfile, "message-profile", "", "explicit l1 Message profile: compact or detailed; omit for the previous server")
 	flags.DurationVar(&o.settle, "settle", 5*time.Minute, "how long at most to wait for processing and delivery after sending")
 	flags.StringVar(&o.scenario, "scenario", scenarioL1,
 		"`l1` sends the storm alone; l2 also pages the people of -teams Teams through Escalation chains, Notification "+
@@ -154,6 +156,9 @@ func parse(args []string, stderr io.Writer) (options, int) {
 		return o, 2
 	case o.destination != destinationMattermost && o.destination != destinationNone:
 		fmt.Fprintln(stderr, "load test: -destination is mattermost or none")
+		return o, 2
+	case set["message-profile"] && (o.scenario != scenarioL1 || o.messageProfile != "compact" && o.messageProfile != "detailed"):
+		fmt.Fprintln(stderr, "load test: -message-profile is compact or detailed, for -scenario l1 only")
 		return o, 2
 	case !storm && o.scenario != scenarioDataset && o.scenario != scenarioLight && o.scenario != scenarioDashboard:
 		fmt.Fprintln(stderr, "load test: -scenario is l1, l2, dataset or light, or dashboard-data")
@@ -235,6 +240,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	s, err := provision(ctx, o, runName)
 	if err != nil {
 		return fail(err)
+	}
+	if s.profileID != "" {
+		fmt.Fprintf(stdout, "load test: Message profile %s (%s) on Route %s\n", o.messageProfile, s.profileID, s.route)
 	}
 	if err := fake.Register(fakealertmanager.Receiver{Name: receiverName, URL: endpoint, Token: s.token}); err != nil {
 		return fail(err)
@@ -318,6 +326,7 @@ type setup struct {
 	auth, session                   apiclient.RequestEditorFn
 	pat, token                      string
 	integration, route, destination string
+	profileID                       string
 	keptBack                        func(ctx context.Context) (int, error)
 }
 
@@ -345,6 +354,9 @@ func provision(ctx context.Context, o options, name string) (setup, error) {
 		return setup{}, err
 	}
 	s := setup{api: c, session: withSession, pat: pat.JSON201.Value, auth: bearer(pat.JSON201.Value)}
+	if s.profileID, err = s.selectProfile(ctx, o.messageProfile, me.JSON200.MessageProfilesReady); err != nil {
+		return setup{}, err
+	}
 
 	if s.integration, s.token, err = s.createIntegration(ctx, name); err != nil {
 		return setup{}, err
@@ -471,6 +483,42 @@ func fakeRateLimitOff(ctx context.Context, server string) error {
 	return nil
 }
 
+// selectProfile runs before sampling. The 0.2.5 baseline has neither a
+// readiness flag nor a catalogue and must get the original Route request.
+func (s setup) selectProfile(ctx context.Context, key string, ready *bool) (string, error) {
+	if key == "" {
+		return "", nil
+	}
+	if ready == nil || !*ready {
+		return "", errors.New("message profiles have not been activated")
+	}
+	params := &apiclient.ListMessageProfilesParams{Limit: new(500)}
+	var id string
+	for {
+		page, err := s.api.ListMessageProfilesWithResponse(ctx, params, s.auth)
+		if err = check("list the Message profiles", page, err, page != nil && page.JSON200 != nil); err != nil {
+			return "", err
+		}
+		for _, profile := range page.JSON200.Items {
+			if k, _ := profile.SystemKey.Get(); k == key {
+				if id != "" || profile.Id == "" {
+					return "", fmt.Errorf("ambiguous Message profile %q", key)
+				}
+				id = profile.Id
+			}
+		}
+		next, err := page.JSON200.NextCursor.Get()
+		if err != nil || next == "" {
+			break
+		}
+		params.Cursor = &next
+	}
+	if id == "" {
+		return "", fmt.Errorf("missing built-in Message profile %q", key)
+	}
+	return id, nil
+}
+
 // createRoute creates the Route of the run: the label load_run of the run, the Group key [alertname, cluster], the
 // Destination if there is one, and the first profile's policy with a Storm threshold above the run, which would
 // otherwise hold back the Root messages whose delivery it measures. In the l2 scenario it also delivers to the Teams
@@ -496,12 +544,24 @@ func (s setup) createRoute(ctx context.Context, o options, name string) (string,
 		"name": name, "urgent": false, "group_key": []string{"alertname", "cluster"},
 		"matchers":        []map[string]string{{"label": "load_run", "op": "=", "value": name}},
 		"destination_ids": destinations, "policy": policy}
+	if s.profileID != "" {
+		body["message_profile"] = map[string]string{"profile_id": s.profileID}
+	}
 	if o.scenario == scenarioL2 {
 		body["deliver_to_teams"], body["run_team_chains"] = true, true
 	}
 	route, err := s.api.CreateRouteWithBodyWithResponse(ctx, "application/json", jsonBody(body), s.auth)
 	if err = check("create the Route", route, err, route != nil && route.JSON201 != nil); err != nil {
 		return "", err
+	}
+	if s.profileID != "" {
+		var saved string
+		if profile := route.JSON201.MessageProfile; profile != nil {
+			saved, _ = profile.ProfileId.Get()
+		}
+		if saved != s.profileID {
+			return "", fmt.Errorf("created Route selected Message profile %q, expected %q", saved, s.profileID)
+		}
 	}
 	return route.JSON201.Id, nil
 }

@@ -818,5 +818,76 @@ func TestProfileLinksBeyondSampleOwnership(t *testing.T) {
 		if err != nil || out.Message.Body == nil || strings.Count(out.Message.Body.Text, want) != 2 || strings.Contains(out.Message.Body.Text, "/C/shared") {
 			t.Fatalf("pinned links: %+v %v", out.Message.Body, err)
 		}
+		reads, owners := store.reads, len(f.ownerReads)
+		m := out.Message
+		for _, shrink := range []bool{true, false, true} {
+			calls := 0
+			target := ProfileRequest{NativePayload: func(view ProfilePreview) ProfilePayload {
+				calls++
+				body := view.Message.ProfileBody(MarkupMarkdown)
+				if shrink && strings.Contains(body, want) {
+					body += strings.Repeat("x", 16384)
+				}
+				return ProfilePayload{Body: body}
+			}}
+			visible, budget, err := restoreProfile(t, m).ProjectProfile(target)
+			if err != nil || !budget.Fits || visible.Body == nil || calls < 1 {
+				t.Fatalf("owner projection: %v %+v", err, budget)
+			}
+			expected := 2
+			if shrink {
+				expected = 0
+				if calls < 2 {
+					t.Fatal("did not measure a reduction")
+				}
+			}
+			if strings.Count(visible.Body.Text, want) != expected || strings.Contains(visible.Body.Text, "/C/shared") ||
+				store.reads != reads || len(f.ownerReads) != owners {
+				t.Fatalf("wrong link owner or additional reads: %s", visible.Body.Text)
+			}
+			m = visible
+		}
+	}
+}
+
+func TestProfileLinksProjected3000(t *testing.T) {
+	g, in := sharedLinkSample()
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	r.links = r.links.(previewRuleService).Service
+	set, err := r.readProfileLinks(t.Context(), nil, profileLabels{src: g}, in.Blocks, false)
+	if err != nil || len(set.Links) != 3000 {
+		t.Fatalf("expected 3000 candidates: %v", err)
+	}
+	all := slices.Clone(set.Links)
+	in.links, in.prepare = set, true
+	frame, _ := r.frame(g, "en", false, LayoutSettings{})
+	m := r.renderProfile(ProfilePreview{}, g, in, profileData{}, settings{}, frame).Message
+	var first []ProfileLink
+	for i, extra := range []int{0, 2500, 0} {
+		calls := 0
+		prefix := strings.Repeat("x", extra)
+		target := ProfileRequest{NativePayload: func(view ProfilePreview) ProfilePayload {
+			calls++
+			return ProfilePayload{Body: prefix + view.Message.ProfileBody(MarkupHTML)}
+		}}
+		visible, budget, err := restoreProfile(t, m).ProjectProfile(target)
+		if err != nil || !budget.Fits || len(visible.Blocks) < 2 || calls > 16 || store.reads != 0 {
+			t.Fatalf("projection %d: %v %+v, %d measurements, %d reads", i, err, budget, calls, store.reads)
+		}
+		kept := visible.Blocks[1].Links
+		if len(kept) == 0 || len(kept) >= len(all) || i == 1 && len(kept) >= len(first) ||
+			i == 2 && !slices.Equal(kept, first) {
+			t.Fatalf("projection %d kept %d links, initial %d", i, len(kept), len(first))
+		}
+		for j, link := range kept {
+			if link.Href != all[j].URL {
+				t.Fatalf("link %d: got %s, want %s", j, link.Href, all[j].URL)
+			}
+		}
+		if i == 0 {
+			first = slices.Clone(kept)
+		}
+		t.Logf("projection %d kept %d of %d links in %d measurements", i, len(kept), len(all), calls)
+		m = visible
 	}
 }

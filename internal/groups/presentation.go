@@ -96,6 +96,17 @@ func pinLayouts(p *Presentation, previous messageprofiles.Legacy, compact *messa
 	}
 }
 
+// PinFixturePresentation lets the dev dashboard load fixture capture the
+// same presentation as grouping, in the transaction inserting the summary.
+func PinFixturePresentation(ctx context.Context, tx pgx.Tx, orgID, id int64) error {
+	q := newQueries(tx)
+	legacy, err := q.StartPresentation(ctx, orgID)
+	if err != nil {
+		return fmt.Errorf("lock the presentation phase: %w", err)
+	}
+	return pinPresentation(ctx, q, orgID, id, legacy)
+}
+
 func pinPresentation(ctx context.Context, q presentationQueries, orgID, id int64, legacy bool) error {
 	in, err := q.PresentationInputs(ctx, dbgen.PresentationInputsParams{OrgID: orgID, AlertGroupID: id, Legacy: legacy})
 	if err != nil {

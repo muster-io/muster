@@ -587,6 +587,12 @@ func (s poolQueries) RenewHeldReplyLease(ctx context.Context, arg dbgen.RenewHel
 	})
 }
 
+func (s poolQueries) WakeCopyReplies(ctx context.Context, arg dbgen.WakeCopyRepliesParams) (int64, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).WakeCopyReplies(ctx, arg)
+	})
+}
+
 func (s poolQueries) RecordDeliveryRetry(ctx context.Context, arg dbgen.RecordDeliveryRetryParams) (dbgen.RecordDeliveryRetryRow, error) {
 	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (dbgen.RecordDeliveryRetryRow, error) {
 		return dbgen.New(tx).RecordDeliveryRetry(ctx, arg)

@@ -142,7 +142,7 @@ func TestMessageProfileTemplateRecovery(t *testing.T) {
 		status(failures...)
 	}
 	editRoot("legacy {{ .AlertGroup.Title }}")
-	h.exec(t, "UPDATE routes SET template_error=template_error WHERE public_id='"+route+"'")
+	h.fixtureWrite(t, "UPDATE routes SET template_error=template_error WHERE public_id='"+route+"'")
 	marker := func() int64 {
 		return h.count(t, "SELECT count(*) FROM profile_template_projections p JOIN routes r ON r.org_id=p.org_id AND r.id=p.route_id WHERE r.public_id='"+route+"'")
 	}

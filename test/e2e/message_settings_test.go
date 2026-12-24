@@ -60,9 +60,27 @@ func messageSettingsDone(h *Harness, kind string) int {
 // edit; a second save of the same values writes no row and edits nothing; a rename of a Team edits the Root message of
 // the open Alert Group that has the Team once and not that of the Alert Group without it.
 func TestMessageSettingsRerender(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
+	checkMessageSettings(t, h, false)
+}
+
+func TestMessageSettingsRerenderActive(t *testing.T) {
+	checkMessageSettings(t, Start(t, DevProcess), true)
+}
+
+func checkMessageSettings(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	c, dests := newCompact(t, h, h.Replicas[0])
-	c.routeOf("Settings", "settings", []string{"alertname", "system", "severity"}, dests[:2], "")
+	route := c.routeOf("Settings", "settings", []string{"alertname", "system", "severity"}, dests[:2], "")
+	initial, severity, owner := "system=kubernetes · team=", "severity=warning", "owner=ops"
+	if active {
+		// Compact names teams only when the Route includes that field.
+		// The field claims an identical label value before the Labels block.
+		savedProfileRoute(impactRoute(t, h, c.api, route), selectTeamField)
+		c.settled()
+		initial, severity, owner = "system: kubernetes", "severity: warning", "owner: ops"
+	}
 	labels := func(team, pod, host string) map[string]string {
 		return map[string]string{"category": "settings", "system": "kubernetes", "severity": "warning", "team": team,
 			"owner": "ops", "pod": pod, "host": host}
@@ -73,7 +91,7 @@ func TestMessageSettingsRerender(t *testing.T) {
 		labels("search", "db-2", "node-d")))
 	for _, n := range []int{g1, g2} {
 		c.tgText(n)
-		if t1 := c.root(n).attachment(t).Text; !strings.Contains(t1, "system=kubernetes · team=") {
+		if t1 := c.root(n).attachment(t).Text; !strings.Contains(t1, initial) {
 			t.Fatalf("#%d before: %s", n, t1)
 		}
 	}
@@ -127,7 +145,7 @@ func TestMessageSettingsRerender(t *testing.T) {
 	}
 
 	quiet(t, "the severity label", put(func(m map[string]any) { m["severity_label"] = "priority" }),
-		both("severity=warning"), g1, g2)
+		both(severity), g1, g2)
 	// The Team "Operations" (slug ops) has no Alerts while the Team label is team; the Team label owner, whose value
 	// ops names it, brings it to both Alert Groups: the evaluation runs before the re-render, so that each Root message
 	// is edited once, with the Team and the new label line.
@@ -138,7 +156,7 @@ func TestMessageSettingsRerender(t *testing.T) {
 			h.count(t, `SELECT count(*) FROM deliveries WHERE state = 'pending'`) == 0
 	})
 	quiet(t, "the team label", put(func(m map[string]any) { m["team_label"] = "owner" }),
-		func(mm, tg string) bool { return both("owner=ops")(mm, tg) && both("Operations")(mm, tg) }, g1, g2)
+		func(mm, tg string) bool { return both(owner)(mm, tg) && both("Operations")(mm, tg) }, g1, g2)
 	if n := h.count(t, `SELECT count(*) FROM timeline_entries WHERE event = 'team_joined'
 		AND team_id = (SELECT id FROM teams WHERE slug = 'ops')`); n != 2 {
 		t.Errorf("the team label recorded %d team_joined of Operations, want 2", n)
@@ -187,6 +205,12 @@ func TestMessageSettingsRerender(t *testing.T) {
 	if n := messageSettingsDone(h, "team_name"); n != 1 {
 		t.Errorf("%d runs of team_name, want 1", n)
 	}
+}
+
+func selectTeamField(m profileJSON) {
+	delete(m, "message_profile")
+	m["own_message_layout"] = true
+	m["message_layout"].(profileJSON)["fields"] = []profileJSON{{"field": "started"}, {"field": "teams"}}
 }
 
 // fieldValues are the values of the fields of a Mattermost attachment, space-separated.

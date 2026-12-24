@@ -91,7 +91,7 @@ func TestThreadPresentation(t *testing.T) {
 	group := c.groupOf("Thread")
 	root := c.root(c.number(group))
 	c.settled()
-	h.exec(t, `UPDATE deliveries SET thread_batch_until=created_at+interval '5 minutes' WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
+	h.fixtureWrite(t, `UPDATE deliveries SET thread_batch_until=created_at+interval '5 minutes' WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
 	first := threadAlert("Thread", "same", "pod10", "eastold", start)
 	secondAlert := threadAlert("Thread", "same", "pod2", "westold", start)
 	send(firstToken, first)
@@ -114,7 +114,7 @@ func TestThreadPresentation(t *testing.T) {
 	first["status"], first["endsAt"] = "resolved", start.Add(2*time.Minute)
 	send(firstToken, first)
 	// Freeze the existing batch before the refire opens another collection.
-	h.exec(t, `UPDATE thread_replies SET state='pending' WHERE state='collecting'`)
+	h.fixtureWrite(t, `UPDATE thread_replies SET state='pending' WHERE state='collecting'`)
 	send(firstToken, threadAlert("Thread", "same", "refire", "again", start.Add(3*time.Minute)))
 	c.settled()
 	const waiting = ` FROM thread_replies WHERE event='alerts_added' AND cardinality(event_seqs)=2`
@@ -171,7 +171,7 @@ func TestThreadPresentation(t *testing.T) {
 	}
 	// A genuine 0.2.5 write names only the second event, when both
 	// Integrations were firing. It has no body and no private columns.
-	h.exec(t, `INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at)
+	h.fixtureWrite(t, `INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at)
  SELECT org_id,delivery_id,alert_group_id,destination_id,event,ARRAY[event_seqs[2]],'quiet','{}',fingerprints,'pending',created_at,created_at`+waiting+wakeThreadDelivery)
 	eventually(t, "unambiguous safe text for ambiguous old event", func() bool {
 		for _, reply := range c.replies(root.ID) {
@@ -181,7 +181,7 @@ func TestThreadPresentation(t *testing.T) {
 		}
 		return false
 	})
-	h.exec(t, fmt.Sprintf(`INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at,event_data)
+	h.fixtureWrite(t, fmt.Sprintf(`INSERT INTO thread_replies(org_id,delivery_id,alert_group_id,destination_id,event,event_seqs,loudness,mentions,fingerprints,state,next_attempt_at,created_at,event_data)
  SELECT org_id,delivery_id,alert_group_id,destination_id,event,ARRAY[event_seqs[2]],'quiet','{}',fingerprints,'pending',created_at,created_at,
  jsonb_build_object('%d',jsonb_set(event_data->'%d','{body}','"ready body"'))`, seq2, seq2)+waiting+wakeThreadDelivery)
 	eventually(t, "a saved body takes precedence", func() bool {
@@ -241,7 +241,7 @@ func TestLegacyThreadEvidence(t *testing.T) {
 		before := len(c.replies(root.ID))
 		// Check the input in the same statement that wakes delivery. A
 		// worker can already have cached the rendered reply by the next read.
-		if h.count(t, `WITH replay AS (UPDATE thread_replies SET event_data=NULL,state='pending',
+		if h.fixtureChangeCount(t, `WITH replay AS (UPDATE thread_replies SET event_data=NULL,state='pending',
 			sent_at=NULL,attempts=0,next_attempt_at=created_at`+filter+
 			` AND state='sent' AND lease_owner IS NULL`+wakeThreadDelivery+`, event_data)
 			SELECT count(*) FROM replay WHERE event_data IS NULL`) != 1 {
@@ -294,10 +294,10 @@ func TestLegacyThreadEvidence(t *testing.T) {
 	// receipts must precede the event and the second write must follow it.
 	claim := ` WHERE integration_id=(SELECT id FROM integrations WHERE public_id='` + c.integration + `')`
 	eventually(t, "hold the free ingest claim", func() bool {
-		return h.count(t, `WITH held AS (UPDATE ingest_claims SET lease_owner='test_hold',lease_until='2999-01-01T00:00:00Z'`+
+		return h.fixtureChangeCount(t, `WITH held AS (UPDATE ingest_claims SET lease_owner='test_hold',lease_until='2999-01-01T00:00:00Z'`+
 			claim+` AND lease_owner IS NULL RETURNING 1) SELECT count(*) FROM held`) == 1
 	})
-	h.exec(t, `UPDATE deliveries SET thread_batch_until=NULL WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
+	h.fixtureWrite(t, `UPDATE deliveries SET thread_batch_until=NULL WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
 	for _, value := range []string{"initial", "changed"} {
 		a := threadAlert("History", "queued", "queued", value, at)
 		a["generatorURL"] = "https://prom.example.org/" + value
@@ -311,7 +311,7 @@ func TestLegacyThreadEvidence(t *testing.T) {
 		t.Fatal("missing simultaneous pending receipts")
 	}
 	// Both receipt notifications could have arrived while the claim was held.
-	h.exec(t, `UPDATE ingest_claims SET lease_owner=NULL,lease_until=NULL`+claim+` AND lease_owner='test_hold'
+	h.fixtureWrite(t, `UPDATE ingest_claims SET lease_owner=NULL,lease_until=NULL`+claim+` AND lease_owner='test_hold'
 		RETURNING pg_notify('muster_snapshots',json_build_object('org_id',org_id,'integration_id',integration_id)::text)`)
 	eventually(t, "second update after the first event", func() bool {
 		return h.count(t, `SELECT count(*) FROM alerts a JOIN timeline_entries e ON a.org_id=e.org_id AND a.fingerprint=ANY(e.fingerprints)
@@ -319,7 +319,7 @@ func TestLegacyThreadEvidence(t *testing.T) {
 			AND e.event='alerts_added' AND a.first_seen_at<a.last_seen_at AND a.last_seen_at<e.at AND e.at<a.updated_at`) == 1
 	})
 	replay("alerts_added", "queued", "New alerts arrived.", true)
-	h.exec(t, `UPDATE deliveries SET thread_batch_until=NULL WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
+	h.fixtureWrite(t, `UPDATE deliveries SET thread_batch_until=NULL WHERE alert_group_id=(SELECT id FROM alert_groups WHERE public_id='`+group+`')`)
 	send(main, threadAlert("History", "unchanged", "control", "original", at))
 	replay("alerts_added", "unchanged", "https://prom.example.org/control", false)
 }

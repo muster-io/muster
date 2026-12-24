@@ -307,7 +307,7 @@ func TestTeamEvaluationAfterACrash(t *testing.T) {
 	}
 
 	// The lease runs on the real clock, which the development clock does not move; ending it stands in for the wait.
-	h.exec(t, `UPDATE open_group_updates SET lease_until = now()`)
+	h.fixtureWrite(t, `UPDATE open_group_updates SET lease_until = now()`)
 	b := h.StartReplica(t, ReplicaOptions{ListenApp: ":8080", ListenIngest: ":8081", ListenInternal: ":8082"})
 	eventually(t, "replica B to run the row", func() bool {
 		return h.count(t, `SELECT count(*) FROM open_group_updates`) == 0

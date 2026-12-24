@@ -14,9 +14,43 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/db"
 )
 
 const profileProgress = "/api/v1/message-profile-upgrade"
+
+// Only writes preparing test data use a current writer transaction. Leave
+// h.exec, ordinary reads and the previous executable's connections alone.
+func (h *Harness) changeFixture(t *testing.T, change func(pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if err := db.Write(ctx, conn, change); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *Harness) fixtureWrite(t *testing.T, query string) {
+	t.Helper()
+	h.changeFixture(t, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), query)
+		return err
+	})
+}
+
+func (h *Harness) fixtureChangeCount(t *testing.T, query string) int64 {
+	t.Helper()
+	var n int64
+	h.changeFixture(t, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), query).Scan(&n)
+	})
+	return n
+}
 
 func TestPresentationStatusScopes(t *testing.T) {
 	h := Start(t, DevProcess)

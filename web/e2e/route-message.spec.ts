@@ -33,13 +33,14 @@ import {
   fakeIntegration,
   fam,
   notify,
+  postEdits,
   removeIntegration,
   removeRoute,
   seedRouting,
   shot,
   signIn,
   signInAdmin,
-  sql,
+  fixtureWrite,
   watchCsp,
 } from "./support";
 
@@ -224,7 +225,7 @@ test("shows a Route whose template keeps failing in the editor and the Routes li
   const csp = watchCsp(page);
   podsRouteId = await createRoute("msg-pods", "msg-pods", ["alertname"]);
   // 9. No Destination type exists yet to make a template fail at delivery: the error state is set directly.
-  await sql(
+  await fixtureWrite(
     `UPDATE routes SET template_error_since = now(), template_error = $1, template_error_template = 'line'
      WHERE public_id = $2`,
     ['map has no entry for key "pod"', podsRouteId],
@@ -280,7 +281,7 @@ interface MattermostPost {
   channel_id: string;
   edit_at: number;
   message: string;
-  props: unknown;
+  props?: { attachments?: { text?: string }[] };
 }
 
 /** The posts of a channel of the fake Mattermost server whose attachment names the Alert. */
@@ -350,11 +351,29 @@ test("chooses the labels in the message, previews the compact layout for every m
       })
       .not.toBe("");
     const rootId = root?.id ?? "";
-    const before = JSON.stringify(root?.props);
-    expect(before).toContain("system=kubernetes");
-    expect(before).not.toContain("cluster=");
     const editedBefore = root?.edit_at ?? 0;
     const notifiedBefore = await notificationsOf(rootId);
+    const initialEdits = await postEdits(rootId);
+    const defaults = `system: kubernetes · team: ${seed.slugs.pay} · namespace: checkout`;
+    // The active Compact displays an inline Labels block. The original
+    // layout preview below still uses the key=value representation.
+    const checkLabels = async (edits: number, expected: string[]) => {
+      await expect
+        .poll(async () => {
+          const posts = await postsOf(channel, alertname);
+          const text = posts[0]?.props?.attachments?.[0]?.text;
+          return {
+            ids: posts.map((post) => post.id),
+            changes: (await postEdits(rootId)) - initialEdits,
+            labels: text
+              ?.split("\n")
+              .filter((line) => /(?:system|team|namespace|cluster): /.test(line)),
+          };
+        })
+        .toEqual({ ids: [rootId], changes: edits, labels: expected });
+      expect(await notificationsOf(rootId)).toBe(notifiedBefore);
+    };
+    await checkLabels(0, [defaults]);
 
     // 1. Routes → the Route → "Message" → "Labels in the message": the chips and the hint.
     await signInAdmin(page);
@@ -396,12 +415,10 @@ test("chooses the labels in the message, previews the compact layout for every m
     );
     await expect(rootTemplate.getByTestId("layout-mattermost")).not.toContainText("cluster=");
 
-    // 3. "Save": the open Root message is edited Quietly to show cluster=prod-eu.
+    // 3. Save the added label. Expect a single Quiet edit of the open Root message.
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page).toHaveURL(/\/routes$/);
-    await expect
-      .poll(async () => JSON.stringify((await postsOf(channel, alertname))[0]?.props))
-      .toContain("cluster=prod-eu");
+    await checkLabels(1, [`${defaults} · cluster: prod-eu`]);
     const after = (await postsOf(channel, alertname))[0];
     expect(after?.id, "the same post, edited").toBe(rootId);
     expect(after?.edit_at ?? 0).toBeGreaterThan(editedBefore);
@@ -490,9 +507,7 @@ test("chooses the labels in the message, previews the compact layout for every m
 
     // 5. "Reset to default" → "Save": the chips are the computed list again, and the message follows.
     await resetLabels(page);
-    await expect
-      .poll(async () => JSON.stringify((await postsOf(channel, alertname))[0]?.props))
-      .not.toContain("cluster=");
+    await checkLabels(2, [defaults]);
     await page.goto(`/routes/${routeId}`);
     await expect(page.getByTestId("message-label").first()).toBeVisible();
     expect(await labelNames(page)).toEqual(["system", "team", "namespace"]);
@@ -510,15 +525,11 @@ test("chooses the labels in the message, previews the compact layout for every m
     );
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page).toHaveURL(/\/routes$/);
-    await expect
-      .poll(async () => JSON.stringify((await postsOf(channel, alertname))[0]?.props))
-      .not.toContain("system=kubernetes");
+    await checkLabels(3, []);
     await page.goto(`/routes/${routeId}`);
     await expect(page.getByTestId("message-labels-empty")).toBeVisible();
     await resetLabels(page);
-    await expect
-      .poll(async () => JSON.stringify((await postsOf(channel, alertname))[0]?.props))
-      .toContain("system=kubernetes");
+    await checkLabels(4, [defaults]);
 
     // 7. Phone width: no sideways scroll, and the layout JSON scrolls inside itself.
     await page.setViewportSize({ width: 360, height: 740 });

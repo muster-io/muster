@@ -98,7 +98,8 @@ func (c *compact) settled() {
 // that alters no Root message edits none (C-38.AC-5). A Route that delivers to a Team's Destination renders its layout
 // there with the Team Destination's Mentions and button set, and its edit carries no Mention (C-38.FR-1).
 func TestRouteMessageLayoutRender(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
 	c, dests := newCompact(t, h, h.Replicas[0])
 	route := c.routeOf("Infrastructure", "infra", []string{"alertname", "system", "team"}, dests, "")
 	rt := layoutRoute{t: t, h: h, api: c.api, id: route, path: "/api/v1/routes/" + route}
@@ -280,14 +281,14 @@ func TestRouteMessageLayoutRender(t *testing.T) {
 	twelveRoot := c.root(twelve)
 	before := map[string]int{root.ID: len(c.patches(root.ID)), twelveRoot.ID: len(c.patches(twelveRoot.ID))}
 	tgBefore := map[int]int{n: len(c.tgPost(n).Edits), twelve: len(c.tgPost(twelve).Edits)}
-	wait, resume := pausePresentationClaim(t, h)
+	wait, resume := pauseRouteClaim(t, h, false)
 	final := messageLayout(`"alerts","fields","text","labels"`, acFields, false, true, 3)
 	put(withLayout(messageLayout(`"fields","text","alerts","labels"`, acFields, true, false, 3)))
 	wait()
 	put(withLayout(messageLayout(`"fields","alerts","text","labels"`, acFields, false, false, 3)))
 	put(withLayout(final))
 	pending := h.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'route_message_settings'
-		AND leased_by IS NULL`)
+		AND NOT presentation_work AND leased_by IS NULL`)
 	resume()
 	if pending != 1 {
 		t.Errorf("three saves left %d pending rows", pending)
