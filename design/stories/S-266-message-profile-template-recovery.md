@@ -17,6 +17,8 @@ files_touched:
   - test/upgrade/migrations_test.go
   - internal/messages/profiletemplates.go
   - internal/messages/profiletemplates_test.go
+  - internal/messages/texts/en.json
+  - internal/messages/texts/ru.json
   - internal/messages/templatefailures.go
   - internal/messages/templatefailures_test.go
   - internal/messages/templatefailures_integration_test.go
@@ -81,7 +83,7 @@ issue: 995
 ## Contracts
 
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-12, C-44.FR-33, C-44.AC-12.
-- `previewMessageProfile`, `TemplateBlock`, `profile_template_results`, `profile_template_failures`, `profile_result_failed`, `routes`, `timeline_entries`, `MusterTemplateError`, `muster_template_errors_total`, `ADR-0012`, `getSystemStatus`, `TemplateKind`, `ProfileTemplateFailure`.
+- `previewMessageProfile`, `TemplateBlock`, `profile_template_results`, `profile_template_failures`, `profile_template_projections`, `profile_result_failed`, `routes`, `timeline_entries`, `MusterTemplateError`, `muster_template_errors_total`, `ADR-0012`, `getSystemStatus`, `TemplateKind`, `ProfileTemplateFailure`.
 - Use flat domain packages and scoped queries. For a new operation update OpenAPI before generation. For a database change use expand/contract, update the schema and do not edit an applied migration.
 
 ## Steps
@@ -120,6 +122,15 @@ Root message and clears on its own success. Delay a result past bounded retentio
 GeneratorURL and trusted template Mentions on Loud and Quiet Mattermost messages. Verify a successful
 legacy body also recovers its separate Heading and keeps the selected buttons and exclusions.
 
+Keep the original Ack timeout warning through a failed Root message. Test both recovery orders,
+coincident diagnostics, writer changes, Route deletion and rollback. Remove the last template and
+repeat the render with hidden buttons and excluded fields. Move a group without recipients and remove
+its template before and after the move result. Neither action should publish a new message. Record
+a delayed result after the original Timeline partition has expired, then process another group.
+Keep later results for a blocked group behind its earliest attempt. Compare a multiline legacy Line
+on the Compact profile with its original output. Compare the Ack timeout preview with the live
+context at a displayed Alert limit of one. Check separate fallback wording in English and Russian.
+
 **Failure check.** A preview failure is local to the editor. A stale successful render cannot clear a newer error. A broken root never calls itself recursively or publishes all excluded labels.
 
 ## Open questions
@@ -127,6 +138,12 @@ legacy body also recovers its separate Heading and keeps the selected buttons an
 None.
 
 ## Notes
+
+- An inherited Route warning has no Alert Group or channel identity. Keep it on the Route until
+  its own slot recovers. A marker in the unapplied migration 0092 identifies only warnings projected
+  by the profile renderer. This keeps the transition compatible with older writers even when their
+  diagnostic text matches a profile code. Record delayed Timeline entries at application time while
+  retaining the original failure time on the cause. The protected fallback needs its own translations.
 
 - The review found a lock upgrade between grouping and Route error projection, and delivery paths
   without a shared after-commit callback. Expand 0092 with a durable result recorded in the same

@@ -327,7 +327,7 @@ ON CONFLICT (org_id, attempt) DO NOTHING;
 -- Skip an entire group while its oldest committed attempt is in flight.
 -- name: ClaimProfileAttempt :one
 SELECT t.* FROM profile_template_results t
-WHERE t.org_id = @org_id AND NOT EXISTS (
+WHERE t.org_id = @org_id AND t.attempt > @after_attempt AND NOT EXISTS (
     SELECT FROM profile_template_results earlier
     WHERE earlier.org_id = @org_id AND earlier.alert_group_id = t.alert_group_id
         AND earlier.attempt < t.attempt)
@@ -389,11 +389,20 @@ WHERE org_id = @org_id AND alert_group_id = @alert_group_id
 -- Lock the affected Routes in the same order on every replica, before taking
 -- the fresh READ COMMITTED snapshot for each oldest outstanding cause.
 -- name: LockProfileRoutes :many
-SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous
+SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous,
+       (deleted_at IS NOT NULL)::boolean AS deleted
 FROM routes r WHERE r.org_id = @org_id AND (r.id = ANY(@route_ids::bigint[]) OR r.id IN (
     SELECT f.route_id FROM profile_template_failures f
     WHERE f.org_id = @org_id AND f.alert_group_id = @alert_group_id AND f.since IS NOT NULL))
 ORDER BY id FOR NO KEY UPDATE;
+
+-- Always check in a fresh statement after waiting for the Route lock.
+-- name: HasProfileProjection :one
+SELECT EXISTS (SELECT FROM profile_template_projections
+               WHERE org_id = @org_id AND route_id = @route_id);
+
+-- name: MarkProfileProjection :exec
+INSERT INTO profile_template_projections (org_id, route_id) VALUES (@org_id, @route_id);
 
 -- name: ProjectProfileCause :one
 WITH oldest AS (

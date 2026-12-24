@@ -286,20 +286,13 @@ type SourceAlert struct {
 	Firing        bool
 }
 
-// Load reads the Alert Group groupID and its Alerts through db.
-func (r *Renderer) Load(ctx context.Context, db DBTX, groupID int64) (*Source, error) {
-	return r.withAlerts(ctx, db, groupID, r.loadGroup)
-}
-
-func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load func(context.Context, DBTX, int64) (*Source, error)) (*Source, error) {
-	src, err := load(ctx, db, groupID)
-	if err != nil {
-		return nil, err
-	}
+// readRenderAlerts supplies the same bounded context to live templates and
+// read-only notice previews, without evaluating links or touching delivery.
+func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) error {
 	rows, err := r.q(db).ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: r.orgID,
-		AlertGroupID: groupID, Lim: ReadAlerts})
+		AlertGroupID: src.ID, Lim: ReadAlerts})
 	if err != nil {
-		return nil, fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
+		return fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
 	}
 	for _, a := range rows {
 		src.TotalAlerts = a.Total
@@ -310,6 +303,22 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 			sa.EndsAt = &t
 		}
 		src.Alerts = append(src.Alerts, sa)
+	}
+	return nil
+}
+
+// Load reads the Alert Group groupID and its Alerts through db.
+func (r *Renderer) Load(ctx context.Context, db DBTX, groupID int64) (*Source, error) {
+	return r.withAlerts(ctx, db, groupID, r.loadGroup)
+}
+
+func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load func(context.Context, DBTX, int64) (*Source, error)) (*Source, error) {
+	src, err := load(ctx, db, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.readRenderAlerts(ctx, db, src); err != nil {
+		return nil, err
 	}
 	src.Teams = src.teamNames
 	if err := r.withLinks(ctx, db, src); err != nil {
@@ -569,7 +578,19 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 	if src.AttachedTo != nil {
 		return Rendered{Message: r.attachedLine(src, language(src.Route.Language), markup)}
 	}
-	return r.root(src.forMarkup(markup), markup, true)
+	if src.presentation == nil {
+		return r.root(src, markup, true)
+	}
+	if src.presentation.Unreadable {
+		return r.profileMinimum(src)
+	}
+	projected, buttons := src.forMarkup(markup).profileCompatibility(markup)
+	rd := r.root(projected, markup, buttons)
+	if !buttons {
+		rd.Message.Buttons = nil
+		rd.KeyID = ""
+	}
+	return rd
 }
 
 // root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout

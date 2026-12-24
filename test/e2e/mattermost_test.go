@@ -1069,7 +1069,7 @@ func TestMattermostMessages(t *testing.T) {
 		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`, "")
 		e.notify("t1", "first notification")
 		root := e.root(e.number(e.groupOf("tpl")))
-		if text := root.attachment(t).Text; !strings.Contains(text, "The message template of this Route failed") ||
+		if text := root.attachment(t).Text; !strings.Contains(text, "Muster could not render the configured message") || strings.Contains(text, "every label") ||
 			strings.Contains(text, "must-not-leak") || strings.Contains(text, "private_detail") || !strings.Contains(text, "Open in Muster") {
 			t.Errorf("fallback post %q", text)
 		}

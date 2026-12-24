@@ -58,7 +58,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	res := ProfilePreview{Sample: SampleExample}
 	// A concurrent Resolve or new Alert may change both the heading and
 	// membership. Pin all inputs together and release the pool before rendering.
-	content := in.Event == EventAckTimeout || (in.Event == EventAlertsAdded || in.Event == "") && slices.ContainsFunc(in.Blocks, needsProfileContent)
+	content := (in.Event == EventAlertsAdded || in.Event == "") && slices.ContainsFunc(in.Blocks, needsProfileContent)
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, r.db, opts, func(tx pgx.Tx) error {
 		q := r.q(tx)
@@ -85,6 +85,13 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			res.Sample = SampleStoredSnapshot
 		default:
 			src = r.example(set)
+		}
+		if err == nil && in.Event == EventAckTimeout {
+			if in.AlertGroupID != "" {
+				return r.readRenderAlerts(ctx, tx, src)
+			}
+			legacySnapshotOrder(src)
+			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
 		}
 		if err == nil && content {
 			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
@@ -119,7 +126,7 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 		section := profileSection(b, m, in.Format, in.Event)
 		switch {
 		case in.Event == EventAckTimeout && i == 0:
-			section = r.profileNotice(&sample, in, b.ID)
+			section = r.profileNotice(src, in, b.ID)
 		case in.Event == EventAlertsAdded && b.Kind == "alerts":
 			section = profileSection(b, m, in.Format, "")
 		case in.Event == "" && b.Settings["enabled"] != false && b.Kind != "alerts" && b.Settings["template"] != nil:

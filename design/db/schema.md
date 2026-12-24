@@ -2880,6 +2880,16 @@ statement checks current content, revision, Route and detail retention after the
 legacy document is unavailable until activation. A missing or stale pin discards the result.
 A valid result applies to the journal, Timeline, Route and Internal alert atomically with removal from
 the queue. A crash before commit leaves the result eligible for retry. Counters and logs follow commit.
+Use application time for the Timeline entry so a delayed result for an open Alert Group can be recorded
+after its original Timeline partition has expired. Keep the time of the render on the failure.
+If a transaction fails, another group may still run within this batch. Earlier work for the failed group
+remains ahead of every later attempt.
+
+`profile_template_projections` holds only the Organization and Route IDs of a currently installed
+profile projection. An unmarked Route warning belongs to the previous writer even if its diagnostic
+matches a profile code. Preserve its kind and time until its own template succeeds. Updating the warning
+or deleting the Route removes the marker. Only the worker that installs a profile warning inserts the
+marker again under the same Route lock in the same transaction. A hard deletion cascades.
 Cleanup processes bounded batches. No delivery transaction upgrades its shared Route lock.
 A null `since` records a successful slot's last accepted attempt to reject late failures.
 Retire a removed slot after validating the effective pin revision.

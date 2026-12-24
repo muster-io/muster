@@ -25,6 +25,7 @@ import (
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
 )
@@ -235,6 +236,73 @@ func TestIntegrationPresentationLegacyRead(t *testing.T) {
 		p, rev, err := groups.ReadPresentation(ctx, pool, e.orgID, id)
 		if err != nil || p == nil || !p.Legacy || rev != 0 || p.Root != "replacement" || len(p.DocumentHash) != 32 {
 			t.Fatalf("published legacy pin: %+v %v", p, err)
+		}
+	})
+}
+
+func TestIntegrationPresentationDelayedResult(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := setupPrune(t, s)
+		ctx, pool := t.Context(), e.d.Pool
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		first, second := e.group(t, e.orgID, "First", nil), e.group(t, e.orgID, "Second", nil)
+		reconcilePresentations(t, e.env)
+		old := t0.AddDate(-3, 0, 0)
+		exec(`CREATE TABLE timeline_entries_p202310 PARTITION OF timeline_entries
+        FOR VALUES FROM ('2023-10-01 00:00:00+00') TO ('2023-11-01 00:00:00+00')`)
+		exec("UPDATE alert_groups SET created_at=$2 WHERE org_id=$1", e.orgID, old)
+		exec(`UPDATE alert_group_presentations SET legacy=false,
+        document=document || '{"template_root_message":"{{ index .Alerts 90 }}"}'::jsonb WHERE org_id=$1`, e.orgID)
+		e.clock.Set(old)
+		r := messages.New(messages.Config{OrgID: e.orgID, DB: pool, Log: logging.New(e.log, logging.LevelInfo), Business: e.clock, Real: e.real, PublicURL: "https://muster.example.org"})
+		r.SetPinnedPresentations(func(ctx context.Context, db messages.DBTX, id int64) (*messages.Presentation, error) {
+			p, _, err := groups.ReadPresentation(ctx, db, e.orgID, id)
+			return p, err
+		})
+		for _, id := range []int64{first, first, second} {
+			src, err := r.Load(ctx, pool, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attempt, err := r.BeginProfileAttempt(ctx, pool, src)
+			if err != nil || attempt == nil {
+				t.Fatalf("attempt %v %v", attempt, err)
+			}
+			if _, err = r.ProfileRoot(ctx, pool, attempt, messages.MarkupMarkdown); err != nil {
+				t.Fatal(err)
+			}
+			if err = r.QueueProfileAttempt(ctx, pool, attempt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.clock.Set(t0)
+		exec("DROP TABLE timeline_entries_p202310")
+		blocked := errors.New("one unavailable group")
+		apply := func(block bool) (int, error) {
+			return r.ApplyProfileResults(ctx, 10, func(ctx context.Context, tx messages.DBTX, id int64, at time.Time, detail string) error {
+				if block && id == first {
+					return blocked
+				}
+				return groups.RecordSystemEntry(ctx, tx, groups.SystemEntry{OrgID: e.orgID, AlertGroupID: id, At: at, System: groups.SystemFallbackTemplateUsed, Detail: detail})
+			})
+		}
+		if n, err := apply(true); n != 1 || !errors.Is(err, blocked) ||
+			e.count(t, "SELECT count(*) FROM profile_template_results WHERE org_id=$1 AND alert_group_id=$2", e.orgID, first) != 2 ||
+			e.count(t, "SELECT count(*) FROM timeline_entries WHERE org_id=$1 AND alert_group_id=$2 AND at=$3", e.orgID, second, t0) != 1 {
+			t.Fatalf("blocked group held up another or lost its order: %d %v", n, err)
+		}
+		if n, err := apply(false); n != 2 || err != nil ||
+			e.count(t, "SELECT count(*) FROM timeline_entries WHERE org_id=$1 AND system_event='fallback_template_used' AND at=$2", e.orgID, t0) != 2 ||
+			e.count(t, "SELECT count(*) FROM profile_template_failures WHERE org_id=$1 AND since=$2", e.orgID, old) != 2 {
+			t.Fatalf("lost original failure time or delayed Timeline: %d %v", n, err)
 		}
 	})
 }

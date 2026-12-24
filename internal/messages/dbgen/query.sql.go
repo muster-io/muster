@@ -14,16 +14,21 @@ import (
 
 const claimProfileAttempt = `-- name: ClaimProfileAttempt :one
 SELECT t.org_id, t.attempt, t.alert_group_id, t.route_id, t.profile_id, t.content_revision, t.legacy, t.revision, t.document_hash, t.rendered_at, t.outcomes FROM profile_template_results t
-WHERE t.org_id = $1 AND NOT EXISTS (
+WHERE t.org_id = $1 AND t.attempt > $2 AND NOT EXISTS (
     SELECT FROM profile_template_results earlier
     WHERE earlier.org_id = $1 AND earlier.alert_group_id = t.alert_group_id
         AND earlier.attempt < t.attempt)
 ORDER BY t.attempt LIMIT 1 FOR UPDATE OF t SKIP LOCKED
 `
 
+type ClaimProfileAttemptParams struct {
+	OrgID        int64
+	AfterAttempt int64
+}
+
 // Skip an entire group while its oldest committed attempt is in flight.
-func (q *Queries) ClaimProfileAttempt(ctx context.Context, orgID int64) (ProfileTemplateResult, error) {
-	row := q.db.QueryRow(ctx, claimProfileAttempt, orgID)
+func (q *Queries) ClaimProfileAttempt(ctx context.Context, arg ClaimProfileAttemptParams) (ProfileTemplateResult, error) {
+	row := q.db.QueryRow(ctx, claimProfileAttempt, arg.OrgID, arg.AfterAttempt)
 	var i ProfileTemplateResult
 	err := row.Scan(
 		&i.OrgID,
@@ -793,6 +798,24 @@ func (q *Queries) GetSnapshotRetention(ctx context.Context, orgID int64) (int64,
 	return retention_stored_snapshots_days, err
 }
 
+const hasProfileProjection = `-- name: HasProfileProjection :one
+SELECT EXISTS (SELECT FROM profile_template_projections
+               WHERE org_id = $1 AND route_id = $2)
+`
+
+type HasProfileProjectionParams struct {
+	OrgID   int64
+	RouteID int64
+}
+
+// Always check in a fresh statement after waiting for the Route lock.
+func (q *Queries) HasProfileProjection(ctx context.Context, arg HasProfileProjectionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasProfileProjection, arg.OrgID, arg.RouteID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAlertsByFingerprint = `-- name: ListAlertsByFingerprint :many
 SELECT DISTINCT ON (a.fingerprint) a.fingerprint, a.labels, m.annotations, m.starts_at
 FROM alert_group_alerts m
@@ -1030,7 +1053,8 @@ func (q *Queries) LockProfilePin(ctx context.Context, arg LockProfilePinParams) 
 }
 
 const lockProfileRoutes = `-- name: LockProfileRoutes :many
-SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous
+SELECT id, public_id, name, coalesce(template_error_template,'')::text AS previous,
+       (deleted_at IS NOT NULL)::boolean AS deleted
 FROM routes r WHERE r.org_id = $1 AND (r.id = ANY($2::bigint[]) OR r.id IN (
     SELECT f.route_id FROM profile_template_failures f
     WHERE f.org_id = $1 AND f.alert_group_id = $3 AND f.since IS NOT NULL))
@@ -1048,6 +1072,7 @@ type LockProfileRoutesRow struct {
 	PublicID string
 	Name     string
 	Previous string
+	Deleted  bool
 }
 
 // Lock the affected Routes in the same order on every replica, before taking
@@ -1066,6 +1091,7 @@ func (q *Queries) LockProfileRoutes(ctx context.Context, arg LockProfileRoutesPa
 			&i.PublicID,
 			&i.Name,
 			&i.Previous,
+			&i.Deleted,
 		); err != nil {
 			return nil, err
 		}
@@ -1075,6 +1101,20 @@ func (q *Queries) LockProfileRoutes(ctx context.Context, arg LockProfileRoutesPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const markProfileProjection = `-- name: MarkProfileProjection :exec
+INSERT INTO profile_template_projections (org_id, route_id) VALUES ($1, $2)
+`
+
+type MarkProfileProjectionParams struct {
+	OrgID   int64
+	RouteID int64
+}
+
+func (q *Queries) MarkProfileProjection(ctx context.Context, arg MarkProfileProjectionParams) error {
+	_, err := q.db.Exec(ctx, markProfileProjection, arg.OrgID, arg.RouteID)
+	return err
 }
 
 const nextProfileAttempt = `-- name: NextProfileAttempt :one

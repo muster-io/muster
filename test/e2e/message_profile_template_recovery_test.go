@@ -146,21 +146,23 @@ func TestMessageProfileLegacyLine(t *testing.T) {
 	rt := impactRoute(t, h, c.api, c.routeOf("Line", "line", []string{"alertname"}, dests[:1], ""))
 	savedProfileRoute(rt, func(o profileJSON) {
 		delete(o, "message_profile")
-		o["policy"].(profileJSON)["templates"] = profileJSON{"line": `{{ mention "all" }} {{ .GeneratorURL }} {{ .Labels.pod }} @here`}
+		o["policy"].(profileJSON)["templates"] = profileJSON{"line": `{{ mention "all" }} {{ .GeneratorURL }} {{ .Labels.pod }}
+next {{ .Labels.pod }} @here`}
 	})
 	c.group("line", "LegacyLine")
 	for _, pod := range []string{"first", "second"} {
 		c.alert("line", pod, draftJSON(t, profileJSON{"cluster": "line", "category": "line", "pod": pod}), `,"generator_url":"https://prom.example.org/`+pod+`"`)
 	}
 	c.notify("line", "first notification")
-	number := c.number(c.groupOf("line"))
+	group := c.groupOf("line")
+	number := c.number(group)
 	post := c.root(number)
 	check := func(p mmPost, want string) {
 		t.Helper()
 		mentions, body := p.mentionsAndBody()
 		if p.ID != post.ID || mentions != want || strings.Contains(body, "@here") || strings.Contains(body, "@all") ||
 			strings.Count(body, "@\u200ball") != 2 || strings.Count(body, "@\u200bhere") != 2 ||
-			!strings.Contains(body, "https://prom.example.org/first first") || !strings.Contains(body, "https://prom.example.org/second second") {
+			!strings.Contains(body, "https://prom.example.org/first first\nnext first") || !strings.Contains(body, "https://prom.example.org/second second\nnext second") || !strings.Contains(body, "@\u200bhere\n@\u200ball") {
 			t.Fatalf("mentions %q, body %q", mentions, body)
 		}
 	}
@@ -171,6 +173,21 @@ func TestMessageProfileLegacyLine(t *testing.T) {
 	})
 	c.settled()
 	check(c.root(number), "")
+	eventually(t, "line results applied", func() bool { return h.count(t, "SELECT count(*) FROM profile_template_results") == 0 })
+	traffic := &layoutPreview{compact: c, h: h}
+	before := traffic.sends()
+	second := h.text(t, `SELECT a.labels->>'pod' FROM alert_group_alerts m JOIN alert_groups g ON g.id=m.alert_group_id JOIN alerts a ON a.id=m.alert_id
+        WHERE g.public_id='`+group+`' AND m.state='firing' ORDER BY m.starts_at,m.id LIMIT 1`)
+	doc := profileJSON{"ack_timeout_notice": "notice {{ (index .Alerts 1).Labels.pod }}", "blocks": []profileJSON{
+		{"id": "MB0000000000AA", "kind": "heading", "settings": profileJSON{}},
+		{"id": "MB0000000000AB", "kind": "alerts", "settings": profileJSON{"limit": 1}},
+		{"id": "MB0000000000AC", "kind": "buttons", "settings": profileJSON{}},
+	}}
+	draft := profileJSON{"channel": "mattermost", "alert_group_id": group, "document": doc, "event": "ack_timeout"}
+	out := c.api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+	if out["output"] != "notice "+second || traffic.sends() != before || h.count(t, "SELECT count(*) FROM profile_template_results") != 0 || h.count(t, "SELECT count(*) FROM profile_template_failures WHERE since IS NOT NULL") != 0 {
+		t.Fatalf("Ack timeout preview diverged or wrote a result: %v", out)
+	}
 }
 
 func TestMessageProfileTemplateOnDestinationGain(t *testing.T) {
@@ -215,4 +232,49 @@ func TestMessageProfileTemplateOnDestinationGain(t *testing.T) {
  WHERE g.public_id='`+group+`' AND f.channel='telegram' AND f.block_id='`+id+`' AND f.since IS NOT NULL`) == 1 &&
 			h.count(t, "SELECT count(*) FROM profile_template_results") == 0 && entries() == 1 && metric() == 1
 	})
+}
+
+func TestMessageProfileRetireWithoutDestinations(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	def := impactRoute(t, h, api, h.text(t, "SELECT public_id FROM routes WHERE is_default AND deleted_at IS NULL"))
+	const body = "second {{ (index .Alerts 1).Labels.pod }}"
+	set := func(value any) {
+		t.Helper()
+		savedProfileRoute(def, func(o profileJSON) {
+			delete(o, "message_profile")
+			o["policy"].(profileJSON)["templates"].(profileJSON)["root_message"] = value
+			o["destination_entries"] = []any{}
+		})
+	}
+	set(body)
+	route := c.routeOf("Retirement", "retire", []string{"alertname"}, dests[:1], body)
+	group := c.fire("retire", "Retirement", nil, map[string]string{"category": "retire", "pod": "only"})
+	c.root(c.number(group))
+	active := func(id string) bool {
+		return h.count(t, `SELECT count(*) FROM profile_template_failures f JOIN routes r ON r.org_id=f.org_id AND r.id=f.route_id
+        JOIN alert_groups g ON g.id=f.alert_group_id WHERE g.public_id='`+group+`' AND r.public_id='`+id+`' AND f.since IS NOT NULL`) == 1
+	}
+	eventually(t, "first failure", func() bool { return active(route) })
+	if moved := api.json(http.MethodPost, "/api/v1/routes/"+route+"/move-open-alert-groups", "", http.StatusOK)["moved"]; moved != float64(1) {
+		t.Fatalf("moved %v", moved)
+	}
+	c.settled()
+	eventually(t, "warning moved without a new recipient", func() bool {
+		return active(def.id) && !active(route) && h.count(t, "SELECT count(*) FROM thread_replies WHERE state='pending'") == 0
+	})
+	traffic := &layoutPreview{compact: c, h: h}
+	before := traffic.sends()
+	set(nil)
+	c.settled()
+	eventually(t, "retire the removed template without a render", func() bool {
+		return !active(def.id) && h.count(t, "SELECT count(*) FROM profile_template_results") == 0 &&
+			h.count(t, "SELECT count(*) FROM profile_template_projections") == 0 &&
+			h.count(t, "SELECT count(*) FROM routes WHERE template_error_since IS NOT NULL") == 0 &&
+			!slices.Contains(c.internalAlerts(), "MusterTemplateError")
+	})
+	if got := traffic.sends(); got != before {
+		t.Fatalf("removal sent %d messages", got-before)
+	}
 }

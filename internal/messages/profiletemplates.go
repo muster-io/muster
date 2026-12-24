@@ -169,6 +169,50 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 	return section
 }
 
+// profileCompatibility protects the C-38 frame and default body even
+// after removal of the final template and its tracking row. Keep the
+// template input intact. Filter only automatic label selection.
+func (src *Source) profileCompatibility(markup Markup) (*Source, bool) {
+	p := src.presentation
+	ch := p.Channels[channelName(markup)]
+	buttons := profileButtons(ch)
+	if len(p.Exclusions) == 0 {
+		return src, buttons
+	}
+	labels := profileLabels{exclusions: p.Exclusions}
+	hidden := func(key string) bool { return !labels.allowed(nil, key) }
+	out := *src
+	layout := src.Route.layout()
+	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
+		return f.Field == routing.FieldLabel && hidden(f.Label)
+	})
+	out.Route.Layout = &layout
+	out.Route.MessageLabels = slices.DeleteFunc(slices.Clone(src.Route.MessageLabels), hidden)
+	if src.Route.RootMessage == nil && src.Route.Line == nil && layout.ShowAlerts {
+		// The compact identifier can fall back to any differing key.
+		out.Alerts = slices.Clone(src.Alerts)
+		for i, a := range out.Alerts {
+			var filtered map[string]string
+			for k := range a.Labels {
+				if hidden(k) {
+					if filtered == nil {
+						filtered = maps.Clone(a.Labels)
+					}
+					delete(filtered, k)
+				}
+			}
+			if filtered != nil {
+				out.Alerts[i].Labels = filtered
+			}
+		}
+	}
+	return &out, buttons
+}
+
+func profileButtons(ch messageprofiles.Channel) bool {
+	return slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "buttons" && b.Settings["enabled"] != false })
+}
+
 // ProfileRoot runs only on the isolated reader. A working Route template
 // keeps its original context and frame. Its substitute never calls Root.
 func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, markup Markup) (Rendered, error) {
@@ -185,7 +229,7 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 		return r.profileMinimum(src), nil
 	}
 	ch := p.Channels[channel]
-	buttons := slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "buttons" && b.Settings["enabled"] != false })
+	buttons := profileButtons(ch)
 	if p.Root != "" {
 		rd := r.Root(src, markup)
 		a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
@@ -194,10 +238,6 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 			// bypass a separately templated Heading or leak label fields.
 			if err := r.profileRootFrame(ctx, db, a, ch, markup, &rd.Message); err != nil {
 				return Rendered{}, err
-			}
-			if !buttons {
-				rd.Message.Buttons = nil
-				rd.KeyID = ""
 			}
 			return rd, nil
 		}
@@ -214,6 +254,9 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 				if values == nil {
 					values = map[string]any{}
 				}
+				// A Route Line historically allows multiple lines and starts
+				// each Alert on its own line, even under Compact format A.
+				values["format"] = "d"
 				values["template"] = p.Line
 				in.Blocks[i].Settings = values
 			}
@@ -223,7 +266,7 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	if err != nil {
 		return Rendered{}, err
 	}
-	m, key := r.frame(src, language(src.Route.Language), true, LayoutSettings{})
+	m, key := r.frame(src, language(src.Route.Language), buttons, LayoutSettings{})
 	m.StatusStyles = &p.Styles
 	if !buttons {
 		m.Buttons = nil
@@ -251,7 +294,7 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 		m.Body = &Body{Text: strings.Join(body, "\n"), Markup: markup}
 	}
 	if p.Root != "" {
-		m.Notices = append([]string{T(m.Language, "fallback.notice", nil)}, m.Notices...)
+		m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
 	}
 	return Rendered{Message: m, KeyID: key}, nil
 }
@@ -267,14 +310,6 @@ func applyHeader(m *Message, h *HeaderBlock) {
 func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAttempt, ch messageprofiles.Channel, markup Markup, m *Message) error {
 	src := a.src
 	p := src.presentation
-	// A compatibility projection can still include a field naming a
-	// label that the pinned Organization now excludes.
-	layout := src.forMarkup(markup).Route.layout()
-	labels := profileLabels{exclusions: p.Exclusions}
-	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
-		return f.Field == routing.FieldLabel && !labels.allowed(nil, f.Label)
-	})
-	m.Fields = fields(src, m.Language, layout)
 	if len(ch.Blocks) == 0 {
 		return nil
 	}
@@ -306,6 +341,6 @@ func (r *Renderer) profileMinimum(src *Source) Rendered {
 	m, _ := r.frame(src, language(src.Route.Language), false, LayoutSettings{})
 	m.Heading.Title = ""
 	m.Buttons = nil
-	m.Notices = append([]string{T(m.Language, "fallback.notice", nil)}, m.Notices...)
+	m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
 	return Rendered{Message: m}
 }

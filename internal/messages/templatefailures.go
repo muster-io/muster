@@ -115,7 +115,7 @@ func (p *Presentation) sources() map[templatePart]string {
 // neither a sequence value nor a per-render database record.
 func (r *Renderer) BeginProfileAttempt(ctx context.Context, db DBTX, src *Source) (*ProfileAttempt, error) {
 	p := src.presentation
-	if p == nil || !p.Unreadable && !p.Tracked && src.Route.ErrorTemplate == "" && len(p.sources()) == 0 {
+	if p == nil || !p.Unreadable && !p.Tracked && len(p.sources()) == 0 {
 		return nil, nil
 	}
 	n, err := dbgen.New(db).NextProfileAttempt(ctx)
@@ -136,12 +136,13 @@ func sourceHash(text string) []byte {
 }
 
 type profileChanges struct {
-	save     []dbgen.SaveProfileAttemptParams
-	retire   []dbgen.RetireProfilePartParams
-	transfer []dbgen.TransferProfilePartParams
-	routes   []int64
-	failed   []templatePart
-	started  []Failure
+	recoveredRoute int64 // inherited Route warning whose original slot succeeded
+	save           []dbgen.SaveProfileAttemptParams
+	retire         []dbgen.RetireProfilePartParams
+	transfer       []dbgen.TransferProfilePartParams
+	routes         []int64
+	failed         []templatePart
+	started        []Failure
 }
 
 // Reconcile all known slots, including a second channel absent from this
@@ -210,6 +211,7 @@ func (a *ProfileAttempt) changes(orgID int64, now time.Time, prior []dbgen.Profi
 		// A warning from before expansion has no occurrence ID. Only its own
 		// kind rendering successfully reconciles that old flag.
 		if !res.failed && a.src.Route.ErrorTemplate == key.slot && key.block == "" {
+			out.recoveredRoute = route
 			out.routes = append(out.routes, route)
 		}
 		out.save = append(out.save, update)
@@ -275,36 +277,47 @@ type ProfileTimeline func(context.Context, DBTX, int64, time.Time, string) error
 // other groups, but cannot skip the oldest committed result of this group.
 // Each application is one short transaction. A rollback leaves it pending.
 func (r *Renderer) ApplyProfileResults(ctx context.Context, limit int, record ProfileTimeline) (int, error) {
-	for n := range limit {
-		var work bool
+	var applied int
+	var failed error
+	params := dbgen.ClaimProfileAttemptParams{OrgID: r.orgID}
+	for range limit {
+		var attempt int64
 		var after func(context.Context)
 		err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
-			result, err := q.ClaimProfileAttempt(ctx, r.orgID)
+			result, err := q.ClaimProfileAttempt(ctx, params)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil
 			}
 			if err != nil {
 				return err
 			}
-			work = true
+			attempt = result.Attempt
 			after, err = r.applyProfileResult(ctx, tx, result, record)
 			if err != nil {
 				return err
 			}
-			return q.FinishProfileAttempt(ctx, dbgen.FinishProfileAttemptParams{OrgID: r.orgID, Attempt: result.Attempt})
+			return q.FinishProfileAttempt(ctx, dbgen.FinishProfileAttemptParams{OrgID: r.orgID, Attempt: attempt})
 		})
 		if err != nil {
-			return n, fmt.Errorf("apply profile template result: %w", err)
+			failed = errors.Join(failed, fmt.Errorf("apply profile template result: %w", err))
+			if attempt == 0 || ctx.Err() != nil {
+				break
+			}
+			// Try another group this pass. The failed attempt remains in
+			// the earlier-row check, so later attempts of its group wait.
+			params.AfterAttempt = attempt
+			continue
 		}
-		if !work {
-			return n, nil
+		if attempt == 0 {
+			break
 		}
+		applied++
 		if after != nil {
 			after(ctx)
 		}
 	}
-	return limit, nil
+	return applied, failed
 }
 
 func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen.ProfileTemplateResult, record ProfileTimeline) (func(context.Context), error) {
@@ -370,12 +383,12 @@ func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen
 	if err := changes.write(ctx, q); err != nil {
 		return nil, fmt.Errorf("record profile attempts: %w", err)
 	}
-	recovered, err := r.projectCauses(ctx, db, routes, changes.routes, now)
+	recovered, err := r.projectCauses(ctx, db, routes, changes.routes, changes.recoveredRoute, now)
 	if err != nil {
 		return nil, err
 	}
 	for _, failure := range changes.started {
-		if err := record(ctx, db, id, result.RenderedAt, failure.Detail()); err != nil {
+		if err := record(ctx, db, id, now, failure.Detail()); err != nil {
 			return nil, err
 		}
 	}
@@ -389,7 +402,7 @@ func (r *Renderer) applyProfileResult(ctx context.Context, db DBTX, result dbgen
 	}, nil
 }
 
-func (r *Renderer) projectCauses(ctx context.Context, db DBTX, routes []dbgen.LockProfileRoutesRow, ids []int64, now time.Time) (func(context.Context), error) {
+func (r *Renderer) projectCauses(ctx context.Context, db DBTX, routes []dbgen.LockProfileRoutesRow, ids []int64, recoveredRoute int64, now time.Time) (func(context.Context), error) {
 	var cleared []dbgen.LockProfileRoutesRow
 	if len(ids) != 0 {
 		q := dbgen.New(db)
@@ -397,9 +410,25 @@ func (r *Renderer) projectCauses(ctx context.Context, db DBTX, routes []dbgen.Lo
 			if !slices.Contains(ids, route.ID) {
 				continue
 			}
+			// Only our own projection may be replaced. The preceding
+			// writer may own an older warning with the same diagnostic.
+			if route.Previous != "" && !route.Deleted && route.ID != recoveredRoute {
+				ours, err := q.HasProfileProjection(ctx, dbgen.HasProfileProjectionParams{OrgID: r.orgID, RouteID: route.ID})
+				if err != nil {
+					return nil, err
+				}
+				if !ours {
+					continue
+				}
+			}
 			kind, err := q.ProjectProfileCause(ctx, dbgen.ProjectProfileCauseParams{OrgID: r.orgID, RouteID: route.ID})
 			if err != nil {
 				return nil, fmt.Errorf("update profile warning: %w", err)
+			}
+			if kind != "" {
+				if err := q.MarkProfileProjection(ctx, dbgen.MarkProfileProjectionParams{OrgID: r.orgID, RouteID: route.ID}); err != nil {
+					return nil, err
+				}
 			}
 			switch {
 			case kind != "" && kind != route.Previous:
@@ -446,7 +475,7 @@ func (r *Renderer) ExpireProfileAttempts(ctx context.Context, now time.Time) err
 			}
 			work = len(expired) > 0
 			if slices.ContainsFunc(expired, func(row dbgen.ExpireProfileAttemptsRow) bool { return row.Since.Valid }) {
-				after, err = r.projectCauses(ctx, tx, routes, []int64{id}, now)
+				after, err = r.projectCauses(ctx, tx, routes, []int64{id}, 0, now)
 			}
 			return err
 		})
@@ -459,15 +488,18 @@ func (r *Renderer) ExpireProfileAttempts(ctx context.Context, now time.Time) err
 	}
 }
 
-// MoveProfileAttempts handles a move that has no Root message to render.
-func (r *Renderer) MoveProfileAttempts(ctx context.Context, db DBTX, groupID int64) error {
+// ReconcileProfileAttempts retires removed parts and transfers existing
+// causes even when a move or configuration edit reaches no Destination.
+// No slot ran, so this change cannot claim a successful render.
+func (r *Renderer) ReconcileProfileAttempts(ctx context.Context, db DBTX, groupID, routeID int64) error {
 	if r.pinned == nil {
 		return nil
 	}
-	src, err := r.loadGroup(ctx, db, groupID)
-	if err != nil || src.presentation == nil || !src.presentation.Tracked {
+	p, err := r.pinned(ctx, db, groupID)
+	if err != nil || p == nil || !p.Tracked {
 		return err
 	}
+	src := &Source{ID: groupID, Route: RouteRef{ID: routeID}, presentation: p}
 	a, err := r.BeginProfileAttempt(ctx, db, src)
 	if err != nil {
 		return err

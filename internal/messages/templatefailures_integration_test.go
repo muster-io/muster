@@ -79,6 +79,9 @@ func newProfileFixture(t *testing.T, s dbtest.Server) *profileFixture {
 		}
 		return n
 	}
+	// Exercise both the render date and the later retention pass.
+	exec("CREATE TABLE profile_internal_snapshots PARTITION OF stored_snapshots DEFAULT")
+	exec("CREATE TABLE profile_internal_bodies PARTITION OF snapshot_bodies DEFAULT")
 	fallback := number("SELECT id FROM routes WHERE org_id=$1 AND is_default", org.ID)
 	route := number(`INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
             grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
@@ -195,6 +198,9 @@ func TestIntegrationProfileTemplateRecovery(t *testing.T) {
 			if got := number("SELECT coalesce(sum(id),0)::bigint FROM routes WHERE org_id=$1 AND template_error_template='root_message'", org); got != target {
 				t.Fatalf("Route %d, want %d", got, target)
 			}
+			if got := number("SELECT coalesce(sum(route_id),0)::bigint FROM profile_template_projections WHERE org_id=$1", org); got != target {
+				t.Fatalf("marked Route %d, want %d", got, target)
+			}
 		}
 
 		rollback := errors.New("rollback")
@@ -259,6 +265,9 @@ func TestIntegrationProfileTemplateRecovery(t *testing.T) {
 		exec("UPDATE alert_groups SET route_id=$2 WHERE org_id=$1 AND id=$3", org, fallback, group)
 		src.Route.ID = fallback
 		exec("UPDATE routes SET deleted_at=$2 WHERE org_id=$1 AND id=$3", org, t0, route)
+		if number("SELECT count(*) FROM profile_template_projections WHERE org_id=$1", org) != 0 {
+			t.Fatal("deleted Route retained projection marker")
+		}
 		finish(start(), 0)
 		check(2, fallback)
 		pin.Channels["mattermost"].Blocks[1].Settings["enabled"] = false
@@ -297,34 +306,119 @@ func TestIntegrationProfileTemplateRecovery(t *testing.T) {
 
 func TestIntegrationProfileMigratedNotice(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
-		f := newProfileFixture(t, s)
-		ctx := t.Context()
-		f.exec("UPDATE routes SET template_error_since=$2,template_error='old',template_error_template='ack_timeout_notice' WHERE org_id=$1 AND id=$3", f.org, t0, f.route)
-		if err := f.r.internal.Raise(ctx, f.r.q(f.pool), t0, internalalerts.TemplateError, internalalerts.Entity{ID: f.src.Route.PublicID, Name: "profile"}, map[string]string{"template": TemplateAckTimeoutNotice}); err != nil {
-			t.Fatal(err)
+		for _, order := range []string{"root-success-only", "root-first", "notice-first", "previous-writer"} {
+			t.Run(order, func(t *testing.T) {
+				f := newProfileFixture(t, s)
+				ctx := t.Context()
+				markers := func() int64 {
+					return f.number("SELECT count(*) FROM profile_template_projections WHERE org_id=$1", f.org)
+				}
+				if markers() != 0 {
+					t.Fatal("ordinary Route was marked")
+				}
+				root := templatePart{"mattermost", "", TemplateRootMessage}
+				if order == "previous-writer" {
+					f.finish(f.start(root), 1)
+					if markers() != 1 {
+						t.Fatal("missing initial profile marker")
+					}
+				}
+				// An earlier binary can write the same diagnostic text.
+				since := t0.Add(-time.Hour)
+				f.exec("UPDATE routes SET template_error_since=$2,template_error='template_execution_failed',template_error_template='ack_timeout_notice' WHERE org_id=$1 AND id=$3", f.org, since, f.route)
+				if err := f.r.internal.Raise(ctx, f.r.q(f.pool), t0, internalalerts.TemplateError, internalalerts.Entity{ID: f.src.Route.PublicID, Name: "profile"}, map[string]string{"template": TemplateAckTimeoutNotice}); err != nil {
+					t.Fatal(err)
+				}
+				success := func(slot string) {
+					t.Helper()
+					a := f.start()
+					k := templatePart{"mattermost", "", slot}
+					a.record(k, f.pin.sources()[k], false)
+					f.finish(a, 0)
+				}
+				resolved := func() int64 {
+					return f.number(`SELECT count(*) FROM stored_snapshots s JOIN snapshot_bodies b ON b.org_id=s.org_id AND b.body_sha256=s.body_sha256 AND b.body_day=s.body_day
+            WHERE s.org_id=$1 AND convert_from(b.body,'UTF8')::jsonb->>'status'='resolved'`, f.org)
+				}
+				inherited := func() {
+					t.Helper()
+					if f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_template='ack_timeout_notice' AND template_error_since=$2", f.org, since) != 1 || markers() != 0 || resolved() != 0 {
+						t.Fatal("inherited warning lost or marked as a projection")
+					}
+				}
+				inherited()
+				if order != "previous-writer" && order != "root-success-only" {
+					f.finish(f.start(root), 1)
+				}
+				f.pin.Tracked = order != "root-success-only"
+				inherited()
+				if order == "notice-first" {
+					success(TemplateAckTimeoutNotice)
+					if markers() != 1 || resolved() != 0 || f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_template='root_message' AND template_error_since=$2", f.org, t0) != 1 {
+						t.Fatal("root failure was not promoted")
+					}
+					success(TemplateRootMessage)
+				} else {
+					success(TemplateRootMessage)
+					f.pin.Tracked = true
+					inherited()
+					success(TemplateAckTimeoutNotice)
+				}
+				success(TemplateAckTimeoutNotice)
+				if markers() != 0 || resolved() != 1 || f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_since IS NOT NULL", f.org) != 0 {
+					t.Fatal("warning and Internal alert did not resolve exactly once")
+				}
+			})
 		}
-		success := func(slot string) {
-			t.Helper()
-			a := f.start()
-			k := templatePart{"mattermost", "", slot}
-			a.record(k, f.pin.sources()[k], false)
-			f.finish(a, 0)
-		}
-		warning := func() int64 {
-			return f.number("SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_template='ack_timeout_notice'", f.org)
-		}
-		snapshots := func() int64 {
-			return f.number("SELECT count(*) FROM stored_snapshots WHERE org_id=$1 AND source='internal'", f.org)
-		}
-		success(TemplateRootMessage)
-		if warning() != 1 || snapshots() != 1 {
-			t.Fatal("root cleared migrated notice")
-		}
-		f.pin.Tracked = true
-		success(TemplateAckTimeoutNotice)
-		success(TemplateAckTimeoutNotice)
-		if warning() != 0 || snapshots() != 2 || f.number(`SELECT count(*) FROM snapshot_bodies WHERE org_id=$1 AND convert_from(body,'UTF8')::jsonb->>'status'='resolved'`, f.org) != 1 {
-			t.Fatal("migrated warning and Internal alert did not resolve together exactly once")
+	})
+}
+
+func TestIntegrationProfileRetireWithoutDestinations(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		for _, order := range []string{"before-move-result", "after-move-result"} {
+			t.Run(order, func(t *testing.T) {
+				f := newProfileFixture(t, s)
+				reconcile := func() {
+					t.Helper()
+					if err := f.r.ReconcileProfileAttempts(t.Context(), f.pool, f.group, f.fallback); err != nil {
+						t.Fatal(err)
+					}
+				}
+				reconcile()
+				if f.number("SELECT count(*) FROM profile_template_results WHERE org_id=$1", f.org) != 0 {
+					t.Fatal("untracked render added work")
+				}
+				f.finish(f.start(templatePart{"mattermost", "", TemplateRootMessage}), 1)
+				f.pin.Tracked = true
+				f.exec("UPDATE alert_groups SET route_id=$2 WHERE org_id=$1", f.org, f.fallback)
+				reconcile()
+				if order == "after-move-result" {
+					f.drain(0)
+					if f.number("SELECT count(*) FROM profile_template_projections WHERE org_id=$1 AND route_id=$2", f.org, f.fallback) != 1 {
+						t.Fatal("move lost projection")
+					}
+				}
+				f.pin.Root, f.pin.AckTimeout = "", ""
+				for channel := range f.pin.Channels {
+					f.pin.Channels[channel] = messageprofiles.Channel{}
+				}
+				f.savePin()
+				reconcile()
+				if order == "before-move-result" {
+					f.drain(0)
+				}
+				f.drain(0)
+				for _, sql := range []string{
+					"SELECT count(*) FROM profile_template_projections WHERE org_id=$1",
+					"SELECT count(*) FROM profile_template_failures WHERE org_id=$1 AND since IS NOT NULL",
+					"SELECT count(*) FROM routes WHERE org_id=$1 AND template_error_since IS NOT NULL",
+					"SELECT count(*) FROM deliveries WHERE org_id=$1",
+				} {
+					if f.number(sql, f.org) != 0 {
+						t.Fatal(sql)
+					}
+				}
+			})
 		}
 	})
 }

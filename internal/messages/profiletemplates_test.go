@@ -137,7 +137,8 @@ func TestProfileLegacyLine(t *testing.T) {
 	src.Alerts[1].Firing = true
 	src.Alerts[0].GeneratorURL = "https://prom.example.org/first"
 	src.Alerts[1].GeneratorURL = "https://prom.example.org/second"
-	const line = `{{ mention "all" }} {{ .GeneratorURL }} {{ .Labels.pod }} @here`
+	const line = `{{ mention "all" }} {{ .GeneratorURL }}
+{{ .Labels.pod }} @here`
 	src.Route.Line = new(line)
 	r := withFake(t, &fakeQueries{group: src})
 	old, fail := r.alertsLine(src, MarkupMarkdown, false)
@@ -145,7 +146,7 @@ func TestProfileLegacyLine(t *testing.T) {
 		t.Fatalf("old lines: %+v %+v", old, fail)
 	}
 	src.usePresentation(&Presentation{Language: "en", Line: line, InstanceLabels: src.InstanceLabels, Channels: map[string]messageprofiles.Channel{
-		"mattermost": {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "l", Kind: "alerts"}}},
+		"mattermost": {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "l", Kind: "alerts", Settings: map[string]any{"format": "a"}}}},
 	}})
 	a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
 	got, err := r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
@@ -157,6 +158,9 @@ func TestProfileLegacyLine(t *testing.T) {
 		if !strings.Contains(text, v.Text) {
 			t.Fatalf("lost line %q in %q", v.Text, text)
 		}
+	}
+	if !strings.Contains(text, old.Lines[0].Text+"\n"+old.Lines[1].Text) || a.results[templatePart{"mattermost", "", TemplateLine}].failed {
+		t.Fatalf("legacy lines were joined or substituted: %q", text)
 	}
 	tokens := templates.Tokens(text)
 	if len(tokens) != 2 || tokens[0].Name != "all" || tokens[1].Name != "all" || strings.Contains(text, "@here") {
@@ -193,6 +197,86 @@ func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
 		}
 		if n == 2 && (got.Message.Heading.Title != "heading p2" || got.Message.Body == nil || got.Message.Body.Text != "body p2") {
 			t.Fatalf("recovered frame: %+v", got.Message)
+		}
+	}
+
+	// A legacy save removes the last templates. The first render still
+	// retires both slots. The second has no tracking or extra writes.
+	p.Root = ""
+	delete(p.Channels["mattermost"].Blocks[0].Settings, "template")
+	p.Labels = []string{"secret", "private_note"}
+	p.Exclusions = []string{"secret", "private_*"}
+	for _, tracked := range []bool{true, false} {
+		p.Tracked = tracked
+		src := source("firing", 2)
+		src.Alerts[1].Firing = true
+		for i, a := range src.Alerts {
+			a.Labels["secret"] = "hidden-value"
+			a.Labels["private_note"] = "hidden-" + a.Labels["pod"]
+			delete(src.Alerts[i].Labels, "pod")
+		}
+		src.usePresentation(p)
+		r := withFake(t, &fakeQueries{group: src})
+		var got Rendered
+		if tracked {
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			var err error
+			got, err = r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if a, err := r.BeginProfileAttempt(t.Context(), nil, src); err != nil || a != nil {
+				t.Fatalf("last template still tracked: %+v %v", a, err)
+			}
+			got = r.Root(src, MarkupMarkdown)
+		}
+		raw, _ := json.Marshal(got.Message)
+		if strings.Contains(string(raw), "hidden-") || strings.Contains(string(raw), "private_note") || strings.Contains(string(raw), "secret") || len(got.Message.Buttons) > 0 || got.KeyID != "" || !strings.Contains(got.Message.Text(), "Pods are down") {
+			t.Fatalf("tracked=%v: %s (key %s)", tracked, raw, got.KeyID)
+		}
+		if src.Alerts[0].Labels["secret"] != "hidden-value" {
+			t.Fatal("mutated Alert input")
+		}
+	}
+}
+
+func TestProfileNoticeUsesDeliveryAlerts(t *testing.T) {
+	const template = "notice {{ (index .Alerts 1).Labels.pod }}"
+	src := source("firing", 2)
+	src.Route.AckTimeoutNotice = new(template)
+	f := &fakeQueries{group: src}
+	r := withFake(t, f)
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: src.PublicID, Format: MarkupMarkdown}, Event: EventAckTimeout,
+		AckTimeoutNotice: new(template), Blocks: []messageprofiles.Block{{ID: "head", Kind: "heading"}, {ID: "list", Kind: "alerts", Settings: map[string]any{"limit": 1, "show_resolved": false}}}}
+	preview, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || preview.Output != "notice p2" || preview.Sections[0].Diagnostic != "" || len(f.internal) > 0 || f.routeErr != "" || f.profileRead.Lim != 0 {
+		t.Fatalf("limited or side-effecting preview: %+v %v", preview, err)
+	}
+	got, err := r.Reply(t.Context(), nil, src.ID, ReplyInput{Event: EventAckTimeout, Markup: MarkupMarkdown})
+	if err != nil || got.Body == nil || got.Body.Text != preview.Output || len(f.internal) > 0 {
+		t.Fatalf("delivery: %+v %v", got, err)
+	}
+}
+
+func TestProfileFallbackNotice(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		src := source("firing", 1)
+		src.Route.Language = lang
+		r := withFake(t, &fakeQueries{group: src})
+		p := &Presentation{Language: lang, Root: "{{ index .Alerts 42 }}", Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}}}}}
+		src.Route.RootMessage = new(p.Root)
+		if !strings.Contains(r.Root(src, MarkupMarkdown).Message.Text(), T(lang, "fallback.notice", nil)) {
+			t.Fatal("old fallback lost its notice")
+		}
+		src.usePresentation(p)
+		for _, unreadable := range []bool{false, true} {
+			p.Unreadable = unreadable
+			got, err := r.ProfileRoot(t.Context(), nil, &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}, MarkupMarkdown)
+			text := got.Message.Text()
+			if err != nil || !strings.Contains(text, T(lang, "profile.fallback", nil)) || strings.Contains(text, T(lang, "fallback.notice", nil)) || strings.Contains(text, "every label") || strings.Contains(text, "все метки") {
+				t.Fatalf("profile fallback: %s %v", text, err)
+			}
 		}
 	}
 }

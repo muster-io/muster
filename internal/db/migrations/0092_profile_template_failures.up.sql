@@ -10,6 +10,29 @@ SET LOCAL statement_timeout = '5min';
 -- no known Alert Group or channel and is reconciled on the next live render.
 CREATE SEQUENCE profile_template_attempt AS bigint;
 
+-- A warning installed by an earlier writer has no known group or slot.
+-- Keep that warning intact while individual causes accumulate behind it.
+CREATE TABLE profile_template_projections (
+    org_id bigint NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+    route_id bigint NOT NULL REFERENCES routes (id) ON DELETE CASCADE,
+    PRIMARY KEY (org_id, route_id)
+);
+
+-- The preceding binary cannot maintain this marker. Remove it on a write
+-- by either version. Only a newly installed profile projection marks its
+-- own warning again, in a later statement of the same transaction.
+CREATE FUNCTION forget_profile_template_projection() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM profile_template_projections
+    WHERE org_id = NEW.org_id AND route_id = NEW.id;
+    RETURN NULL;
+END;
+$$;
+CREATE TRIGGER reset_profile_template_projection
+    AFTER UPDATE OF template_error, template_error_since, template_error_template, deleted_at ON routes
+    FOR EACH ROW EXECUTE FUNCTION forget_profile_template_projection();
+
 -- A delivery only appends its outcomes. Do not couple its commit or group
 -- retention to a worker holding this row. Missing pins retire their work.
 CREATE TABLE profile_template_results (

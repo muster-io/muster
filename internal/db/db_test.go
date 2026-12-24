@@ -1262,6 +1262,8 @@ func TestDriver(t *testing.T) {
 		c.execs[273] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (91, false)" ||
 		c.execs[274] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (92, true)" ||
 		!strings.Contains(c.execs[275], "CREATE TABLE profile_template_failures") ||
+		!strings.Contains(c.execs[275], "CREATE TABLE profile_template_projections") ||
+		!strings.Contains(c.execs[275], "CREATE TABLE profile_template_results") ||
 		c.execs[276] != "TRUNCATE schema_migrations; INSERT INTO schema_migrations (version, dirty) VALUES (92, false)" {
 		t.Errorf("statements %q", c.execs)
 	}
