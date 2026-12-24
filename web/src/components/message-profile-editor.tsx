@@ -48,6 +48,7 @@ import { MessageBlockActions } from "./message-block-actions";
 import { MessageBlockProperties } from "./message-block-properties";
 import { MessageBlockTree } from "./message-block-tree";
 import { MessageProfileOverrides } from "./message-profile-overrides";
+import { MessageProfileImpact } from "./message-profile-impact";
 import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
 import { MessageProfileReadError } from "./message-profile-read-error";
 import {
@@ -179,6 +180,7 @@ function Editor({
   const [panel, setPanel] = useState<Panel>("structure");
   const [channelOnly, setChannelOnly] = useState(false);
   const [conflict, setConflict] = useState(false);
+  const [removing, setRemoving] = useState<string>();
   const [sample, setSample] = useState<Sample>({
     channel: "mattermost",
     language: route?.policy.language ?? (i18n.language === "ru" ? "ru" : "en"),
@@ -291,6 +293,8 @@ function Editor({
   const source = effective.sources.find((s) => s.id === block?.id);
   const selected = block?.id ?? "";
   const target = editLayer(draft, layer, sample.channel);
+  const persisted =
+    !base.route && editLayer(editorDraft(base.profile), layer, sample.channel).owns(selected);
   const edited = target.blocks.find((item) => item.id === selected);
   const editedSource = target.sources.find((item) => item.id === edited?.id);
   const update = (next: typeof draft) => {
@@ -378,6 +382,16 @@ function Editor({
     profileUnsupported(preview.error);
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="profile-editor">
+      {removing && (
+        <MessageProfileImpact
+          change={{ action: "delete_block", profile_id: base.profile.id, block_id: removing }}
+          etag={base.profile.etag}
+          activeKey={profileKey}
+          disabled={disabled || !editable || dirty}
+          close={() => setRemoving(undefined)}
+          onApplied={restart}
+        />
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -664,11 +678,16 @@ function Editor({
                 change={
                   editable && edited ? (patch) => update(target.change(selected, patch)) : undefined
                 }
-                referenced={target.referenced(selected)}
+                referenced={!persisted && target.referenced(selected)}
+                saveFirst={persisted && dirty}
                 onRemove={
                   !target.owns(selected)
                     ? undefined
                     : () => {
+                        if (persisted) {
+                          if (!dirty) setRemoving(selected);
+                          return;
+                        }
                         const next = target.remove(selected);
                         if (next === draft) return;
                         update(next);

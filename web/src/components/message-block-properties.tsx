@@ -68,10 +68,12 @@ export function MessageBlockProperties({
   disabled,
   onRemove,
   referenced,
+  saveFirst,
   ...controls
 }: BlockControls & {
   disabled?: boolean;
   referenced?: boolean;
+  saveFirst?: boolean;
   onRemove?: () => void;
 }) {
   const { t } = useTranslation();
@@ -138,12 +140,20 @@ export function MessageBlockProperties({
             )}
           {change && onRemove && kind !== "heading" && (
             <div className="grid min-w-0 gap-1 border-t pt-3">
-              <Button type="button" variant="outline" disabled={referenced} onClick={onRemove}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={referenced || saveFirst}
+                onClick={onRemove}
+              >
                 <Trash2Icon aria-hidden />
                 {t("blockOptions.removeBlock")}
               </Button>
               {referenced && (
                 <p className="text-xs text-muted-foreground">{t("blockOptions.inUse")}</p>
+              )}
+              {saveFirst && (
+                <p className="text-xs text-muted-foreground">{t("profileImpact.saveFirst")}</p>
               )}
             </div>
           )}

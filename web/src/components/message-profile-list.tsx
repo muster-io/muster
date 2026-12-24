@@ -25,6 +25,8 @@ import {
 import { NoPermission, useCan } from "./app-shell";
 import { ManagedByBadge } from "./managed-by";
 import { MessageProfileForm } from "./message-profile-form";
+import { MessageProfileImpact } from "./message-profile-impact";
+import { Button } from "./ui/button";
 import { MessageProfileReadError } from "./message-profile-read-error";
 import { PageHeading } from "./organization-form";
 import { Card, CardContent } from "./ui/card";
@@ -46,6 +48,8 @@ function ProfileContent({
   onSaved: (profile: MessageProfile) => void;
 }) {
   const { t } = useTranslation();
+  const writable = useCan("message-profiles:write");
+  const [action, setAction] = useState<"transfer_profile" | "delete_profile">();
   const read = useGetMessageProfile(id, {
     query: { retry: false, enabled: (query) => !profileUnsupported(query.state.error) },
   });
@@ -76,6 +80,27 @@ function ProfileContent({
             teams={teams}
             onSaved={onSaved}
           />
+          {writable && profile.system_key === null && (
+            <>
+              <Button type="button" variant="outline" onClick={() => setAction("transfer_profile")}>
+                {t("profileImpact.transfer")}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setAction("delete_profile")}>
+                {t("profileImpact.delete")}
+              </Button>
+              {action && (
+                <MessageProfileImpact
+                  change={{ action, profile_id: id }}
+                  owner={profile.owning_team_id}
+                  close={() => setAction(undefined)}
+                  onApplied={({ profile: updated }) => {
+                    setAction(undefined);
+                    if (updated) onSaved(updated);
+                  }}
+                />
+              )}
+            </>
+          )}
         </div>
       </div>
       <ol className="grid list-inside list-decimal gap-2 marker:text-muted-foreground sm:grid-cols-2 lg:grid-cols-3">

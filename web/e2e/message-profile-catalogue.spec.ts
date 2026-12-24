@@ -209,7 +209,13 @@ for (const language of ["en", "ru"] as const) {
         await expect(button(page, ru ? "Создать профиль" : "Create profile")).toHaveCount(
           role === "admin" ? 1 : 0,
         );
-        for (const name of [rename, save, ru ? "Удалить" : "Delete"])
+        for (const name of [
+          rename,
+          save,
+          ru ? "Удалить" : "Delete",
+          ru ? "Передать профиль" : "Transfer profile",
+          ru ? "Удалить профиль" : "Delete profile",
+        ])
           await expect(button(page, name)).toHaveCount(0);
         await expectNoHorizontalScroll(page);
         await shot(page, prefix + "-inspection");
@@ -222,6 +228,12 @@ for (const language of ["en", "ru"] as const) {
         await expect(button(page, rename)).toHaveCount(0);
         await expect(button(page, save)).toHaveCount(0);
         await openProfile(page, teamProfile.name);
+        await expect(button(page, ru ? "Передать профиль" : "Transfer profile")).toHaveCount(
+          role === "admin" ? 1 : 0,
+        );
+        await expect(button(page, ru ? "Удалить профиль" : "Delete profile")).toHaveCount(
+          role === "admin" ? 1 : 0,
+        );
         await expect(profileRow(page, teamProfile.name)).toContainText(
           ru ? "Блоки сообщения" : "Message blocks",
         );
@@ -340,6 +352,14 @@ test("a blank Heading, independent copy and persisted defaults keep explicit Rou
   await page.goto(settings);
   const select = page.getByLabel("Default Message profile", { exact: true });
   await select.selectOption(operations.id);
+  await button(page, "Save").click();
+  const dialog = page.getByRole("dialog", { name: "Change the default Message profile" });
+  await dialog.getByRole("button", { name: "Confirm changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Changes applied.", { exact: true })).toBeVisible();
+  expect(await admin.call("GET", organization)).toMatchObject({
+    default_message_profile_id: operations.id,
+  });
   const emoji = page.getByLabel("Emoji for Firing", { exact: true });
   const invalid = "Enter one emoji of up to eight Unicode code points.";
   const puts: string[] = [];
@@ -394,7 +414,11 @@ test("a blank Heading, independent copy and persisted defaults keep explicit Rou
   };
   const before = await admin.call<Organization>("GET", organization);
   const saved = await saveRequest(page, "PUT", organization, 200);
-  expect(saved.request().postDataJSON()).toMatchObject(expected);
+  expect(saved.request().postDataJSON()).toMatchObject({
+    message_status_styles: next,
+    message_label_exclusions: exclusions,
+  });
+  expect(saved.request().postDataJSON()).not.toHaveProperty("default_message_profile_id");
   expect(await saved.request().headerValue("If-Match")).toBe(before.etag);
   await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
   await page.reload();
@@ -443,17 +467,17 @@ test("a blank Heading, independent copy and persisted defaults keep explicit Rou
   await select.selectOption(compact.id);
   await emoji.fill("⏰");
   const attempts = puts.length;
-  const impact = await saveRequest(page, "PUT", organization, 409);
-  expect(await impact.json()).toMatchObject({ code: "profile_impact_required" });
-  await expect(page.getByText(/Some Routes have local changes/)).toBeVisible();
-  await expect(select).toHaveValue(compact.id);
-  await expect(emoji).toHaveValue("⏰");
-  await expect(button(page, "Save")).toBeDisabled();
-  await emoji.press("Enter");
+  await button(page, "Save").click();
+  await expect(dialog.getByTestId("impact-route").filter({ hasText: customized })).toContainText(
+    "Pin the previous default",
+  );
   await expectNoHorizontalScroll(page);
   await shot(page, "mp-impact");
-  expect(puts).toHaveLength(attempts + 1);
-  expect(confirmations).toEqual([]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(select).toHaveValue(compact.id);
+  await expect(emoji).toHaveValue("⏰");
+  expect(puts).toHaveLength(attempts);
+  expect(confirmations).toEqual(["POST"]);
   expect(await admin.call("GET", organization)).toEqual(beforeImpact);
   expect(await admin.call("GET", routes + "/" + local.id)).toMatchObject({
     etag: local.etag,

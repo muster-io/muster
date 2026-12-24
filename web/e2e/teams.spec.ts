@@ -432,7 +432,16 @@ async function ownRoute(page: Page, route: string, team: string): Promise<void> 
   ).toBeVisible();
   await severity.getByLabel("Owning Team", { exact: true }).selectOption({ label: team });
   await page.getByRole("button", { name: "Save" }).click();
-  await expect(page).toHaveURL(`${APP}/routes`);
+  const dialog = page.getByRole("dialog", { name: "Change the Route owner" });
+  await expect(dialog).toContainText(team);
+  await dialog.getByRole("button", { name: "Confirm changes" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("Changes applied.", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(
+    severity.getByLabel("Owning Team", { exact: true }).locator("option:checked"),
+  ).toHaveText(team);
+  await page.goto("/routes");
 }
 
 /** The names of the Routes the list shows. */

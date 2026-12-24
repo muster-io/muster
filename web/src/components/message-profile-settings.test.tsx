@@ -25,6 +25,8 @@ import { Route as AlertHandling } from "../routes/admin.organization.alert-handl
 import { defaults, detailed, managed, styles } from "../test/fixtures/message-profiles";
 import { newRulesApi, organizationOf } from "../test/fixtures/notification-rules";
 import { PETR, problem, reply, seedSession } from "../test/fixtures/schedules";
+// oxlint-disable-next-line import/no-unassigned-import -- position the dialog above Base UI's inert backdrop
+import "../styles.css";
 
 const write: Permission = "organization:write";
 const read: Permission = "message-profiles:read";
@@ -47,12 +49,14 @@ async function show(permissions: Permission[], ready = true) {
   const initial = organizationOf(newRulesApi());
   const puts: unknown[] = [];
   const versions: (string | null)[] = [];
+  const changes: unknown[] = [];
   const server = {
     organization: ready ? { ...initial, ...defaults } : initial,
     catalogueStatus: 200,
     reads: 0,
     puts,
     versions,
+    changes,
   };
   vi.spyOn(window, "fetch").mockImplementation((input, init) => {
     const url = new URL(
@@ -69,6 +73,39 @@ async function show(permissions: Permission[], ready = true) {
             ? { ...defaults, items: [detailed, other], next_cursor: null }
             : problem(status),
         ),
+      );
+    }
+    if (
+      url.pathname.startsWith("/api/v1/message-profile-changes") &&
+      typeof init?.body === "string"
+    ) {
+      const apply = !url.pathname.endsWith("/preview");
+      changes.push(JSON.parse(init.body));
+      if (apply) {
+        versions.push(new Headers(init.headers).get("If-Match"));
+        server.organization = {
+          ...server.organization,
+          ...defaults,
+          default_message_profile_id: other.id,
+          etag: '"2"',
+        };
+      }
+      return Promise.resolve(
+        reply(200, {
+          target_id: initial.id,
+          organization_id: initial.id,
+          action: "change_default",
+          etag: initial.etag,
+          organization_etag: initial.etag,
+          default_profile_id: detailed.id,
+          new_default_profile_id: other.id,
+          profiles: [],
+          teams: [],
+          routes: [],
+          applied: apply,
+          complete: true,
+          confirmation: "reviewed",
+        }),
       );
     }
     if (url.pathname === "/api/v1/organization") {
@@ -120,13 +157,18 @@ describe("Alert handling and Message profiles", () => {
     const { server } = await show([write, read]);
     await expect.element(choice()).toHaveValue(detailed.id);
     await userEvent.selectOptions(choice(), other.id);
+    await userEvent.fill(label(), "zone");
     await userEvent.click(save());
-    await expect.element(page.getByTestId("alert-handling-status")).toHaveTextContent("Saved.");
-    expect(server.puts).toHaveLength(1);
-    expect(server.puts[0]).toMatchObject({ default_message_profile_id: other.id });
-    expect(server.puts[0]).not.toHaveProperty("message_status_styles");
-    expect(server.puts[0]).not.toHaveProperty("message_label_exclusions");
-    expect(server.versions).toEqual(['"1"']);
+    const confirm = page.getByRole("button", { name: "Confirm changes" });
+    await expect.element(confirm).toBeEnabled();
+    await confirm.click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    const change = { action: "change_default", default_profile_id: other.id };
+    expect(server.changes).toEqual([change, { change, confirmation: "reviewed" }]);
+    expect(server.puts).toHaveLength(0);
+    await expect.element(label()).toHaveValue("zone");
+    await saveLabels(server.puts);
+    expect(server.versions).toEqual(['"1"', '"2"']);
   });
 
   test("activation at the same ETag seeds only the newly visible fields", async () => {

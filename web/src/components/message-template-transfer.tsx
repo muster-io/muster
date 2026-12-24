@@ -46,6 +46,7 @@ import {
 import { useCan } from "./app-shell";
 import { ProfileIssues } from "./message-profile-preview";
 import { MessageTemplateComparison } from "./message-template-comparison";
+import { MessageProfileImpact } from "./message-profile-impact";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -142,6 +143,7 @@ function Transfer({
   const [mode, setMode] = useState<Mode>("copy");
   const [choice, setChoice] = useState("");
   const [progress, setProgress] = useState<Progress>();
+  const [review, setReview] = useState<MessageProfile>();
   const { control } = useForm({ defaultValues: { name: "" } });
   const { field } = useController({ control, name: "name" });
   const name = field.value.trim();
@@ -300,6 +302,24 @@ function Transfer({
       (!!name && CreateMessageProfileBody.shape.name.safeParse(name).success));
   return (
     <div className="grid min-w-0 gap-3 wrap-anywhere">
+      {review && (
+        <MessageProfileImpact
+          change={{ action: "assign_route", route_id: current.id, profile_id: review.id }}
+          etag={current.etag}
+          compared={{ target: review, parent }}
+          disabled={
+            stale || !allowed || !matches || target.etag !== review.etag || target.id !== review.id
+          }
+          close={() => setReview(undefined)}
+          onApplied={({ route: fresh }) => {
+            setReview(undefined);
+            if (!fresh) return;
+            mutation.reset();
+            setProgress({ profile: review, route: fresh });
+            onChanged(fresh);
+          }}
+        />
+      )}
       <fieldset className="grid min-w-0 gap-2" disabled={frozen}>
         <Label htmlFor="transfer-slot">{t("templateTransfer.slot")}</Label>
         <NativeSelect
@@ -411,6 +431,16 @@ function Transfer({
             <p role="alert" className="text-destructive">
               {t("templateTransfer.held")}
             </p>
+          )}
+          {held && action === "assign" && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={stale || !allowed || !matches}
+              onClick={() => setReview(target)}
+            >
+              {t("profileImpact.review")}
+            </Button>
           )}
           {error && !conflict && !held && <ProfileIssues error={error} />}
           {destinationPicker ? (

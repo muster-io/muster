@@ -13,7 +13,7 @@
 // the Route. The Matchers, the Minimum severity and the Group key have "Learn more" beside their labels.
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMutation } from "@tanstack/react-query";
+import { hashKey, useMutation, type QueryKey } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
@@ -23,6 +23,9 @@ import { z } from "zod";
 import { useGetOrganization } from "../api/gen/endpoints/organization/organization";
 import type { DestinationEntry, ProblemError, Route, RouteInput } from "../api/gen/model";
 import { fieldErrorText, isApiError, isStale, problemText } from "../lib/api";
+import { useMessageProfilesReady } from "../lib/message-profiles";
+import { useCan } from "./app-shell";
+import { MessageProfileImpact } from "./message-profile-impact";
 import { DocsLink } from "./docs-link";
 import { GroupKeyEditor } from "./group-key-editor";
 import { GroupKeyPreviewPanel, type PreviewQuery } from "./group-key-preview";
@@ -327,6 +330,8 @@ export interface RouteFormProps {
   base: RouteInput;
   /** The stored Route of an edit. */
   route?: Route;
+  routeKey?: QueryKey;
+  onAdopt?: (fresh: Route) => void;
   readOnly?: boolean;
   submitLabel: string;
   save: (input: RouteInput) => Promise<unknown>;
@@ -343,6 +348,8 @@ export interface RouteFormProps {
 export function RouteForm({
   base,
   route,
+  routeKey,
+  onAdopt,
   readOnly = false,
   submitLabel,
   save,
@@ -354,6 +361,11 @@ export function RouteForm({
 }: RouteFormProps) {
   const { t } = useTranslation();
   const isDefault = route?.is_default === true;
+  const ready = useMessageProfilesReady();
+  const canReadProfiles = useCan("message-profiles:read");
+  const available = ready === true && canReadProfiles && route?.message_profile !== undefined;
+  const [impact, setImpact] = useState<"assign_route" | "change_route_owner">();
+  const [applied, setApplied] = useState(false);
   const [serverMatcherErrors, setServerMatcherErrors] = useState<Map<number, MatcherRowErrors>>(
     () => new Map(),
   );
@@ -374,9 +386,9 @@ export function RouteForm({
   const [keyDraft, setKeyDraft] = useState("");
   // The Matcher rows a preview was asked with, so that its errors land on the rows they were sent from.
   const previewSent = useRef<MatcherRow[]>([]);
-  const [defaultValues] = useState(() => formValues(base, route));
+  const [defaultValues, setDefaultValues] = useState(() => formValues(base, route));
   // The computed default list as it was read; unknown for a new Route and once an own list was read.
-  const [defaultLabels] = useState<string[] | null>(() =>
+  const [defaultLabels, setDefaultLabels] = useState<string[] | null>(() =>
     base.own_message_labels === false && base.message_labels !== undefined
       ? [...base.message_labels]
       : null,
@@ -564,7 +576,8 @@ export function RouteForm({
     }
   }, [autoFocus, readOnly, form]);
 
-  const dirty = form.formState.isDirty;
+  const dirty = form.formState.isDirty || !!keyDraft || !!impact;
+  const { dirtyFields } = form.formState;
   useEffect(() => {
     onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange]);
@@ -697,10 +710,55 @@ export function RouteForm({
     <form
       noValidate
       className="flex flex-col gap-6"
-      onSubmit={form.handleSubmit((v) =>
-        submit.mutate({ input: inputOf(base, v, keyDraft, isDefault), sent: sentRows(v.matchers) }),
-      )}
+      onSubmit={form.handleSubmit((v) => {
+        if (available && v.owning_team_id !== defaultValues.owning_team_id) {
+          setImpact("change_route_owner");
+          return;
+        }
+        submit.mutate({ input: inputOf(base, v, keyDraft, isDefault), sent: sentRows(v.matchers) });
+      })}
     >
+      {impact && route && (
+        <MessageProfileImpact
+          change={
+            impact === "assign_route"
+              ? { action: impact, route_id: route.id }
+              : { action: impact, route_id: route.id, owning_team_id: owningTeamId || null }
+          }
+          route={route}
+          etag={route.etag}
+          activeKey={routeKey}
+          separate={impact === "change_route_owner"}
+          close={() => setImpact(undefined)}
+          onApplied={({ route: fresh }) => {
+            setImpact(undefined);
+            setApplied(true);
+            if (!fresh) return;
+            const updated = formValues(fresh, fresh);
+            // Owner and assignment can reset legacy labels. Keep any independent
+            // edits, but leave the old base stale if a different writer intervened.
+            const expected = {
+              ...defaultValues,
+              owning_team_id: updated.owning_team_id,
+              labels: updated.labels,
+            };
+            if (
+              (impact === "change_route_owner" && updated.owning_team_id !== owningTeamId) ||
+              hashKey([inputOf(base, expected, "", isDefault)]) !==
+                hashKey([inputOf(fresh, updated, "", isDefault)])
+            )
+              return;
+            submit.reset();
+            setDefaultValues(updated);
+            setDefaultLabels(fresh.own_message_labels ? null : [...fresh.message_labels]);
+            const labelsChanged = !!dirtyFields.labels;
+            form.reset(updated, { keepDirtyValues: true });
+            form.setValue("owning_team_id", updated.owning_team_id, { shouldDirty: true });
+            if (!labelsChanged) form.setValue("labels", updated.labels, { shouldDirty: true });
+            onAdopt?.(fresh);
+          }}
+        />
+      )}
       {route?.template_error && <TemplateErrorBanner state={route.template_error} />}
       <div className="flex flex-col gap-2">
         <Label htmlFor={`${ID}-name`}>{t("routes.fields.name")}</Label>
@@ -944,6 +1002,20 @@ export function RouteForm({
           onChange: (next) => form.setValue("owning_team_id", next, { shouldDirty: true }),
         }}
       />
+      {available && (
+        <>
+          <Button
+            className="max-w-full self-start whitespace-normal"
+            type="button"
+            variant="outline"
+            disabled={submit.isPending || dirty || stale}
+            onClick={() => setImpact("assign_route")}
+          >
+            {t("profileImpact.assign")}
+          </Button>
+          {applied && <p role="status">{t("profileImpact.applied")}</p>}
+        </>
+      )}
       <RouteDeliveryPreview
         query={deliveryQuery}
         enabled={route !== undefined || (deliveryQuery.matchers ?? []).length > 0}
