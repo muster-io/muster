@@ -78,6 +78,7 @@ var snoozePresets = map[int]groups.SnoozePreset{
 // or its Snooze preset, whose end the dispatcher computes in the profile time zone of the User, else the
 // Organization's (C-10.FR-18).
 type snooze struct {
+	calendar *groups.SnoozeCalendar
 	duration time.Duration
 	preset   groups.SnoozePreset
 }
@@ -284,8 +285,10 @@ func snoozeOf(a buttons.Action, b delivery.BridgeBinding) (snooze, error) {
 		return snooze{}, errUnverifiable
 	case a.Command != buttons.CommandSnooze:
 		return snooze{}, nil
+	case !b.Snooze.Accepts(a, b.SnoozeSeconds):
+		return snooze{}, errUnverifiable
 	case preset && len(b.SnoozeSeconds) > 0:
-		return snooze{preset: p}, nil
+		return snooze{preset: p, calendar: b.Snooze.Calendar()}, nil
 	case a.Argument >= len(b.SnoozeSeconds):
 		return snooze{}, errUnverifiable
 	}
@@ -309,7 +312,7 @@ func (e *Events) run(ctx context.Context, c groups.Caller, command, publicID str
 		return e.Commands.Unsnooze(ctx, c, publicID)
 	case buttons.CommandSnooze:
 		if s.preset != "" {
-			return e.Commands.Snooze(ctx, c, publicID, groups.SnoozeEnd{Preset: s.preset})
+			return e.Commands.Snooze(ctx, c, publicID, groups.SnoozeEnd{Preset: s.preset, Calendar: s.calendar})
 		}
 		until := e.Clocks.Business.Now().Add(s.duration)
 		return e.Commands.Snooze(ctx, c, publicID, groups.SnoozeEnd{Until: &until})

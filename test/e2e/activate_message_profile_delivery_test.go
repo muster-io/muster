@@ -252,3 +252,76 @@ func TestActivateMessageProfileDelivery(t *testing.T) {
 		t.Fatal("Root address, publication or pin changed")
 	}
 }
+
+// A successful Route template still gets the profile heading selected
+// in preview. A failure changes the body alone. Recover on the same IDs.
+func TestProfileRootTemplateHeading(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	const emoji, color, title = "🔥", "#abcdef", "VisibleTitle"
+	if a := putOrganization(c.api, func(m profileJSON) {
+		m["message_status_styles"].(profileJSON)["firing"] = profileJSON{"emoji": emoji, "color": color}
+	}); a.status != http.StatusOK {
+		t.Fatalf("styles %d %s", a.status, a.body)
+	}
+	doc := profileJSON{"blocks": []profileJSON{
+		{"id": "MB000000000001", "kind": "heading", "settings": profileJSON{"show_number": false, "template": title}},
+		{"id": "MB000000000002", "kind": "custom_text", "settings": profileJSON{"text": "SafeSubstitute"}},
+		{"id": "MB000000000003", "kind": "alerts", "settings": profileJSON{"format": "b", "labels": []string{"pod"}}},
+	}}
+	p := c.api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Template frame", "document": doc}), http.StatusCreated)
+	const body = `{{ if and (eq .AlertGroup.Title "TemplateFrame") (eq (len .Alerts) 2) }}{{ (index .Alerts 99).Labels.pod }}{{ else }}OriginalBody{{ end }}`
+	route := c.routeOf("Template frame", "frame", []string{"alertname"}, dests, body)
+	rt := impactRoute(t, h, c.api, route)
+	savedProfileRoute(rt, func(m profileJSON) { m["message_profile"] = profileJSON{"profile_id": p["id"]} })
+	group := c.fire("frame", "TemplateFrame", nil, map[string]string{"category": "frame", "pod": "one"})
+	number := fmt.Sprintf("#%d", c.number(group))
+	var roots string
+	for i, pod := range []string{"one", "two", "three"} {
+		if i > 0 {
+			c.alert("frame", pod, draftJSON(t, profileJSON{"category": "frame", "pod": pod}), "")
+			c.notify("frame", "new alerts added")
+		}
+		c.settled()
+		ids := h.text(t, `SELECT coalesce(jsonb_agg(jsonb_build_array(destination_id,message_id,publications) ORDER BY destination_id)::text,'')
+			FROM deliveries WHERE state='delivered' AND desired_version=actual_version`)
+		if i == 0 {
+			roots = ids
+		}
+		if ids != roots || h.count(t, "SELECT count(*) FROM deliveries WHERE state='delivered' AND desired_version=actual_version") != 4 {
+			t.Fatalf("%d: changed Root IDs: %s, initial %s", i, ids, roots)
+		}
+		_, tag := rt.read()
+		for j, ch := range []string{"mattermost", "telegram", "slack", "bridge"} {
+			draft := profileJSON{"channel": ch, "language": "en", "route_id": route, "route_etag": tag, "alert_group_id": group,
+				"document": doc, "destination_id": dests[j]}
+			preview := c.api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+			header := preview["sections"].([]any)[0].(profileJSON)["heading"].(profileJSON)
+			if header["text"] != title || header["show_number"] != false || header["emoji"] != emoji || header["color"] != color {
+				t.Fatalf("%s preview heading %+v", ch, header)
+			}
+		}
+		mm := c.posts()[0].attachment(t)
+		tg := c.tg.messages(faketelegram.ChannelID)[0]
+		sl := c.sl.messages()[0]
+		br := c.br.all()[0]
+		brTitle, glyph, bar, brBody := br.Envelope.Title, br.Envelope.Emoji, br.Envelope.Color, br.Envelope.Body
+		if len(br.Edits) > 0 {
+			edit := br.Edits[len(br.Edits)-1]
+			brTitle, glyph, bar, brBody = edit.Title, edit.Emoji, edit.Color, edit.Body
+		}
+		if mm.Title != emoji+" "+title || mm.Color != color || len(sl.Attachments) != 1 || sl.Attachments[0].Color != color ||
+			brTitle != title || glyph != emoji || bar != color {
+			t.Fatalf("%d: wrong frame: Mattermost %s %s Slack %+v Bridge %s %s %s", i, mm.Title, mm.Color, sl.Attachments, brTitle, glyph, bar)
+		}
+		for ch, raw := range map[string]string{
+			"mattermost": mm.Title + " " + mm.Fallback + " " + mm.Text, "telegram": tg.Text,
+			"slack": sl.Text + " " + string(sl.Message.Attachments), "bridge": glyph + " " + brTitle + " " + brBody,
+		} {
+			if !strings.Contains(raw, title) || !strings.Contains(raw, emoji) || strings.Contains(raw, number) ||
+				strings.Contains(raw, "OriginalBody") != (i != 1) || strings.Contains(raw, "SafeSubstitute") != (i == 1) {
+				t.Fatalf("%s at %d: %s", ch, i, raw)
+			}
+		}
+	}
+}

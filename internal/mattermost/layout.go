@@ -108,8 +108,10 @@ func rootPostFit(m messages.Message, l look, mentions []string) (post, messages.
 	att := attachment{Fallback: cutEnd(fallback(m), l.limit), Color: m.StatusStyle().Color,
 		Text: text(m, l, mentions), Actions: actions(m.Buttons, l)}
 	if h := m.Heading; h != nil {
-		att.Title = "#" + strconv.FormatInt(h.Number, 10) + " " + templates.StripTokens(h.Title)
-		if m.StatusWord != "" {
+		att.Title = h.DisplayTitle(templates.StripTokens(h.Title))
+		if m.StatusStyles != nil {
+			att.Title = messages.HeadingLine(m, att.Title)
+		} else if m.StatusWord != "" {
 			att.Title += " — " + m.StatusWord
 		}
 		att.TitleLink, att.Footer, att.FooterIcon = h.URL, l.footer, l.icon
@@ -126,8 +128,7 @@ func rootPostFit(m messages.Message, l look, mentions []string) (post, messages.
 // a Storm summary, with every `@` neutralized.
 func fallback(m messages.Message) string {
 	if h := m.Heading; h != nil {
-		return messages.Neutralize(strings.TrimSpace(messages.StatusEmoji(m.Colour) + " #" +
-			strconv.FormatInt(h.Number, 10) + " " + templates.StripTokens(h.Title)))
+		return messages.Neutralize(strings.TrimSpace(m.StatusStyle().Emoji + " " + h.DisplayTitle(templates.StripTokens(h.Title))))
 	}
 	cp := m
 	cp.Buttons = nil

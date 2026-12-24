@@ -1133,6 +1133,7 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 const effectivePresentation = `-- name: EffectivePresentation :one
 SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
        p.profile_id, p.content_revision, p.legacy, p.format_version,
+       coalesce(c.fields->'/message_labels'->>'reset' = 'true', false)::boolean AS labels_reset,
        (EXISTS (SELECT FROM profile_template_failures f
                 WHERE f.org_id = $1 AND f.alert_group_id = p.alert_group_id
                   AND (f.slot <> 'profile' OR f.since IS NOT NULL))
@@ -1157,6 +1158,7 @@ type EffectivePresentationRow struct {
 	ContentRevision int64
 	Legacy          bool
 	FormatVersion   int64
+	LabelsReset     bool
 	Tracked         bool
 }
 
@@ -1170,6 +1172,7 @@ func (q *Queries) EffectivePresentation(ctx context.Context, arg EffectivePresen
 		&i.ContentRevision,
 		&i.Legacy,
 		&i.FormatVersion,
+		&i.LabelsReset,
 		&i.Tracked,
 	)
 	return i, err
@@ -7215,11 +7218,12 @@ func (q *Queries) LockPage(ctx context.Context, arg LockPageParams) (LockPageRow
 
 const lockPresentationActivation = `-- name: LockPresentationActivation :one
 SELECT org_id FROM message_profile_upgrade WHERE org_id = $1 AND phase = 'backfill'
-FOR UPDATE SKIP LOCKED
+FOR UPDATE
 `
 
 // This must be a separate statement from ActivatePresentations. A prior
-// writer can commit after the snapshot taken by this command.
+// writer can commit after the snapshot taken by this command. Queue
+// behind short writers, with a local lock timeout for a long transaction.
 func (q *Queries) LockPresentationActivation(ctx context.Context, orgID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockPresentationActivation, orgID)
 	var org_id int64
@@ -7556,9 +7560,12 @@ func (q *Queries) NextOpenGroupUpdate(ctx context.Context, arg NextOpenGroupUpda
 }
 
 const nextPresentationSource = `-- name: NextPresentationSource :one
-SELECT source, source_id, revision, after_group_id
-FROM message_profile_dirty WHERE org_id = $1
-ORDER BY source, source_id LIMIT 1
+SELECT d.source, d.source_id, d.revision, d.after_group_id
+FROM message_profile_dirty d WHERE d.org_id = $1
+  AND d.source = coalesce((SELECT x.source FROM message_profile_dirty x
+                           WHERE x.org_id = $1 AND x.source IN ('organization', 'route')
+                           ORDER BY x.source LIMIT 1), 'group')
+ORDER BY d.source_id LIMIT 1
 `
 
 type NextPresentationSourceRow struct {
@@ -7568,6 +7575,8 @@ type NextPresentationSourceRow struct {
 	AfterGroupID int64
 }
 
+// Reconcile common inputs even if groups keep arriving. The primary
+// key supplies both the priority and the oldest ID within that source.
 func (q *Queries) NextPresentationSource(ctx context.Context, orgID int64) (NextPresentationSourceRow, error) {
 	row := q.db.QueryRow(ctx, nextPresentationSource, orgID)
 	var i NextPresentationSourceRow
@@ -7810,6 +7819,48 @@ func (q *Queries) PendingPresentationChanges(ctx context.Context, arg PendingPre
 	return items, nil
 }
 
+const presentationActivationTail = `-- name: PresentationActivationTail :many
+SELECT d.source, d.source_id, d.revision, (g.id IS NOT NULL)::boolean AS retained
+FROM message_profile_dirty d
+LEFT JOIN alert_groups g ON g.org_id = $1 AND g.id = d.source_id
+WHERE d.org_id = $1 LIMIT 5
+`
+
+type PresentationActivationTailRow struct {
+	Source   string
+	SourceID int64
+	Revision int64
+	Retained bool
+}
+
+// No source writer can finish while the activation lock is held. Read
+// at most one more ID than the limit. A common source or a larger set
+// always goes through ordinary preparation batches outside this lock.
+func (q *Queries) PresentationActivationTail(ctx context.Context, orgID int64) ([]PresentationActivationTailRow, error) {
+	rows, err := q.db.Query(ctx, presentationActivationTail, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PresentationActivationTailRow{}
+	for rows.Next() {
+		var i PresentationActivationTailRow
+		if err := rows.Scan(
+			&i.Source,
+			&i.SourceID,
+			&i.Revision,
+			&i.Retained,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const presentationCandidate = `-- name: PresentationCandidate :one
 SELECT u.phase, u.claim_revision,
        (u.phase = 'backfill' AND u.writer_since IS NOT NULL
@@ -7820,7 +7871,10 @@ SELECT u.phase, u.claim_revision,
                     AND r.message_profile_phase >= 2 AND r.refreshed_at > $1)
         AND NOT EXISTS (SELECT FROM replicas r
                         WHERE r.message_profile_phase < 2 AND r.refreshed_at > $1)
-        AND NOT EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = $3)
+        AND (SELECT count(*) <= 4 AND coalesce(bool_and(t.source = 'group' AND p.alert_group_id IS NOT NULL), true)
+             FROM (SELECT d.source, d.source_id FROM message_profile_dirty d
+                   WHERE d.org_id = $3 LIMIT 5) t
+             LEFT JOIN alert_group_presentations p ON p.org_id = $3 AND p.alert_group_id = t.source_id)
        )::boolean AS eligible
 FROM message_profile_upgrade u
 WHERE u.org_id = $3
@@ -7840,6 +7894,8 @@ type PresentationCandidateRow struct {
 
 // Keep the retained summary scan and exclusive lock out of the normal
 // poll while an earlier reader is live or the safety interval is open.
+// A few newly pinned groups can be reconciled in the final transaction.
+// Sample at most five IDs even on an installation with a large backlog.
 func (q *Queries) PresentationCandidate(ctx context.Context, arg PresentationCandidateParams) (PresentationCandidateRow, error) {
 	row := q.db.QueryRow(ctx, presentationCandidate, arg.LiveSince, arg.ReplicaID, arg.OrgID)
 	var i PresentationCandidateRow
@@ -8115,6 +8171,8 @@ WITH gap AS (
     JOIN message_profile_upgrade u ON u.org_id = $1 AND u.phase = 'backfill'
     WHERE g.org_id = $1 AND NOT EXISTS (
         SELECT FROM alert_group_presentations p WHERE p.org_id = $1 AND p.alert_group_id = g.id)
+      AND NOT EXISTS (SELECT FROM message_profile_dirty d
+                      WHERE d.org_id = $1 AND d.source = 'group' AND d.source_id = g.id)
     LIMIT 1 FOR KEY SHARE OF u
 )
 INSERT INTO message_profile_dirty (org_id, source, source_id)

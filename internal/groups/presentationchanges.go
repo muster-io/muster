@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/messageprofiles"
@@ -39,7 +40,7 @@ func ReadPresentation(ctx context.Context, tx DBTX, orgID, groupID int64) (*Pres
 		p = &Presentation{Unreadable: true}
 	}
 	p.ProfileID, p.ContentRevision, p.Legacy, p.Tracked = row.ProfileID, row.ContentRevision, row.Legacy, row.Tracked
-	p.Revision = row.Revision
+	p.Revision, p.LabelsReset = row.Revision, row.LabelsReset
 	digest := sha256.Sum256(row.Document)
 	p.DocumentHash = digest[:]
 	return p, row.Revision, nil
@@ -205,6 +206,36 @@ func (e presentationEdit) apply(p *Presentation, key []string) error {
 	return nil
 }
 
+// Only an argument whose meaning changed needs a new signed action.
+// A previously removed argument can never silently acquire its old ID
+// when it returns. Calendar changes leave duration buttons alone.
+func reviseSnoozeButtons(p *Presentation, old Presentation, revision int64) {
+	if revision <= 0 {
+		return
+	}
+	buttonRevision := uint64(revision)
+	mark := func(index int) {
+		if p.SnoozeButtonRevisions == nil {
+			p.SnoozeButtonRevisions = make(map[int]uint64)
+		}
+		p.SnoozeButtonRevisions[index] = buttonRevision
+	}
+	for i := range min(len(p.SnoozeDurations), buttons.MaxSnoozeDurations) {
+		if i >= len(old.SnoozeDurations) || old.SnoozeDurations[i] != p.SnoozeDurations[i] {
+			mark(i)
+		}
+	}
+	if len(p.SnoozeDurations) == 0 {
+		return
+	}
+	if len(old.SnoozeDurations) == 0 || p.TimeZone != old.TimeZone || p.WorkdayStart != old.WorkdayStart {
+		mark(buttons.ArgumentTomorrow)
+		mark(buttons.ArgumentWeekStart)
+	} else if p.WeekStart != old.WeekStart {
+		mark(buttons.ArgumentWeekStart)
+	}
+}
+
 // SaveRoutePresentation runs with the Route already locked. Profile and
 // assignment-only edits never enter the group walk.
 func (s *Service) SaveRoutePresentation(ctx context.Context, tx routingdb.DBTX, before, next routing.Route, check messageprofiles.PinnedTemplateCheck) (bool, error) {
@@ -269,17 +300,19 @@ func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID 
 		if err != nil {
 			return false, err
 		}
-		labels := p.Labels
+		old := *p
 		if err := edit.apply(p, row.GroupKeyLabels); err != nil {
 			return false, err
 		}
+		revision := row.Revision + 1
+		reviseSnoozeButtons(p, old, revision)
 		doc, err := json.Marshal(p)
 		if err != nil {
 			return false, err
 		}
 		// A newly included Severity label can be invisible under this
 		// recipient's own settings, yet matter after a later label change.
-		if _, key := edit.fields["/group_key"]; key && len(edit.fields) == 1 && !edit.renamed && slices.Equal(labels, p.Labels) {
+		if _, key := edit.fields["/group_key"]; key && len(edit.fields) == 1 && !edit.renamed && slices.Equal(old.Labels, p.Labels) {
 			n, err := q.RememberDisplayGroupKey(ctx, dbgen.RememberDisplayGroupKeyParams{OrgID: s.orgID, AlertGroupID: row.ID,
 				WorkRouteID: row.RouteID, Revision: row.Revision, Document: doc})
 			if err != nil {
@@ -290,7 +323,6 @@ func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID 
 			}
 			continue
 		}
-		revision := row.Revision + 1
 		for key, field := range edit.fields {
 			field.Revision = revision
 			if key == "/message_labels" && field.Reset {

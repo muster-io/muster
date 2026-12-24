@@ -6,6 +6,7 @@
 package groups_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -451,12 +452,14 @@ func TestIntegrationPresentationSwitchOrder(t *testing.T) {
 		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull"))
 		reconcilePresentations(t, e)
 		// The old write has already taken KEY SHARE. The new replica
-		// skips it, then sees the dirty work after the old commit.
+		// times out, then sees the dirty work after the old commit.
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "UPDATE routes SET language='ru' WHERE org_id=$1 AND is_default", e.orgID); err != nil {
 				return err
 			}
-			if active, err := e.groups.ActivatePresentations(ctx, "current"); err != nil || active {
+			limited, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if active, err := e.groups.ActivatePresentations(limited, "current"); err != nil || active {
 				t.Fatalf("crossed a writer: %t %v", active, err)
 			}
 			return nil
@@ -647,6 +650,78 @@ func TestIntegrationPresentationRetainedClaims(t *testing.T) {
 		})
 		if err != nil || revision() != before {
 			t.Fatalf("active writer still tracks claim revision: %v", err)
+		}
+	})
+}
+
+// Stop the actual worker in the retained scan after a nonempty batch.
+// Two writers overlap that scan and the phase lock. No idle tick or
+// second scan can rescue a worker that skips the phase row or the tail.
+func TestIntegrationPresentationTraffic(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e, ctx := setupPrune(t, s), t.Context()
+		pool := e.d.Pool
+		if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		registerPresentationReplica(t, e.env, "current", 2)
+		reconcilePresentations(t, e.env)
+		e.group(t, e.orgID, "Initial", nil)
+		begin := func() pgx.Tx {
+			t.Helper()
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+			if err := db.MarkWriter(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}
+		scan := begin()
+		if _, err := scan.Exec(ctx, "LOCK TABLE thread_replies IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		worker, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.groups.RunPresentationBackfill(worker, nil, nil, "current")
+		}()
+		defer func() { stop(); <-done }()
+		e.waitForLock(t, "RetainedPresentationClaims")
+		writer := func(name string) pgx.Tx {
+			t.Helper()
+			id := e.group(t, e.orgID, name, nil)
+			tx := begin()
+			if err := groups.PinFixturePresentation(ctx, tx, e.orgID, id); err != nil {
+				t.Fatal(err)
+			}
+			return tx
+		}
+		first, second := writer("During scan"), writer("Another writer")
+		if err := scan.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.waitForLock(t, "LockPresentationActivation")
+		if err := first.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for e.count(t, "SELECT count(*) FROM message_profile_upgrade WHERE org_id=$1 AND phase='active'", e.orgID) != 1 {
+			if time.Now().After(deadline) {
+				t.Fatal("a clean interval was required for activation")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if e.count(t, "SELECT count(*) FROM alert_group_presentations WHERE org_id=$1 AND legacy", e.orgID) != 3 ||
+			e.count(t, "SELECT count(*) FROM message_profile_dirty WHERE org_id=$1", e.orgID) != 0 ||
+			e.count(t, "SELECT count(*) FROM deliveries WHERE org_id=$1", e.orgID) != 0 {
+			t.Fatal("partial or observable switch")
 		}
 	})
 }

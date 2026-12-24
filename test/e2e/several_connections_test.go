@@ -792,7 +792,15 @@ func TestSeveralConnectionsMattermostSameChannel(t *testing.T) {
 // Connection B names its bot (C-18.FR-2); Alice, linked through Connection A only, is named and mentioned by bot B
 // (C-18.AC-7); the Destination check sees each bot's own rights.
 func TestSeveralConnectionsTelegramSameChat(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkSeveralConnectionsTelegramSameChat(t, Start(t, DevProcess), true)
+}
+
+func TestSeveralConnectionsTelegramSameChatLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkSeveralConnectionsTelegramSameChat)
+}
+
+func checkSeveralConnectionsTelegramSameChat(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newSeveral(t, h, r)
 	tokA, tokB := devmode.TelegramConnectionBotToken, devmode.TelegramSecondBotToken
@@ -910,8 +918,7 @@ func TestSeveralConnectionsTelegramSameChat(t *testing.T) {
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g2+"/acknowledge", "", http.StatusOK)
 	e.settle()
 	eventually(t, "the footer of bot B's post", func() bool {
-		return strings.Contains(e.tgMessage(faketelegram.ChannelID, pb2).Text,
-			"\n"+`Acknowledged by <a href="tg://user?id=7001">Alice Smith</a>`+"\n")
+		return aliceTelegramFooter(e.tgMessage(faketelegram.ChannelID, pb2).Text, active)
 	})
 
 	// C-17.FR-2: the ack timeout notices of a new Alert Group, each a reply to its own copy from its own bot.

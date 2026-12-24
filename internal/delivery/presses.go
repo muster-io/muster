@@ -5,6 +5,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -52,6 +53,58 @@ type TestPress struct {
 	Name string
 }
 
+// SnoozeOffer binds only Root buttons. Bridge Text commands take the
+// durations and calendar independently of button visibility. A previous
+// reader and a Page have no offer and keep their existing checks.
+type SnoozeOffer struct {
+	calendar  groups.SnoozeCalendar
+	revisions map[int]uint64
+	set       *buttons.Set
+}
+
+func rootSnooze(raw []byte, previous []int64) (*SnoozeOffer, []int64) {
+	if raw == nil {
+		return nil, previous
+	}
+	var pin struct {
+		groups.SnoozeCalendar
+		Seconds             []int64         `json:"seconds"`
+		Revisions           map[int]uint64  `json:"revisions"`
+		Visible             bool            `json:"visible"`
+		Buttons             json.RawMessage `json:"buttons"`
+		OrganizationButtons json.RawMessage `json:"organization_buttons"`
+	}
+	// A missing or damaged active pin must never select the live Route.
+	if json.Unmarshal(raw, &pin) != nil || pin.TimeZone == "" || pin.WorkdayStart == "" || pin.WeekStart == "" {
+		return &SnoozeOffer{}, nil
+	}
+	offer := &SnoozeOffer{calendar: pin.SnoozeCalendar, revisions: pin.Revisions}
+	if pin.Visible && len(pin.Buttons) != 0 && len(pin.OrganizationButtons) != 0 {
+		offer.set = buttonSetOf(pin.Buttons, pin.OrganizationButtons)
+	}
+	return offer, pin.Seconds
+}
+
+// Accepts verifies both the signed meaning and the current button set.
+// Mixed installations and direct messages retain their own bounds checks.
+func (o *SnoozeOffer) Accepts(a buttons.Action, seconds []int64) bool {
+	if o == nil {
+		return a.Revision == 0
+	}
+	valid := a.Argument >= 0 && a.Argument < min(buttons.MaxSnoozeDurations, len(seconds)) || buttons.IsPreset(a.Argument) && len(seconds) > 0
+	return valid && a.Subject == buttons.SubjectRoot && a.Command == buttons.CommandSnooze &&
+		o.set != nil && a.Revision == o.revisions[a.Argument] &&
+		o.set.Shows(buttons.Button{Command: a.Command, Argument: a.Argument}, seconds)
+}
+
+// Calendar supplies only the Organization fallback for a preset.
+func (o *SnoozeOffer) Calendar() *groups.SnoozeCalendar {
+	if o == nil {
+		return nil
+	}
+	return &o.calendar
+}
+
 // Binding is what a button press on a Root message or a Reminder is bound to (C-13.FR-4): the Destination the message
 // was delivered to, its channel, and the language and Snooze durations of the Alert Group's Route. RootMessageID is,
 // for a press on a Reminder in Mattermost, the Root message it replies to, whose Thread the answers go to; empty for a
@@ -62,6 +115,7 @@ type Binding struct {
 	RootMessageID string
 	Language      string
 	SnoozeSeconds []int64
+	Snooze        *SnoozeOffer
 	// AlertGroup is the internal id of the bound delivery's Alert Group, for the Request log (C-23.FR-2); 0 where the
 	// binding does not read it.
 	AlertGroup int64
@@ -183,9 +237,10 @@ func (s *Service) PressBinding(ctx context.Context, connectionID int64, groupPub
 	if err != nil {
 		return Binding{}, fmt.Errorf("read the binding of a press on the alert group %s: %w", groupPublicID, err)
 	}
+	offer, seconds := rootSnooze(r.SnoozePin, r.SnoozeDurationsSeconds)
 	return Binding{Destination: Destination{ID: r.DestinationID, PublicID: r.DestinationPublicID,
 		Name: r.DestinationName, Type: TypeMattermost, Connection: &connectionID}, ChannelID: r.ChannelID,
-		Language: r.Language, SnoozeSeconds: r.SnoozeDurationsSeconds, AlertGroup: r.AlertGroupID}, nil
+		Language: r.Language, SnoozeSeconds: seconds, Snooze: offer, AlertGroup: r.AlertGroupID}, nil
 }
 
 // ReplyBinding reads the binding of a press on the post postID of the Connection connectionID that names the Alert
@@ -262,9 +317,10 @@ func (s *Service) TelegramPressBinding(ctx context.Context, connectionID int64, 
 	if err != nil {
 		return Binding{}, fmt.Errorf("read the binding of a press on the alert group %s: %w", groupPublicID, err)
 	}
+	offer, seconds := rootSnooze(r.SnoozePin, r.SnoozeDurationsSeconds)
 	return Binding{Destination: Destination{ID: r.DestinationID, PublicID: r.DestinationPublicID,
 		Name: r.DestinationName, Type: TypeTelegram, Connection: &connectionID},
-		ChannelID: strconv.FormatInt(chatID, 10), Language: r.Language, SnoozeSeconds: r.SnoozeDurationsSeconds}, nil
+		ChannelID: strconv.FormatInt(chatID, 10), Language: r.Language, SnoozeSeconds: seconds, Snooze: offer}, nil
 }
 
 // TestDestination reads the Mattermost Destination publicID of the Connection connectionID, not deleted, whose channel
@@ -310,13 +366,18 @@ type BridgeBinding struct {
 	GroupPublicID string
 	Language      string
 	SnoozeSeconds []int64
+	Snooze        *SnoozeOffer
 	WeekStart     string
 }
 
 // bridgeBound is the binding of a message of the kind kind from the columns its reads share.
 func bridgeBound(kind buttons.Subject, r dbgen.GetBridgeRootBindingRow) BridgeBinding {
+	offer, seconds := rootSnooze(r.SnoozePin, r.SnoozeDurationsSeconds)
+	if offer != nil {
+		r.WeekStart = offer.calendar.WeekStart
+	}
 	return BridgeBinding{Kind: kind, GroupPublicID: r.GroupPublicID, Language: r.Language,
-		SnoozeSeconds: r.SnoozeDurationsSeconds, WeekStart: r.WeekStart}
+		SnoozeSeconds: seconds, Snooze: offer, WeekStart: r.WeekStart}
 }
 
 // BridgePressBinding reads the binding of a press on the message messageID of the Bridge Connection connectionID
@@ -402,6 +463,7 @@ type SlackBinding struct {
 	AlertGroup    int64
 	Destination   Destination
 	SnoozeSeconds []int64
+	Snooze        *SnoozeOffer
 	RootTS        string
 }
 
@@ -421,9 +483,10 @@ func (s *Service) SlackPressBinding(ctx context.Context, connectionID int64, cha
 		ChannelID: channelID, MessageID: ts})
 	switch {
 	case err == nil:
+		offer, seconds := rootSnooze(r.SnoozePin, r.SnoozeDurationsSeconds)
 		return SlackBinding{Kind: buttons.SubjectRoot, GroupPublicID: r.GroupPublicID, AlertGroup: r.AlertGroupID,
 			Destination:   dest(r.DestinationID, r.DestinationPublicID, r.DestinationName),
-			SnoozeSeconds: r.SnoozeDurationsSeconds}, nil
+			SnoozeSeconds: seconds, Snooze: offer}, nil
 	case !errors.Is(err, pgx.ErrNoRows):
 		return SlackBinding{}, fmt.Errorf("read the binding of a press on a root message of the connection %d: %w",
 			connectionID, err)

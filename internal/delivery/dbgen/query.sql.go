@@ -1933,7 +1933,8 @@ func (q *Queries) EnsureStormSummary(ctx context.Context, arg EnsureStormSummary
 }
 
 const getBridgeReminderBinding = `-- name: GetBridgeReminderBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       NULL::jsonb AS snooze_pin
 FROM destinations ds
 JOIN thread_replies t ON t.org_id = ds.org_id AND t.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
@@ -1956,6 +1957,7 @@ type GetBridgeReminderBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeReminderBinding reads what a press on the message message_id of the Bridge Connection is bound to when it is
@@ -1970,17 +1972,33 @@ func (q *Queries) GetBridgeReminderBinding(ctx context.Context, arg GetBridgeRem
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
 
 const getBridgeRootBinding = `-- name: GetBridgeRootBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.message_id = $3::text
 ORDER BY d.id
@@ -1998,6 +2016,7 @@ type GetBridgeRootBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeRootBinding reads what a press on the message message_id of the Bridge Connection is bound to when it is
@@ -2013,17 +2032,33 @@ func (q *Queries) GetBridgeRootBinding(ctx context.Context, arg GetBridgeRootBin
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
 
 const getBridgeSupersededBinding = `-- name: GetBridgeSupersededBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.superseded_message_ids <> '{}' AND d.superseded_message_ids @> ARRAY[$3::text]
 ORDER BY d.id
@@ -2041,6 +2076,7 @@ type GetBridgeSupersededBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeSupersededBinding is GetBridgeRootBinding for an older Root message that a republication past the bridge's
@@ -2054,6 +2090,7 @@ func (q *Queries) GetBridgeSupersededBinding(ctx context.Context, arg GetBridgeS
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -2997,11 +3034,27 @@ func (q *Queries) GetPostDestination(ctx context.Context, arg GetPostDestination
 const getPressBinding = `-- name: GetPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        coalesce(ds.mattermost_channel_id, '')::text AS channel_id, r.language, r.snooze_durations_seconds,
-       g.id AS alert_group_id
+       g.id AS alert_group_id,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,mattermost,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,mattermost,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'mattermost' AND ds.deleted_at IS NULL
   AND g.public_id = $3 AND d.message_id = $4::text
 ORDER BY d.id
@@ -3023,6 +3076,7 @@ type GetPressBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	AlertGroupID           int64
+	SnoozePin              []byte
 }
 
 // GetPressBinding reads what a button press on the Root message message_id of the Alert Group group_public_id is bound
@@ -3045,6 +3099,7 @@ func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.AlertGroupID,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -3263,11 +3318,27 @@ func (q *Queries) GetSlackReminderBinding(ctx context.Context, arg GetSlackRemin
 
 const getSlackRootBinding = `-- name: GetSlackRootBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
-       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds
+       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,slack,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,slack,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'slack' AND ds.deleted_at IS NULL
   AND ds.slack_channel_id = $3::text AND d.message_id = $4::text
 ORDER BY d.id
@@ -3288,6 +3359,7 @@ type GetSlackRootBindingRow struct {
 	AlertGroupID           int64
 	GroupPublicID          string
 	SnoozeDurationsSeconds []int64
+	SnoozePin              []byte
 }
 
 // GetSlackRootBinding reads what a press on the message message_id of the channel channel_id of the Slack Connection
@@ -3311,6 +3383,7 @@ func (q *Queries) GetSlackRootBinding(ctx context.Context, arg GetSlackRootBindi
 		&i.AlertGroupID,
 		&i.GroupPublicID,
 		&i.SnoozeDurationsSeconds,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -3419,11 +3492,27 @@ func (q *Queries) GetStormStyle(ctx context.Context, orgID int64) ([]byte, error
 
 const getTelegramPressBinding = `-- name: GetTelegramPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name, r.language,
-       r.snooze_durations_seconds
+       r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,telegram,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,telegram,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = $3::bigint AND g.public_id = $4
   AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
@@ -3447,6 +3536,7 @@ type GetTelegramPressBindingRow struct {
 	DestinationName        string
 	Language               string
 	SnoozeDurationsSeconds []int64
+	SnoozePin              []byte
 }
 
 // GetTelegramPressBinding reads what a press on the channel post message_id of the chat chat_id that names the Alert
@@ -3468,6 +3558,7 @@ func (q *Queries) GetTelegramPressBinding(ctx context.Context, arg GetTelegramPr
 		&i.DestinationName,
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
+		&i.SnoozePin,
 	)
 	return i, err
 }

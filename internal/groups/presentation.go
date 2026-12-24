@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
@@ -32,6 +33,7 @@ type presentationQueries interface {
 	RetainedPresentationClaims(context.Context, dbgen.RetainedPresentationClaimsParams) (dbgen.RetainedPresentationClaimsRow, error)
 	RepairPresentationGap(context.Context, int64) (int64, error)
 	LockPresentationActivation(context.Context, int64) (int64, error)
+	PresentationActivationTail(context.Context, int64) ([]dbgen.PresentationActivationTailRow, error)
 	ActivatePresentations(context.Context, dbgen.ActivatePresentationsParams) (int64, error)
 	LockPresentationBatch(context.Context, int64) (int64, error)
 	NextPresentationSource(context.Context, int64) (dbgen.NextPresentationSourceRow, error)
@@ -174,55 +176,134 @@ func (q pgQueries) BeginPresentationActivation(ctx context.Context) error {
 	return err
 }
 
+// Start the short wait only after the preflight scans. It also bounds
+// waits for individual documents if another worker is already saving one.
+func (q pgQueries) LockPresentationActivation(ctx context.Context, orgID int64) (int64, error) {
+	if _, err := q.exec.Exec(ctx, "SET LOCAL lock_timeout = '250ms'"); err != nil {
+		return 0, err
+	}
+	return q.Queries.LockPresentationActivation(ctx, orgID)
+}
+
 // ActivatePresentations attempts the one-way switch, returning true only
-// after observing or committing the active phase. The candidate read is
-// advisory. It avoids a retained-summary scan while old replicas are live.
-// A gap restarts a bounded sweep. While holding the exclusive lock we only
-// check the final tail, in a new READ COMMITTED snapshot after taking it.
+// after observing or committing the active phase.
 func (s *Service) ActivatePresentations(ctx context.Context, replica string) (bool, error) {
-	var active bool
+	return s.activatePresentations(ctx, replica, &activationScan{})
+}
+
+// A single worker can retry without walking the history for each group
+// created while it was scanning. These are two independent proofs:
+//   - Retained lease deadlines remain valid at the same claim revision
+//     and with a nondecreasing real clock. Recheck owners at the switch.
+//   - Once the gap scan succeeds every new or moved group, common change
+//     and lost pin leaves a checkpoint until reconciled. The phase lock
+//     orders those writes with the final check of ALL dirty sources.
+type activationScan struct {
+	last       time.Time
+	revision   int64
+	retained   []byte
+	gapChecked bool
+}
+
+func (s *Service) activatePresentations(ctx context.Context, replica string, scan *activationScan) (bool, error) {
+	var active, busy bool
 	err := s.store.InTx(ctx, func(q Queries) error {
 		if err := q.BeginPresentationActivation(ctx); err != nil {
 			return err
 		}
+		start := s.real.Now().UTC()
 		candidate, err := q.PresentationCandidate(ctx, dbgen.PresentationCandidateParams{
-			OrgID: s.orgID, ReplicaID: replica, LiveSince: s.real.Now().UTC().Add(-keyring.LiveExpiry),
+			OrgID: s.orgID, ReplicaID: replica, LiveSince: start.Add(-keyring.LiveExpiry),
 		})
 		if err != nil {
 			return err
 		}
+		if candidate.ClaimRevision != scan.revision || start.Before(scan.last) {
+			*scan = activationScan{}
+		}
 		if !candidate.Eligible {
+			// A large batch can take multiple transactions. No lease
+			// evidence or absence of dirty work authorizes this attempt.
+			scan.last = start
 			active = candidate.Phase == "active"
 			return nil
 		}
-		scan := s.real.Now().UTC()
-		claims, err := q.RetainedPresentationClaims(ctx, dbgen.RetainedPresentationClaimsParams{
-			OrgID: s.orgID, RealNow: scan, LiveSince: scan.Add(-keyring.LiveExpiry),
-		})
-		if err != nil || !claims.Supported {
-			return err
+		if scan.retained == nil {
+			claims, err := q.RetainedPresentationClaims(ctx, dbgen.RetainedPresentationClaimsParams{
+				OrgID: s.orgID, RealNow: start, LiveSince: start.Add(-keyring.LiveExpiry),
+			})
+			if err != nil || !claims.Supported {
+				return err
+			}
+			scan.revision, scan.retained = candidate.ClaimRevision, claims.Retained
 		}
-		if repaired, err := q.RepairPresentationGap(ctx, s.orgID); err != nil || repaired != 0 {
-			return err
+		if !scan.gapChecked {
+			if repaired, err := q.RepairPresentationGap(ctx, s.orgID); err != nil || repaired != 0 {
+				return err
+			}
+			scan.gapChecked = true
 		}
+		scan.last = start
 		if _, err := q.LockPresentationActivation(ctx, s.orgID); errors.Is(err, pgx.ErrNoRows) {
+			*scan = activationScan{}
 			return nil
 		} else if err != nil {
+			pe, ok := errors.AsType[*pgconn.PgError](err)
+			busy = ok && pe.Code == "55P03" && ctx.Err() == nil
+			return err // the timed-out transaction must roll back
+		}
+		ready, err := s.presentationTail(ctx, q)
+		if err != nil || !ready {
 			return err
 		}
 		now := s.real.Now().UTC()
-		if now.Before(scan) {
+		if now.Before(start) {
+			*scan = activationScan{}
 			return nil
 		}
+		scan.last = now
 		n, err := q.ActivatePresentations(ctx, dbgen.ActivatePresentationsParams{
-			ClaimRevision: candidate.ClaimRevision, Retained: claims.Retained,
+			ClaimRevision: scan.revision, Retained: scan.retained,
 			OrgID: s.orgID, ReplicaID: replica, RealNow: now,
 			LiveSince: pgtype.Timestamptz{Time: now.Add(-keyring.LiveExpiry), Valid: true},
 		})
 		active = n == 1
 		return err
 	})
+	if busy {
+		return false, nil
+	}
+	if err != nil {
+		*scan = activationScan{}
+	}
 	return active && err == nil, err
+}
+
+// The locked tail is bounded by primary key lookups for four groups.
+// The fifth row and any common source require ordinary preparation.
+func (s *Service) presentationTail(ctx context.Context, q presentationQueries) (bool, error) {
+	tail, err := q.PresentationActivationTail(ctx, s.orgID)
+	if err != nil || len(tail) > 4 {
+		return false, err
+	}
+	for _, d := range tail {
+		if d.Source != "group" {
+			return false, nil
+		}
+	}
+	for _, d := range tail {
+		if d.Retained {
+			if err := pinPresentation(ctx, q, s.orgID, d.SourceID, true); err != nil {
+				return false, err
+			}
+		}
+		if err := q.CheckpointPresentation(ctx, dbgen.CheckpointPresentationParams{
+			OrgID: s.orgID, Source: d.Source, SourceID: d.SourceID, Revision: d.Revision, Finished: true,
+		}); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // RunPresentationBackfill starts immediately and polls for late writes even
@@ -230,13 +311,20 @@ func (s *Service) ActivatePresentations(ctx context.Context, replica string) (bo
 // template results without executing a template or enqueuing a delivery.
 func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer, replica string) {
 	var active bool
+	var scan activationScan
 	for ctx.Err() == nil {
 		var work bool
 		var err error
 		if !active {
 			work, err = s.BackfillPresentations(ctx)
-			if !work && err == nil {
-				active, err = s.ActivatePresentations(ctx, replica)
+			// New groups can keep every batch busy. Try after each
+			// successful batch, including the one that cleared a source.
+			if err == nil && ctx.Err() == nil {
+				active, err = s.activatePresentations(ctx, replica, &scan)
+			}
+			if err != nil {
+				scan = activationScan{}
+				work = false
 			}
 		}
 		if active && renderer != nil {

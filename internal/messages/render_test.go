@@ -2235,3 +2235,37 @@ func TestPinnedPresentationReader(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileWebhookInput(t *testing.T) {
+	group := source("firing", 2)
+	group.TimeZone, group.Route.Language = "Asia/Tokyo", "ru"
+	r := withFake(t, &fakeQueries{group: group})
+	load := func() *Source {
+		t.Helper()
+		src, err := r.Load(t.Context(), nil, group.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src
+	}
+	const tpl = `{{ .AlertGroup.StartedAt }} {{ (index .Alerts 0).StartsAt }}`
+	render := func(data templates.Data) string {
+		t.Helper()
+		s, err := r.execute(TemplateRootMessage, tpl, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	old := load()
+	r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) {
+		return &Presentation{TimeZone: "UTC", Language: "en"}, nil
+	})
+	current := load()
+	before, after := render(r.Data(old)), render(r.Data(current))
+	pinned := render(r.data(current))
+	if before != after || strings.Count(after, "+0900") != 2 || strings.Count(pinned, "+0000") != 2 ||
+		current.RequestLanguage() != old.RequestLanguage() || current.Route.Language != "en" {
+		t.Fatalf("old %q webhook %q messenger %q, languages %q/%q", before, after, pinned, current.RequestLanguage(), current.Route.Language)
+	}
+}

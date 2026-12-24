@@ -190,7 +190,7 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		return r.CaptureThread(ctx, db, src, e, mk)
 	}
 	data := r.Data(src)
-	out.Data, out.Language, out.SnoozeSeconds = &data, src.Route.Language, src.Route.SnoozeDurations
+	out.Data, out.Language, out.SnoozeSeconds = &data, src.RequestLanguage(), src.Route.SnoozeDurations
 	return out, nil
 }
 

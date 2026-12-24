@@ -6,7 +6,9 @@
 package delivery_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,8 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/templates"
+	"github.com/muster-io/muster/internal/webhooks"
 )
 
 // Use native Mattermost posts with two different amounts of space left
@@ -538,6 +542,67 @@ func TestIntegrationProfileCopyWake(t *testing.T) {
 			l.count(t, `SELECT count(*) FROM thread_replies WHERE org_id=$1 AND destination_id=$2 AND state='sent'
 				AND message_id='92'`, l.orgID, dest) != 1 {
 			t.Fatalf("wrong copy or duplicate reply: %+v\n%s", replies, l.log)
+		}
+	})
+}
+
+// Compare the actual request hash to the preceding renderer for the same
+// reopened group. Changing the clock while resolved cannot rewrite its
+// presentation, and the receiver still needs the current Organization zone.
+func TestIntegrationProfileWebhookTimeZone(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), setupLive(t, s)
+		l.fresh(t, 1000, 1)
+		hook := l.eventsHook(t, "DSAAAAAAAAAAWA", "timezone", false)
+		l.templateHook(t, hook, "both")
+		l.exec(t, `UPDATE destinations SET webhook_template_config=jsonb_set(webhook_template_config,'{update,body}',
+			to_jsonb('{{ .AlertGroup.StartedAt }} {{ (index .Alerts 0).StartsAt }}'::text)) WHERE id=$1`, hook)
+		l.exec(t, "UPDATE organizations SET time_zone='UTC' WHERE id=$1", l.orgID)
+		l.fire(t, "zone", "Zone/a")
+		public := l.group(t, "Zone")
+		group := delivery.GroupView{ID: l.groupID(t, public)}
+		if _, err := l.groups.Resolve(ctx, l.alice, public, nil); err != nil {
+			t.Fatal(err)
+		}
+		l.exec(t, "UPDATE organizations SET time_zone='Asia/Tokyo' WHERE id=$1", l.orgID)
+		if _, err := l.groups.Unresolve(ctx, l.alice, public); err != nil {
+			t.Fatal(err)
+		}
+		msg := delivery.MessageRenderer{Renderer: l.renderer}
+		request := func() delivery.RequestState {
+			t.Helper()
+			roots, err := msg.Roots(ctx, l.d.Pool, group, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return delivery.RequestState{Language: roots.Language, Group: roots.Data}
+		}
+		hash := func(st delivery.RequestState) []byte {
+			t.Helper()
+			a := webhooks.Adapter{Service: webhooks.New(l.orgID, webhooks.Config{PublicURL: "http://localhost:8080"}), Sandbox: templates.New(l.business, l.real)}
+			h, err := a.Desired(ctx, l.d.Pool, hook, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return h
+		}
+		previous := request()
+		l.renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) {
+			return &messages.Presentation{TimeZone: "UTC", Language: "ru"}, nil
+		})
+		current := request()
+		oldJSON, _ := json.Marshal(previous)
+		newJSON, _ := json.Marshal(current)
+		if !bytes.Equal(oldJSON, newJSON) || len(current.Group.Alerts) != 1 ||
+			current.Group.AlertGroup.StartedAt.Location().String() != "Asia/Tokyo" ||
+			current.Group.Alerts[0].StartsAt.Location().String() != "Asia/Tokyo" ||
+			!bytes.Equal(hash(previous), hash(current)) {
+			t.Fatalf("webhook changed on activation: %s vs %s", oldJSON, newJSON)
+		}
+		current.Group.AlertGroup.StartedAt = current.Group.AlertGroup.StartedAt.UTC()
+		current.Group.Alerts[0].StartsAt = current.Group.Alerts[0].StartsAt.UTC()
+		if bytes.Equal(hash(previous), hash(current)) {
+			t.Fatal("update template ignored the timestamp offsets")
 		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -135,13 +136,19 @@ func (a api) route(t *testing.T, team string, destinations ...string) string {
 }
 
 func (f *fixture) notify(name, team string, count int) {
+	f.notifyWithLabels(name, team, count, nil)
+}
+
+func (f *fixture) notifyWithLabels(name, team string, count int, extra map[string]string) {
 	am := f.h.InProcess.Alertmanager
 	if _, err := am.PutGroup(name, fakealertmanager.GroupSpec{Receiver: devmode.IntegrationReceiver, Route: "{}", Labels: map[string]string{"alertname": name}}); err != nil {
 		f.t.Fatal(err)
 	}
 	for i := range count {
 		key := fmt.Sprint(i)
-		if err := am.PutAlert(name, key, fakealertmanager.AlertSpec{Labels: map[string]string{"batch_key": key, "team": team, "severity": "warning"}}); err != nil {
+		labels := map[string]string{"batch_key": key, "team": team, "severity": "warning"}
+		maps.Copy(labels, extra)
+		if err := am.PutAlert(name, key, fakealertmanager.AlertSpec{Labels: labels}); err != nil {
 			f.t.Fatal(err)
 		}
 	}

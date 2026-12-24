@@ -179,6 +179,17 @@ func (e *mm) alertGroup(id string) map[string]any {
 	return e.api.json(http.MethodGet, "/api/v1/alert-groups/"+id, "", http.StatusOK)
 }
 
+// The English Compact preset renders Started in the Organization's
+// time zone (UTC in these fixtures) with minute precision.
+func (e *mm) compactStarted(id string) string {
+	e.t.Helper()
+	start, err := time.Parse(time.RFC3339, e.alertGroup(id)["started_at"].(string))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return "Started: " + start.UTC().Format("2006-01-02 15:04 MST")
+}
+
 func (e *mm) number(id string) int {
 	e.t.Helper()
 	return int(e.alertGroup(id)["number"].(float64))
@@ -565,7 +576,15 @@ var deletedNote = regexp.MustCompile(`The previous message was deleted at [0-9]{
 // through checkDestination (C-13.AC-3, AC-8), a deleted Root message republished with the note (C-13.AC-12), the
 // Delivery problem filter (C-13.AC-10), the Internal alerts suggestion (C-13.AC-9) and `muster doctor` (C-02.FR-14).
 func TestMattermost(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkMattermost(t, Start(t, DevProcess), true)
+}
+
+func TestMattermostLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkMattermost)
+}
+
+func checkMattermost(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newMM(t, h, r)
 	conn := e.connection(5)
@@ -583,13 +602,24 @@ func TestMattermost(t *testing.T) {
 	n := e.number(g)
 	root := e.root(n)
 	att := root.attachment(t)
+	title, fields := fmt.Sprintf("#%d DiskFull — Firing", n), "Severity Route Started"
+	ackTitle := fmt.Sprintf("#%d DiskFull — Acknowledged", n)
+	if active {
+		title, fields = fmt.Sprintf("🔴 #%d DiskFull", n), ""
+		ackTitle = fmt.Sprintf("🟠 #%d DiskFull", n)
+	}
 	if mentions, _ := root.mentionsAndBody(); root.Message != "" || mentions != "" || att.Color != "#d32f2f" ||
-		att.Title != fmt.Sprintf("#%d DiskFull — Firing", n) || !strings.HasSuffix(att.TitleLink, "/alert-groups/"+g) ||
+		att.Title != title || att.TitleLink != devmode.PublicURL+"/alert-groups/"+g ||
 		!strings.HasPrefix(att.Footer, "Muster v") || att.FooterIcon != devmode.PublicURL+"/muster-mark-256.png" ||
-		att.Fallback != fmt.Sprintf("🔴 #%d DiskFull", n) || fieldTitles(att) != "Severity Route Started" {
+		att.Fallback != fmt.Sprintf("🔴 #%d DiskFull", n) || fieldTitles(att) != fields {
 		t.Errorf("root message %q, attachment %+v", root.Message, att)
 	}
-	if lastLine(att.Text) != "[Open in Muster]("+devmode.PublicURL+"/alert-groups/"+g+")" ||
+	if active {
+		want := "@\u200bchannel \\<b\\>x\\</b\\>\n" + e.compactStarted(g) + "\ncluster: a · team: db\npod: i1"
+		if att.Text != want {
+			t.Errorf("attachment text %q, want %q", att.Text, want)
+		}
+	} else if lastLine(att.Text) != "[Open in Muster]("+devmode.PublicURL+"/alert-groups/"+g+")" ||
 		!strings.Contains(att.Text, "@\u200bchannel \\<b\\>x\\</b\\>\ncluster=a · team=db\n") {
 		t.Errorf("attachment text %q", att.Text)
 	}
@@ -621,7 +651,8 @@ func TestMattermost(t *testing.T) {
 	if ea.Color != "#f57c00" || !slices.Equal(actionNames(ea), []string{"Unack", "Resolve", "Snooze 1 h", "Snooze 4 h",
 		"Snooze 24 h", "Until tomorrow 09:00", "Until Monday 09:00"}) ||
 		!strings.Contains(ea.Text, "\nAcknowledged by ") || edited.Message != "" ||
-		ea.Title != fmt.Sprintf("#%d DiskFull — Acknowledged", n) || ea.Fallback != fmt.Sprintf("🟠 #%d DiskFull", n) {
+		ea.Title != ackTitle || ea.Fallback != fmt.Sprintf("🟠 #%d DiskFull", n) ||
+		active && (ea.TitleLink != att.TitleLink || len(ea.Fields) != 0 || ea.Text != att.Text+"\nAcknowledged by admin") {
 		t.Errorf("edited post %q: %+v", edited.Message, ea)
 	}
 	e.alert("d1", "i2", `{"team":"db","cluster":"a","disk":"i2"}`, "")
@@ -977,7 +1008,15 @@ func TestMattermost(t *testing.T) {
 // a Russian Route (C-12.AC-5), an Alert Group of 600 Alerts within the length limit (C-12.FR-11, F-057), a Thread reply
 // under a deleted Root message (C-13.AC-12, F-058) and an edit refused with 403 while the post exists (C-13.AC-12).
 func TestMattermostMessages(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkMattermostMessages(t, Start(t, DevProcess), true)
+}
+
+func TestMattermostMessagesLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkMattermostMessages)
+}
+
+func checkMattermostMessages(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newMM(t, h, r)
 	conn := e.connection(50)
@@ -1078,22 +1117,33 @@ func TestMattermostMessages(t *testing.T) {
 
 	t.Run("fallback template", func(t *testing.T) {
 		e := e.on(t)
-		if a := putOrganization(e.api, func(o profileJSON) { o["message_label_exclusions"] = []string{"private_detail"} }); a.status != http.StatusOK {
-			t.Fatalf("exclude private label: %s", a.body)
+		wantStatus := http.StatusNotImplemented
+		labels := `{"team":"tpl","cluster":"tpl"}`
+		if active {
+			wantStatus = http.StatusOK
+			labels = `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`
+		}
+		if a := putOrganization(e.api, func(o profileJSON) { o["message_label_exclusions"] = []string{"private_detail"} }); a.status != wantStatus {
+			t.Fatalf("exclude private label: %d %s", a.status, a.body)
 		}
 		route := e.route("tpl", "tpl", []string{dest}, func(p map[string]any) {
 			p["templates"].(map[string]any)["root_message"] = `second alert {{ (index .Alerts 1).Labels.disk }}`
 		})
 		e.group("t1", "Templated")
-		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`, "")
+		e.alert("t1", "t1", labels, "")
 		e.notify("t1", "first notification")
 		g := e.groupOf("tpl")
 		att := e.root(e.number(g)).attachment(t)
-		if strings.Count(att.Text, "Muster could not render the configured message") != 1 || strings.Contains(att.Text, "every label") ||
-			strings.Contains(att.Text, "must-not-leak") || strings.Contains(att.Text, "private_detail") ||
-			att.TitleLink != devmode.PublicURL+"/alert-groups/"+g || strings.Contains(att.Text, "Open in Muster") ||
-			!strings.Contains(att.Text, "cluster: tpl · team: tpl") {
-			t.Errorf("profile fallback post %+v", att)
+		if active {
+			if strings.Count(att.Text, "Muster could not render the configured message") != 1 || strings.Contains(att.Text, "every label") ||
+				strings.Contains(att.Text, "must-not-leak") || strings.Contains(att.Text, "private_detail") ||
+				att.TitleLink != devmode.PublicURL+"/alert-groups/"+g || strings.Contains(att.Text, "Open in Muster") ||
+				!strings.Contains(att.Text, "cluster: tpl · team: tpl") {
+				t.Errorf("profile fallback post %+v", att)
+			}
+		} else if !strings.Contains(att.Text, "The message template of this Route failed") ||
+			!strings.Contains(att.Text, "team: tpl") || !strings.Contains(att.Text, "[Open in Muster](") {
+			t.Errorf("fallback post %q", att.Text)
 		}
 		eventually(t, "MusterTemplateError", func() bool { return slices.Contains(e.internalAlerts(), "MusterTemplateError") })
 		if te := e.api.json(http.MethodGet, "/api/v1/routes/"+route, "", http.StatusOK)["template_error"]; te == nil {
@@ -1107,11 +1157,16 @@ func TestMattermostMessages(t *testing.T) {
 		e.group("r1", "Russian")
 		e.alert("r1", "r1", `{"team":"ru","cluster":"ru"}`, "")
 		e.notify("r1", "first notification")
-		root := e.root(e.number(e.groupOf("ru")))
+		g := e.groupOf("ru")
+		root := e.root(e.number(g))
 		att := root.attachment(t)
+		linked := strings.Contains(att.Text, "[Открыть в Muster](")
+		if active {
+			linked = att.TitleLink == devmode.PublicURL+"/alert-groups/"+g && strings.HasPrefix(att.Text, "Начало: ")
+		}
 		if names := actionNames(att); !slices.Equal(names, []string{"Подтвердить", "Закрыть", "Отложить на 1 ч",
 			"Отложить на 4 ч", "Отложить на 24 ч", "До завтра 09:00", "До понедельника 09:00"}) ||
-			!strings.Contains(att.Text, "[Открыть в Muster](") {
+			!linked {
 			t.Errorf("russian root message %v %q", names, att.Text)
 		}
 		e.alert("r1", "r2", `{"team":"ru","cluster":"ru","disk":"r2"}`, "")
@@ -1137,11 +1192,25 @@ func TestMattermostMessages(t *testing.T) {
 		e.notify("b1", "first notification")
 		g := e.groupOf("big")
 		root := e.root(e.number(g))
-		text := root.attachment(t).Text
+		attachment := root.attachment(t)
+		text := attachment.Text
+		url := devmode.PublicURL + "/alert-groups/" + g
+		items := []string{}
+		for i := range 5 {
+			items = append(items, fmt.Sprintf("disk-%03d-%s", i, long))
+		}
+		list, link := "\ndisk: "+strings.Join(items, ", "), "[Open in Muster]("+url+")"
+		if active {
+			link = "[595 more firing](" + url + ")"
+			list += "\n" + link
+			if attachment.TitleLink != url {
+				t.Errorf("wrong group link %q", attachment.TitleLink)
+			}
+		} else {
+			list += " …and 595 more\n"
+		}
 		if root.Message != "" || utf8.RuneCountInString(text) > fakemattermost.MaxPostSize ||
-			!regexp.MustCompile(`\ndisk: disk-000-x+, disk-001-x+, disk-002-x+, disk-003-x+, disk-004-x+ …and 595 more\n`).
-				MatchString(text) || strings.Contains(text, description[:100]) ||
-			lastLine(text) != "[Open in Muster]("+devmode.PublicURL+"/alert-groups/"+g+")" {
+			!strings.Contains(text, list) || strings.Contains(text, description[:100]) || lastLine(text) != link {
 			t.Errorf("message of %d and text of %d characters: %.300q … %.300q", utf8.RuneCountInString(root.Message),
 				utf8.RuneCountInString(text), text, text[max(len(text)-300, 0):])
 		}

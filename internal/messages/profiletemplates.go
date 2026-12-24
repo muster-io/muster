@@ -452,8 +452,12 @@ func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAtte
 	if heading.Kind != "heading" {
 		return nil
 	}
-	if markup == MarkupCommonMark && heading.Settings["show_number"] == false {
-		m.Heading.HideNumber = true
+	// A custom body replaces only the content between the heading and
+	// the service area. Keep the profile heading even on template success.
+	if !p.Legacy {
+		m.StatusStyles = &p.Styles
+		m.StatusWord = ""
+		m.Heading.HideNumber = heading.Settings["show_number"] == false
 	}
 	if heading.Settings["template"] == nil {
 		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))

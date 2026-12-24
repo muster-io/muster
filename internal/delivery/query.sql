@@ -2842,11 +2842,27 @@ ORDER BY id;
 -- name: GetPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        coalesce(ds.mattermost_channel_id, '')::text AS channel_id, r.language, r.snooze_durations_seconds,
-       g.id AS alert_group_id
+       g.id AS alert_group_id,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,mattermost,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,mattermost,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = @org_id
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'mattermost' AND ds.deleted_at IS NULL
   AND g.public_id = @group_public_id AND d.message_id = @message_id::text
 ORDER BY d.id
@@ -2858,11 +2874,27 @@ LIMIT 1;
 -- language and Snooze durations.
 -- name: GetTelegramPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name, r.language,
-       r.snooze_durations_seconds
+       r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,telegram,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,telegram,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = @org_id
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = @chat_id::bigint AND g.public_id = @group_public_id
   AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
@@ -2938,12 +2970,27 @@ WHERE ds.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'm
 -- Organization's first day of the week, which the Snooze presets of Text commands name (C-22.FR-14). A message id
 -- names one message of a bot, so at most one delivery has it.
 -- name: GetBridgeRootBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = @org_id
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.message_id = @message_id::text
 ORDER BY d.id
@@ -2953,12 +3000,27 @@ LIMIT 1;
 -- edit window replaced (C-22.FR-9). The emptiness check beside @> lets the partial GIN index deliveries_superseded_idx
 -- serve it; it is a query of its own because an OR with the current message id would scan the deliveries.
 -- name: GetBridgeSupersededBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = @org_id
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.superseded_message_ids <> '{}' AND d.superseded_message_ids @> ARRAY[@message_id::text]
 ORDER BY d.id
@@ -2969,7 +3031,8 @@ LIMIT 1;
 -- is not deleted, with the columns of GetBridgeRootBinding, found through the partial index
 -- thread_replies_reminder_message_idx.
 -- name: GetBridgeReminderBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       NULL::jsonb AS snooze_pin
 FROM destinations ds
 JOIN thread_replies t ON t.org_id = ds.org_id AND t.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
@@ -3007,11 +3070,27 @@ FOR NO KEY UPDATE OF d;
 -- part of the lookup, through deliveries_message_idx.
 -- name: GetSlackRootBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
-       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds
+       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,slack,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,slack,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = @org_id
+LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 'slack' AND ds.deleted_at IS NULL
   AND ds.slack_channel_id = @channel_id::text AND d.message_id = @message_id::text
 ORDER BY d.id

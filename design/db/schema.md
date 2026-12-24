@@ -1608,12 +1608,30 @@ write lock. Once active, the existing guard checks the writer without maintainin
 Any replica may attempt the switch after a completed sweep. Check the retained summaries for
 holes outside the exclusive phase lock and return missing work to the normal batch loop.
 Creation, movement, source changes and deletion of a pin for a retained summary invalidate the
-check through `message_profile_dirty`. Under a short exclusive phase lock a separate statement
-rechecks this evidence, the current replica, all earlier readers, both drains, the outstanding
-legacy settings walks and live claims. A contender that cannot finish releases the lock and
-tries again. The transition commits the phase alone. No enqueue, edit, owner change or
-acknowledgement of a Publication follows from the switch. Keep the C-11 retry evidence of
-uncertain requests. Only after commit can a new request use the new API and delivery reader.
+check through `message_profile_dirty`. Once a worker has found no untracked hole, every later
+group insertion or move either has a complete pin or leaves a group checkpoint. Deleting a
+retained pin also leaves a checkpoint. A common change restarts its own ordinary sweep. The
+worker can therefore retry a short final batch without scanning all retained summaries for
+each new group. Retained lease evidence has its own validity check against `claim_revision`.
+The worker forgets its scans on restart, uncertain results and clock regression.
+
+Queue for the exclusive phase lock with a local lock timeout of 250 ms. Roll back on timeout.
+Under that lock reconcile at most four individual group checkpoints by ID. Leave a larger tail
+or common changes to the normal batches. A separate statement with a fresh snapshot rechecks
+the dirty records, the current replica, all earlier readers, both drains, the outstanding
+legacy settings walks and live claims. The last checkpoints and the phase can commit together.
+No enqueue, edit, owner change or acknowledgement of a Publication follows from the switch.
+Keep the C-11 retry evidence of uncertain requests. Only after commit can a new request use
+the new API and delivery reader.
+
+Root Snooze actions read the effective document in the same snapshot as the current message
+binding. An optional private `snooze_button_revisions` object in that document maps a changed
+duration index or preset argument to the revision that changed its meaning. An absent entry
+preserves the original signed action. Replacing a value, or adding it back after removal,
+requires a new signed revision. No presentation supplies an identity or a permission. A Page
+continues to use its separately confirmed offer. A reset recorded in the changes row for
+`/message_labels` selects the resolved channel values even on a legacy group. Untouched
+computed legacy labels still follow later changes to their display inputs.
 
 Migration 0091 adds the optional result of legacy changes alongside the immutable presentation.
 After activation a settings transaction locks the relevant Routes against opening, reopening
@@ -1999,7 +2017,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 
 - **`deliveries`** — the desired state per Alert Group × Destination (or Storm summary × Destination: exactly one of
   `alert_group_id`, `storm_id`), the main delivery table:
-  - A Message profile on the development reader can add a private `_profile` object, version 1, to
+  - A Message profile after activation can add a private `_profile` object, version 1, to
     `desired_payload`. The outer fields keep the selected blocks and the existing footer data by
     identity space. The adapter renders Account links only in the selected Service items, using the
     Connection at send time. A change in another space refreshes retry data without editing a post.
@@ -2176,7 +2194,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Mention carries its Destination's display values separately from the delivery targets. A draft
   selects the public Timeline entry ID. The event numbers never leave the internal reader.
   The same limit applies to captured details while a pending reply outlives normal retention.
-  On the development reader, the reserved nonnumeric key `_profile` can hold a version 1 rendered reply and
+  After activation, the reserved nonnumeric key `_profile` can hold a version 1 rendered reply and
   its private reductions after the first attempt under lease. It is reusable only for the same Organization,
   group, Destination and revision, channel, event, ordered event numbers and Page Mention mode, within
   detail retention. The worker resolves current Mention targets again. The numeric values remain untouched
@@ -2978,7 +2996,8 @@ as in 0025 and 0046.
 ### 4.21 Profile template failures
 
 Expansion 0092 adds `profile_template_failures` and the monotonic sequence
-`profile_template_attempt`. Only the isolated candidate settles profile renders before activation.
+`profile_template_attempt`. The delivery reader records results for pinned renders after activation.
+The shared worker settles committed results even when another replica performed the render.
 The primary key identifies the Organization, pinned Alert Group, channel, block and template slot.
 An empty block ID reserves a slot outside the ordered document. The profile public ID, content
 revision, legacy flag and effective overlay revision identify the source. A source digest preserves

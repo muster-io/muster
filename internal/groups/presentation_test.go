@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/clock"
@@ -93,15 +94,18 @@ func TestPresentationLegacyAndProfile(t *testing.T) {
 }
 
 type presentationDB struct {
-	start    int64
-	backfill bool
-	groups   []int64
-	saved    []dbgen.SavePresentationParams
-	cursor   dbgen.CheckpointPresentationParams
-	fail     string
-	stop     context.CancelFunc
-	calls    []string
-	real     *clock.Manual
+	start         int64
+	tail          []dbgen.PresentationActivationTailRow
+	extraRevision int64
+	onActivate    context.CancelFunc
+	backfill      bool
+	groups        []int64
+	saved         []dbgen.SavePresentationParams
+	cursor        dbgen.CheckpointPresentationParams
+	fail          string
+	stop          context.CancelFunc
+	calls         []string
+	real          *clock.Manual
 }
 
 var errPin = errors.New("presentation write failed")
@@ -214,18 +218,18 @@ func (d *presentationDB) BeginPresentationActivation(context.Context) error {
 
 func (d *presentationDB) PresentationCandidate(_ context.Context, p dbgen.PresentationCandidateParams) (dbgen.PresentationCandidateRow, error) {
 	d.calls = append(d.calls, "candidate")
-	if p.OrgID != orgID || p.ReplicaID != "current" || !p.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) {
+	if p.OrgID != orgID || p.ReplicaID != "current" || !p.LiveSince.Equal(d.real.Now().Add(-keyring.LiveExpiry)) {
 		return dbgen.PresentationCandidateRow{}, errors.New("wrong candidate")
 	}
 	if d.fail == "active" {
 		return dbgen.PresentationCandidateRow{Phase: "active"}, nil
 	}
-	return dbgen.PresentationCandidateRow{Phase: "backfill", ClaimRevision: 9, Eligible: d.fail != "draining"}, d.failure("candidate")
+	return dbgen.PresentationCandidateRow{Phase: "backfill", ClaimRevision: 9 + d.extraRevision, Eligible: d.fail != "draining"}, d.failure("candidate")
 }
 
 func (d *presentationDB) RetainedPresentationClaims(_ context.Context, p dbgen.RetainedPresentationClaimsParams) (dbgen.RetainedPresentationClaimsRow, error) {
 	d.calls = append(d.calls, "claims")
-	if p.OrgID != orgID || !p.RealNow.Equal(t0) || !p.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) {
+	if p.OrgID != orgID || !p.RealNow.Equal(d.real.Now()) || !p.LiveSince.Equal(d.real.Now().Add(-keyring.LiveExpiry)) {
 		return dbgen.RetainedPresentationClaimsRow{}, errors.New("wrong retained claims scan")
 	}
 	return dbgen.RetainedPresentationClaimsRow{Retained: []byte("{}"), Supported: d.fail != "lost"}, d.failure("claims")
@@ -241,6 +245,9 @@ func (d *presentationDB) RepairPresentationGap(context.Context, int64) (int64, e
 
 func (d *presentationDB) LockPresentationActivation(context.Context, int64) (int64, error) {
 	d.calls = append(d.calls, "lock")
+	if d.fail == "long" {
+		return 0, &pgconn.PgError{Code: "55P03"}
+	}
 	if d.fail == "busy" {
 		return 0, pgx.ErrNoRows
 	}
@@ -252,10 +259,18 @@ func (d *presentationDB) LockPresentationActivation(context.Context, int64) (int
 	return orgID, d.failure("lock")
 }
 
+func (d *presentationDB) PresentationActivationTail(context.Context, int64) ([]dbgen.PresentationActivationTailRow, error) {
+	d.calls = append(d.calls, "tail")
+	return d.tail, d.failure("tail")
+}
+
 func (d *presentationDB) ActivatePresentations(_ context.Context, p dbgen.ActivatePresentationsParams) (int64, error) {
 	d.calls = append(d.calls, "switch")
-	if p.OrgID != orgID || p.ReplicaID != "current" || !p.RealNow.Equal(t0.Add(time.Second)) ||
-		p.ClaimRevision != 9 || string(p.Retained) != "{}" || !p.LiveSince.Valid || !p.LiveSince.Time.Equal(p.RealNow.Add(-keyring.LiveExpiry)) {
+	if d.onActivate != nil {
+		d.onActivate()
+	}
+	if p.OrgID != orgID || p.ReplicaID != "current" || !p.RealNow.Equal(d.real.Now()) ||
+		p.ClaimRevision != 9+d.extraRevision || string(p.Retained) != "{}" || !p.LiveSince.Valid || !p.LiveSince.Time.Equal(p.RealNow.Add(-keyring.LiveExpiry)) {
 		return 0, errors.New("stale activation instant")
 	}
 	if d.fail == "dirty" {
@@ -267,7 +282,7 @@ func (d *presentationDB) ActivatePresentations(_ context.Context, p dbgen.Activa
 func TestPresentationActivation(t *testing.T) {
 	h := newHarness(t)
 	h.clock.Advance(24 * time.Hour)
-	order := []string{"begin", "candidate", "claims", "repair", "lock", "switch"}
+	order := []string{"begin", "candidate", "claims", "repair", "lock", "tail", "switch"}
 	for _, tc := range []struct {
 		step           string
 		n              int
@@ -275,8 +290,9 @@ func TestPresentationActivation(t *testing.T) {
 	}{
 		{"begin", 1, false, true}, {"candidate", 2, false, true}, {"draining", 2, false, false}, {"active", 2, true, false},
 		{"claims", 3, false, true}, {"lost", 3, false, false}, {"repair", 4, false, true}, {"gap", 4, false, false},
-		{"busy", 5, false, false}, {"lock", 5, false, true}, {"rewind", 5, false, false},
-		{"switch", 6, false, true}, {"dirty", 6, false, false}, {"", 6, true, false},
+		{"busy", 5, false, false}, {"lock", 5, false, true}, {"long", 5, false, false},
+		{"rewind", 6, false, false}, {"tail", 6, false, true},
+		{"switch", 7, false, true}, {"dirty", 7, false, false}, {"", 7, true, false},
 	} {
 		d := &presentationDB{fail: tc.step, real: clock.NewManual(t0)}
 		h.db.presentationQueries, h.svc.real = d, d.real
@@ -284,5 +300,64 @@ func TestPresentationActivation(t *testing.T) {
 		if got != tc.active || (err != nil) != tc.failed || !slices.Equal(d.calls, order[:tc.n]) {
 			t.Fatalf("%s: activated %t after %v, %v", tc.step, got, d.calls, err)
 		}
+	}
+}
+
+func TestPresentationActivationTail(t *testing.T) {
+	h := newHarness(t)
+	d := &presentationDB{real: clock.NewManual(t0)}
+	h.db.presentationQueries, h.svc.real = d, d.real
+	group := dbgen.PresentationActivationTailRow{Source: "group", SourceID: 23, Revision: 4, Retained: true}
+	var scan activationScan
+	check := func(fail string, want, fresh, failed bool) {
+		t.Helper()
+		d.fail, d.calls = fail, nil
+		got, err := h.svc.activatePresentations(t.Context(), "current", &scan)
+		if got != want || (err != nil) != failed || slices.Contains(d.calls, "claims") != fresh || slices.Contains(d.calls, "repair") != fresh {
+			t.Fatalf("%s: active %v, calls %v, error %v", fail, got, d.calls, err)
+		}
+	}
+	check("long", false, true, false)
+	scan.gapChecked = false
+	d.calls, d.fail = nil, "gap"
+	if ok, err := h.svc.activatePresentations(t.Context(), "current", &scan); err != nil || ok || !slices.Equal(d.calls, []string{"begin", "candidate", "repair"}) {
+		t.Fatalf("retained leases did not prove gap coverage: %v, %v", d.calls, err)
+	}
+	d.calls, d.fail = nil, "long"
+	if _, err := h.svc.activatePresentations(t.Context(), "current", &scan); err != nil || !scan.gapChecked || !slices.Contains(d.calls, "repair") {
+		t.Fatalf("gap not checked after repair: %v %v", d.calls, err)
+	}
+	d.tail = slices.Repeat([]dbgen.PresentationActivationTailRow{group}, 5)
+	check("", false, false, false)
+	check("draining", false, false, false)
+	d.tail = []dbgen.PresentationActivationTailRow{group, {Source: "organization"}}
+	check("", false, false, false)
+	if len(d.saved) != 0 {
+		t.Fatal("large or common tail processed under lock")
+	}
+	d.extraRevision++
+	check("", false, true, false)
+	d.real.Advance(-time.Minute)
+	check("", false, true, false)
+	d.tail = []dbgen.PresentationActivationTailRow{group}
+	check("inputs", false, false, true)
+	check("checkpoint", false, true, true)
+	d.tail = append(d.tail, dbgen.PresentationActivationTailRow{Source: "group", SourceID: 24, Revision: 7})
+	d.saved = nil
+	check("", true, true, false)
+	if len(d.saved) != 1 || d.saved[0].AlertGroupID != group.SourceID || d.cursor.SourceID != 24 || !d.cursor.Finished || d.cursor.Revision != 7 {
+		t.Fatalf("did not reconcile exactly the retained group and checkpoint the deletion: %+v %+v", d.saved, d.cursor)
+	}
+}
+
+func TestPresentationActivationWhileBusy(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	d := &presentationDB{real: clock.NewManual(t0), groups: []int64{7}, onActivate: cancel}
+	h.db.presentationQueries, h.svc.real = d, d.real
+	h.svc.RunPresentationBackfill(ctx, nil, nil, "current")
+	if !slices.Contains(d.calls, "switch") || len(d.saved) != 1 {
+		t.Fatalf("skipped the switch after a nonempty batch: %v", d.calls)
 	}
 }

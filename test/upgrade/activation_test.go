@@ -6,9 +6,11 @@
 package upgrade
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,11 +46,15 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 		if err := devmode.RegisterReceiver(f.h.InProcess.Alertmanager, old.Ingest); err != nil {
 			t.Fatal(err)
 		}
-		f.notify("Activation", "activation", 1)
+		f.exec(`INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id, username, created_at)
+			SELECT u.org_id,'AK0000000000B1',u.id,'mattermost',c.id,'u-bob','bob',u.created_at FROM users u
+			JOIN connections c ON c.org_id=u.org_id WHERE u.org_id=$1 AND u.source='bootstrap' AND c.name='upgrade'`, f.org)
+		f.notifyWithLabels("Activation", "activation", 1, map[string]string{"region": "displaybeta"})
 		f.until("previous Root", func() bool {
 			return scalar[int](f, "SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='delivered'", f.org) == 1
 		})
 		root := scalar[string](f, "SELECT message_id FROM deliveries WHERE org_id=$1", f.org)
+		button := f.previousSnooze(root)
 		current, id := f.start(candidate, false)
 		next := a
 		next.base = current.App
@@ -164,6 +170,7 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.changeActivationGroup(root, version, resumed.Internal)
+		f.resetPreviousLabels(next, route, root, resumed.Ingest, button)
 	})
 }
 
@@ -171,7 +178,7 @@ func (f *fixture) changeActivationGroup(root string, version int64, internal str
 	am := f.h.InProcess.Alertmanager
 	for _, status := range []string{"firing", "resolved"} {
 		alert := fakealertmanager.AlertSpec{Status: status, Labels: map[string]string{
-			"batch_key": "0", "team": "activation", "severity": "warning", "instance": "added"}}
+			"batch_key": "0", "team": "activation", "severity": "warning", "instance": "added", "region": "displaybeta"}}
 		if err := am.PutAlert("Activation", "added", alert); err != nil {
 			f.t.Fatal(err)
 		}
@@ -202,4 +209,129 @@ func (f *fixture) changeActivationGroup(root string, version int64, internal str
 		}
 	}
 	f.t.Logf("0.2.5 Root=%s final desired=actual=%d HTTP=%v", root, version, f.sends())
+}
+
+func (f *fixture) previousSnooze(root string) object {
+	f.t.Helper()
+	for _, post := range f.h.InProcess.Mattermost.Posts() {
+		if post.ID != root {
+			continue
+		}
+		var props struct {
+			Attachments []struct {
+				Actions []struct {
+					ID          string
+					Integration struct{ Context object }
+				}
+			}
+		}
+		if err := json.Unmarshal(post.Props, &props); err != nil {
+			f.t.Fatal(err)
+		}
+		for _, a := range props.Attachments {
+			for _, b := range a.Actions {
+				if b.ID == "snooze0" && b.Integration.Context != nil {
+					return b.Integration.Context
+				}
+			}
+		}
+	}
+	f.t.Fatal("no 0.2.5 Snooze button")
+	return nil
+}
+
+// Queue an explicit reset on the historical presentation. While the
+// real claim waits, press the actual button issued by the previous writer.
+// Both the event and the later wake-up must see the same per-channel choice.
+func (f *fixture) resetPreviousLabels(a api, route, root, ingest string, button object) {
+	t := f.t
+	const profiles = "/api/v1/message-profiles"
+	var compact any
+	for _, v := range a.request(t, http.MethodGet, profiles, nil, http.StatusOK).body["items"].([]any) {
+		if m := v.(object); m["system_key"] == "compact" {
+			compact = m["id"]
+		}
+	}
+	p := a.request(t, http.MethodPost, profiles, object{"name": "Channel labels", "source_id": compact}, http.StatusCreated)
+	doc := p.body["document"].(object)
+	for _, v := range doc["blocks"].([]any) {
+		if block := v.(object); block["kind"] == "labels" {
+			doc["profile_channels"] = object{"mattermost": object{"changes": []object{{"id": block["id"], "settings": object{"labels": []string{"region"}}}}}}
+		}
+	}
+	if res := a.call(t.Context(), http.MethodPut, profiles+"/"+p.body["id"].(string), object{"document": doc}, p.body["etag"].(string)); res.err != nil || res.status != http.StatusOK {
+		t.Fatalf("edit profile %d %v", res.status, res.err)
+	}
+	path := "/api/v1/routes/" + route
+	save := func(change func(object)) {
+		t.Helper()
+		r := a.request(t, http.MethodGet, path, nil, http.StatusOK)
+		for _, k := range []string{"id", "position", "etag", "message_profile"} {
+			delete(r.body, k)
+		}
+		change(r.body)
+		if res := a.call(t.Context(), http.MethodPut, path, r.body, r.etag); res.err != nil || res.status != http.StatusOK {
+			t.Fatalf("change labels %d %v", res.status, res.err)
+		}
+	}
+	save(func(m object) { m["message_profile"] = object{"profile_id": p.body["id"]} })
+	save(func(m object) { m["own_message_labels"], m["message_labels"] = true, []string{} })
+	f.until("previous explicit empty labels", func() bool { return f.updates() == 0 && f.pending() == 0 })
+	check := func(want bool) int64 {
+		t.Helper()
+		ok := scalar[bool](f, `SELECT message_id=$2 AND state='delivered' AND desired_version=actual_version
+			AND CASE WHEN $3 THEN jsonb_array_length(desired_payload->'key_labels')=1
+				AND desired_payload#>>'{key_labels,0,name}'='region' AND desired_payload#>>'{key_labels,0,value}'='displaybeta'
+			ELSE coalesce(desired_payload->'key_labels','[]'::jsonb)='[]'::jsonb END FROM deliveries WHERE org_id=$1`, f.org, root, want)
+		if !ok {
+			t.Fatalf("wrong Desired state on previous Root, region=%t", want)
+		}
+		var roots int
+		for _, post := range f.h.InProcess.Mattermost.Posts() {
+			if post.RootID != "" {
+				continue
+			}
+			roots++
+			if post.ID != root || strings.Contains(string(post.Props), "region=displaybeta") != want {
+				t.Fatalf("wrong historical Root %s, region=%t", post.ID, want)
+			}
+		}
+		if roots != 1 {
+			t.Fatalf("%d Roots", roots)
+		}
+		return scalar[int64](f, "SELECT desired_version FROM deliveries WHERE org_id=$1", f.org)
+	}
+	before := check(false)
+	f.exec(`CREATE FUNCTION pause_presentation_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_advisory_xact_lock(301,1); RETURN NEW; END; $$;
+		CREATE TRIGGER pause_presentation_claim BEFORE UPDATE OF leased_by ON open_group_updates
+		FOR EACH ROW WHEN (NEW.presentation_work AND NEW.leased_by IS NOT NULL)
+		EXECUTE FUNCTION pause_presentation_claim()`)
+	held := f.hold("SELECT pg_advisory_xact_lock(301,1)")
+	save(func(m object) { m["own_message_labels"] = false })
+	held.observe("upgrade-candidate", "ClaimOpenGroupUpdate")
+	if !scalar[bool](f, `SELECT p.legacy AND c.desired_revision>c.applied_revision AND c.fields->'/message_labels'->>'reset'='true'
+		AND c.fields->'/message_labels'->'value'->'mattermost'='["region"]'::jsonb
+		AND c.document->>'own_message_labels'='false' AND EXISTS (SELECT FROM jsonb_array_elements(c.document#>'{channels,mattermost,blocks}') b
+		  WHERE b->>'kind'='labels' AND b#>'{settings,labels}'='["region"]'::jsonb)
+		FROM alert_group_presentations p JOIN alert_group_presentation_changes c ON c.org_id=p.org_id AND c.alert_group_id=p.alert_group_id
+		WHERE p.org_id=$1`, f.org) {
+		t.Fatal("missing committed parent labels for the previous Root")
+	}
+	conn := scalar[string](f, "SELECT public_id FROM connections WHERE org_id=$1 AND name='upgrade'", f.org)
+	press := (api{base: ingest}).request(t, http.MethodPost, "/api/v1/callbacks/mattermost/"+conn,
+		object{"post_id": root, "channel_id": "ch-alerts", "user_id": "u-bob", "context": button}, http.StatusOK)
+	if len(press.body) != 0 {
+		t.Fatal("0.2.5 action refused")
+	}
+	f.until("old Snooze before the queue", func() bool {
+		return scalar[bool](f, `SELECT status='snoozed'
+		AND abs(extract(epoch from (snooze_until-last_changed_at))-3600)<2 FROM alert_groups WHERE org_id=$1`, f.org) && f.pending() == 0
+	})
+	if version := check(true); version <= before {
+		t.Fatal("old Snooze did not edit the original Root")
+	}
+	held.release()
+	f.until("previous group reset applied", func() bool { return f.updates() == 0 && f.pending() == 0 })
+	check(true)
 }

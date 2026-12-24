@@ -356,6 +356,31 @@ func TestSlackProfileNotificationWithMarker(t *testing.T) {
 	}
 }
 
+func TestSlackProfileFallback(t *testing.T) {
+	const linked = "🔥 <https://example.org/7|Fire>"
+	m := slackProfile()
+	m.Blocks = m.Blocks[:2]
+	mark := messages.TestMark(m.Language)
+	for _, tc := range []struct {
+		name, marker  string
+		recipients    []string
+		fallback, top string
+	}{
+		{"loud", "", []string{"<@U001>", "<!subteam^S002>", "<!here>"}, linked, linked + "\n<@U001> <!subteam^S002> <!here>"},
+		{"quiet", "", nil, linked, linked},
+		{"test", mark, nil, mark + "\n" + linked, mark + "\n" + linked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			full, plain := profileLayout(m, look{mark: tc.marker}, tc.recipients)
+			if len(full.Attachments) != 1 || full.Attachments[0].Fallback != tc.fallback ||
+				len(full.Blocks) != 1 || full.Blocks[0].Text == nil || full.Blocks[0].Text.Text != tc.top ||
+				full.Text != tc.top+"\nfirst &amp; second" || plain.Text != full.Text || len(plain.Attachments) != 0 {
+				t.Fatalf("full request %+v, text retry %+v", full, plain)
+			}
+		})
+	}
+}
+
 func TestSlackProfileAccountLinks(t *testing.T) {
 	m := slackProfile()
 	m.Blocks = m.Blocks[:1:1]

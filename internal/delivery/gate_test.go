@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
@@ -865,5 +866,38 @@ func TestGateNativePreparedRows(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRootSnoozeOffer(t *testing.T) {
+	live := []int64{3600}
+	a := buttons.Action{Subject: buttons.SubjectRoot, Command: buttons.CommandSnooze}
+	o, s := rootSnooze(nil, live)
+	if o.Calendar() != nil || !o.Accepts(a, s) || !slices.Equal(s, live) {
+		t.Fatal("changed mixed-version press")
+	}
+	const calendar = `"time_zone":"UTC","week_start":"monday","workday_start":"09:00"`
+	const base = `{` + calendar + `,"seconds":[300,900],"organization_buttons":{"all":true},`
+	for _, raw := range []string{`{}`, `{"broken":`, base + `"buttons":[],"visible":true}`, base + `"buttons":null,"visible":false}`, base + `"buttons":{},"visible":true}`} {
+		o, s = rootSnooze([]byte(raw), live)
+		if o.Accepts(a, s) || slices.Equal(s, live) {
+			t.Fatalf("ambiguous press accepted for %s", raw)
+		}
+	}
+	o, s = rootSnooze([]byte(base+`"buttons":null,"visible":true,"revisions":{"0":7}}`), live)
+	if !slices.Equal(s, []int64{300, 900}) || o.Calendar().WeekStart != "monday" || o.Accepts(a, s) {
+		t.Fatalf("old button reused after edit: %+v %v", o, s)
+	}
+	a.Revision = 7
+	if !o.Accepts(a, s) {
+		t.Fatal("current action refused")
+	}
+	a.Argument = 1
+	if o.Accepts(a, s) {
+		t.Fatal("revision reused on another duration")
+	}
+	a.Revision = 0
+	if !o.Accepts(a, s) {
+		t.Fatal("unchanged action refused")
 	}
 }

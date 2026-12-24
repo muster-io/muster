@@ -2460,9 +2460,14 @@ WHERE u.org_id = @org_id AND u.phase = 'backfill'
 FOR NO KEY UPDATE OF u SKIP LOCKED;
 
 -- name: NextPresentationSource :one
-SELECT source, source_id, revision, after_group_id
-FROM message_profile_dirty WHERE org_id = @org_id
-ORDER BY source, source_id LIMIT 1;
+-- Reconcile common inputs even if groups keep arriving. The primary
+-- key supplies both the priority and the oldest ID within that source.
+SELECT d.source, d.source_id, d.revision, d.after_group_id
+FROM message_profile_dirty d WHERE d.org_id = @org_id
+  AND d.source = coalesce((SELECT x.source FROM message_profile_dirty x
+                           WHERE x.org_id = @org_id AND x.source IN ('organization', 'route')
+                           ORDER BY x.source LIMIT 1), 'group')
+ORDER BY d.source_id LIMIT 1;
 
 -- name: PresentationGroups :many
 -- The retention worker may delete a summary. Protect only the ids in this batch.
@@ -2574,6 +2579,7 @@ WHERE alert_group_presentation_changes.org_id = @org_id
 -- name: EffectivePresentation :one
 SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
        p.profile_id, p.content_revision, p.legacy, p.format_version,
+       coalesce(c.fields->'/message_labels'->>'reset' = 'true', false)::boolean AS labels_reset,
        (EXISTS (SELECT FROM profile_template_failures f
                 WHERE f.org_id = @org_id AND f.alert_group_id = p.alert_group_id
                   AND (f.slot <> 'profile' OR f.since IS NOT NULL))
@@ -2623,6 +2629,8 @@ WHERE c.org_id = @org_id AND c.work_route_id = @from_route_id
 -- name: PresentationCandidate :one
 -- Keep the retained summary scan and exclusive lock out of the normal
 -- poll while an earlier reader is live or the safety interval is open.
+-- A few newly pinned groups can be reconciled in the final transaction.
+-- Sample at most five IDs even on an installation with a large backlog.
 SELECT u.phase, u.claim_revision,
        (u.phase = 'backfill' AND u.writer_since IS NOT NULL
         AND u.writer_since <= @live_since::timestamptz
@@ -2632,7 +2640,10 @@ SELECT u.phase, u.claim_revision,
                     AND r.message_profile_phase >= 2 AND r.refreshed_at > @live_since)
         AND NOT EXISTS (SELECT FROM replicas r
                         WHERE r.message_profile_phase < 2 AND r.refreshed_at > @live_since)
-        AND NOT EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = @org_id)
+        AND (SELECT count(*) <= 4 AND coalesce(bool_and(t.source = 'group' AND p.alert_group_id IS NOT NULL), true)
+             FROM (SELECT d.source, d.source_id FROM message_profile_dirty d
+                   WHERE d.org_id = @org_id LIMIT 5) t
+             LEFT JOIN alert_group_presentations p ON p.org_id = @org_id AND p.alert_group_id = t.source_id)
        )::boolean AS eligible
 FROM message_profile_upgrade u
 WHERE u.org_id = @org_id;
@@ -2648,6 +2659,8 @@ WITH gap AS (
     JOIN message_profile_upgrade u ON u.org_id = @org_id AND u.phase = 'backfill'
     WHERE g.org_id = @org_id AND NOT EXISTS (
         SELECT FROM alert_group_presentations p WHERE p.org_id = @org_id AND p.alert_group_id = g.id)
+      AND NOT EXISTS (SELECT FROM message_profile_dirty d
+                      WHERE d.org_id = @org_id AND d.source = 'group' AND d.source_id = g.id)
     LIMIT 1 FOR KEY SHARE OF u
 )
 INSERT INTO message_profile_dirty (org_id, source, source_id)
@@ -2676,9 +2689,19 @@ FROM owners o LEFT JOIN replicas r ON r.replica_id = o.owner AND o.owner <> ''
 
 -- name: LockPresentationActivation :one
 -- This must be a separate statement from ActivatePresentations. A prior
--- writer can commit after the snapshot taken by this command.
+-- writer can commit after the snapshot taken by this command. Queue
+-- behind short writers, with a local lock timeout for a long transaction.
 SELECT org_id FROM message_profile_upgrade WHERE org_id = @org_id AND phase = 'backfill'
-FOR UPDATE SKIP LOCKED;
+FOR UPDATE;
+
+-- name: PresentationActivationTail :many
+-- No source writer can finish while the activation lock is held. Read
+-- at most one more ID than the limit. A common source or a larger set
+-- always goes through ordinary preparation batches outside this lock.
+SELECT d.source, d.source_id, d.revision, (g.id IS NOT NULL)::boolean AS retained
+FROM message_profile_dirty d
+LEFT JOIN alert_groups g ON g.org_id = @org_id AND g.id = d.source_id
+WHERE d.org_id = @org_id LIMIT 5;
 
 -- name: ActivatePresentations :execrows
 -- Registration, removal and every protected write take KEY SHARE before

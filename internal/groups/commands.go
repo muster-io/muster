@@ -275,6 +275,9 @@ type SnoozeEnd struct {
 	NoEnd    bool
 	Preset   SnoozePreset
 	TimeZone *string
+	// A group message supplies its effective Organization calendar.
+	// API requests and pre-activation messages leave it nil.
+	Calendar *SnoozeCalendar
 	// zone is the time zone a resolved preset was computed in, which its Audit log entry names.
 	zone string
 }

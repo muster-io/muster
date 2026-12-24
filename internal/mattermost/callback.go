@@ -396,8 +396,11 @@ func (h *pressHandler) dispatch(ctx context.Context, c groups.Caller, a buttons.
 	case buttons.CommandUnsnooze:
 		return h.cfg.Commands.Unsnooze(ctx, c, a.PublicID)
 	case buttons.CommandSnooze:
+		if !b.Snooze.Accepts(a, b.SnoozeSeconds) {
+			return groups.Result{}, errUnverifiable
+		}
 		if p, ok := snoozePresets[a.Argument]; ok && len(b.SnoozeSeconds) > 0 {
-			return h.cfg.Commands.Snooze(ctx, c, a.PublicID, groups.SnoozeEnd{Preset: p})
+			return h.cfg.Commands.Snooze(ctx, c, a.PublicID, groups.SnoozeEnd{Preset: p, Calendar: b.Snooze.Calendar()})
 		}
 		if a.Argument >= len(b.SnoozeSeconds) {
 			return groups.Result{}, errUnverifiable

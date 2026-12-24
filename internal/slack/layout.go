@@ -5,7 +5,6 @@ package slack
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -294,7 +293,7 @@ func rootRequest(m messages.Message, l look, mentions []string) outgoing {
 	if a, ok := actionsBlock(m); ok {
 		blocks = append(blocks, a)
 	}
-	o.Attachments = append(o.Attachments, attachment{Color: messages.StatusColour(m.Colour),
+	o.Attachments = append(o.Attachments, attachment{Color: m.StatusStyle().Color,
 		Fallback: head(m, l, " · ", textTitleLimit), Blocks: blocks})
 	return o
 }
@@ -373,8 +372,7 @@ func summaryLine(m messages.Message, titleLimit int) string {
 	if titleLimit > 0 {
 		title = cutRunes(title, titleLimit)
 	}
-	return strings.TrimSpace(messages.StatusEmoji(m.Colour) + " #" + strconv.FormatInt(h.Number, 10) + " " +
-		messages.EscapeMrkdwn(title))
+	return strings.TrimSpace(m.StatusStyle().Emoji + " " + h.DisplayTitle(messages.EscapeMrkdwn(title)))
 }
 
 // head is the summary line of m, after the mark of a test message and sep.

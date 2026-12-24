@@ -422,3 +422,40 @@ func TestProfileRepeatedLabelsOnDelivery(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileRootTemplateFrame(t *testing.T) {
+	const text = "VisibleTitle"
+	for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+		ch := channelName(mk)
+		for _, legacy := range []bool{true, false} {
+			src := source(ColourFiring, 1)
+			p := &Presentation{Legacy: legacy, Language: "en", Root: "body", Channels: map[string]messageprofiles.Channel{
+				ch: {Blocks: []messageprofiles.Block{
+					{ID: "h", Kind: "heading", Settings: map[string]any{"show_number": false, "template": text}},
+					{ID: "a", Kind: "alerts"},
+				}},
+			}}
+			p.Styles.Firing = messageprofiles.StatusStyle{Emoji: "🔥", Color: "#abcdef"}
+			src.usePresentation(p)
+			r := withFake(t, &fakeQueries{group: src})
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := ReadStoredMessage(got.Message.StoredMessage())
+			if err != nil || m.Heading == nil || m.Heading.Title != text || m.Heading.Number != src.Number ||
+				m.Heading.HideNumber == legacy || m.Body == nil || m.Body.Text != "body" {
+				t.Fatalf("stored %s legacy=%t: %+v %v", ch, legacy, m, err)
+			}
+			line := HeadingLine(m, m.Heading.DisplayTitle(text))
+			if legacy {
+				if !strings.HasPrefix(line, "#") || !strings.Contains(line, "🔴 Firing") || m.StatusStyles != nil {
+					t.Errorf("%s historical heading %q", ch, line)
+				}
+			} else if line != "🔥 "+text || m.StatusStyle() != p.Styles.Firing {
+				t.Errorf("%s heading %q, style %+v", ch, line, m.StatusStyle())
+			}
+		}
+	}
+}

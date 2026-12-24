@@ -163,6 +163,9 @@ const ReadAlerts = 1000
 // button set of the Destination a test message or a preview is for, which TestRoot applies (C-16.FR-4); nil shows
 // every button. Delivery applies each Destination's set to the Root messages it stores (ShownButtons).
 type Source struct {
+	// Retain the live Route and Organization settings for outgoing webhooks.
+	requestZone, requestLanguage string
+
 	presentation      *Presentation
 	ID                int64
 	PublicID          string
@@ -407,6 +410,7 @@ type Presentation struct {
 	ContentRevision int64                              `json:"-"`
 	Revision        int64                              `json:"-"`
 	Legacy          bool                               `json:"-"`
+	LabelsReset     bool                               `json:"-"`
 	Unreadable      bool                               `json:"-"`
 	Tracked         bool                               `json:"-"`
 	Channels        map[string]messageprofiles.Channel `json:"channels"`
@@ -429,6 +433,8 @@ type Presentation struct {
 	SeverityLabel   string                             `json:"severity_label"`
 	TeamLabel       string                             `json:"team_label"`
 	InstanceLabels  []string                           `json:"instance_labels"`
+	// Only Root arguments changed by a later edit need a signed revision.
+	SnoozeButtonRevisions map[int]uint64 `json:"snooze_button_revisions,omitempty"`
 }
 
 // SetPinnedPresentations installs the phase-aware reader. All
@@ -445,6 +451,9 @@ func (r *Renderer) UsesPinnedPresentations() bool { return r != nil && r.pinned 
 func (src *Source) HasPresentation() bool { return src.presentation != nil }
 
 func (src *Source) usePresentation(p *Presentation) {
+	if src.presentation == nil {
+		src.requestZone, src.requestLanguage = src.TimeZone, src.Route.Language
+	}
 	src.presentation = p
 	if p.Unreadable {
 		return
@@ -476,7 +485,9 @@ func (src *Source) forMarkup(markup Markup) *Source {
 	out := *src
 	l := LayoutSettings(layout)
 	out.Route.Layout = &l
-	if !src.presentation.Legacy || src.presentation.OwnLabels {
+	// FreezeLegacy materialized the initial computed list. Only a later
+	// explicit reset replaces it with the resolved parent for each channel.
+	if !src.presentation.Legacy || src.presentation.OwnLabels || src.presentation.LabelsReset {
 		out.Route.MessageLabels = src.presentation.Channels[name].LegacyLabels(src.presentation.Labels)
 	}
 	return &out
@@ -780,7 +791,20 @@ func (r *Renderer) data(src *Source) templates.Data {
 // Data is the template data of src with alert data as received, unescaped for any markup: what the request templates
 // of an outgoing webhook read, whose receiver's format Muster does not know (C-15.FR-3).
 func (r *Renderer) Data(src *Source) templates.Data {
+	if src.presentation != nil {
+		request := *src
+		request.TimeZone = src.requestZone
+		return r.data(&request)
+	}
 	return r.data(src)
+}
+
+// RequestLanguage is the current Route language for outgoing webhooks.
+func (src *Source) RequestLanguage() string {
+	if src.presentation != nil {
+		return src.requestLanguage
+	}
+	return src.Route.Language
 }
 
 func alertData(a SourceAlert, loc *time.Location) templates.Alert {

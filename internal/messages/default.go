@@ -65,8 +65,12 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 		}
 		btn := Button{Command: b.Command, Argument: b.Argument, Label: label}
 		if sign && r.keys != nil {
-			id, kid, err := buttons.Sign(r.keys, buttons.Action{Subject: buttons.SubjectRoot, PublicID: src.PublicID,
-				Command: b.Command, Argument: b.Argument})
+			action := buttons.Action{Subject: buttons.SubjectRoot, PublicID: src.PublicID,
+				Command: b.Command, Argument: b.Argument}
+			if b.Command == buttons.CommandSnooze && src.presentation != nil {
+				action.Revision = src.presentation.SnoozeButtonRevisions[b.Argument]
+			}
+			id, kid, err := buttons.Sign(r.keys, action)
 			if err == nil {
 				btn.ActionID, btn.KeyID, keyID = id, kid, kid
 			}

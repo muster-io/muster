@@ -64,6 +64,15 @@ func legacyLayouts(t *testing.T) (*Harness, func()) {
 	return h, check
 }
 
+// Exercise the same commands as the active case and retain the exact
+// historical expectations for the parts of a message that changed.
+func checkLegacyLayout(t *testing.T, run func(*testing.T, *Harness, bool)) {
+	t.Helper()
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
+	run(t, h, false)
+}
+
 // compact are the four messengers of the compact layout test, on one muster dev: the fake Mattermost server, Telegram,
 // Slack (the second app) and the fake bridge, each with a Destination of the Route "Infrastructure".
 type compact struct {

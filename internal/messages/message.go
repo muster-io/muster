@@ -397,10 +397,19 @@ func (m Message) FooterText(esc func(string) string) string {
 // Heading is #N and the title of the Alert Group, linked to its page.
 type Heading struct {
 	Number int64 `json:"number"`
-	// A legacy Root template keeps its machine number even if a Bridge heading hides it.
+	// A Root template keeps its machine number even when its heading hides it.
 	HideNumber bool   `json:"hide_number,omitempty"`
 	Title      string `json:"title"`
 	URL        string `json:"url"`
+}
+
+// DisplayTitle adds the visible part of the number to a title escaped by
+// the caller for its channel. The underlying Heading remains intact.
+func (h Heading) DisplayTitle(title string) string {
+	if h.HideNumber {
+		return title
+	}
+	return "#" + strconv.FormatInt(h.Number, 10) + " " + title
 }
 
 // Label is a label or an annotation.
@@ -516,7 +525,7 @@ func AlertsLines(m Message, esc func(string) string, output func(AlertLine) stri
 // "#12 PodDown — 🔴 Firing", the status emoji beside the word; a message without the word, a Desired state stored by
 // an earlier version, keeps the heading of L1, "🔴 #12 PodDown".
 func HeadingLine(m Message, linked string) string {
-	emoji := statusEmoji[m.Colour]
+	emoji := m.StatusStyle().Emoji
 	if m.StatusWord == "" {
 		return strings.TrimSpace(emoji + " " + linked)
 	}
@@ -654,7 +663,7 @@ func Layout(m Message, markup Markup) string {
 		}
 	}
 	if h := m.Heading; h != nil {
-		add(HeadingLine(m, link(markup, fmt.Sprintf("#%d %s", h.Number, h.Title), h.URL)))
+		add(HeadingLine(m, link(markup, h.DisplayTitle(h.Title), h.URL)))
 	}
 	body := BodyBlock(m)
 	for _, block := range BlockOrder(m) {
@@ -852,7 +861,7 @@ func layoutCommonMark(m Message) string {
 		return prefix + strings.Join(ls, hardBreak+prefix)
 	}
 	if h := m.Heading; h != nil {
-		title := "#" + strconv.FormatInt(h.Number, 10) + " " + esc(h.Title)
+		title := h.DisplayTitle(esc(h.Title))
 		add(HeadingLine(m, commonMarkLink(title, h.URL)))
 	}
 	body := BodyBlock(m)

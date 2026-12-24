@@ -169,7 +169,7 @@ func TestPressBinding(t *testing.T) {
 	if err != nil || b.Destination.ID != destMM || b.Destination.PublicID != "DSAAAAAAAAAA11" ||
 		b.Destination.Name != "ops" || b.Destination.Type != delivery.TypeMattermost || b.Destination.Connection == nil ||
 		*b.Destination.Connection != connID || b.ChannelID != "ch-alerts" || b.Language != "ru" ||
-		!slices.Equal(b.SnoozeSeconds, []int64{3600, 14400}) {
+		b.Snooze != nil || !slices.Equal(b.SnoozeSeconds, []int64{3600, 14400}) {
 		t.Fatalf("PressBinding = %+v, %v", b, err)
 	}
 	for _, c := range []struct {

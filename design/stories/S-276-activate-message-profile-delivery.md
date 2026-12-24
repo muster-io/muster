@@ -7,6 +7,30 @@ layer: L2
 depends_on: [S-301, S-270, S-271, S-272, S-273, S-256, S-239]
 covers: [C-44.FR-22, C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22, C-12.FR-1, C-12.FR-6]
 files_touched:
+  - internal/slack/profile.go
+  - internal/slack/profile_test.go
+  - test/e2e/mention_kinds_test.go
+  - test/e2e/telegram_test.go
+  - test/e2e/slack_test.go
+  - test/e2e/bridge_test.go
+  - test/e2e/account_links_test.go
+  - test/e2e/several_connections_test.go
+  - test/e2e/assignees_test.go
+  - internal/buttons/buttons.go
+  - internal/buttons/buttons_test.go
+  - internal/groups/commands.go
+  - internal/groups/snoozepreset.go
+  - internal/groups/snoozepreset_test.go
+  - internal/delivery/presses.go
+  - internal/delivery/presses_test.go
+  - internal/mattermost/callback.go
+  - internal/slack/layout.go
+  - internal/slack/presses.go
+  - internal/telegram/layout.go
+  - internal/telegram/presses.go
+  - internal/bridge/presses.go
+  - internal/bridge/commands.go
+  - test/e2e/profile_snooze_test.go
   - test/e2e/message_settings_test.go
   - test/e2e/attach_messages_test.go
   - test/e2e/mattermost_test.go
@@ -166,6 +190,8 @@ issue: 1005
 
 ## Contracts
 
+- After activation, a Root Snooze takes the duration, start of the working day, first day of the week and Organization time zone from the group's effective presentation. A linked User's current time zone still takes precedence. Recheck the live address, account, rights and button set. The current Bridge Text commands remain independent of the set. A different meaning at a signed index must never run the new choice. Page actions and the earlier reader keep their existing rules.
+- Use the same signed action and key handling for a changed Root Snooze with an optional eight-byte revision. The old format is revision zero. The compact form stays within 64 bytes. Neither a change to another field nor activation alone changes the action.
 - `getMe` and `updateMe` return the optional boolean `Me.message_profiles_ready`. Absent means false. Only committed activation makes it true. It confers no permission. The existing `getMessageProfileUpgradeStatus` and its counts still require `system-status:read`. Before activation, new operations and new input variants return 501. Legacy inputs keep their original permissions and output.
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-22, C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22.
 - `message_profile_upgrade`, `alert_group_presentations`, `open_group_updates`, `deliveries`, `thread_replies`, `Desired state`, `C-11`, `C-29.FR-2`, `C-38.FR-14`, `NFR-1 through NFR-3`.
@@ -174,11 +200,19 @@ issue: 1005
 ## Steps
 
 1. Correct this contract, the migration register, schema and API first. Expand with 0095. Regenerate the clients, server and queries. Check up, down and up on separate PostgreSQL 14 and 17 databases, the old and new registration cases and the previous API shape. Check that the driver applies 0095 and rejects a newer schema.
-2. Protect every transaction that writes the guarded data, including short single-statement claims, renewal, provisioning, cleanup and shared template result processing. Test writer 2 with registration support still below 2. In Page tests distinguish transaction setup from writing Account link status, including failures and replays. Exercise competing transactions in both orders. Check all readiness predicates. Count live leases even on withheld and retired deliveries. Scan historical states outside the exclusive lock and check the observed revision, owners and deadlines under the lock. Release and retry on new dirty work or a changed revision and resume after rollback.
+2. Protect every transaction that writes the guarded data, including short single-statement claims, renewal, provisioning, cleanup and shared template result processing. Test writer 2 with registration support still below 2. In Page tests distinguish transaction setup from writing Account link status, including failures and replays. Exercise competing transactions in both orders. Check all readiness predicates. Count live leases even on withheld and retired deliveries. Scan historical states outside the exclusive lock and check the observed revision, owners and deadlines under the lock. Drain a small final batch of individual groups under the lock. Release and retry on common changes, a larger tail or a changed lease revision and resume after rollback.
 3. Connect the dispatcher, renderer, API and workers. Check readiness per request, including the optional settings and System status fields. Exercise movement with outstanding work, the original Thread path during backfill and notices captured on the active path. Verify the Storm glyph and attachment colour in the native formats. Advertise support 2 only with all paths ready. Test the real 0.2.5 upgrade and a fresh active installation separately. Preserve C-38 for earlier groups. Use profile blocks for new Compact and Detailed groups. Compare the legacy hash, the new blocks after restart and only the configured style change on a Storm summary.
 4. Verify all four channels and the existing Route editor. Check the load reports and large-group fixtures independently. Finish with `make ci test-integration e2e upgrade-check`.
 
 ## Verification
+
+Check TestSlackProfileFallback, TestSlack, TestSlackAccountLinks and TestMentionKinds for C-24.FR-4 and C-24.AC-15. Decode the posted JSON including escaped angle brackets. A Loud Root carries the exact chosen recipients once each in the top section and once each in the accessible text. Its attachment, including its fallback, carries none. A test keeps its marker in the fallback. Keep Quiet edits, Service names and retries unchanged.
+
+Run TestMattermost, TestMattermostMessages, TestTelegram, TestSlack, TestBridgeBodyLimit, TestAccountLinks, TestBridgeAccountLinks, TestSlackAccountLinks, TestSeveralConnectionsTelegramSameChat, TestMentionKinds and TestAssignees on a fresh active server. Repeat each with its Legacy suffix on an isolated server in backfill. Compare native headings, fields, escaping, dates, links, accessibility text, edits, fallback and omitted Alert counts, including the 600-Alert case. Verify the exact identity and position of each Account link, Loud and Quiet recipients, the note after deletion and a second Telegram bot. Check Slack group and everyone Mentions in the native Root and Thread sections and accessibility text, including withdrawal of access. Exercise a Bridge without structured blocks and a separate Service block for Assignees with their Teams and linked identity.
+
+Exercise overlapping short writers and insert groups between the scan and phase change on both database versions. Check progress from the actual worker loop, a long writer, a late old writer and interrupted work. Scan history outside the phase lock, retain only verified evidence in that worker and bound the last group batch. Confirm that a changed common input cannot be published without reconciliation.
+
+Use the actual buttons on Mattermost, Telegram, Slack and Bridge after closing a group, changing the Route from five minutes to one hour, and reopening. Check the visible option and stored `snooze_until`, a moved group, removed and replaced indices, calendar options, rights, old actions, unchanged actions and hidden choices. Check the previous signature format, length, masking and receipt on upgrade. On a real 0.2.5 group, reset an empty selection to a Mattermost parent with `region` and compare the stored change, Desired state and original post before and after the worker. Compare a custom heading, palette and hidden number in preview, success, failure and recovery on all four channels. Keep the earlier heading for historical groups. Compare an outgoing webhook's group and Alert timestamps and request hash with the old renderer after changing the Organization time zone while resolved.
 
 For the original C-29/C-38 layout assertions start an isolated dev database under a real drain. Register a support-0 replica and delete its row before bootstrap. Hold the Organization's backfill row with `FOR KEY SHARE` for the scenario and check that both the phase and `getMe` still report backfill at each end. Never set the phase or adjust clocks in these scenarios. Keep ordinary `Start` active. Verify the four new payloads and repeated Labels independently on fresh active groups. The legacy preview and test request must still work on the active API.
 
@@ -206,6 +240,11 @@ None.
 
 ## Notes
 
+- The Slack profile renderer reused a top section with Loud Mentions as the attachment fallback. Keep only the linked heading and any test marker there. Activation exposes this path on real Root messages. Check it separately from the notification text and from Service names.
+
+- Keep both versions of the messenger fixtures. The previous checks depend on the C-29 field grid and a link after the footer. Compact moves Started into the ordered body, links the heading, and places delivery notices after Service. Reuse the same operations, limits and recipient assertions in both phases to exercise both contracts.
+
+- Activation makes the difference between a saved message and current settings observable on a real press, webhook and template body. Cover the existing adapters and signed actions in this change so that the enabled reader cannot publish a button that selects another duration. Add the bounded phase wait and final group checks here to cover live traffic during the switch. Neither change needs another migration.
 - `LearnCopy` wakes replies through the pool after committing the copy. Give that separate guarded write its own short writer transaction. Keep the wake outside the copy lock. In the historical Route test pause the actual legacy work item in the database. Its `presentation_work` flag is false during backfill.
 - The immutable Compact preset owns its ordered blocks, including Started in the body. Earlier groups retain their original native fields. Keep the previous assertions unchanged under the isolated backfill fixture and exercise new groups separately. In the second settings scenario select Teams explicitly so a renamed Team remains visible. The real 0.2.5 process remains in the upgrade suite.
 - Scope transaction-local support 2 to the fixture writes that seed or age rows directly after activation. In Go these are the Mattermost lease, Team evaluation, Maintenance and legacy change jobs, old profile and template-error fixtures, statistics and Thread replay including the held ingest claim. In web they are the two retention dates, attribution in statistics and the Route template error. Leave general readers, pre-activation data, older writers and actual HTTP operations unchanged.

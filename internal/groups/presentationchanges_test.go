@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
@@ -389,4 +390,27 @@ func TestPresentationKeyWithoutVisibleChange(t *testing.T) {
 			t.Fatalf("wrong recipient: %v %v", got, err)
 		}
 	}
+}
+
+func TestSnoozeButtonChanges(t *testing.T) {
+	p := Presentation{SnoozeDurations: []int64{300, 900}, TimeZone: "UTC", WeekStart: "monday", WorkdayStart: "09:00"}
+	reviseSnoozeButtons(&p, p, 1)
+	if p.SnoozeButtonRevisions != nil {
+		t.Fatal("unchanged actions acquired a revision")
+	}
+	change := func(seconds []int64, zone, week string, revision int64, first, second, tomorrow, nextWeek uint64) {
+		t.Helper()
+		old := p
+		p.SnoozeDurations, p.TimeZone, p.WeekStart = seconds, zone, week
+		reviseSnoozeButtons(&p, old, revision)
+		m := p.SnoozeButtonRevisions
+		if m[0] != first || m[1] != second || m[buttons.ArgumentTomorrow] != tomorrow || m[buttons.ArgumentWeekStart] != nextWeek {
+			t.Fatalf("revision %d, got %v", revision, m)
+		}
+	}
+	change([]int64{3600, 900}, "UTC", "monday", 2, 2, 0, 0, 0)
+	change([]int64{3600}, "UTC", "sunday", 3, 2, 0, 0, 3)
+	change([]int64{3600, 900}, "Asia/Tokyo", "sunday", 4, 2, 4, 4, 4)
+	change(nil, "UTC", "sunday", 5, 2, 4, 4, 4)
+	change([]int64{300}, "UTC", "sunday", 6, 6, 4, 6, 6)
 }

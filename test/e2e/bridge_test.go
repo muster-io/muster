@@ -329,16 +329,21 @@ func TestBridgeTransientInvalidGone(t *testing.T) {
 // key labels and the Alerts by their distinguishing label pod with "…and 35 more" — with the link to Muster, its
 // description cut first, and keeps its title, link and buttons in the envelope.
 func TestBridgeBodyLimit(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkBridgeBodyLimit(t, Start(t, DevProcess), true)
+}
+
+func TestBridgeBodyLimitLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkBridgeBodyLimit)
+}
+
+func checkBridgeBodyLimit(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newBRD(t, h, r)
 	dest := e.destination("alerts", "ch-alerts")
 	e.route("long", "long", []string{dest}, nil)
 	e.configure(`{"limits":{"max_body_length":1000,"edit_max_age_seconds":null}}`)
-	if check := e.api.json(http.MethodPost, "/api/v1/connections/"+e.conn+"/checks", "", http.StatusOK); check["ok"] !=
-		true {
-		t.Fatalf("check = %v", check)
-	}
+	e.checkEverywhere()
 	e.group("l1", "Many")
 	for i := 1; i <= 40; i++ {
 		e.alert("l1", fmt.Sprintf("m%d", i), fmt.Sprintf(`{"team":"long","cluster":"many","pod":"m%d",
@@ -352,7 +357,15 @@ func TestBridgeBodyLimit(t *testing.T) {
 	if n := utf8.RuneCountInString(body); n > 1000 || m.Truncated {
 		t.Fatalf("the body has %d code points, truncated %v", n, m.Truncated)
 	}
-	if !strings.Contains(body, "Open in Muster") || !strings.Contains(body, "Severity: info\\\nRoute: long\\\n") ||
+	if active {
+		g := e.groupOf("many")
+		link := devmode.PublicURL + "/alert-groups/" + g
+		want := e.compactStarted(g) + "\n\ncluster: many · team: long\n\npod: m1, m2, m3, m4, m5\n[35 more firing](" + link + ")"
+		if m.Envelope.Layout != nil || body != want || m.Envelope.Link.Url != link ||
+			m.Envelope.Title != fmt.Sprintf("#%d Many", e.number(g)) {
+			t.Errorf("unstructured Bridge body %q, want %q, envelope %+v", body, want, m.Envelope)
+		}
+	} else if !strings.Contains(body, "Open in Muster") || !strings.Contains(body, "Severity: info\\\nRoute: long\\\n") ||
 		!strings.Contains(body, "\n\ncluster=many · team=long\n\npod: m1, m2, m3, m4, m5 …and 35 more\n\n") {
 		t.Errorf("body %q", body)
 	}
