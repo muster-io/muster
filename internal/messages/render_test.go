@@ -160,7 +160,7 @@ func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsPa
 	for _, a := range f.group.Alerts {
 		labels, _ := json.Marshal(a.Labels)
 		annotations, _ := json.Marshal(a.Annotations)
-		row := dbgen.ListRenderAlertsRow{Fingerprint: a.Fingerprint, Labels: labels, Annotations: annotations,
+		row := dbgen.ListRenderAlertsRow{AlertID: a.AlertID, Episode: a.Episode, Superseded: a.superseded, Fingerprint: a.Fingerprint, Labels: labels, Annotations: annotations,
 			StartsAt: a.StartsAt, State: "resolved", Total: int64(len(f.group.Alerts)),
 			GeneratorUrl: pgtype.Text{String: a.GeneratorURL, Valid: true}}
 		if a.Firing {
@@ -1032,8 +1032,16 @@ func TestCheckTemplate(t *testing.T) {
 // fakeLinks give every Alert Group a Link rule's link, a runbook and a source, and render a URL template by its
 // source; fail makes them fail.
 type fakeLinks struct {
-	inputs []links.Input
-	fail   error
+	inputs  []links.Input
+	fail    error
+	profile func(links.DBTX, links.Input, links.Selection) (links.ProfileResult, error)
+}
+
+func (f *fakeLinks) EvaluateProfile(_ context.Context, db links.DBTX, in links.Input, selection links.Selection) (links.ProfileResult, error) {
+	if f.profile != nil {
+		return f.profile(db, in, selection)
+	}
+	return links.ProfileResult{}, f.fail
 }
 
 func (f *fakeLinks) Evaluate(_ context.Context, _ links.DBTX, in links.Input) ([]links.Link, error) {

@@ -79,69 +79,129 @@ type Data struct {
 // URL is kept only as an absolute http(s) URL, and an empty one is no link. A rule whose template fails is left out:
 // for an Alert Group it is counted in muster_template_errors_total and logged once per rule and Alert Group.
 func (s *Service) Evaluate(ctx context.Context, db DBTX, in Input) ([]Link, error) {
-	q := s.q(db)
-	rules, err := s.allRules(ctx, q)
+	result, err := s.evaluateRules(ctx, db, in, Selection{})
 	if err != nil {
 		return nil, err
 	}
-	env := s.newLookups(ctx, q).env()
-	common := map[string]string(in.Data.CommonLabels)
-	out := []Link{}
-	for _, r := range rules {
-		if !matchers.All(r.compiled, common) {
-			continue
+	out := make([]Link, 0, len(result.Links))
+	for _, candidate := range result.Links {
+		l := candidate.Link
+		if candidate.Label != "" {
+			l.Name += ": " + candidate.Value
 		}
-		links, err := s.ruleLinks(r, env, in.Data)
-		if err != nil {
-			s.failed(ctx, r, in, err)
-			continue
-		}
-		out = append(out, links...)
+		out = append(out, l)
 	}
 	return append(out, alertLinks(in.Data)...), nil
 }
 
-// ruleLinks are the links of one rule, or the error of its template.
-func (s *Service) ruleLinks(r Rule, env templates.Env, d templates.Data) ([]Link, error) {
-	t, err := s.parse(r.URLTemplate)
+// Selection distinguishes all current rules (nil IDs, draft only) from an
+// empty selection. Preview never records metrics or touches live error state.
+type Selection struct {
+	IDs     []string
+	Preview bool
+}
+
+// Candidate identifies the source Alert by its position in this Input, before
+// display sorting. A negative index denotes a group rule. For label_value the
+// first Alert with the original pair supplied .Labels to the URL template.
+type Candidate struct {
+	Link
+	Index        int
+	Label, Value string
+}
+
+// ProfileResult keeps optional failures out of the message.
+type ProfileResult struct {
+	Links  []Candidate
+	Failed bool
+}
+
+// EvaluateProfile keeps the provenance of every URL until the renderer can
+// deduplicate the links that actually have a visible target.
+func (s *Service) EvaluateProfile(ctx context.Context, db DBTX, in Input, selection Selection) (ProfileResult, error) {
+	out, err := s.evaluateRules(ctx, db, in, selection)
 	if err != nil {
-		return nil, err
+		return ProfileResult{}, err
 	}
-	if r.Scope.Type != ScopeLabelValue {
-		u, err := s.render(t, env, Data{Data: d, Labels: d.CommonLabels})
-		if err != nil || u == "" {
-			return nil, err
+	for i, a := range in.Data.Alerts {
+		add := func(kind, name, raw string) {
+			if u := templates.SafeURL(raw); u != "" {
+				out.Links = append(out.Links, Candidate{Link: Link{Kind: kind, Name: name, URL: u}, Index: i})
+			}
 		}
-		return []Link{{Kind: KindRule, Name: r.Name, URL: u, Rule: r.PublicID}}, nil
-	}
-	var out []Link
-	seen := map[string]bool{}
-	for _, a := range d.Alerts {
-		v := a.Labels[r.Scope.Label]
-		if v == "" || seen[v] {
-			continue
-		}
-		seen[v] = true
-		u, err := s.render(t, env, Data{Data: d, Labels: a.Labels, Value: v})
-		if err != nil {
-			return nil, err
-		}
-		if u != "" {
-			out = append(out, Link{Kind: KindRule, Name: r.Name + ": " + v, URL: u, Rule: r.PublicID})
+		add(KindRunbook, NameRunbook, a.Annotations["runbook_url"])
+		add(KindDashboard, NameDashboard, a.Annotations["dashboard_url"])
+		if a.Status == templates.StatusFiring {
+			add(KindSource, NameSource, a.GeneratorURL)
 		}
 	}
 	return out, nil
 }
 
-// render runs a URL template and keeps its output only as an http(s) URL.
-func (s *Service) render(t *templates.Template, env templates.Env, d Data) (string, error) {
-	start := s.real.Now()
-	out, err := t.ExecuteIn(env, d)
-	metrics.TemplateRenderDuration.With(templateKind).Update(s.real.Now().Sub(start).Seconds())
+func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selection Selection) (ProfileResult, error) {
+	q := s.q(db)
+	rules, err := s.selectedRules(ctx, q, selection.IDs)
 	if err != nil {
-		return "", err
+		return ProfileResult{}, err
 	}
-	return templates.SafeURL(out), nil
+	env := s.newLookups(ctx, q).env()
+	common := map[string]string(in.Data.CommonLabels)
+	var out ProfileResult
+	for _, r := range rules {
+		if !matchers.All(r.compiled, common) {
+			continue
+		}
+		links, err := s.ruleLinks(r, env, in.Data, selection.Preview)
+		if err != nil {
+			out.Failed = true
+			if !selection.Preview {
+				s.failed(ctx, r, in, err)
+			}
+			continue
+		}
+		out.Links = append(out.Links, links...)
+	}
+	return out, nil
+}
+
+// ruleLinks are the links of one rule, or the error of its template.
+func (s *Service) ruleLinks(r Rule, env templates.Env, d templates.Data, preview bool) ([]Candidate, error) {
+	t, err := s.parse(r.URLTemplate)
+	if err != nil {
+		return nil, err
+	}
+	var out []Candidate
+	add := func(i int, labels templates.KV, value string) error {
+		start := s.real.Now()
+		raw, err := t.ExecuteIn(env, Data{Data: d, Labels: labels, Value: value})
+		if !preview {
+			metrics.TemplateRenderDuration.With(templateKind).Update(s.real.Now().Sub(start).Seconds())
+		}
+		if err != nil {
+			return err
+		}
+		if u := templates.SafeURL(raw); u != "" {
+			out = append(out, Candidate{Link: Link{Kind: KindRule, Name: r.Name, URL: u, Rule: r.PublicID},
+				Index: i, Label: r.Scope.Label, Value: value})
+		}
+		return nil
+	}
+	if r.Scope.Type != ScopeLabelValue {
+		err := add(-1, d.CommonLabels, "")
+		return out, err
+	}
+	seen := map[string]bool{}
+	for i, a := range d.Alerts {
+		v := a.Labels[r.Scope.Label]
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		if err := add(i, a.Labels, v); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // failed counts a rule that failed for an Alert Group and logs it once per rule and Alert Group.

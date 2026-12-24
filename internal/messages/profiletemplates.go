@@ -210,10 +210,21 @@ func profileButtons(ch messageprofiles.Channel) bool {
 	return slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "buttons" && b.Settings["enabled"] != false })
 }
 
-// ProfileRoot runs only on the isolated reader. A working Route template
-// keeps its original context and frame. Its substitute never calls Root.
+// RootWithoutAttempt renders a template-free pin with the same Link rules
+// as a tracked one. The production reader still uses the original Root.
+func (r *Renderer) RootWithoutAttempt(ctx context.Context, db DBTX, src *Source, markup Markup) (Rendered, error) {
+	if src.presentation == nil {
+		return r.Root(src, markup), nil
+	}
+	return r.profileRoot(ctx, db, src, nil, markup)
+}
+
+// ProfileRoot runs only on the isolated reader with tracked templates.
 func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, markup Markup) (Rendered, error) {
-	src := a.src
+	return r.profileRoot(ctx, db, a.src, a, markup)
+}
+
+func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *ProfileAttempt, markup Markup) (Rendered, error) {
 	p := src.presentation
 	channel := channelName(markup)
 	if channel == "" || src.AttachedTo != nil {
@@ -227,8 +238,22 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	}
 	ch := p.Channels[channel]
 	buttons := profileButtons(ch)
+	setLinks, err := r.readProfileLinks(ctx, db, src, ch.Blocks, false)
+	if err != nil {
+		return Rendered{}, err
+	}
+	// The original layout owns its shared link line. Keep the transition's
+	// Compact path when the default placement has no links. An explicitly
+	// linked value or shared block keeps its own layout even when the last
+	// rule stops matching.
+	project := setLinks == nil || p.Legacy || setLinks.placement == "beside_alert" && len(setLinks.Links) == 0
+	compatibility := func() Rendered {
+		projected := *src
+		projected.Links = setLinks.shared()
+		return r.Root(&projected, markup)
+	}
 	if p.Root != "" {
-		rd := r.Root(src, markup)
+		rd := compatibility()
 		a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
 		if rd.Failure == nil {
 			// The Route controls only the body. Its success must not
@@ -238,12 +263,12 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 			}
 			return rd, nil
 		}
-	} else if p.Line == "" && !slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool {
+	} else if p.Line == "" && project && !slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool {
 		return b.Settings["enabled"] != false && b.Settings["template"] != nil
 	}) {
-		return r.Root(src, markup), nil
+		return compatibility(), nil
 	}
-	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root, links: setLinks}
 	if p.Line != "" {
 		for i, b := range in.Blocks {
 			if b.Kind == "alerts" {
@@ -271,6 +296,15 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	}
 	set := settings{exclusions: p.Exclusions, teamLabel: p.TeamLabel, severityLabel: p.SeverityLabel}
 	out := r.renderProfile(ProfilePreview{}, src, in, data, set, m)
+	if !project {
+		// Buttons still come from the signed frame and the Destination.
+		// An editor's button labels must not become a second action list.
+		for _, b := range out.Message.Blocks {
+			if b.Kind != "buttons" {
+				m.Blocks = append(m.Blocks, b)
+			}
+		}
+	}
 	// Until adapters consume semantic blocks, put the ordered visible middle
 	// sections into the existing markup body, retaining Muster's signed frame.
 	var body []string

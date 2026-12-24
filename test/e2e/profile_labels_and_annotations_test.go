@@ -117,12 +117,34 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 		t.Fatal("preview or restart changed a C-38 preview, a Desired state or messenger traffic")
 	}
 	send(second, "Pods", secondAlert)
+	// This rule comes after creation. Only the draft selects its ID. The
+	// two Alerts have the same fingerprint and their own episode numbers.
+	link := api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Pod","matchers":[],
+		"scope":{"type":"label_value","label":"pod"},"url_template":"https://pods.example.org/{{ .Value }}"}`, http.StatusCreated)
+	linkSettings := profileJSON{"rules": []string{link["id"].(string)}, "placement": "label"}
+	blocks = append(blocks, block("AK", "links", linkSettings))
+	draft["document"].(profileJSON)["blocks"] = blocks
 	check := func(episode float64, note string) {
 		t.Helper()
 		s := preview(group)
 		if s[8]["firing_count"] != float64(2) || len(s[8]["rows"].([]any)) != 2 || s[5]["output"] != "pod: 2 values" ||
 			!strings.Contains(s[1]["output"].(string), "cluster: prod") || s[3]["output"] != "Location: eu" || s[4]["status"] != "empty" {
 			t.Fatalf("shared fingerprint, count or exclusion: %v", s)
+		}
+		urls := s[9]["links"].(profileJSON)["items"].([]any)
+		if len(urls) != 2 {
+			t.Fatalf("missing links for equal fingerprints: %v", s)
+		}
+		for _, item := range urls {
+			l := item.(profileJSON)
+			if l["block_id"] != blocks[8]["id"] || l["inline"] != true || l["row_index"] == nil {
+				t.Fatalf("URL lost its row: %v", l)
+			}
+			row := s[8]["rows"].([]any)[int(l["row_index"].(float64))].(profileJSON)
+			want := map[string]string{c.integration: "pod-a", second: "pod-b"}[row["integration_id"].(string)]
+			if l["href"] != "https://pods.example.org/"+want {
+				t.Fatalf("wrong Integration: %v %v", l, row)
+			}
 		}
 		for _, i := range []int{7, 8} {
 			seen := map[string]bool{}
@@ -179,7 +201,10 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	if s := preview(group); s[8]["firing_count"] != float64(0) || s[8]["resolved_count"] != float64(1) ||
 		len(s[8]["rows"].([]any)) != 1 || s[8]["rows"].([]any)[0].(profileJSON)["integration_id"] != second {
 		t.Fatalf("an earlier membership returned: %v", s)
+	} else if items := s[9]["links"].(profileJSON)["items"].([]any); len(items) != 1 || items[0].(profileJSON)["href"] != "https://pods.example.org/pod-b" {
+		t.Fatalf("moved Alert contributed a link: %v", items)
 	}
+	linkSettings["enabled"] = false
 
 	// Two active Alerts agree. Only the resolved Alert, outside the limit,
 	// differs. A missing optional key is not the empty string.

@@ -351,3 +351,51 @@ func TestProfileTemplatePreviewAPI(t *testing.T) {
 		}
 	}
 }
+
+type linkProfileRenderer struct{ fakeTemplates }
+
+func (f *linkProfileRenderer) PreviewProfile(_ context.Context, req messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, req)
+	return messages.ProfilePreview{Sample: messages.SampleExample, Sections: []messages.ProfileSection{
+		{ID: req.Blocks[0].ID, Status: "rendered", Output: "Heading"},
+		{ID: req.Blocks[1].ID, Status: "rendered", Block: messages.ProfileBlock{ID: req.Blocks[1].ID, Kind: "alerts", Rows: []messages.ProfileRow{
+			{AlertID: 42, Episode: 2, IntegrationID: "NT0000000000AA", Fingerprint: "fp", Labels: []messages.ProfileValue{{Key: "pod", Values: []string{"pod-1"}}}},
+		}}},
+		{ID: req.Blocks[2].ID, Status: "rendered", Diagnostic: "link_rule_failed", Links: &messages.ProfileLinkBlock{Placement: "label", Items: []messages.ProfileLinkTarget{
+			{ProfileLink: messages.ProfileLink{Kind: "link_rule", Name: "Logs", RuleID: ruleID, Href: "https://logs/pod-1"}, BlockID: req.Blocks[1].ID, Inline: true, RowIndex: new(0), LabelIndex: new(0), ValueIndex: new(0)},
+			{ProfileLink: messages.ProfileLink{Kind: "source", Name: "Source", Href: "https://source/"}, BlockID: req.Blocks[1].ID, RowIndex: new(0)},
+		}}},
+	}}, nil
+}
+
+func TestMessageProfileLinksPreviewAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	f := &linkProfileRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization, x.srv.links = f, &fakeProfiles{}, newFakeOrganization(), &fakeLinks{}
+	body := `{"channel":"mattermost","document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},
+	{"id":"MB0000000000AB","kind":"alerts","settings":{}},{"id":"MB0000000000AC","kind":"links","settings":{"rules":["` + ruleID + `"],"placement":"label"}}]}}`
+	post := func(v string) answer { return x.as(t, fullToken, http.MethodPost, draftPreviewURL, v) }
+	if a := post(body); a.status != http.StatusForbidden || !strings.Contains(string(a.body), "link-rules:read") || strings.Contains(string(a.body), ruleID) {
+		t.Fatalf("permission %d %s", a.status, a.body)
+	}
+	tokens.idents[fullToken].Permissions = append(tokens.idents[fullToken].Permissions, "link-rules:read")
+	if a := post(strings.ReplaceAll(body, ruleID, "KR0000000000AA")); a.status != http.StatusNotFound {
+		t.Fatalf("unknown ID %d %s", a.status, a.body)
+	}
+	if a := post(strings.ReplaceAll(body, `"label"`, `"bogus"`)); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/settings/placement") || len(f.profiles) != 0 {
+		t.Fatalf("placement %d %s", a.status, a.body)
+	}
+	a := post(body)
+	if a.status != http.StatusOK || len(f.profiles) != 1 || strings.Contains(string(a.body), `"alert_id":`) {
+		t.Fatalf("preview %d %s", a.status, a.body)
+	}
+	for _, want := range []string{`"diagnostic":"link_rule_failed"`, `"placement":"label"`, `"block_id":"MB0000000000AB"`, `"row_index":0`, `"label_index":0`, `"value_index":0`, `"inline":true`, `"href":"https://logs/pod-1"`, `"link_rule_id":"` + ruleID + `"`, `"episode":2`} {
+		if !strings.Contains(string(a.body), want) {
+			t.Fatalf("missing %s in %s", want, a.body)
+		}
+	}
+	if strings.Count(string(a.body), `"link_rule_id"`) != 1 {
+		t.Fatalf("Source acquired rule ID: %s", a.body)
+	}
+}

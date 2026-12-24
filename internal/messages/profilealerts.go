@@ -73,12 +73,12 @@ func (p profileLabels) alertRows(s map[string]any, block *ProfileBlock, annotati
 	for i, alert := range p.data.rows {
 		row := profileRow(alert)
 		if !single || s["single"] != "hidden" {
-			row.Labels = p.alertLabels(s, alert, mode, identifier, selected, single, block.Format == "a")
+			row.Labels = p.alertLabels(s, alert, mode, identifier, selected, single, block)
 			for _, key := range profileNames(s["annotations"]) {
 				raw, ok := alert.Annotations[key]
 				pair := profilePair{key, raw}
 				if ok && raw != "" && !annotations.shared[pair] && !annotations.rows[i][pair] {
-					row.Annotations = append(row.Annotations, profileValue(s, key, raw))
+					row.Annotations = append(row.Annotations, annotations.value(s, key, raw))
 				}
 			}
 		}
@@ -86,13 +86,13 @@ func (p profileLabels) alertRows(s map[string]any, block *ProfileBlock, annotati
 	}
 }
 
-func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode string, identifier *string, selected []string, single, inline bool) []ProfileValue {
+func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode string, identifier *string, selected []string, single bool, block *ProfileBlock) []ProfileValue {
 	var labels []ProfileValue
 	seen := make(map[string]bool)
 	instance := single && s["single"] != "all"
 	add := func(names []string) {
 		for _, key := range names {
-			if inline && len(labels) > 0 {
+			if block.Format == "a" && len(labels) > 0 {
 				return
 			}
 			raw, ok := alert.Labels[key]
@@ -100,6 +100,7 @@ func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode str
 				continue
 			}
 			seen[key] = true
+			p.links.remember(ownerOf(alert), profilePair{key, raw}, valuePosition{block.ID, len(labels), 0})
 			labels = append(labels, profileValue(s, key, raw))
 		}
 	}
@@ -155,10 +156,13 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 	var firing, resolved int64
 	prefix := ""
 	for i, row := range b.Rows {
-		if row.Line == "" && len(row.Labels)+len(row.Annotations) == 0 {
+		if row.Line == "" && len(row.Labels)+len(row.Annotations)+len(row.Links) == 0 {
 			continue
 		}
 		text := profileRowText(row, b.Format, format)
+		if len(row.Links) > 0 {
+			text = strings.TrimSpace(text + " " + namedProfileLinks(row.Links, format))
+		}
 		if text == "" {
 			continue
 		}
@@ -223,7 +227,7 @@ func profileRowText(row ProfileRow, layout string, format Markup) string {
 		if raw == "" {
 			raw = `""`
 		}
-		text := escape(raw)
+		text := v.linkedText(0, raw, format)
 		if layout == "a" {
 			return text
 		}

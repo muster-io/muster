@@ -13,10 +13,29 @@ import (
 // Shared values can claim a pair for the whole Alert Group. Individual
 // values claim just their own row, even for identical fingerprints.
 type profileAnnotations struct {
-	data     profileData
-	shared   map[profilePair]bool
-	detailed map[profilePair]bool
-	rows     []map[profilePair]bool
+	withLinks bool
+	data      profileData
+	shared    map[profilePair]bool
+	detailed  map[profilePair]bool
+	rows      []map[profilePair]bool
+}
+
+func (p profileAnnotations) value(s map[string]any, key, raw string) ProfileValue {
+	v := profileValue(s, key)
+	p.addValue(&v, raw)
+	return v
+}
+
+func (p profileAnnotations) addValue(v *ProfileValue, raw string) {
+	if p.withLinks {
+		if url := SafeURL(raw); url != "" {
+			if v.annotationURLs == nil {
+				v.annotationURLs = make(map[int]string)
+			}
+			v.annotationURLs[len(v.Values)] = url
+		}
+	}
+	v.Values = append(v.Values, Value(raw))
 }
 
 func (p profileAnnotations) annotations(s map[string]any, block *ProfileBlock) {
@@ -49,7 +68,7 @@ func (p profileAnnotations) annotations(s map[string]any, block *ProfileBlock) {
 				if !present || s["repeat"] != true && (p.shared[pair] || p.rows[i][pair]) {
 					continue
 				}
-				rows[i].Annotations = append(rows[i].Annotations, profileValue(s, key, value))
+				rows[i].Annotations = append(rows[i].Annotations, p.value(s, key, value))
 				if Cap(value) == value {
 					p.claim(i, pair)
 				}
@@ -68,7 +87,7 @@ func (p profileAnnotations) add(s map[string]any, block *ProfileBlock, key strin
 	for _, raw := range values {
 		pair := profilePair{key, raw}
 		if s["repeat"] == true || !p.shared[pair] && !p.detailed[pair] {
-			v.Values = append(v.Values, Value(raw))
+			p.addValue(&v, raw)
 			p.shared[pair] = Cap(raw) == raw
 		}
 	}
@@ -96,5 +115,32 @@ func (p profileAnnotations) annotationBlocks(blocks []messageprofiles.Block, out
 		if b.Kind == "annotations" && b.Settings["enabled"] != false {
 			p.annotations(b.Settings, &out[i])
 		}
+	}
+}
+
+// A named link owns its URL, even when the Annotations block precedes it.
+func (b *ProfileBlock) removeLinkedAnnotations(urls map[string]bool) {
+	remove := func(items []ProfileValue) []ProfileValue {
+		for i := range items {
+			v := &items[i]
+			if v.annotationURLs == nil {
+				continue
+			}
+			visible := v.Values[:0]
+			for j, text := range v.Values {
+				if !urls[v.annotationURLs[j]] {
+					visible = append(visible, text)
+				}
+			}
+			clear(v.Values[len(visible):])
+			v.Values, v.annotationURLs = visible, nil
+		}
+		return slices.DeleteFunc(items, func(v ProfileValue) bool { return len(v.Values) == 0 })
+	}
+	if b.Kind == "annotations" {
+		b.Items = remove(b.Items)
+	}
+	for i := range b.Rows {
+		b.Rows[i].Annotations = remove(b.Rows[i].Annotations)
 	}
 }

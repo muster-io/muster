@@ -866,22 +866,30 @@ func (q *Queries) ListAlertsByFingerprint(ctx context.Context, arg ListAlertsByF
 }
 
 const listRenderAlerts = `-- name: ListRenderAlerts :many
-SELECT a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+SELECT m.alert_id, m.episode, a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+       ($1::boolean AND EXISTS (
+          SELECT FROM alert_group_alerts later
+          WHERE later.org_id = $2 AND later.alert_group_id = $3
+            AND later.alert_id = m.alert_id AND later.episode > m.episode
+       ))::boolean AS superseded,
        count(*) OVER ()::bigint AS total
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
-WHERE m.org_id = $1 AND m.alert_group_id = $2 AND m.state IN ('firing', 'resolved')
+WHERE m.org_id = $2 AND m.alert_group_id = $3 AND m.state IN ('firing', 'resolved')
 ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
-LIMIT $3
+LIMIT $4
 `
 
 type ListRenderAlertsParams struct {
+	CheckLatest  bool
 	OrgID        int64
 	AlertGroupID int64
 	Lim          int32
 }
 
 type ListRenderAlertsRow struct {
+	AlertID      int64
+	Episode      int64
 	Fingerprint  string
 	Labels       []byte
 	Annotations  []byte
@@ -889,14 +897,21 @@ type ListRenderAlertsRow struct {
 	EndedAt      pgtype.Timestamptz
 	GeneratorUrl pgtype.Text
 	State        string
+	Superseded   bool
 	Total        int64
 }
 
 // ListRenderAlerts lists the Alerts of an Alert Group that a message shows — those still firing in it and those
 // resolved in it, not those that moved on — firing first and newest first, at most lim of them, with how many there
-// are in all.
+// are in all. The profile reader also checks for a later episode, even a
+// move. Keep the full legacy template context and its order unchanged.
 func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsParams) ([]ListRenderAlertsRow, error) {
-	rows, err := q.db.Query(ctx, listRenderAlerts, arg.OrgID, arg.AlertGroupID, arg.Lim)
+	rows, err := q.db.Query(ctx, listRenderAlerts,
+		arg.CheckLatest,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -905,6 +920,8 @@ func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsPara
 	for rows.Next() {
 		var i ListRenderAlertsRow
 		if err := rows.Scan(
+			&i.AlertID,
+			&i.Episode,
 			&i.Fingerprint,
 			&i.Labels,
 			&i.Annotations,
@@ -912,6 +929,7 @@ func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsPara
 			&i.EndedAt,
 			&i.GeneratorUrl,
 			&i.State,
+			&i.Superseded,
 			&i.Total,
 		); err != nil {
 			return nil, err

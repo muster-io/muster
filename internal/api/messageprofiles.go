@@ -336,12 +336,28 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		if list := section.Alerts; list != nil {
 			item.Alerts = profileAlertList(section.Block, list)
 		}
+		if set := section.Links; set != nil {
+			item.Links = profileLinkBlock(set)
+		}
 		if section.Diagnostic != "" {
 			item.Diagnostic = &section.Diagnostic
 		}
 		out.Sections = append(out.Sections, item)
 	}
 	return gen.PreviewMessageProfile200JSONResponse(out), nil
+}
+
+func profileLinkBlock(set *messages.ProfileLinkBlock) *gen.ProfileLinkBlock {
+	out := &gen.ProfileLinkBlock{Placement: gen.ProfileLinkBlockPlacement(set.Placement), Items: make([]gen.ProfileLink, 0, len(set.Items))}
+	for _, v := range set.Items {
+		item := gen.ProfileLink{Kind: gen.ProfileLinkKind(v.Kind), Href: v.Href, Name: v.Name, Inline: v.Inline,
+			BlockId: v.BlockID, RowIndex: v.RowIndex, LabelIndex: v.LabelIndex, ValueIndex: v.ValueIndex}
+		if v.RuleID != "" {
+			item.LinkRuleId = &v.RuleID
+		}
+		out.Items = append(out.Items, item)
+	}
+	return out
 }
 
 func profileAlertList(b messages.ProfileBlock, list *messages.AlertListBlock) *gen.AlertListBlock {

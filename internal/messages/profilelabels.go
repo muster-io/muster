@@ -23,6 +23,7 @@ type profileLabels struct {
 	data       profileData
 	exclusions []string
 	shown      map[profilePair]bool
+	links      *profileLinks
 }
 
 func profileMask(pattern, key string) bool {
@@ -132,13 +133,13 @@ func (p profileLabels) labels(s map[string]any, block *ProfileBlock) {
 		if a.Distinct == 0 || source == "common" && !p.data.common(a) {
 			continue
 		}
-		if v, ok := p.aggregate(s, key, a); ok {
+		if v, ok := p.aggregate(s, key, a, block); ok {
 			block.Items = append(block.Items, v)
 		}
 	}
 }
 
-func (p profileLabels) aggregate(s map[string]any, key string, a profileAggregate) (ProfileValue, bool) {
+func (p profileLabels) aggregate(s map[string]any, key string, a profileAggregate, block *ProfileBlock) (ProfileValue, bool) {
 	v := profileValue(s, key)
 	show := 1
 	if a.Distinct > 1 {
@@ -157,6 +158,7 @@ func (p profileLabels) aggregate(s map[string]any, key string, a profileAggregat
 		pair := profilePair{key, value}
 		detail, exists := p.shown[pair]
 		if !exists || s["repeat"] == true {
+			p.links.remember(linkOwner{}, pair, valuePosition{block.ID, len(block.Items), len(v.Values)})
 			v.Values = append(v.Values, Value(value))
 			if Cap(value) == value {
 				p.shown[pair] = detail || a.Distinct == 1
@@ -172,11 +174,11 @@ func profileItemsText(b ProfileBlock, lang string, format Markup, emoji string) 
 	var parts []string
 	add := func(v ProfileValue) {
 		var values []string
-		for _, raw := range v.Values {
+		for i, raw := range v.Values {
 			if raw == "" {
 				raw = `""`
 			}
-			values = append(values, escape(raw))
+			values = append(values, v.linkedText(i, raw, format))
 		}
 		text := strings.Join(values, ", ")
 		if v.Count > 0 {

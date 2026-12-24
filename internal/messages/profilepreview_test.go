@@ -135,26 +135,41 @@ func (*draftRuleStore) ListLinkRuleMatchers(context.Context, linkdb.ListLinkRule
 	return nil, nil
 }
 
+type previewRuleService struct{ *links.Service }
+
+func (s previewRuleService) EvaluateProfile(ctx context.Context, db links.DBTX, in links.Input, selection links.Selection) (links.ProfileResult, error) {
+	if _, ok := db.(*previewTx); !ok || !selection.Preview {
+		return links.ProfileResult{}, errors.New("missing read-only preview transaction")
+	}
+	return s.Service.EvaluateProfile(ctx, nil, in, selection)
+}
+
 func TestProfilePreviewDoesNotReportLinkFailures(t *testing.T) {
 	ctx := t.Context()
 	group := source("firing", 2)
 	r := withFake(t, &fakeQueries{group: group})
 	var log bytes.Buffer
 	rules := &draftRuleStore{}
-	r.links = links.New(links.Config{OrgID: r.orgID, Store: rules, Business: r.business, Real: r.real, Log: logging.New(&log, logging.LevelInfo)})
+	r.links = previewRuleService{links.New(links.Config{OrgID: r.orgID, Store: rules, Business: r.business, Real: r.real, Log: logging.New(&log, logging.LevelInfo)})}
 	counter := metrics.TemplateErrors.With(group.Route.PublicID, "", "link_rule")
 	before := counter.Get()
+	durations := histogramCount(t, "link_rule")
 	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: group.PublicID},
 		Blocks: []messageprofiles.Block{{ID: "MB0000000000AA", Kind: "heading"}}}
-	for range 2 {
+	for i := range 3 {
 		p, err := r.PreviewProfile(ctx, in)
 		if err != nil || !strings.Contains(p.Output, group.Title) {
 			t.Fatalf("preview %+v: %v", p, err)
 		}
-		if rules.reads != 0 || counter.Get() != before || strings.Contains(log.String(), "link_rule_failed") {
+		if i > 0 && (p.Sections[1].Diagnostic != "link_rule_failed" || p.Sections[1].Status != "empty" || len(p.Message.Blocks) != 1) {
+			t.Fatalf("editor diagnostic %+v", p)
+		}
+		if rules.reads != i || counter.Get() != before || histogramCount(t, "link_rule") != durations || strings.Contains(log.String(), "link_rule_failed") {
 			t.Fatalf("preview evaluated %d rules, counter rose by %d: %s", rules.reads, counter.Get()-before, log.String())
 		}
-		in.Blocks = append(in.Blocks, messageprofiles.Block{ID: "MB0000000000AB", Kind: "links"})
+		if i == 0 {
+			in.Blocks = append(in.Blocks, messageprofiles.Block{ID: "MB0000000000AB", Kind: "links"})
+		}
 	}
 	// Ordinary rendering must still report the first failure and suppress only
 	// the repeated log for the same rule and Alert Group.

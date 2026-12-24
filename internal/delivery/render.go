@@ -161,7 +161,10 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 			out.Messages[mk] = rd
 			continue
 		}
-		rd := r.Root(src, mk)
+		rd, err := r.RootWithoutAttempt(ctx, db, src, mk)
+		if err != nil {
+			return Roots{}, err
+		}
 		out.Messages[mk] = rd
 		if f := rd.Failure; f != nil && !failed[f.Template] {
 			failed[f.Template] = true

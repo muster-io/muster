@@ -583,13 +583,15 @@ const listLinkRules = `-- name: ListLinkRules :many
 SELECT id, public_id, name, builtin, scope_type, scope_label, url_template, created_at, version, managed_by
 FROM link_rules
 WHERE org_id = $1 AND ($2::bigint IS NULL OR id > $2::bigint)
+  AND ($3::text[] IS NULL OR public_id = ANY($3::text[]))
 ORDER BY id
-LIMIT $3
+LIMIT $4
 `
 
 type ListLinkRulesParams struct {
 	OrgID    int64
 	AfterID  pgtype.Int8
+	RuleIds  []string
 	PageSize int32
 }
 
@@ -608,7 +610,12 @@ type ListLinkRulesRow struct {
 
 // ListLinkRules lists a page of the Link rules in the order they were created, after the id after_id.
 func (q *Queries) ListLinkRules(ctx context.Context, arg ListLinkRulesParams) ([]ListLinkRulesRow, error) {
-	rows, err := q.db.Query(ctx, listLinkRules, arg.OrgID, arg.AfterID, arg.PageSize)
+	rows, err := q.db.Query(ctx, listLinkRules,
+		arg.OrgID,
+		arg.AfterID,
+		arg.RuleIds,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}

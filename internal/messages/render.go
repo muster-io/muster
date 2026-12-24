@@ -51,6 +51,7 @@ type Config struct {
 // consumer; *links.Service implements them.
 type Links interface {
 	Evaluate(ctx context.Context, db links.DBTX, in links.Input) ([]links.Link, error)
+	EvaluateProfile(ctx context.Context, db links.DBTX, in links.Input, selection links.Selection) (links.ProfileResult, error)
 	RenderURL(ctx context.Context, db links.DBTX, source string, in links.Input) (string, error)
 }
 
@@ -273,6 +274,8 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
+	superseded  bool
+	sampleIndex int
 	// Only an Alert Group read for a profile supplies membership identity.
 	AlertID       int64  `json:"alert_id"`
 	IntegrationID string `json:"integration_id"`
@@ -288,9 +291,9 @@ type SourceAlert struct {
 
 // readRenderAlerts supplies the same bounded context to live templates and
 // read-only notice previews, without evaluating links or touching delivery.
-func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) error {
+func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source, checkLatest bool) error {
 	rows, err := r.q(db).ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: r.orgID,
-		AlertGroupID: src.ID, Lim: ReadAlerts})
+		AlertGroupID: src.ID, Lim: ReadAlerts, CheckLatest: checkLatest})
 	if err != nil {
 		return fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
 	}
@@ -298,6 +301,9 @@ func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) e
 		src.TotalAlerts = a.Total
 		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: jsonMap(a.Labels), Annotations: jsonMap(a.Annotations),
 			StartsAt: a.StartsAt.UTC(), GeneratorURL: a.GeneratorUrl.String, Firing: a.State == "firing"}
+		if checkLatest {
+			sa.AlertID, sa.Episode, sa.superseded = a.AlertID, a.Episode, a.Superseded
+		}
 		if a.EndedAt.Valid {
 			t := a.EndedAt.Time.UTC()
 			sa.EndsAt = &t
@@ -317,7 +323,7 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 	if err != nil {
 		return nil, err
 	}
-	if err := r.readRenderAlerts(ctx, db, src); err != nil {
+	if err := r.readRenderAlerts(ctx, db, src, src.presentation != nil); err != nil {
 		return nil, err
 	}
 	src.Teams = src.teamNames
@@ -370,7 +376,9 @@ func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source, incl
 
 // withLinks computes the links of src through db (C-12.FR-9).
 func (r *Renderer) withLinks(ctx context.Context, db DBTX, src *Source) error {
-	if r.links == nil {
+	// The isolated reader selects the channel's frozen IDs before evaluating
+	// anything, including templates that would report a live failure.
+	if r.links == nil || src.presentation != nil {
 		return nil
 	}
 	var err error

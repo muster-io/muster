@@ -253,6 +253,25 @@ Match `blocks`, `sources` and `sections` by ID. The preview supports Heading, ba
 Description, Labels, Annotations, plain Custom text and button labels. An unavailable section names its
 diagnostic and contributes no text. The preview saves nothing and sends nothing.
 
+### Links in a draft
+
+Use `{"rules":"all","placement":"beside_alert"}` for the defaults. Select individual rules with
+`{"rules":["KR0000000000AA"],"placement":"label"}` or disable rules with `{"rules":[]}`.
+An explicit ID requires `link-rules:read` (403) and must exist (404). Invalid settings return 422.
+Runbook, Dashboard and Source can still appear with an empty rule selection. Hide the Links block
+to omit them too. The preview resolves the draft even when its sample is a real Alert Group.
+Delivery uses that group's original IDs with current conditions, URL templates and Lookup tables.
+Deleting and recreating a rule by name gives it a different ID.
+
+Use `shared` for one list. Group rules always appear there. The other placements use the original Alert
+and label pair. With `label` the first rule in creation order links the displayed value. Additional URLs
+appear by name beside it. Equal URLs appear once. When the value is absent, a named link can stay beside
+its own visible Alert. Removing a row never transfers its links to another row.
+The Links section's `links.items` gives each href, its rule ID when applicable and the target block ID.
+Indices refer to the target's rows, labels and values. Read the rendered text at that target.
+An optional rule that fails during execution contributes no links. The section reports
+`link_rule_failed` only to the editor, without recording a live failure.
+
 ### Labels and Annotations in a draft
 
 Use `source: group` for the Group key stored when the Alert Group was created, `common` for values

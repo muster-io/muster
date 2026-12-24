@@ -103,9 +103,15 @@ WHERE g.org_id = @org_id AND g.public_id = @public_id;
 
 -- ListRenderAlerts lists the Alerts of an Alert Group that a message shows — those still firing in it and those
 -- resolved in it, not those that moved on — firing first and newest first, at most lim of them, with how many there
--- are in all.
+-- are in all. The profile reader also checks for a later episode, even a
+-- move. Keep the full legacy template context and its order unchanged.
 -- name: ListRenderAlerts :many
-SELECT a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+SELECT m.alert_id, m.episode, a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+       (@check_latest::boolean AND EXISTS (
+          SELECT FROM alert_group_alerts later
+          WHERE later.org_id = @org_id AND later.alert_group_id = @alert_group_id
+            AND later.alert_id = m.alert_id AND later.episode > m.episode
+       ))::boolean AS superseded,
        count(*) OVER ()::bigint AS total
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id

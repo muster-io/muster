@@ -132,9 +132,12 @@ func (s *Service) ListRules(ctx context.Context, f ListFilter) (RulePage, error)
 	return page, nil
 }
 
-// allRules reads every Link rule with its compiled Matchers, in the order they were created.
-func (s *Service) allRules(ctx context.Context, q Queries) ([]Rule, error) {
-	rows, err := q.ListLinkRules(ctx, dbgen.ListLinkRulesParams{OrgID: s.orgID, PageSize: MaxRules})
+// selectedRules reads matching IDs in creation order. A nil selection means all rules.
+func (s *Service) selectedRules(ctx context.Context, q Queries, ids []string) ([]Rule, error) {
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.ListLinkRules(ctx, dbgen.ListLinkRulesParams{OrgID: s.orgID, RuleIds: ids, PageSize: MaxRules})
 	if err != nil {
 		return nil, fmt.Errorf("read the link rules: %w", err)
 	}
@@ -281,7 +284,7 @@ func (s *Service) dryRun(ctx context.Context, in RuleInput, compiled []matchers.
 	r := Rule{Name: in.Name, Scope: in.Scope, URLTemplate: in.URLTemplate}
 	for _, sample := range samples {
 		// Each sample is a render of its own, with its own lookups.
-		if _, err := s.ruleLinks(r, s.newLookups(ctx, s.store).env(), sample.Data); err != nil {
+		if _, err := s.ruleLinks(r, s.newLookups(ctx, s.store).env(), sample.Data, false); err != nil {
 			return templateField(err)
 		}
 	}

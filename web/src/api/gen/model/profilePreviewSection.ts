@@ -9,6 +9,7 @@ import type { InformationBlock } from './informationBlock';
 import type { ProfileAlertRow } from './profileAlertRow';
 import type { ProfileAnnotationBlock } from './profileAnnotationBlock';
 import type { ProfileLabelBlock } from './profileLabelBlock';
+import type { ProfileLinkBlock } from './profileLinkBlock';
 import type { ProfilePreviewSectionStatus } from './profilePreviewSectionStatus';
 import type { PublicId } from './publicId';
 import type { ServiceBlock } from './serviceBlock';
@@ -34,6 +35,7 @@ export interface ProfilePreviewSection {
   labels?: ProfileLabelBlock;
   annotations?: ProfileAnnotationBlock;
   alerts?: AlertListBlock;
+  links?: ProfileLinkBlock;
   rows?: ProfileAlertRow[];
   firing_count?: number;
   resolved_count?: number;
