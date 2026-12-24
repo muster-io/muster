@@ -39,9 +39,29 @@ func DeliveryProfilePayload(version, space string) func(messages.ProfilePreview)
 	}
 }
 
+func profileRequest(m messages.Message, l look, names []string) outgoing {
+	full, plain := profileLayout(m, l, names)
+	if l.plain {
+		return plain
+	}
+	return full
+}
+
+// On invalid_blocks retain every limit of the original selection and
+// impose the byte limit of text alone as well. Dropping the controls
+// must not bring back a previously omitted block.
+func profileCandidate(full, plain outgoing, textOnly bool) (outgoing, messages.ProfilePayload) {
+	p := measuredProfile(full)
+	if textOnly {
+		p.Slack.PlainTextBytes = len(plain.Text)
+		return plain, p
+	}
+	return full, p
+}
+
 // Build the notification in the same pass as the blocks. In particular,
 // do not take the old compact layout's title or recover any hidden fields.
-func profileRequest(m messages.Message, l look, names []string) outgoing {
+func profileLayout(m messages.Message, l look, names []string) (outgoing, outgoing) {
 	o := request(l)
 	if l.space != "" {
 		m = m.WithFooterIn(l.space, userMention)
@@ -112,13 +132,11 @@ func profileRequest(m messages.Message, l look, names []string) outgoing {
 		text = append(text, messages.EscapeMrkdwn(version))
 	}
 	o.Text = strings.Join(text, "\n")
-	if l.plain {
-		// Slack still interprets text as mrkdwn. Retain links and
-		// per-line strikes, and say nothing about unavailable controls.
-		o.Blocks = []block{}
-		return o
-	}
-	if actions, ok := actionElements(m, m.Buttons, true); ok {
+	// Slack still interprets text as mrkdwn. Retain links and
+	// per-line strikes, and say nothing about unavailable controls.
+	plain := request(l)
+	plain.Text = o.Text
+	if actions, ok := actionElements(m, m.Buttons); ok {
 		blocks = append(blocks, actions)
 		o.Text = joinLines(o.Text, actionText(actions))
 	}
@@ -127,7 +145,7 @@ func profileRequest(m messages.Message, l look, names []string) outgoing {
 	} else {
 		o.Blocks = append(o.Blocks, blocks...)
 	}
-	return o
+	return o, plain
 }
 
 func actionText(actions block) string {

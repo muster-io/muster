@@ -32,6 +32,13 @@ type ProfilePayload struct {
 	Slack                                        *SlackControls `json:",omitempty"`
 }
 
+const (
+	// SlackOptionLimit is the size of one static_select menu (F-076).
+	SlackOptionLimit = 100
+	// SlackPlainLimit is the byte limit on text alone after invalid_blocks (C-24.FR-8).
+	SlackPlainLimit = 3000
+)
+
 // SlackControls preserves block boundaries. Action IDs may repeat in another
 // block, and a menu option and a button have different value limits (F-076).
 type SlackControls struct {
@@ -40,6 +47,7 @@ type SlackControls struct {
 	FieldCounts, ContextCounts []int
 	OptionCounts               []int
 	OptionLabels, OptionValues []string
+	PlainTextBytes             int `json:",omitempty"`
 }
 
 func slackStrings(items []string, limit int, unique bool) bool {
@@ -74,7 +82,8 @@ func (s *SlackControls) fits() bool {
 		}
 	}
 	return slackStrings(s.BlockIDs, 255, true) && slackCounts(s.FieldCounts, 10) &&
-		slackCounts(s.ContextCounts, 10) && slackCounts(s.OptionCounts, 100) &&
+		slackCounts(s.ContextCounts, 10) && slackCounts(s.OptionCounts, SlackOptionLimit) &&
+		s.PlainTextBytes <= SlackPlainLimit &&
 		slackStrings(s.OptionLabels, 75, false) && slackStrings(s.OptionValues, 150, false)
 }
 

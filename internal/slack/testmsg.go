@@ -122,12 +122,10 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 		path = draft.Guard(path)
 		m = draft.Message
 		l.space, l.mark = "", messages.EscapeMrkdwn(messages.TestMark(m.Language))
-		pub.out = profileRequest(m, l, nil)
+		pub.out, pub.plain = profileLayout(m, l, nil)
 		if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, measuredProfile(pub.out)).Fits {
 			return nil, errors.New("the Message profile cannot fit this Slack test")
 		}
-		l.plain = true
-		pub.plain = profileRequest(m, l, nil)
 	} else {
 		m = t.Renderer.TestRoot(in.Source, messages.MarkupMrkdwn, d.PublicID).Message
 		pub.out = testRequest(m, l)
@@ -140,6 +138,12 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	start := t.real().Now()
 	out, err := path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
 	if err == nil && out.Kind == delivery.OutcomeMarkupRejected {
+		if in.Profile != nil && len(pub.plain.Text) > plainLimit {
+			pub.plain, err = plainProfileTest(m, l)
+			if err != nil {
+				return nil, err
+			}
+		}
 		out, err = path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(plainPublisher{pub}, m))
 	}
 	st, err := delivery.Step(StepMessage, out, err, t.real().Now().Sub(start))
@@ -149,6 +153,25 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	st.Request = postRequest(tg, pub.sent)
 	st.ResponseStatus, st.ResponseBody = pub.result.Status, delivery.ResponseText(pub.result.Body, tg.Client.redact)
 	return []delivery.TestStep{st}, nil
+}
+
+// Refit the signed draft with its marker and the same controls as the
+// first request. The second guarded call sends only the resulting text.
+func plainProfileTest(m messages.Message, l look) (outgoing, error) {
+	if !m.HasProfile() {
+		return outgoing{}, errors.New("the Message profile cannot fit this Slack test")
+	}
+	var wire outgoing
+	payload := func(p messages.ProfilePreview) messages.ProfilePayload {
+		var measured messages.ProfilePayload
+		full, plain := profileLayout(p.Message, l, nil)
+		wire, measured = profileCandidate(full, plain, true)
+		return measured
+	}
+	_, _, err := m.ProjectProfile(messages.ProfileRequest{
+		PreviewRequest: messages.PreviewRequest{Format: messages.MarkupMrkdwn}, NativePayload: payload,
+	})
+	return wire, err
 }
 
 func (t *Tester) budget() time.Duration {

@@ -168,6 +168,29 @@ func TestSlackMessageProfiles(t *testing.T) {
 		t.Fatalf("plain fallback %+v", plain)
 	}
 
+	// A valid 3,000-character section fits with the marker in Block Kit.
+	// Text alone must drop it while preserving both resolved lines.
+	long := maps.Clone(draft)
+	pad := strings.Repeat("x", 3000)
+	long["document"] = profileJSON{"blocks": []profileJSON{blocks[0],
+		block(22, "custom_text", profileJSON{"priority": "low", "text": pad}), blocks[3], blocks[5]}}
+	calls, accepted := len(sl.requests("chat.postMessage")), len(sl.messages())
+	sl.fault("chat.postMessage", http.StatusOK, "invalid_blocks", 0)
+	response := api.do(http.MethodPost, path, body(long))
+	var result destTestResult
+	decode(t, response, &result)
+	reqs, ms := sl.requests("chat.postMessage"), sl.messages()
+	if response.status != http.StatusOK || classes(result) != "message:none" || len(reqs) != calls+2 ||
+		len(ms) != accepted+1 || !strings.Contains(reqs[calls].Body, pad) || strings.Contains(reqs[calls+1].Body, "_profile") {
+		t.Fatalf("text retry %d %s, %d calls, %d accepted", response.status, response.body, len(reqs)-calls, len(ms)-accepted)
+	}
+	retry := ms[accepted]
+	if len(retry.Text) > messages.SlackPlainLimit || !strings.HasPrefix(retry.Text, messages.TestMark("en")+"\n") ||
+		!strings.Contains(retry.Text, "/alert-groups/"+group) || !strings.Contains(retry.Text, strike) ||
+		strings.Contains(retry.Text, "xxxx") || len(retry.Top)+len(retry.Attachments) != 0 {
+		t.Fatalf("shortened plain draft %+v", retry)
+	}
+
 	boundary := maps.Clone(draft)
 	for _, size := range []int{2999, 3000, 3001} {
 		middle := block(20, "custom_text", profileJSON{"text": "👩‍💻" + strings.Repeat("x", size-3)})
@@ -195,7 +218,7 @@ func TestSlackMessageProfiles(t *testing.T) {
 		}
 	}
 	entries := api.json(http.MethodGet, "/api/v1/audit-log?action=destination.tested&limit=20", "", 200)["items"].([]any)
-	if len(entries) < 8 {
+	if len(entries) < 9 {
 		t.Fatalf("audit entries %d", len(entries))
 	}
 	for _, entry := range entries {

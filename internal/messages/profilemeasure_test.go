@@ -42,6 +42,7 @@ func TestProfilePayloadBounds(t *testing.T) {
 		check(MarkupMrkdwn, ProfilePayload{Slack: &SlackControls{FieldCounts: []int{10 + delta}}})
 		check(MarkupMrkdwn, ProfilePayload{Slack: &SlackControls{ContextCounts: []int{10 + delta}}})
 		check(MarkupMrkdwn, ProfilePayload{Slack: &SlackControls{OptionCounts: []int{100 + delta}}})
+		check(MarkupMrkdwn, ProfilePayload{Slack: &SlackControls{PlainTextBytes: 3000 + delta}})
 		check(MarkupMrkdwn, ProfilePayload{StoredTextBytes: 4000 + delta})
 		check(MarkupCommonMark, ProfilePayload{Body: strings.Repeat("界", 731+delta)})
 		check(MarkupCommonMark, ProfilePayload{Title: strings.Repeat("👩", 512+delta)})

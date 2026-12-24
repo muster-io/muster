@@ -429,3 +429,57 @@ func TestSlackProfileFieldProjection(t *testing.T) {
 		m = restoreProfile(t, shown)
 	}
 }
+
+func TestSlackProfileDraftRetryBudget(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Route.SnoozeDurations = make([]int64, 120)
+	visible := &buttons.Set{Items: []buttons.Item{
+		{Button: buttons.ItemSnoozePreset, Preset: buttons.PresetTomorrow},
+		{Button: buttons.ItemSnoozePreset, Preset: buttons.PresetWeekStart},
+	}}
+	for i := range g.Route.SnoozeDurations {
+		seconds := int64(i+1) * 60
+		g.Route.SnoozeDurations[i] = seconds
+		if i > 1 {
+			visible.Items = append(visible.Items, buttons.Item{Button: buttons.ItemSnooze, SnoozeSeconds: seconds})
+		}
+	}
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn, AlertGroupID: g.PublicID, Buttons: visible},
+		DestinationID: "DS0000000000T1", Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			optionalText("pad", "low", strings.Repeat("я", 1500)),
+			{ID: "line", Kind: "alerts", Settings: map[string]any{"format": "d", "template": "keep {{ .Labels.pod }}"}},
+			{ID: "controls", Kind: "buttons"},
+		},
+	}
+	preview := mustLinkPreview(t, r, in)
+	items := preview.Sections[3].Block.Buttons.Items
+	if len(items) != 100 || items[0].Argument != 2 || items[97].Argument != 99 ||
+		items[98].Argument != buttons.ArgumentTomorrow || items[99].Argument != buttons.ArgumentWeekStart {
+		t.Fatalf("visible preview options %+v", items)
+	}
+	in.Test = true
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		return ProfilePayload{StoredTextBytes: len(p.Message.ProfileBody(MarkupMrkdwn))}
+	}
+	test := mustLinkPreview(t, r, in)
+	m := test.Message
+	if !m.HasProfile() || !test.Budget.Fits || len(m.Buttons) != len(items) || !strings.Contains(m.Body.Text, "яя") {
+		t.Fatalf("draft %+v, %d buttons", test.Budget, len(m.Buttons))
+	}
+	for i, b := range m.Buttons {
+		if b.Argument != items[i].Argument || b.ActionID == "" {
+			t.Fatalf("draft button %d: %+v", i, b)
+		}
+	}
+	g.Alerts = nil
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		return ProfilePayload{Slack: &SlackControls{PlainTextBytes: len(p.Message.ProfileBody(MarkupMrkdwn))}}
+	}
+	retry, budget, err := m.ProjectProfile(in)
+	if err != nil || !budget.Fits || strings.Contains(retry.Body.Text, "я") || !strings.Contains(retry.Body.Text, "keep p1") ||
+		!slices.Equal(retry.Buttons, m.Buttons) {
+		t.Fatalf("retry %v %+v %+v", err, budget, retry.Body)
+	}
+}

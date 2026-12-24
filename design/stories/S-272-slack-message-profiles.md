@@ -17,6 +17,7 @@ files_touched:
   - internal/slack/testmsg.go
   - internal/slack/testmsg_test.go
   - internal/messages/profilepreview.go
+  - internal/messages/profilebudget.go
   - internal/messages/profileservice.go
   - internal/messages/profiletemplates.go
   - internal/messages/profilemeasure.go
@@ -84,6 +85,10 @@ Use `muster dev` with the [development fixtures](README.md#5-verification). Use 
    characters respectively (F-076, F-078, F-149). Check the accessible text follows the same semantic order.
    Exercise missing `usergroups:read`, a rejected markup retry and a multiline resolved Alert. Each resolved line
    keeps its strike in mrkdwn, including links and literal formatting characters from Alert data. Neither shortening nor the text retry restores hidden buttons or creates a Mention.
+   With 98, 99 and 120 Snooze durations, compare the preview, draft test, post and edit. Keep both presets
+   and the first 98 visible durations with their original signed arguments. The notification names the same options.
+   On `invalid_blocks` exercise text alone at 2,999, 3,000 and 3,001 bytes including multibyte text in a post,
+   update and draft test. Keep the marker, link and per-line strikes when a lower priority block can be dropped.
 3. In `TestSlackMessageProfiles` preview and test boundary and over-budget Root drafts on the dev Slack Destination.
    Inspect `/_fake/requests` on port 18097 for the channel, marker, notification, blocks and buttons. Compare
    normalized content, the shortening explanation and a single accepted `chat.postMessage`. Press a test button
@@ -98,6 +103,9 @@ None.
 
 ## Notes
 
+- The Block Kit menu limit applies after button visibility. C-24.FR-8 also gives the text retry its own
+  3,000-byte budget. Keep the draft’s post-template candidates for this second fit without reading the
+  sample or running templates again.
 - Preserve the Route’s Snooze durations in the unsigned preview and use the same escaped information fields
   for the preview, notification and native sections. A multiline value remains a single field.
 - S-270 supplies the shared draft checks and projection. Slack needs the channel in both SQL checks, before

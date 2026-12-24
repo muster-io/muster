@@ -617,16 +617,20 @@ func goldenRoot(t *testing.T) messages.Message {
 	return newLayoutEnv(t).root(t, layoutSource(messages.ColourFiring))
 }
 
-// A stored version-one candidate with no optional reductions. Use the same
-// JSON boundary that a worker starting after publication reads.
-func storedSlack(t *testing.T, m messages.Message) messages.Message {
+// A stored version-one candidate with optional block removals in order.
+// Use the same JSON boundary that a worker starting after publication reads.
+func storedSlack(t *testing.T, m messages.Message, drop ...string) messages.Message {
 	t.Helper()
 	plan := struct {
 		Version  int
 		Format   messages.Markup
 		Number   int64
+		Steps    [][]map[string]string `json:",omitempty"`
 		Checksum uint32
 	}{Version: 1, Format: messages.MarkupMrkdwn, Number: 7}
+	for _, id := range drop {
+		plan.Steps = append(plan.Steps, []map[string]string{{"ID": id}})
+	}
 	dict, err := json.Marshal(struct {
 		Plan     any
 		Blocks   []messages.ProfileBlock

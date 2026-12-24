@@ -63,10 +63,10 @@ const (
 	// to it too, so that every signed action id fits both (C-24.FR-5).
 	valueLimit = 150
 	// maxOptions is the most options of a static_select menu in Block Kit.
-	maxOptions = 100
+	maxOptions = messages.SlackOptionLimit
 	// plainLimit is the most bytes of a message sent as `text` alone after Slack rejected its markup, which keeps it
 	// one message (F-077, C-24.FR-8).
-	plainLimit = 3000
+	plainLimit = messages.SlackPlainLimit
 )
 
 // The block ids of a message, each unique in it (F-076); a press names the block of its button, muster_actions.
@@ -723,12 +723,13 @@ func actionsBlock(m messages.Message) (block, bool) {
 	usable := slices.DeleteFunc(slices.Clone(m.Buttons), func(b messages.Button) bool {
 		return b.ActionID == "" || len(b.ActionID) > valueLimit || actionIDs[b.Command] == ""
 	})
-	return actionElements(m, usable, false)
+	return actionElements(m, usable)
 }
 
 // The profile renderer measures each signed value on the final request.
 // Keep long buttons independent of the shorter menu option limit.
-func actionElements(m messages.Message, usable []messages.Button, profile bool) (block, bool) {
+func actionElements(m messages.Message, usable []messages.Button) (block, bool) {
+	usable = messages.SlackButtons(usable)
 	primary := primaryIndex(usable)
 	var elements []any
 	var menu *staticSelect
@@ -756,10 +757,6 @@ func actionElements(m messages.Message, usable []messages.Button, profile bool) 
 		elements = append(elements, bt)
 	}
 	if menu != nil {
-		if !profile {
-			presets = presets[:min(len(presets), maxOptions)]
-			durations = durations[:min(len(durations), maxOptions-len(presets))]
-		}
 		menu.Options = slices.Concat(durations, presets)
 	}
 	if len(elements) == 0 {

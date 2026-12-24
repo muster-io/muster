@@ -5,10 +5,13 @@ package slack
 
 import (
 	"context"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/fakes/fakeslack"
 	"github.com/muster-io/muster/internal/messages"
@@ -227,5 +230,181 @@ func TestSlackProfileAccountLinks(t *testing.T) {
 		if !strings.Contains(preview.Body, "Ada") || strings.Contains(preview.Body, "<@") {
 			t.Fatalf("preview or test generated a Mention %q", preview.Body)
 		}
+	}
+}
+
+func TestSlackProfileSnoozeMenu(t *testing.T) {
+	for _, count := range []int{98, 99, 120} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			e := newTesterEnv(t)
+			durations := make([]int64, count)
+			for i := range durations {
+				durations[i] = int64(i+1) * 60
+			}
+			e.src.Route.SnoozeDurations = durations
+			start := 0
+			if count == 120 {
+				start = 3 // Hidden durations must not take slots or renumber later arguments.
+			}
+			var wantArgs []int
+			var labels []string
+			for i := range 98 {
+				wantArgs = append(wantArgs, start+i)
+				labels = append(labels, messages.CommandDuration("en", durations[start+i]))
+			}
+			wantArgs = append(wantArgs, buttons.ArgumentTomorrow, buttons.ArgumentWeekStart)
+			labels = append(labels, "Until tomorrow 09:00", "Until Monday 09:00")
+			withButtons := func(frame messages.Message) messages.Message {
+				m := slackProfile()
+				m.SnoozeSeconds = frame.SnoozeSeconds
+				m.Buttons = slices.DeleteFunc(slices.Clone(frame.Buttons), func(b messages.Button) bool {
+					return b.Command == buttons.CommandSnooze && b.Argument < start
+				})
+				return m
+			}
+			draft := withButtons(e.tester.Renderer.TestRoot(e.src, messages.MarkupMrkdwn, testerDest.PublicID).Message)
+			preview := ProfilePayload(e.adapter.Version, fakeslack.ChannelAlerts, false)(messages.ProfilePreview{Message: draft})
+			if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, preview).Fits ||
+				!slices.Equal(preview.Slack.OptionCounts, []int{100}) || !slices.Equal(preview.Slack.OptionLabels[1:], labels) ||
+				!strings.Contains(preview.Body, "("+strings.Join(labels, ", ")+")") {
+				t.Fatalf("preview menu %v, notification %q", preview.Slack.OptionLabels, preview.Body)
+			}
+			check := func(method string, subject buttons.Subject, wantText string) {
+				t.Helper()
+				body := e.sentBody(t, method)
+				if body["text"] != wantText {
+					t.Fatalf("%s notification %v, want %s", method, body["text"], wantText)
+				}
+				blocks := body["attachments"].([]any)[0].(map[string]any)["blocks"].([]any)
+				actions := blocks[len(blocks)-1].(map[string]any)["elements"].([]any)
+				if len(actions) != 3 {
+					t.Fatalf("%s: expected Ack, Resolve and one Snooze menu, got %d actions", method, len(actions))
+				}
+				opts := actions[2].(map[string]any)["options"].([]any)
+				if len(opts) != len(wantArgs) {
+					t.Fatalf("%s: %d options", method, len(opts))
+				}
+				for i, item := range opts {
+					o := item.(map[string]any)
+					a, err := buttons.Verify(e.render.keys, o["value"].(string), "")
+					if err != nil || a.Subject != subject || a.Command != buttons.CommandSnooze || a.Argument != wantArgs[i] ||
+						o["text"].(map[string]any)["text"] != labels[i] {
+						t.Fatalf("%s option %d: %+v %v, label %v", method, i, a, err, o["text"])
+					}
+				}
+			}
+			steps, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: testerDest, Profile: &delivery.ProfileTest{
+				Message: draft, ConnectionID: adapterConnection, Chat: fakeslack.ChannelAlerts, Check: func(context.Context) error { return nil },
+			}})
+			if err != nil || len(steps) != 1 || !steps[0].OK() {
+				t.Fatalf("draft %v %+v", err, steps)
+			}
+			check("chat.postMessage", buttons.SubjectTest, messages.TestMark("en")+"\n"+preview.Body)
+			m := storedSlack(t, withButtons(e.render.root(t, e.src)))
+			payload := DeliveryProfilePayload(e.adapter.Version, "")(messages.ProfilePreview{Message: m})
+			if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, payload).Fits || payload.Body != preview.Body {
+				t.Fatalf("desired notification %q", payload.Body)
+			}
+			c := slackCall(destAlerts)
+			pub := e.adapter.Publish(t.Context(), c, m)
+			if pub.Kind != delivery.OutcomeOK {
+				t.Fatalf("publish %+v", pub)
+			}
+			check("chat.postMessage", buttons.SubjectRoot, preview.Body)
+			if edit := e.adapter.Update(t.Context(), c, pub.MessageID, m); edit.Kind != delivery.OutcomeOK || edit.MessageID != pub.MessageID {
+				t.Fatalf("edit %+v", edit)
+			}
+			check("chat.update", buttons.SubjectRoot, preview.Body)
+		})
+	}
+}
+
+func TestSlackProfilePlainRetry(t *testing.T) {
+	for _, kind := range []string{"post", "update", "draft"} {
+		for _, fill := range []string{"x", "я"} {
+			for _, n := range []int{2999, 3000, 3001} {
+				t.Run(kind+"/"+fill+"/"+strconv.Itoa(n), func(t *testing.T) {
+					checkProfileRetry(t, kind, fill, n)
+				})
+			}
+		}
+	}
+}
+
+func checkProfileRetry(t *testing.T, kind, fill string, n int) {
+	t.Helper()
+	e := newTesterEnv(t)
+	c := slackCall(destAlerts)
+	l := e.adapter.look(c, e.targets.byID[destAlerts])
+	l.plain = true
+	method := "chat.postMessage"
+	m := slackProfile()
+	frame := e.render.root(t, e.src)
+	var ts string
+	switch kind {
+	case "draft":
+		l.mark, l.space = messages.TestMark("en"), ""
+		frame = e.tester.Renderer.TestRoot(e.src, messages.MarkupMrkdwn, testerDest.PublicID).Message
+	case "update":
+		method = "chat.update"
+		post := e.adapter.Publish(t.Context(), c, storedSlack(t, m))
+		if post.Kind != delivery.OutcomeOK {
+			t.Fatalf("seed post %+v", post)
+		}
+		ts = post.MessageID
+	}
+	m.Buttons, m.SnoozeSeconds = frame.Buttons, frame.SnoozeSeconds
+	// The first post can include the optional block. Only the text retry
+	// needs to drop it, and only when over 3,000 bytes.
+	m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "pad", Kind: "custom_text", Text: "x"}, m.Blocks[3]}
+	size := n - len(profileRequest(m, l, nil).Text) + 1
+	m.Blocks[1].Text = strings.Repeat(fill, size/len(fill)) + strings.Repeat("x", size%len(fill))
+	initial := profileRequest(m, l, nil).Text
+	if len(initial) != n {
+		t.Fatalf("fixture length %d, want %d", len(initial), n)
+	}
+	want := initial
+	if n > plainLimit {
+		short := m
+		short.Blocks = []messages.ProfileBlock{m.Blocks[0], m.Blocks[2]}
+		want = profileRequest(short, l, nil).Text
+	}
+	m = storedSlack(t, m, "pad")
+	e.fault(t, method, http.StatusOK, 0, `{"ok":false,"error":"invalid_blocks"}`)
+	if kind == "draft" {
+		checks := 0
+		steps, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: testerDest, Profile: &delivery.ProfileTest{
+			Message: m, ConnectionID: adapterConnection, Chat: fakeslack.ChannelAlerts,
+			Check: func(context.Context) error { checks++; return nil },
+		}})
+		if err != nil || len(steps) != 1 || !steps[0].OK() || checks != 2 {
+			t.Fatalf("draft %v %+v checks %d", err, steps, checks)
+		}
+	} else {
+		send := func() delivery.Outcome {
+			if ts != "" {
+				return e.adapter.Update(t.Context(), c, ts, m)
+			}
+			return e.adapter.Publish(t.Context(), c, m)
+		}
+		if first := send(); first.Kind != delivery.OutcomeMarkupRejected {
+			t.Fatalf("first request %+v", first)
+		}
+		c.Plain = true
+		if second := send(); second.Kind != delivery.OutcomeOK || ts != "" && second.MessageID != ts {
+			t.Fatalf("retry %+v", second)
+		}
+	}
+	bodies := e.bodies(t, method)
+	if len(bodies) != 2 || !strings.HasPrefix(bodies[0]["text"].(string), initial+"\n") ||
+		len(bodies[0]["attachments"].([]any)) == 0 || bodies[1]["text"] != want || len(e.messages()) != 1 {
+		t.Fatalf("%s: expected the complete request then one accepted text retry", method)
+	}
+	got := e.messages()[0]
+	if got.Text != want || len(got.Text) > plainLimit || string(got.Blocks) != "[]" || string(got.Attachments) != "[]" ||
+		strings.Contains(got.Text, "Ack") || !strings.Contains(got.Text, "<https://example.org/7|Fire>") ||
+		!strings.Contains(got.Text, "~<https://example.org/pod|pod>~\n~second line~") ||
+		strings.HasPrefix(got.Text, messages.TestMark("en")+"\n") != (kind == "draft") {
+		t.Fatalf("plain %s %d bytes %.160s", method, len(got.Text), got.Text)
 	}
 }

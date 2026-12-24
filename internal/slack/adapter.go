@@ -155,15 +155,19 @@ func (a *Adapter) prepare(t Target, c delivery.Call, m messages.Message, edit, t
 	if !m.HasProfile() {
 		return address(layout(m, l, callMentions(c, m))), delivery.Outcome{}
 	}
-	l.plain = false
 	var wire outgoing
 	var last messages.Message
 	var names []string
+	candidate := func(selected []string) messages.ProfilePayload {
+		var measured messages.ProfilePayload
+		full, plain := profileLayout(last, l, selected)
+		wire, measured = profileCandidate(address(full), address(plain), l.plain)
+		return measured
+	}
 	payload := func(p messages.ProfilePreview) messages.ProfilePayload {
 		last = p.Message
 		names = callMentions(c, last)
-		wire = address(profileRequest(last, l, names))
-		return measuredProfile(wire)
+		return candidate(names)
 	}
 	_, budget, err := m.ProjectProfile(messages.ProfileRequest{
 		PreviewRequest: messages.PreviewRequest{Format: messages.MarkupMrkdwn}, NativePayload: payload,
@@ -172,22 +176,17 @@ func (a *Adapter) prepare(t Target, c delivery.Call, m messages.Message, edit, t
 	if err != nil && budget.Minimum && len(names) > 0 {
 		// Only the required content remains. Fit whole mentions in order.
 		fits := func(n int) bool {
-			wire = address(profileRequest(last, l, names[:n]))
-			return messages.MeasureProfile(messages.MarkupMrkdwn, 0, measuredProfile(wire)).Fits
+			return messages.MeasureProfile(messages.MarkupMrkdwn, 0, candidate(names[:n])).Fits
 		}
 		keep := sort.Search(len(names), func(i int) bool { return !fits(i + 1) })
 		if fits(keep) {
 			prepared = omittedMentions(c.Targets, names[keep:])
-			names, err = names[:keep], nil
+			err = nil
 		}
 	}
 	if err != nil {
 		return outgoing{}, delivery.Outcome{Kind: delivery.OutcomeUnknown, NotSent: true,
 			Error: "the Message profile cannot fit this Slack message"}
-	}
-	if c.Plain {
-		l.plain = true
-		wire = address(profileRequest(last, l, names))
 	}
 	return wire, prepared
 }
