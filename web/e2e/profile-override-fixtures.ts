@@ -14,6 +14,7 @@ import { profiles, routes } from "./message-block-fixtures";
 import {
   type Api,
   alertGroupOf,
+  checkConnection,
   connectionNamed,
   fakeIntegration,
   fam,
@@ -26,6 +27,7 @@ import {
 
 export const overridesName = "Message layer example";
 export const transferName = "Message transfer example";
+export const bridgeName = "Bridge timeout preview";
 export const runbook = "https://wiki.example.org/template-transfer";
 const destinations = "/api/v1/destinations";
 const receiver = "template-transfer-example";
@@ -135,13 +137,54 @@ export async function seedTransfer(admin: Api) {
   return { route, compact, sibling, destination, integration: await fakeIntegration(receiver) };
 }
 
-export async function alertSample(integration: string, alertname: string, resolved = false) {
+export async function seedBridgeTimeout(admin: Api) {
+  const connection = await connectionNamed(admin, "Example Bridge");
+  await checkConnection(admin, connection);
+  const { destination } = await admin.call<{ destination: { id: string } }>("POST", destinations, {
+    type: "bridge",
+    name: bridgeName,
+    connection_id: connection,
+    channel_id: "ch-alerts",
+    mention_entries: [],
+    limiter: { limit: 30, per_seconds: 1 },
+  });
+  const profile = await admin.call<MessageProfile>("POST", profiles, {
+    name: bridgeName,
+    document: {
+      blocks: [
+        { id: "MB000000000092", kind: "heading", settings: {} },
+        { id: "MB000000000093", kind: "links", settings: { rules: [] } },
+      ],
+      thread: { links_enabled: true },
+      ack_timeout_notice: templates.ack_timeout_notice,
+    },
+  });
+  const route = await admin.call<Route>("POST", routes, {
+    name: bridgeName,
+    matchers: [{ label: "category", op: "=", value: bridgeName }],
+    group_key: ["alertname"],
+    policy: {
+      ...(await policy(admin)),
+      templates: { ack_timeout_notice: templates.ack_timeout_notice },
+    },
+    message_profile: { profile_id: profile.id },
+    destination_entries: [{ destination_id: destination.id }],
+  });
+  return { route, profile, destination };
+}
+
+export async function alertSample(
+  integration: string,
+  alertname: string,
+  resolved = false,
+  category = receiver,
+) {
   const key = receiver + "-" + alertname;
   const path = "/groups/" + key;
   if (!resolved) await fam("PUT", path, { receiver, route: "{}", labels: { alertname } });
   for (const pod of ["east", "west"]) {
     await fam("PUT", path + "/alerts/" + pod, {
-      labels: { alertname, category: receiver, pod, severity: "warning" },
+      labels: { alertname, category, pod, severity: "warning" },
       annotations: { runbook_url: runbook },
       ...(resolved && { status: "resolved" }),
     });
@@ -168,6 +211,7 @@ export async function posts() {
 
 export async function dropOverrides(admin: Api, name: string) {
   await removeRoute(admin, name);
+  if (name === bridgeName) await removeNamed(admin, destinations, name, "?limit=500");
   if (name === transferName) {
     await removeRoute(admin, name + " sibling");
     await removeIntegration(admin, receiver);

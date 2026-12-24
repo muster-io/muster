@@ -25,9 +25,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test.each(["markdown", "html", "mrkdwn", "commonmark"] as const)(
-  "%s renders the Ack Timeout notice and its Runbook exactly once",
-  async (format) => {
+test.each([
+  { format: "markdown", basis: "sections" },
+  { format: "html", basis: "payload" },
+  { format: "mrkdwn", basis: "payload" },
+  { format: "commonmark", basis: "bridge_floor" },
+  { format: "commonmark", basis: "bridge_cached" },
+  { format: "commonmark", basis: "payload" },
+] as const)(
+  "$format with $basis renders the Ack Timeout notice and its Runbook exactly once",
+  async ({ format, basis }) => {
     const href = "https://example.org/runbook";
     const notice = "Timeout";
     const link = {
@@ -37,7 +44,8 @@ test.each(["markdown", "html", "mrkdwn", "commonmark"] as const)(
       html: '<a href="' + href + '">Runbook</a>',
     }[format];
     const id = "MB000000000081";
-    const result = profilePreview(format === "markdown" ? notice : notice + "\n" + link);
+    const result = profilePreview(basis === "payload" ? notice + "\n" + link : notice);
+    result.budget.basis = basis;
     result.format = format;
     result.thread_event = { kind: "ack_timeout", degraded: false, notice };
     result.sections = [

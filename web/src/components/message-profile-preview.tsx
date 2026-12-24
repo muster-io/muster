@@ -91,11 +91,13 @@ function budgetText(t: TFunction, result: Result) {
   return t("profileEditor.points", values);
 }
 
-// Mattermost Ack Timeout replies carry only the notice in output. Other
-// messenger payloads can already include their links in the rendered body.
+// Without a Bridge Destination the server measures sections, just as it
+// does for a Mattermost reply. A native payload already includes its links.
 export function previewOutput(result: Result) {
-  if (result.format !== "markdown" || result.thread_event?.kind !== "ack_timeout")
-    return result.output;
+  const separate =
+    result.format === "markdown" ||
+    (result.format === "commonmark" && result.budget.basis !== "payload");
+  if (!separate || result.thread_event?.kind !== "ack_timeout") return result.output;
   const links = result.sections.filter(
     (item) => item.links && item.status === "rendered" && item.output,
   );

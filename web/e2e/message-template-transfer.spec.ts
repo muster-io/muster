@@ -16,9 +16,11 @@ import type {
 import { profiles, routes } from "./message-block-fixtures";
 import {
   alertSample,
+  bridgeName,
   dropOverrides,
   posts,
   runbook,
+  seedBridgeTimeout,
   seedTransfer,
   templates,
   transferName,
@@ -110,6 +112,75 @@ test.afterAll(async () => {
     await dropOverrides(admin, transferName);
   } finally {
     await admin.dispose();
+  }
+});
+
+test("Bridge Ack Timeout links with and without a Destination in the editor and comparison", async ({
+  page,
+}) => {
+  const title = "BridgeTimeout";
+  const notice = "MovedTimeout " + title;
+  try {
+    const bridge = await seedBridgeTimeout(admin);
+    const group = await alertSample(seed.integration, title, false, bridgeName);
+    await signInAdmin(page);
+    for (const enabled of [true, false]) {
+      if (!enabled) {
+        const parent = bridge.profile;
+        await admin.call(
+          "PUT",
+          profiles + "/" + parent.id,
+          {
+            document: { ...parent.document, thread: { links_enabled: false } },
+          },
+          { "If-Match": parent.etag },
+        );
+      }
+      await page.goto("/routes/" + bridge.route.id + "/message-layout?profile=true");
+      await page.locator("#profile-group").selectOption(group);
+      await page.locator("#editing-channel").selectOption("bridge");
+      await page.locator("#editing-message").selectOption("thread");
+      for (const target of [undefined, bridge.destination.id]) {
+        for (const comparison of [false, true]) {
+          const read = page.waitForResponse((response) => {
+            if (new URL(response.url()).pathname !== "/api/v1/message-profile-previews")
+              return false;
+            const draft: MessageProfileDraft = response.request().postDataJSON();
+            return (
+              draft.channel === "bridge" &&
+              draft.event === "ack_timeout" &&
+              draft.alert_group_id === group &&
+              draft.destination_id === target
+            );
+          });
+          if (comparison) await button(page, "Transfer template").click();
+          else if (target) await page.locator("#profile-target").selectOption(target);
+          else await page.locator("#thread-event").selectOption("ack_timeout");
+          const response = await read;
+          expect(response.status(), await response.text()).toBe(200);
+          const result: MessageProfilePreview = await response.json();
+          expect(result.format).toBe("commonmark");
+          expect(result.budget.basis).toBe(target ? "payload" : "bridge_floor");
+          expect(result.thread.links_enabled).toBe(enabled);
+          expect(
+            result.sections
+              .flatMap((item) => item.links?.items ?? [])
+              .filter((item) => item.href === runbook),
+          ).toHaveLength(enabled ? 1 : 0);
+          expect(result.output.match(/Runbook/g) ?? []).toHaveLength(enabled && target ? 1 : 0);
+          const output = comparison ? after(page) : page.getByTestId("thread-output");
+          await expect(output).toContainText(notice);
+          expect((await output.innerText()).match(/Runbook/g) ?? []).toHaveLength(enabled ? 1 : 0);
+          if (comparison) {
+            await expect(before(page)).toContainText(notice);
+            await button(page, "Cancel").click();
+          }
+        }
+      }
+    }
+    await alertSample(seed.integration, title, true, bridgeName);
+  } finally {
+    await dropOverrides(admin, bridgeName);
   }
 });
 
