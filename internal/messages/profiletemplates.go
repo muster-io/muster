@@ -16,16 +16,23 @@ import (
 	"github.com/muster-io/muster/internal/templates"
 )
 
-// A Thread inherits its resolved Alert settings, not the visibility of
-// unrelated root blocks. Keep the original IDs for the editor.
+// Resolve the same Alert and Link settings before selecting data, reading
+// rules or rendering. An Ack Timeout hides the Alert list, but its links
+// still use the Thread's eligibility and exclusion settings.
 func (in ProfileRequest) withThread() ProfileRequest {
-	if in.Event != EventAlertsAdded && in.Event != EventAckTimeout {
+	if !threadRows(in.Event) && in.Event != EventAckTimeout {
 		return in
 	}
 	in.Blocks = slices.Clone(in.Blocks)
 	for i, b := range in.Blocks {
 		switch {
-		case b.Kind == "alerts" && in.Event != EventAckTimeout:
+		case b.Kind == "alerts":
+			if len(b.Settings) > 0 {
+				settings := maps.Clone(b.Settings)
+				delete(settings, "enabled")
+				maps.Copy(settings, in.Thread)
+				in.Thread = settings
+			}
 			in.Blocks[i].Settings = in.Thread
 		case b.Kind == "links":
 			values := maps.Clone(b.Settings)
@@ -39,7 +46,7 @@ func (in ProfileRequest) withThread() ProfileRequest {
 				values["placement"] = placement
 			}
 			in.Blocks[i].Settings = values
-		default:
+		case in.Event != EventAckTimeout:
 			in.Blocks[i].Settings = map[string]any{"enabled": false}
 		}
 	}
@@ -202,8 +209,12 @@ func (src *Source) profileLabelAllowed(markup Markup, kind, key string) bool {
 		return true
 	}
 	labels := profileLabels{exclusions: p.Exclusions}
+	return labels.allowedIn(p.Channels[channelName(markup)].Blocks, kind, key)
+}
+
+func (labels profileLabels) allowedIn(blocks []messageprofiles.Block, kind, key string) bool {
 	matched := false
-	for _, b := range p.Channels[channelName(markup)].Blocks {
+	for _, b := range blocks {
 		if b.Kind == kind && b.Settings["enabled"] != false {
 			matched = true
 			if !labels.allowed(b.Settings, key) {

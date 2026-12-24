@@ -317,6 +317,17 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	}
 	checkOldest(group, "first", 1)
 	checkThread(group)
+	// Thread link visibility is independent of the Root. The same query
+	// must supply Source and both label rules before any selected event.
+	linkSettings["enabled"] = false
+	draft["document"].(profileJSON)["thread"] = profileJSON{"links_enabled": true}
+	for _, event := range []string{"alerts_added", "alert_replaced", "reopened", "snooze_ended", "resolved"} {
+		draft["event"] = event
+		checkOldest(group, "first", 1)
+	}
+	delete(draft, "event")
+	delete(draft["document"].(profileJSON), "thread")
+	linkSettings["enabled"] = true
 	draft["stored_snapshot_id"] = snapshot
 	checkOldest("", "first", 0)
 	delete(draft, "stored_snapshot_id")

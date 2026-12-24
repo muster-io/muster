@@ -21,7 +21,6 @@ import (
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/mentions"
-	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/templates"
 )
@@ -263,7 +262,7 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 		if !ok {
 			input.degraded = true
 		}
-		if len(in.EventSeqs) == 1 && len(missing) == 1 && in.Event != EventAckTimeout {
+		if len(in.EventSeqs) == 1 && len(missing) == 1 && in.Event != EventAckTimeout && in.Event != EventPaged {
 			old, err := q.GetReplyEntry(ctx, dbgen.GetReplyEntryParams{OrgID: r.orgID, AlertGroupID: src.ID, EventSeq: seq, Since: pgtype.Timestamptz{Time: in.DetailsSince, Valid: !in.DetailsSince.IsZero()}})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return input, fmt.Errorf("read previous Thread notice: %w", err)
@@ -282,10 +281,10 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 				MissedCount: e.MissedCount, OtherNumber: e.OtherNumber, ActorKind: e.ActorKind, ActorLogin: e.ActorLogin}
 			src.FiringCount, src.Owner, src.ResolveReason, src.Title = e.FiringCount, e.Owner, e.Reason, e.Title
 			if in.Event == EventPaged {
-				src.Route.Name = e.Title
-				input.page = e.Page
-				if e.Page == nil {
+				if e.Page == nil || e.Page.Step <= 0 {
 					input.degraded = true
+				} else {
+					src.Route.Name, input.page = e.Title, e.Page
 				}
 			}
 			if e.Values != nil {
@@ -294,7 +293,7 @@ func (r *Renderer) threadInput(ctx context.Context, db DBTX, src *Source, in Rep
 		}
 		// A custom notice and built-in Links share one entry. A newly
 		// configured template cannot run on the compact representation.
-		if in.Event == EventAckTimeout && (custom || linkBlock(profile.withThread().Blocks) >= 0) {
+		if in.Event == EventAckTimeout && (custom || linkBlock(profile.Blocks) >= 0) {
 			if !e.Notice {
 				input.degraded = true
 				continue
@@ -378,7 +377,7 @@ func (input threadInput) lines(src *Source, event, groupURL string) []string {
 		generic = "reply.takeoverUnknown"
 	case event == EventResolved && src.ResolveReason == "":
 		generic = "reply.resolvedUnknown"
-	case event == "paged" && src.Route.Name == "":
+	case event == EventPaged && (input.degraded || src.Route.Name == ""):
 		generic = "reply.pageUnknown"
 	}
 	if generic != "" {
@@ -428,6 +427,7 @@ func (input threadInput) lines(src *Source, event, groupURL string) []string {
 }
 
 func (r *Renderer) previewThread(ctx context.Context, db DBTX, src *Source, in ProfileRequest, set settings, res ProfilePreview) (ProfilePreview, error) {
+	in = in.withThread()
 	var input threadInput
 	if in.TimelineEntryID != "" {
 		row, err := r.q(db).GetThreadPreview(ctx, dbgen.GetThreadPreviewParams{OrgID: r.orgID, AlertGroupID: src.ID, Event: in.Event, TimelineEntryID: in.TimelineEntryID, Destination: in.DestinationID, Channel: channelName(in.Format)})
@@ -447,7 +447,7 @@ func (r *Renderer) previewThread(ctx context.Context, db DBTX, src *Source, in P
 		}
 	} else if in.Event == EventAckTimeout || threadRows(in.Event) {
 		input.current = src.ID != 0
-		if src.ID != 0 && (in.Event == EventAckTimeout || linkBlock(in.withThread().Blocks) >= 0) {
+		if src.ID != 0 && (in.Event == EventAckTimeout || linkBlock(in.Blocks) >= 0) {
 			if err := r.readRenderAlerts(ctx, db, src, true); err != nil {
 				return res, err
 			}
@@ -479,18 +479,10 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 	}
 	custom := cmp.Or(p.AckTimeout, deref(ch.AckTimeoutNotice))
 	in := ProfileRequest{Event: queued.Event, Blocks: ch.Blocks, Thread: thread, AckTimeoutNotice: &custom, PreviewRequest: PreviewRequest{Format: queued.Markup}}
+	in = in.withThread()
 	input, err := r.threadInput(ctx, db, src, queued, in)
 	if err != nil {
 		return Message{}, err
-	}
-	if queued.Page != nil {
-		// Use the worker's actual Mention decision. An old Page already
-		// carries its target references in the previous queue columns.
-		if input.page == nil {
-			input.page = queued.Page
-		} else {
-			input.page.Mentioned = queued.Page.Mentioned
-		}
 	}
 	if p.Unreadable {
 		input.degraded = true
@@ -508,6 +500,15 @@ func (r *Renderer) queuedThread(ctx context.Context, db DBTX, src *Source, queue
 	}
 	src.Route.Language = language(src.Route.Language)
 	m := Message{Language: src.Route.Language, TimeZone: src.TimeZone, Colour: src.Status, StatusStyles: &p.Styles}
+	if queued.Event == EventPaged {
+		// The worker resolves targets now. It cannot replace a prepared
+		// body or recover lost text from current people and schedules.
+		if input.page != nil {
+			input.page.Mentioned = queued.Page != nil && queued.Page.Mentioned
+		} else if queued.Page != nil {
+			m.Lead = queued.Page.lead(m.Language)
+		}
+	}
 	result, err := r.renderThread(ctx, db, ProfilePreview{}, src, in, input, settings{exclusions: p.Exclusions}, m, false)
 	if err != nil {
 		return Message{}, err
@@ -534,7 +535,6 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 		if rows {
 			in.Event = EventAlertsAdded
 		}
-		in = in.withThread()
 		if notice && input.degraded {
 			in.AckTimeoutNotice = nil
 		}
@@ -555,7 +555,7 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 			input.count = data.firing + data.resolved
 		}
 		if !input.degraded || rows {
-			in.links, err = r.threadLinks(ctx, db, profileLabels{src: &sample, data: data, exclusions: set.exclusions}, in.Blocks, preview)
+			in.links, err = r.threadLinks(ctx, db, profileLabels{src: &sample, data: data, exclusions: set.exclusions}, in, preview)
 			if err != nil {
 				return res, err
 			}
@@ -584,7 +584,7 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 		m.Body = &Body{Text: section.Output, Markup: in.Format}
 		m.Links = []Link{{Text: T(m.Language, "link.open", nil), URL: r.GroupURL(src.PublicID)}}
 		if in.links != nil {
-			shared := in.links.shared(src, in.Format)
+			shared := in.threadCaptions(set.exclusions)
 			more := linksOf(shared, m.Language)
 			m.Links = append(m.Links, more...)
 			if linkIndex >= 0 {
@@ -650,10 +650,10 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 // A collected reply uses a single rule selection, but every event has its
 // own group matchers and Alert owners. Combine only the resulting candidates.
 // Candidate indices address the concatenated owner list before display sorting.
-func (r *Renderer) threadLinks(ctx context.Context, db DBTX, labels profileLabels, blocks []messageprofiles.Block, preview bool) (*profileLinks, error) {
+func (r *Renderer) threadLinks(ctx context.Context, db DBTX, labels profileLabels, in ProfileRequest, preview bool) (*profileLinks, error) {
 	alerts := labels.src.Alerts
-	if linkBlock(blocks) < 0 || len(alerts) == 0 || alerts[0].threadValues == nil {
-		return r.readProfileLinks(ctx, db, labels, blocks, preview)
+	if linkBlock(in.Blocks) < 0 || len(alerts) == 0 || alerts[0].threadValues == nil {
+		return r.readBatchLinks(ctx, db, labels, in, preview, nil)
 	}
 	var batch links.Batch
 	var set *profileLinks
@@ -669,10 +669,10 @@ func (r *Renderer) threadLinks(ctx context.Context, db DBTX, labels profileLabel
 		part := labels
 		part.src = &src
 		if set == nil && len(alerts) == 0 {
-			return r.readProfileLinks(ctx, db, part, blocks, preview)
+			return r.readBatchLinks(ctx, db, part, in, preview, nil)
 		}
 		part.data.rows = slices.DeleteFunc(slices.Clone(labels.data.rows), func(a SourceAlert) bool { return a.threadValues != values })
-		rules, err := r.readBatchLinks(ctx, db, part, blocks, preview, &batch)
+		rules, err := r.readBatchLinks(ctx, db, part, in, preview, &batch)
 		if err != nil {
 			return nil, err
 		}

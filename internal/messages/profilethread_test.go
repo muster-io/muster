@@ -307,6 +307,7 @@ func TestProfileThreadLineGroupAtEvent(t *testing.T) {
 		}
 	}
 	g.Title = "later"
+	in = in.withThread()
 	data, err := r.threadInput(t.Context(), nil, g, queuedEvents(t, first, second), in)
 	if err != nil {
 		t.Fatal(err)
@@ -495,6 +496,146 @@ func TestProfileThreadPageSample(t *testing.T) {
 		got, err := r.Reply(t.Context(), nil, g.ID, queue)
 		if err != nil || got.Lead == nil || preview.Message.Lead != nil || preview.ThreadEvent.Notice != got.Blocks[0].Text || got.Blocks[0].Text != strings.Join(PageMessage(lang, e.Title, g.TimeZone, g.Status, *e.Page).Lines, "\n") || !strings.Contains(preview.Output, "payments Main") || !strings.Contains(preview.Output, "infra") || !strings.Contains(preview.Output, "alex") {
 			t.Fatalf("page %s %+v %+v %v", lang, preview, got, err)
+		}
+	}
+}
+
+// TestProfileThreadAckVisibility checks both composition paths. The Ack
+// template keeps its existing bounded input even when Links hide a row.
+func TestProfileThreadAckVisibility(t *testing.T) {
+	for _, custom := range []string{"", "Notice {{len .Alerts}}"} {
+		for _, mode := range []string{"thread", "inherited", "organization", "override", "no-list"} {
+			t.Run(mode+"/"+custom, func(t *testing.T) {
+				g := linkSample()
+				g.Alerts[1].Firing = false
+				for i, host := range []string{"live", "resolved"} {
+					g.Alerts[i].Annotations = map[string]string{"runbook_url": "https://manual/" + host, "dashboard_url": "https://dashboard/" + host}
+					g.Alerts[i].GeneratorURL = "https://source/" + host
+				}
+				in := linkRequest(g, "shared")
+				in.Event, in.TimelineEntryID = EventAckTimeout, threadEntry
+				in.AckTimeoutNotice = &custom
+				in.Blocks[2].Settings["rules"] = []string{firstRule}
+				in.Thread = map[string]any{"show_resolved": false, "exclude": []string{"po*"}}
+				var exclusions []string
+				switch mode {
+				case "inherited":
+					in.Blocks[1].Settings["show_resolved"] = false
+					in.Blocks[1].Settings["exclude"] = []string{"pod"}
+					in.Thread = nil
+				case "organization":
+					delete(in.Thread, "exclude")
+					exclusions = []string{"pod"}
+				case "override":
+					in.Blocks[1].Settings["show_resolved"] = false
+					in.Blocks[1].Settings["exclude"] = []string{"pod"}
+					in.Thread = map[string]any{"show_resolved": true, "allow": []string{"pod"}}
+				case "no-list":
+					in.Blocks = append(in.Blocks[:1], in.Blocks[2])
+				}
+				ch := messageprofiles.Channel{Blocks: in.Blocks, Thread: in.Thread, AckTimeoutNotice: &custom}
+				r, f := threadFixture(t, g, ch)
+				f.exclusions, g.presentation.Exclusions = exclusions, exclusions
+				preview, _ := linkRenderer(t, f)
+				r.links = preview.links.(previewRuleService).Service
+				e := captured(EventAckTimeout, 3)
+				raw, err := r.CaptureThread(t.Context(), nil, g, &e, MarkupHTML)
+				if err != nil || len(raw) == 0 {
+					t.Fatalf("capture: %v", err)
+				}
+				f.notice = raw
+				q := queuedEvents(t, e)
+				f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: q.EventData, RetentionAlertDetailsDays: 90}
+				draft := mustLinkPreview(t, preview, in)
+				var sent Message
+				if custom == "" {
+					sent, err = r.Reply(t.Context(), nil, g.ID, q)
+				} else {
+					// Supply the attempt to the delivery renderer directly so
+					// the test does not need a PostgreSQL result transaction.
+					src := *g
+					req := in.withThread()
+					req.attempt = &ProfileAttempt{src: &src, results: map[templatePart]templateResult{}}
+					input, readErr := r.threadInput(t.Context(), nil, &src, q, req)
+					if readErr != nil {
+						t.Fatal(readErr)
+					}
+					result, renderErr := r.renderThread(t.Context(), nil, ProfilePreview{}, &src, req, input, settings{exclusions: exclusions}, Message{Language: "en"}, false)
+					sent, err = result.Message, renderErr
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, message := range []Message{draft.Message, sent} {
+					body, _ := json.Marshal(message.Blocks)
+					text := string(body)
+					show := mode == "override"
+					if !strings.Contains(text, "https://logs/east") || !strings.Contains(text, "https://manual/live") || !strings.Contains(text, "https://dashboard/live") || !strings.Contains(text, "https://source/live") ||
+						strings.Contains(text, "pod-10") != show || strings.Contains(text, "pod-2") != show || strings.Contains(text, "https://logs/west") != show || strings.Contains(text, "https://manual/resolved") != show || strings.Contains(text, "https://dashboard/resolved") != show || strings.Contains(text, "https://source/resolved") ||
+						custom != "" && message.Body.Text != "Notice 2" {
+						t.Errorf("wrong Ack visibility: %s", body)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestProfileThreadLinksWithoutEntry(t *testing.T) {
+	g := linkSample()
+	g.Alerts[0].GeneratorURL = "https://source/live"
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "beside_alert")
+	in.Blocks[2].Settings["enabled"] = false
+	in.Blocks[2].Settings["rules"] = []string{firstRule}
+	in.Thread = map[string]any{"links_enabled": true}
+	for _, event := range []string{EventAlertsAdded, EventAlertReplaced, EventReopened, EventSnoozeEnded, EventResolved} {
+		in.Event = event
+		got := mustLinkPreview(t, r, in)
+		if !strings.Contains(got.Output, "https://source/live") || !strings.Contains(got.Output, "https://logs/east") || !strings.Contains(got.Output, "https://logs/west") {
+			t.Errorf("missing %s links: %s", event, got.Output)
+		}
+	}
+}
+
+func TestProfileThreadPageTextPriority(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		g := linkSample()
+		g.Route.Language = lang
+		r, f := threadFixture(t, g, messageprofiles.Channel{})
+		for _, mode := range []string{"body", "expired", "damaged", "missing", "incomplete"} {
+			e := captured(EventPaged, 11)
+			e.Title = "captured route"
+			e.Page = &PageInput{Source: PageSourceTeam, ChainTeam: "old team", Schedule: "old schedule", Step: 2}
+			want := T(lang, "reply.pageUnknown", nil)
+			switch mode {
+			case "body":
+				e.Body, want = "saved Page text", "saved Page text"
+				e.At = t0.Add(-100 * 24 * time.Hour)
+			case "expired":
+				e.At = t0.Add(-100 * 24 * time.Hour)
+			case "damaged":
+				e.Version++
+			case "incomplete":
+				e.Page = nil
+			}
+			queue := queuedEvents(t, e)
+			if mode == "missing" {
+				queue.EventData = nil
+			}
+			f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queue.EventData, RetentionAlertDetailsDays: 1}
+			in := ProfileRequest{Event: e.Event, TimelineEntryID: threadEntry, PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML, Language: lang}}
+			draft := mustLinkPreview(t, r, in)
+			if draft.ThreadEvent.Notice != want || draft.Message.Lead != nil || draft.ThreadEvent.Degraded != (mode != "body") {
+				t.Errorf("%s %s preview: %+v", lang, mode, draft.ThreadEvent)
+			}
+			for _, mentioned := range []bool{true, false} {
+				queue.Page = &PageInput{Step: 2, Mentioned: mentioned, Source: PageSourceTeam, ChainTeam: "new team", Schedule: "new schedule", Unlinked: []string{"new person"}}
+				got, err := r.Reply(t.Context(), nil, g.ID, queue)
+				if err != nil || len(got.Blocks) != 1 || got.Blocks[0].Text != want || got.Text() != want || (got.Lead != nil) != mentioned || got.Lead != nil && got.Lead.Before != T(lang, "page.leadBefore", Args{"step": "2"}) {
+					t.Errorf("%s %s delivery: %q %+v %v", lang, mode, got.Text(), got.Lead, err)
+				}
+			}
 		}
 	}
 }

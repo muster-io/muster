@@ -70,7 +70,7 @@ type ReplyInput struct {
 
 // Reply renders the Thread reply in of the Alert Group groupID, reading through db.
 func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyInput) (Message, error) {
-	if r.pinned != nil && (len(in.EventSeqs) > 0 || !in.DetailsSince.IsZero() || len(in.EventData) > 0) {
+	if r.pinned != nil && (len(in.EventSeqs) > 0 || !in.DetailsSince.IsZero() || len(in.EventData) > 0 || in.Page != nil) {
 		src, err := r.loadGroup(ctx, db, groupID)
 		if err != nil {
 			return Message{}, err
@@ -275,11 +275,13 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 	}
 	lang, markup := language(src.Route.Language), cmp.Or(in.Markup, MarkupPlain)
 	if p := src.presentation; p != nil && !p.Unreadable {
-		set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, p.Channels[channelName(markup)].Blocks, false)
+		ch := p.Channels[channelName(markup)]
+		thread := ProfileRequest{Event: EventAckTimeout, Blocks: ch.Blocks, Thread: ch.Thread}.withThread()
+		thread.links, err = r.threadLinks(ctx, db, profileLabels{src: src}, thread, false)
 		if err != nil {
 			return Message{}, err
 		}
-		src.Links = set.shared(src, markup)
+		src.Links = thread.threadCaptions(p.Exclusions)
 	}
 	builtin := BuiltinSource(TemplateAckTimeoutNotice, lang)
 	source := cmp.Or(deref(src.Route.AckTimeoutNotice), builtin)

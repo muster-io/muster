@@ -166,3 +166,78 @@ func TestProfileThreadEvents(t *testing.T) {
 		t.Fatalf("input grew with recipient count: %v", sizes)
 	}
 }
+
+// TestProfileAckLinkVisibility exercises both kinds of Ack Timeout through
+// the worker and the same Timeline sample through the public preview.
+func TestProfileAckLinkVisibility(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	c := &compact{mm: newMM(t, h, r)}
+	api := c.api
+	dest := c.destination("ack", c.connection(100), fakemattermost.ChannelAlerts, nil, 100)
+	key := api.json(http.MethodPost, "/api/v1/integrations/"+c.integration+"/tokens", `{"name":"ack"}`, http.StatusCreated)["value"].(string)
+	base := readBuiltinProfiles(t, api)["compact"]
+	rule := api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Logs","matchers":[],"scope":{"type":"label_value","label":"pod"},"url_template":"https://logs.example.org/{{ .Labels.node }}"}`, http.StatusCreated)
+	at := readClock(t, r).Now.UTC().Add(-time.Hour).Truncate(time.Second)
+	type sample struct {
+		group, root string
+		doc         profileJSON
+	}
+	cases := make(map[string]sample)
+	for _, name := range []string{"BuiltinAck", "CustomAck"} {
+		route := c.routeOf(name, name, []string{"alertname", "cluster"}, []string{dest}, "")
+		profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": name, "source_id": base["id"]}), http.StatusCreated)
+		doc := profile["document"].(profileJSON)
+		_, block := profileBlock(t, doc, "links")
+		block["settings"] = profileJSON{"enabled": false, "rules": []string{rule["id"].(string)}}
+		doc["thread"] = profileJSON{"links_enabled": true, "show_resolved": false, "exclude": []string{"pod"}}
+		if name == "CustomAck" {
+			doc["ack_timeout_notice"] = "Custom notice {{ len .Alerts }}"
+		}
+		profile = api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+		savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+		alert := func(node string) profileJSON {
+			a := threadAlert(name, name+node, "secret-"+node, "sample", at)
+			l := a["labels"].(profileJSON)
+			l["category"], l["node"] = name, node
+			a["generatorURL"] = "https://source.example.org/" + node
+			a["annotations"] = profileJSON{"runbook_url": "https://manual.example.org/" + node, "dashboard_url": "https://dashboard.example.org/" + node}
+			return a
+		}
+		live, old := alert("live"), alert("old")
+		threadSnapshot(t, h, r, key, name, live, old)
+		id := c.groupOf(name)
+		cases[name] = sample{id, c.root(c.number(id)).ID, doc}
+		old["status"], old["endsAt"] = "resolved", at.Add(time.Minute)
+		threadSnapshot(t, h, r, key, name, live, old)
+		c.settled()
+	}
+	advance(t, r, 901)
+	eventually(t, "both Ack Timeout notices", func() bool {
+		return h.count(t, `SELECT count(*) FROM thread_replies WHERE event='ack_timeout' AND state='sent'`) == 2
+	})
+	for name, v := range cases {
+		entries := threadEntries(t, c.mm, v.group, "ack_timeout")
+		if len(entries) != 1 {
+			t.Fatalf("missing %s timeout %v", name, entries)
+		}
+		draft := profileJSON{"channel": "mattermost", "document": v.doc, "event": "ack_timeout", "alert_group_id": v.group, "timeline_entry_id": entries[0]}
+		got := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+		var sent []string
+		for _, p := range c.replies(v.root) {
+			if strings.Contains(p.Message, "https://logs.example.org/live") {
+				sent = append(sent, p.Message)
+			}
+		}
+		if len(sent) != 1 {
+			t.Fatalf("%s notices %v", name, c.replies(v.root))
+		}
+		for _, text := range []string{sent[0], draftJSON(t, got["sections"])} {
+			for _, host := range []string{"logs", "source", "manual", "dashboard"} {
+				if !strings.Contains(text, "https://"+host+".example.org/live") || strings.Contains(text, ".example.org/old") || strings.Contains(text, "secret-") || name == "CustomAck" && !strings.Contains(text, "Custom notice 2") {
+					t.Fatalf("%s exposed hidden data or lost %s: %s", name, host, text)
+				}
+			}
+		}
+	}
+}

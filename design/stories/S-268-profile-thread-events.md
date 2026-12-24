@@ -35,6 +35,7 @@ files_touched:
   - internal/groups/transitions.go
   - internal/links/render.go
   - internal/messageprofiles/validate.go
+  - internal/messages/page.go
   - internal/messages/profilelinks.go
   - internal/messages/profilelinks_test.go
   - internal/messages/profilepreview.go
@@ -136,6 +137,17 @@ expressions and updated Lookup data independently of display order. Read selecte
 Measure a built-in Ack Timeout with Links enabled against the same input with Links off. Only the former
 needs a compact shared context. Neither may retain unrelated annotation maps.
 
+For built-in and custom Ack Timeout notices, compare preview and delivery with a firing and a
+resolved Alert. Hidden resolved Alerts supply no rule, Runbook, Dashboard or Source link. Keep the
+approved URL when its value is excluded from the caption. Exercise inherited, Organization and
+Thread exclusions, as well as an explicit override. With Root Links off, enable them for the Thread
+and preview Alerts added, replacement, Reopen, Snooze end and resolution on the same real group
+without selecting a Timeline entry. Check Source and label links for the same owners.
+
+For a Page compare the saved body, missing, expired and damaged inputs with current names and a
+different Schedule. Require the saved or generic text in both languages and keep the delivery
+Mention lead and targets. Preview has no active Mention. Check the preceding Page renderer separately.
+
 **Failure check.** An old queued body remains usable. If only an ambiguous fingerprint survives and there is no body, deliver the safe event text without guessing a source or dropping the reply.
 
 ## Open questions
@@ -165,6 +177,10 @@ None.
 - Keep these corrections in the same review because the same captured data drives both preview and
   delivery. The additional test and implementation paths cover Page composition and rule evaluation
   in batches. Review storage and readers first, then composition and public samples.
+- Resolve Thread settings before deciding which data to read and which label values to print beside
+  links. Keep the Ack Timeout template input intact. Share the existing Page Mention lead in
+  `internal/messages/page.go` so the worker can notify the original recipients even when the
+  captured text is the only usable content.
 - Suggested commit — `feat(messages): render Thread replies from the correct Alert episode`.
 
 ## Coverage

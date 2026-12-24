@@ -60,14 +60,21 @@ func (r *Renderer) Page(ctx context.Context, db DBTX, groupID int64, in PageInpu
 	return PageMessage(src.Route.Language, src.Route.Name, src.TimeZone, src.Status, in), nil
 }
 
+// Keep the worker's Mention decision separate from the Page body. A
+// persisted reply or a safe notice can carry the same Lead.
+func (in PageInput) lead(lang string) *Lead {
+	if !in.Mentioned {
+		return nil
+	}
+	return &Lead{Before: T(lang, "page.leadBefore", Args{"step": strconv.Itoa(in.Step)}),
+		After: T(lang, "page.leadAfter", nil)}
+}
+
 // PageMessage is the Thread reply of a Page in lang, for the Route route, of an Alert Group of the colour.
 func PageMessage(lang, route, timeZone, colour string, in PageInput) Message {
 	lang = language(lang)
 	m := Message{Kind: KindReply, Language: lang, TimeZone: timeZone, Colour: colour, Buttons: []Button{}}
-	if in.Mentioned {
-		m.Lead = &Lead{Before: T(lang, "page.leadBefore", Args{"step": strconv.Itoa(in.Step)}),
-			After: T(lang, "page.leadAfter", nil)}
-	}
+	m.Lead = in.lead(lang)
 	messenger := messengerNames[in.Messenger]
 	if messenger == "" {
 		messenger = in.Messenger
