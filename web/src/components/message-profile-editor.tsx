@@ -210,7 +210,7 @@ function Editor({
   const previewAllowed = canPreview && permitted;
   const choices = useProfileSample(previewAllowed, sample, view);
   const request = rootDraft(base.profile, active, sample, view);
-  const localIssue = draftIssue(active, view);
+  const localIssue = draftIssue(active, view, route ? "route" : "profile");
   const preview = useProfilePreview(request, choices.available && !stale && !localIssue);
   const clearDestination = () =>
     setSample({ ...sample, destinationId: null, destinationEtag: undefined });
@@ -268,6 +268,7 @@ function Editor({
     requestAnimationFrame(() => {
       const panelNode = panels.current?.querySelector<HTMLElement>("#profile-properties");
       const field =
+        panelNode?.querySelector<HTMLElement>('textarea[aria-invalid="true"]') ??
         panelNode?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
         panelNode?.querySelector<HTMLElement>("select, input, textarea");
       field?.focus();
@@ -385,7 +386,7 @@ function Editor({
               {t("blockOptions.review", { name: blockName(t, invalidBlock) })}
             </Button>
           )}
-          <span>{issueText(t, issue.code)}</span>
+          <span>{issueText(t, issue)}</span>
         </div>
       )}
       {!route && canReadRoutes && (

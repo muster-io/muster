@@ -52,14 +52,116 @@ test("a sparse override can invalidate just one channel", () => {
   expect(draftIssue({ document })).toBeUndefined();
   expect(
     draftIssue({ document: { ...document, profile_channels: { bridge: { changes } } } }),
-  ).toEqual(compact);
+  ).toEqual({
+    id,
+    field: "labels",
+    code: "compact_inherited",
+    channel: "bridge",
+    source: "profile_channel",
+  });
   expect(
     draftIssue(
       { document },
       { ...opsRoute, message_profile: { route_channels: { slack: { changes } } } },
     ),
-  ).toEqual(compact);
+  ).toEqual({
+    id,
+    field: "labels",
+    code: "compact_inherited",
+    channel: "slack",
+    source: "route_channel",
+  });
 });
+
+test("a Thread pin survives Root changes, while a reset restores inheritance from the previous layer", () => {
+  const document = {
+    blocks: [list({ format: "d", labels: ["pod", "instance"] })],
+    thread: { format: "a", labels: ["pod"] },
+  };
+  expect(draftIssue({ document })).toBeUndefined();
+  const local = { thread: { labels: ["pod", "instance"] }, reset_thread: ["labels"] };
+  expect(draftIssue({ document, local })).toBeUndefined();
+  const profile = { blocks: document.blocks, thread: { format: "a" } };
+  const override = { thread: { format: "a" }, reset_thread: ["format"] };
+  expect(draftIssue({ document: { blocks: document.blocks }, local: override })).toBeUndefined();
+  expect(draftIssue({ document: profile })).toMatchObject({
+    id,
+    field: "labels",
+    source: "profile",
+    thread: true,
+  });
+  expect(
+    draftIssue({
+      document: { blocks: document.blocks },
+      local: { thread: { format: "a", enabled: false } },
+    }),
+  ).toBeUndefined();
+  expect(
+    draftIssue({
+      document: {
+        blocks: document.blocks,
+        profile_channels: {
+          telegram: { thread: { format: "a", labels: ["pod"] }, reset_thread: ["labels"] },
+        },
+      },
+    }),
+  ).toMatchObject({
+    id,
+    field: "labels",
+    source: "profile_channel",
+    thread: true,
+    channel: "telegram",
+  });
+});
+
+test("a disabled Root does not disable the Thread or hide its independent pin", () => {
+  const blocks = [list({ enabled: false, format: "a", labels: ["pod", "instance"] })];
+  expect(draftIssue({ document: { blocks } })).toMatchObject({ id, field: "format", thread: true });
+  expect(draftIssue({ document: { blocks, thread: { format: "d" } } })).toBeUndefined();
+  expect(draftIssue({ document: { blocks, thread: { labels: ["pod"] } } })).toBeUndefined();
+  expect(draftIssue({ document: { blocks, thread: { enabled: false } } })).toBeUndefined();
+});
+
+test("a server Thread format error identifies the inheriting Alert setting", () => {
+  const request: MessageProfileDraft = {
+    channel: "mattermost",
+    document: {
+      blocks: [list({ format: "d", labels: ["pod", "instance"] })],
+      thread: { format: "a" },
+    },
+  };
+  const error = new ApiError(
+    422,
+    { errors: [{ pointer: "/document/thread/format", code: "invalid_format" }] },
+    undefined,
+  );
+  expect(serverIssue(error, request)).toMatchObject({
+    id,
+    source: "profile",
+    thread: true,
+    field: "labels",
+    code: "compact_inherited",
+  });
+});
+
+test.each([{}, { format: "b" }])(
+  "Line validation uses output for B, including implicit B %o",
+  (settings) => {
+    expect(
+      validateBlocks([list({ ...settings, template: "{{/* first\nsecond */}}ok" })]),
+    ).toBeUndefined();
+    expect(validateBlocks([list({ ...settings, template: "first\nsecond" })])).toEqual({
+      id,
+      field: "template",
+      code: "line",
+    });
+    expect(validateBlocks([list({ ...settings, template: "first\u2028second" })])).toEqual({
+      id,
+      field: "template",
+      code: "line",
+    });
+  },
+);
 
 test.each([
   { settings: { order: "label" }, field: "order_label" },
@@ -84,13 +186,15 @@ test.each([
     pointer: "/profile_channels/telegram/changes/0/settings/format",
     field: "format",
     owner: alerts,
+    context: { source: "profile_channel", channel: "telegram" },
   },
   {
     pointer: "/route_channels/telegram/changes/0/settings/caption",
     field: "caption",
     owner: commonLabels,
+    context: { source: "route_channel", channel: "telegram" },
   },
-])("maps $pointer using the submitted order and layer", ({ pointer, field, owner }) => {
+])("maps $pointer using the submitted order and layer", ({ pointer, field, owner, context }) => {
   const moved = moveBlock(editorDraft(operations, opsRoute), false, commonLabels, -1);
   const request: MessageProfileDraft = {
     channel: "telegram",
@@ -99,5 +203,10 @@ test.each([
     route_channels: opsRoute.message_profile?.route_channels,
   };
   const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
-  expect(serverIssue(error, request)).toEqual({ id: owner, field, code: "invalid_format" });
+  expect(serverIssue(error, request)).toEqual({
+    id: owner,
+    field,
+    code: "invalid_format",
+    ...context,
+  });
 });

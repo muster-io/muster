@@ -158,6 +158,169 @@ async function move() {
 const property = (name: string) =>
   page.getByTestId("block-properties").getByLabelText(name, { exact: true });
 
+const alertsButton = () => tree().getByRole("button", { name: /^Alerts/ });
+const inlineIssue = () => page.getByTestId("block-properties").getByRole("alert");
+
+test.each([true, false])(
+  "channel settings are visible for a re-enabled list with write access %s",
+  async (editable) => {
+    const blocks = operations.document.blocks.map((block) =>
+      block.id === alerts ? { ...block, settings: { enabled: false } } : block,
+    );
+    const changes = [{ id: alerts, settings: { enabled: true, limit: 7 } }];
+    const profile = {
+      ...operations,
+      document: { blocks, profile_channels: { mattermost: { changes } } },
+    };
+    await show({ permissions: editable ? editors : readers, profile });
+    await alertsButton().click();
+    const effective = page.getByTestId("effective-settings");
+    await expect.element(effective.getByText("7", { exact: true })).toBeVisible();
+    await expect.element(effective.getByText("Profile channel", { exact: true })).toBeVisible();
+    await expect.element(effective.getByRole("spinbutton")).not.toBeInTheDocument();
+    if (editable) await expect.element(property("Show block")).toHaveValue("no");
+    else await expect.element(save()).not.toBeInTheDocument();
+    expect(writes()).toEqual([]);
+  },
+);
+
+function profileWithLabels() {
+  return {
+    ...operations,
+    document: {
+      blocks: operations.document.blocks.map((block) =>
+        block.id === alerts
+          ? {
+              ...block,
+              settings: { format: "d", labels: ["pod"], allow: [], show_resolved: false },
+            }
+          : block,
+      ),
+    },
+  };
+}
+
+test.each(["profile", "route"])(
+  "a Telegram A override on the %s targets the editable labels in Mattermost",
+  async (owner) => {
+    const base = profileWithLabels();
+    const overrides = { telegram: { changes: [{ id: alerts, settings: { format: "a" } }] } };
+    const profile =
+      owner === "profile"
+        ? { ...base, document: { ...base.document, profile_channels: overrides } }
+        : base;
+    const route =
+      owner === "route"
+        ? { ...opsRoute, message_profile: { profile_id: base.id, route_channels: overrides } }
+        : undefined;
+    await show({ permissions: testers, profile, route });
+    await alertsButton().click();
+    await property("Alert limit").fill("7");
+    await property("Label names").fill("pod\ninstance");
+    await expect
+      .element(inlineIssue())
+      .toMatchTextContent(
+        owner === "profile"
+          ? "Telegram · Profile channel · Format A"
+          : "Telegram · Route channel · Format A",
+      );
+    await expect.element(property("Alert format")).toHaveValue("d");
+    await expect.element(property("Alert format")).toHaveAttribute("aria-invalid", "false");
+    await expect.element(property("Label names")).toHaveAttribute("aria-invalid", "true");
+    await expect.element(save()).toBeDisabled();
+    await page.getByRole("button", { name: "Check Alerts" }).click();
+    await expect.element(property("Label names")).toHaveFocus();
+    expect(writes()).toEqual([]);
+    await property("Label names").fill("pod");
+    await expect.element(save()).toBeEnabled();
+    await expect.element(property("Alert limit")).toHaveValue(7);
+    await expect.element(output()).toBeVisible();
+    const body = calls.filter((call) => call.path === preview).at(-1)?.body;
+    expect(body).toMatchObject({ channel: "mattermost", profile_id: base.id });
+    if (route)
+      expect(body).toMatchObject({
+        document: base.document,
+        route_channels: overrides,
+        route_override: { changes: [{ id: alerts, settings: { limit: 7, labels: ["pod"] } }] },
+      });
+    else
+      expect(body).toMatchObject({
+        document: {
+          profile_channels: overrides,
+          blocks: expect.arrayContaining([
+            {
+              id: alerts,
+              kind: "alerts",
+              settings: { format: "d", labels: ["pod"], allow: [], show_resolved: false, limit: 7 },
+            },
+          ]),
+        },
+      });
+  },
+);
+
+test.each([true, false])(
+  "Thread A prevents an incompatible save with preview permission %s",
+  async (canPreview) => {
+    const base = profileWithLabels();
+    const profile = { ...base, document: { ...base.document, thread: { format: "a" } } };
+    await show({ permissions: canPreview ? testers : editors, profile });
+    await alertsButton().click();
+    await property("Label names").fill("pod\ninstance");
+    await expect.element(inlineIssue()).toMatchTextContent("Thread · Format A");
+    await expect.element(property("Label names")).toHaveAttribute("aria-invalid", "true");
+    await expect.element(property("Alert format")).toHaveAttribute("aria-invalid", "false");
+    await expect.element(save()).toBeDisabled();
+    await expect.element(output()).not.toBeInTheDocument();
+    await property("Show block").selectOptions("no");
+    await expect.element(inlineIssue()).toMatchTextContent("Thread · Format A");
+    await expect.element(save()).toBeDisabled();
+    await property("Label names").fill("pod");
+    await expect.element(save()).toBeEnabled();
+    await expect.element(property("Show block")).toHaveValue("no");
+    expect(writes()).toEqual([]);
+    if (!canPreview) expect(calls.some((call) => call.path === preview)).toBe(false);
+  },
+);
+
+test("a colliding alias persists across selections and prevents writes until the key is complete", async () => {
+  const blocks = operations.document.blocks.map((block) =>
+    block.id === groupLabels
+      ? { ...block, settings: { source: "group", aliases: { pod: "Pod", other: "Pod ID" } } }
+      : block,
+  );
+  await show({ permissions: editors, profile: { ...operations, document: { blocks } } });
+  const selectGroup = tree().getByRole("button", { name: "Group Labels" });
+  await selectGroup.click();
+  const key = property("Original name").nth(1);
+  await key.fill("");
+  await userEvent.keyboard("pod");
+  await expect.element(key).toHaveValue("pod");
+  await expect.element(inlineIssue()).toMatchTextContent("already has a display value");
+  await expect.element(save()).toBeDisabled();
+  await alertsButton().click();
+  await expect.element(save()).toBeDisabled();
+  await selectGroup.click();
+  await expect.element(key).toHaveValue("pod");
+  await key.click();
+  await userEvent.keyboard("{End}_id");
+  await expect.element(key).toHaveValue("pod_id");
+  await expect.element(save()).toBeEnabled();
+  await save().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]?.body).toMatchObject({
+    document: {
+      blocks: expect.arrayContaining([
+        {
+          id: groupLabels,
+          kind: "labels",
+          settings: { source: "group", aliases: { pod: "Pod", pod_id: "Pod ID" } },
+        },
+      ]),
+    },
+  });
+});
+
 test("adding and removing a block by ID restores the original draft", async () => {
   await show({ permissions: editors });
   await tree().getByLabelText("Add block").selectOptions("description");

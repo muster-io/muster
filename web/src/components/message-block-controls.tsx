@@ -11,6 +11,7 @@ import type { Settings } from "../lib/message-profile-state";
 import {
   type BlockIssue,
   issueText,
+  sourceName,
   stringItems,
   stringMap,
 } from "../lib/message-profile-validation";
@@ -18,21 +19,6 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
-
-export function sourceName(t: TFunction, layer?: ProfileLayer) {
-  switch (layer) {
-    case "profile":
-      return t("profileEditor.profile");
-    case "route":
-      return t("profileEditor.route");
-    case "route_channel":
-      return t("profileEditor.routeChannel");
-    case "profile_channel":
-      return t("profileEditor.profileChannel");
-    default:
-      return t("blockOptions.default");
-  }
-}
 
 export interface BlockControls {
   block: MessageBlock;
@@ -72,8 +58,7 @@ function display(t: TFunction, value: unknown, options?: Choices) {
   const name = (key: string) => (options && Object.hasOwn(options, key) ? options[key] : key);
   if (value === true) return t("profileEditor.yes");
   if (value === false) return t("profileEditor.no");
-  if (Array.isArray(value))
-    return stringItems(value).map(name).join(", ") || t("blockOptions.none");
+  if (Array.isArray(value)) return stringItems(value).join(", ") || t("blockOptions.none");
   if (typeof value === "object" && value) {
     return (
       Object.entries(stringMap(value))
@@ -104,7 +89,15 @@ export function Setting({
   const origin = source.settings[name];
   const owned = origin === layer;
   const finalOrigin = previewSource?.settings[name];
-  const error = issue?.field === name ? issueText(t, issue.code) : undefined;
+  const error = issue?.field === name ? issueText(t, issue) : undefined;
+  // Field IDs are a closed selection. Arbitrary label names, including
+  // strings like "all" and "selected", are never mode identifiers.
+  const format = (raw: unknown) =>
+    name === "fields" && Array.isArray(raw)
+      ? stringItems(raw)
+          .map((key) => options?.[key] ?? key)
+          .join(", ") || t("blockOptions.none")
+      : display(t, raw, options);
   const set = (next: unknown) => change?.({ [name]: next });
   const action = owned ? t("blockOptions.reset", { label }) : t("blockOptions.pin", { label });
   const input = {
@@ -137,7 +130,7 @@ export function Setting({
       {change ? (
         children(input, value, set)
       ) : (
-        <p className="min-w-0 whitespace-pre-wrap">{display(t, value, options)}</p>
+        <p className="min-w-0 whitespace-pre-wrap">{format(value)}</p>
       )}
       <div className="grid min-w-0 gap-1 text-xs text-muted-foreground" id={id + "-info"}>
         {error && (
@@ -150,7 +143,7 @@ export function Setting({
           <span className="text-foreground">
             {t("blockOptions.inPreview", {
               source: sourceName(t, finalOrigin),
-              value: display(t, preview.settings[name], options),
+              value: format(preview.settings[name]),
             })}
           </span>
         )}

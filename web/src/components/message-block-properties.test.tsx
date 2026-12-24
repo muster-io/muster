@@ -57,3 +57,35 @@ test("a reader sees the translated setting and a distinct Route source, without 
   await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
   await expect.element(page.getByRole("button")).not.toBeInTheDocument();
 });
+
+test.each(["en", "ru"] as const)(
+  "a hidden common list exposes its effective Route values in %s",
+  async (language) => {
+    await showBlock(
+      "alerts",
+      { enabled: false, limit: 5 },
+      {
+        readOnly: true,
+        language,
+        preview: { enabled: true, limit: 7 },
+      },
+    );
+    const effective = page.getByTestId("effective-settings");
+    await expect
+      .element(effective.getByRole("heading"))
+      .toHaveTextContent(
+        language === "en"
+          ? "Effective settings in the preview"
+          : "Действующие настройки в предпросмотре",
+      );
+    await expect
+      .element(
+        effective.getByText(language === "en" ? "Alert limit" : "Лимит алертов", { exact: true }),
+      )
+      .toBeVisible();
+    const limit = effective.element().querySelector('[data-setting="limit"]');
+    expect(limit?.querySelector("p")?.textContent).toBe("7");
+    expect(limit?.querySelector("span")?.textContent).toBe(language === "en" ? "Route" : "Маршрут");
+    await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+  },
+);

@@ -3,19 +3,77 @@
 
 import type { TFunction } from "i18next";
 
-import type { MessageBlock, MessageProfileDraft, ProfileOverride, Route } from "../api/gen/model";
+import type {
+  MessageBlock,
+  MessageProfileDraft,
+  ProfileLayer,
+  ProfileOverride,
+  Route,
+} from "../api/gen/model";
 import { PreviewMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
 import { fieldErrorText, isApiError } from "./api";
-import { type Channel, type EditorDraft, structure } from "./message-profile-state";
+import {
+  type Channel,
+  type EditorDraft,
+  type Settings,
+  structure,
+  threadStyle,
+} from "./message-profile-state";
 
 export interface BlockIssue {
   id: string;
   field: string;
   code: string;
+  channel?: Channel;
+  source?: ProfileLayer;
+  thread?: boolean;
 }
 
-export function issueText(t: TFunction, code: string) {
+export function sourceName(t: TFunction, layer?: ProfileLayer) {
+  switch (layer) {
+    case "profile":
+      return t("profileEditor.profile");
+    case "route":
+      return t("profileEditor.route");
+    case "route_channel":
+      return t("profileEditor.routeChannel");
+    case "profile_channel":
+      return t("profileEditor.profileChannel");
+    default:
+      return t("blockOptions.default");
+  }
+}
+
+function channelName(t: TFunction, channel: Channel) {
+  switch (channel) {
+    case "mattermost":
+      return t("templates.preview.mattermost");
+    case "telegram":
+      return t("templates.preview.telegram");
+    case "slack":
+      return t("templates.preview.slack");
+    default:
+      return t("templates.preview.bridge");
+  }
+}
+
+export function issueText(t: TFunction, issue: BlockIssue) {
+  return [
+    issue.channel && channelName(t, issue.channel),
+    issue.source && sourceName(t, issue.source),
+    issue.thread && t("blockOptions.thread"),
+    issueDetail(t, issue.code),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function issueDetail(t: TFunction, code: string) {
   switch (code) {
+    case "duplicate_alias":
+      return t("blockOptions.duplicate");
+    case "compact_inherited":
+      return t("blockOptions.compactInherited");
     case "compact":
       return t("blockOptions.compactError");
     case "title":
@@ -76,6 +134,7 @@ function blockIssue(block: MessageBlock): BlockIssue | undefined {
     )
       return issue(key, "name");
     if (Array.isArray(value)) {
+      if (key === "aliases") return issue(key, "duplicate_alias");
       const items = stringItems(value);
       if (
         items.some(
@@ -107,18 +166,52 @@ function blockIssue(block: MessageBlock): BlockIssue | undefined {
     settings.template === undefined
   )
     return issue("show_title", "title");
-  if (kind !== "alerts") return undefined;
+  return kind === "alerts" ? styleIssue(id, settings) : undefined;
+}
+
+function styleIssue(id: string, settings: Settings): BlockIssue | undefined {
+  if (settings.enabled === false) return undefined;
   for (const key of ["order", "resolved_order"]) {
     if (settings[key] === "label" && settings[key + "_label"] === undefined)
-      return issue(key + "_label", "name");
+      return { id, field: key + "_label", code: "name" };
   }
+  // A forbids source line breaks. For B (also the default), check literal
+  // text only. The sandbox checks the rendered result of a Go template.
+  const format = settings.format ?? "b";
   if (
-    (settings.format === "a" || settings.format === "b") &&
     typeof settings.template === "string" &&
-    /[\r\n]/.test(settings.template)
+    ((format === "a" && /[\r\n]/.test(settings.template)) ||
+      ((format === "a" || format === "b") &&
+        !settings.template.includes("{{") &&
+        /[\r\n\u0085\u2028\u2029]/.test(settings.template)))
   )
-    return issue("template", "line");
+    return { id, field: "template", code: "line" };
   return undefined;
+}
+
+function compactConflict(settings: Settings, description?: MessageBlock) {
+  const { labels, annotations, single, label_priority } = settings;
+  if (single === "all") return "single";
+  if (description) return "differences";
+  if (labels === "selected" && stringItems(label_priority).length !== 1) return "label_priority";
+  if (
+    labels !== undefined &&
+    labels !== "distinguishing" &&
+    labels !== "selected" &&
+    stringItems(labels).length !== 1
+  )
+    return "labels";
+  if (stringItems(annotations).length) return "annotations";
+  return undefined;
+}
+
+function perAlertDescription(blocks: MessageBlock[]) {
+  return blocks.find(
+    (b) =>
+      b.kind === "description" &&
+      b.settings.enabled !== false &&
+      b.settings.differences === "per_alert",
+  );
 }
 
 export function validateBlocks(blocks: MessageBlock[]): BlockIssue | undefined {
@@ -128,42 +221,90 @@ export function validateBlocks(blocks: MessageBlock[]): BlockIssue | undefined {
   }
   const alerts = blocks.find((b) => b.kind === "alerts" && b.settings.enabled !== false);
   if (!alerts || alerts.settings.format !== "a") return undefined;
-  const { labels, annotations, single, label_priority } = alerts.settings;
-  const description = blocks.some(
-    (b) =>
-      b.kind === "description" &&
-      b.settings.enabled !== false &&
-      b.settings.differences === "per_alert",
-  );
-  const one =
-    labels === undefined ||
-    labels === "distinguishing" ||
-    stringItems(labels === "selected" ? label_priority : labels).length === 1;
-  if (description || single === "all" || !one || stringItems(annotations).length)
+  if (compactConflict(alerts.settings, perAlertDescription(blocks)))
     return { id: alerts.id, field: "format", code: "compact" };
   return undefined;
 }
 
+function scopeIssue(
+  draft: EditorDraft,
+  owner: ProfileLayer,
+  channel?: Channel,
+  route?: Route,
+): BlockIssue | undefined {
+  const { blocks, sources } = structure(draft, route, channel);
+  const root = validateBlocks(blocks);
+  const alerts = blocks.find((block) => block.kind === "alerts");
+  const source = sources.find((entry) => entry.id === alerts?.id);
+  if (root) {
+    if (root.code === "compact" && alerts && source?.settings.format !== owner) {
+      const description = perAlertDescription(blocks);
+      const field = compactConflict(alerts.settings, description);
+      if (field)
+        return {
+          id: field === "differences" && description ? description.id : alerts.id,
+          field,
+          code: "compact_inherited",
+          channel,
+          source: source?.settings.format,
+        };
+    }
+    return channel
+      ? {
+          ...root,
+          channel,
+          source: sources.find((entry) => entry.id === root.id)?.settings[root.field],
+        }
+      : root;
+  }
+  const thread = threadStyle(draft, alerts, route, channel);
+  const { settings } = thread;
+  const id = alerts?.id ?? "";
+  const issue = styleIssue(id, settings);
+  if (issue)
+    return {
+      ...issue,
+      thread: true,
+      channel,
+      source: thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field],
+    };
+  if (settings.enabled === false || settings.format !== "a") return undefined;
+  const field = compactConflict(settings);
+  if (!field) return undefined;
+  // A pin on the Thread or another channel cannot be edited in the common
+  // format selector. Mark the incompatible setting inherited from Alerts.
+  const origin = thread.sources.format ?? source?.settings.format;
+  const inherited = thread.sources.format !== undefined || origin !== owner;
+  return {
+    id,
+    thread: true,
+    channel,
+    source: origin,
+    field: inherited ? field : "format",
+    code: inherited ? "compact_inherited" : "compact",
+  };
+}
+
 const channels: Channel[] = ["mattermost", "slack", "telegram", "bridge"];
-export function draftIssue(draft: EditorDraft, route?: Route) {
-  const shared = validateBlocks(draft.document.blocks);
+export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLayer = "profile") {
+  const root = { document: draft.document };
+  const shared = scopeIssue(root, owner);
   if (shared) return shared;
   if (draft.local) {
-    const common = validateBlocks(structure(draft).blocks);
+    const common = scopeIssue(draft, owner);
     if (common) return common;
   }
-  const root = { document: draft.document };
   for (const channel of channels) {
     if (draft.document.profile_channels?.[channel]) {
-      const inherited = validateBlocks(structure(root, undefined, channel).blocks);
+      const inherited = scopeIssue(root, owner, channel);
       if (inherited) return inherited;
     }
     if (draft.local && draft.document.profile_channels?.[channel]) {
-      const local = validateBlocks(structure(draft, undefined, channel).blocks);
+      const local = scopeIssue(draft, owner, channel);
       if (local) return local;
     }
     if (route?.message_profile?.route_channels?.[channel]) {
-      const effective = validateBlocks(structure(draft, route, channel).blocks);
+      const effective = scopeIssue(draft, owner, channel, route);
       if (effective) return effective;
     }
   }
@@ -181,19 +322,55 @@ export function serverIssue(error: unknown, request: MessageProfileDraft): Block
       .slice(1);
     if (path[0] === "document") path.shift();
     let layer: ProfileOverride | undefined = request.document;
+    let source: ProfileLayer = "profile";
+    let channel: Channel | undefined;
     if (path[0] === "route_override") {
       layer = request.route_override;
+      source = "route";
       path.shift();
     } else if (path[0] === "profile_channels" || path[0] === "route_channels") {
+      source = path[0] === "route_channels" ? "route_channel" : "profile_channel";
+      channel = channels.find((name) => name === path[1]);
       const layers =
-        path[0] === "route_channels" ? request.route_channels : request.document?.profile_channels;
+        path[0] === "route_channels"
+          ? request.route_channels
+          : (request.profile_channels ?? request.document?.profile_channels);
       layer = layers?.[path[1] ?? ""];
       path.splice(0, 2);
+    }
+    if (path[0] === "thread" && path[1]) {
+      const alerts =
+        request.document?.blocks.find((block) => block.kind === "alerts") ??
+        request.route_override?.blocks?.find((block) => block.kind === "alerts") ??
+        layer?.blocks?.find((block) => block.kind === "alerts");
+      if (!alerts) continue;
+      const thread = source === "profile" ? (request.thread ?? layer?.thread) : layer?.thread;
+      const conflict =
+        path[1] === "format" && thread?.format === "a"
+          ? compactConflict({ ...alerts.settings, ...thread })
+          : undefined;
+      const field =
+        conflict ??
+        (path[1] === "format" && alerts.settings.template !== undefined ? "template" : path[1]);
+      return {
+        id: alerts.id,
+        field,
+        source,
+        channel,
+        thread: true,
+        code: conflict ? "compact_inherited" : item.code,
+      };
     }
     const list =
       path[0] === "changes" ? layer?.changes : path[0] === "blocks" ? layer?.blocks : undefined;
     const id = list?.[Number(path[1])]?.id;
-    if (id && path[2] === "settings" && path[3]) return { id, field: path[3], code: item.code };
+    if (id && path[2] === "settings" && path[3])
+      return {
+        id,
+        field: path[3],
+        code: item.code,
+        ...(channel && { channel, source }),
+      };
   }
   return undefined;
 }

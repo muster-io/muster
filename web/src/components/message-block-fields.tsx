@@ -3,7 +3,6 @@
 
 import type { TFunction } from "i18next";
 import { ChevronDownIcon, ChevronUpIcon, XIcon } from "lucide-react";
-import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { stringItems, stringMap } from "../lib/message-profile-validation";
@@ -154,6 +153,15 @@ export function MessageBlockFields({ service }: { service: boolean }) {
   );
 }
 
+type Entry = [string, string];
+
+// Keep both rows in the draft until a colliding key is complete. The validator
+// blocks previews and writes while a list cannot be represented as a map.
+function mapValue(entries: Entry[]) {
+  const map = Object.fromEntries(entries);
+  return Object.keys(map).length === entries.length ? map : entries;
+}
+
 export function FieldMap({
   name,
   label,
@@ -165,10 +173,15 @@ export function FieldMap({
 }) {
   const { t } = useTranslation();
   const { block } = useControls();
-  const values = stringMap(block.settings[name]);
-  const entries = Object.entries(values);
+  const data = block.settings[name];
+  const entries: Entry[] = Array.isArray(data)
+    ? data.filter(
+        (row): row is Entry =>
+          Array.isArray(row) && typeof row[0] === "string" && typeof row[1] === "string",
+      )
+    : Object.entries(stringMap(data));
+  const values = Object.fromEntries(entries);
   const rows = useRowKeys(entries.length);
-  const [duplicate, setDuplicate] = useState(false);
   return (
     <Setting
       name={name}
@@ -203,17 +216,13 @@ export function FieldMap({
               variant="outline"
               size="sm"
               disabled={Object.hasOwn(values, "")}
-              onClick={() => set({ ...values, "": "" })}
+              onClick={() => set(mapValue([...entries, ["", ""]]))}
             >
               {t("blockOptions.addAlias")}
             </Button>
           )}
-          {duplicate && (
-            <p role="alert" className="text-xs text-destructive">
-              {t("blockOptions.duplicate")}
-            </p>
-          )}
           {entries.map(([key, text], index) => {
+            const replace = (next: Entry) => set(mapValue(entries.with(index, next)));
             const title = fields?.[key] ?? key;
             const link = {
               "aria-invalid": input["aria-invalid"],
@@ -230,15 +239,7 @@ export function FieldMap({
                       aria-label={t("blockOptions.originalName")}
                       value={key}
                       placeholder={t("blockOptions.originalName")}
-                      onChange={(event) => {
-                        const next = event.target.value;
-                        const clash = key !== next && Object.hasOwn(values, next);
-                        setDuplicate(clash);
-                        if (!clash)
-                          set(
-                            Object.fromEntries(entries.map(([k, v]) => [k === key ? next : k, v])),
-                          );
-                      }}
+                      onChange={(event) => replace([event.target.value, text])}
                     />
                   )}
                   <Button
@@ -248,8 +249,7 @@ export function FieldMap({
                     aria-label={t("blockOptions.remove", { label: title || label })}
                     onClick={() => {
                       rows.remove(index);
-                      setDuplicate(false);
-                      set(Object.fromEntries(entries.filter(([entry]) => entry !== key)));
+                      set(mapValue(entries.filter((_, i) => i !== index)));
                     }}
                   >
                     <XIcon aria-hidden />
@@ -260,7 +260,7 @@ export function FieldMap({
                   aria-label={t("blockOptions.fieldValue", { label, key: title })}
                   value={text}
                   placeholder={label}
-                  onChange={(event) => set({ ...values, [key]: event.target.value })}
+                  onChange={(event) => replace([key, event.target.value])}
                 />
               </div>
             );

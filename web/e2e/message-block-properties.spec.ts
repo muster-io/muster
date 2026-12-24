@@ -364,3 +364,71 @@ test("a Viewer can inspect common and Route sources without requests to edit, pr
   expect(writes).toEqual([]);
   expect(extra).toEqual([]);
 });
+
+for (const explicit of [true, false]) {
+  test(
+    "a Line template in " +
+      (explicit ? "explicit" : "implicit") +
+      " B can contain a multiline comment but must render one line",
+    async ({ page }) => {
+      const template = "{{/* first\nsecond */}}ok";
+      const settings = explicit ? { format: "b", template } : { template };
+      const before = await admin.call<MessageProfile>("GET", profilePath());
+      const blocks = [...before.document.blocks];
+      const heading = blocks[0];
+      if (!heading) throw new Error("Missing Heading");
+      blocks[0] = { ...heading, settings: { ...heading.settings, show_number: true } };
+      let index = blocks.findIndex((block) => block.kind === "alerts");
+      if (index < 0) {
+        index = blocks.length;
+        blocks.push({ id: "MB000000000002", kind: "alerts", settings: {} });
+      }
+      const row = blocks[index];
+      if (!row) throw new Error("Missing Alerts");
+      blocks[index] = { ...row, settings };
+      await admin.call(
+        "PUT",
+        profilePath(),
+        { document: { ...before.document, blocks } },
+        { "If-Match": before.etag },
+      );
+      await signInAdmin(page);
+      await open(page);
+      const alerts = tree(page).getByRole("button", { name: "Alerts", exact: true });
+      await expect(output(page).getByRole("button", { name: "Alerts", exact: true })).toHaveText(
+        "ok\nok",
+      );
+      await field(page, "Show Alert Group number").selectOption("no");
+      await save(page).click();
+      await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+      const saved = await admin.call<MessageProfile>("GET", profilePath());
+      expect(saved.document.blocks[index]?.settings).toEqual(settings);
+      expect(saved.document.blocks[0]?.settings.show_number).toBe(false);
+      await alerts.click();
+      const line = field(page, "Alert line template");
+      await expect(line).toHaveValue(template);
+      // The source is one line. Only the sandbox knows its rendered value.
+      const multiline = '{{"first\\nsecond"}}';
+      await line.fill(multiline);
+      const next = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === profilePath() &&
+          response.request().method() === "PUT",
+      );
+      await save(page).click();
+      const response = await next;
+      expect(response.status(), await response.text()).toBe(422);
+      expect(await response.json()).toMatchObject({
+        errors: [
+          { pointer: "/document/blocks/" + index + "/settings/template", code: "invalid_format" },
+        ],
+      });
+      await expect(line).toHaveAttribute("aria-invalid", "true");
+      await expect(line).toHaveValue(multiline);
+      await expect(save(page)).toBeDisabled();
+      const retained = await admin.call<MessageProfile>("GET", profilePath());
+      expect(retained.etag).toBe(saved.etag);
+      expect(retained.document.blocks[index]?.settings).toEqual(settings);
+    },
+  );
+}

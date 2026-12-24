@@ -2,9 +2,21 @@
 // Copyright The Muster Authors
 
 import { expect, test } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import { action, field, showBlock } from "../test/fixtures/message-blocks";
+
+test("a source key can be a prefix of a new key during uninterrupted typing", async () => {
+  const { value } = await showBlock("labels", { aliases: { pod: "Pod" } });
+  await action("Add display name").click();
+  const key = field("Original name").nth(1);
+  await key.click();
+  await userEvent.keyboard("pod_id");
+  await expect.element(key).toHaveValue("pod_id");
+  await field("Display names · pod_id").fill("Pod ID");
+  expect(value()).toEqual({ aliases: { pod: "Pod", pod_id: "Pod ID" } });
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
 
 test("display aliases never rename the selected, excluded, or explicitly allowed original keys", async () => {
   const { value } = await showBlock("labels");

@@ -6,6 +6,32 @@ import { page } from "vitest/browser";
 
 import { action, field, showBlock } from "../test/fixtures/message-blocks";
 
+test.each(["en", "ru"] as const)(
+  "literal keys remain literal in a read and in the %s preview hint",
+  async (language) => {
+    await showBlock(
+      "alerts",
+      { labels: ["all", "selected"] },
+      {
+        language,
+        readOnly: true,
+        preview: { labels: ["selected", "all"] },
+      },
+    );
+    await expect.element(page.getByText("all, selected", { exact: true })).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          language === "en"
+            ? "Preview · Route · selected, all"
+            : "Предпросмотр · Маршрут · selected, all",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+  },
+);
+
 test("a compact conflict describes the format control and preserves both named labels through D", async () => {
   const { value } = await showBlock("alerts");
   await field("Labels per Alert").selectOptions("names");

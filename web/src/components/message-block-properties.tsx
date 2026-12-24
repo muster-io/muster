@@ -7,14 +7,8 @@ import { useTranslation } from "react-i18next";
 import { movable } from "../lib/message-profile-state";
 import { blockName } from "../lib/message-profiles";
 import { MessageAlertOptions } from "./message-alert-options";
-import {
-  type BlockControls,
-  Choice,
-  Controls,
-  Flag,
-  sourceName,
-  useControls,
-} from "./message-block-controls";
+import { type BlockControls, Choice, Controls, Flag, useControls } from "./message-block-controls";
+import { sourceName } from "../lib/message-profile-validation";
 import { MessageBlockFields } from "./message-block-fields";
 import { MessageHeadingOptions } from "./message-heading-options";
 import { MessageLabelOptions } from "./message-label-options";
@@ -44,6 +38,25 @@ function BlockOptions() {
   }
 }
 
+function Priority() {
+  const { t } = useTranslation();
+  const { block } = useControls();
+  if (!movable(block) || block.kind === "links") return null;
+  return (
+    <Choice
+      name="priority"
+      label={t("blockOptions.priority")}
+      fallback="normal"
+      options={{
+        low: t("blockOptions.low"),
+        normal: t("blockOptions.normal"),
+        high: t("blockOptions.high"),
+      }}
+      help={t("blockOptions.priorityHelp")}
+    />
+  );
+}
+
 export function MessageBlockProperties({
   disabled,
   onRemove,
@@ -55,7 +68,7 @@ export function MessageBlockProperties({
   onRemove?: () => void;
 }) {
   const { t } = useTranslation();
-  const { block, source, change, issue } = controls;
+  const { block, source, change, issue, preview, previewSource } = controls;
   const { kind } = block;
   const visible = block.settings.enabled !== false;
   const origin = controls.previewSource ?? source;
@@ -90,19 +103,30 @@ export function MessageBlockProperties({
             />
           )}
           {(visible || issue) && <BlockOptions />}
-          {visible && movable(block) && kind !== "links" && (
-            <Choice
-              name="priority"
-              label={t("blockOptions.priority")}
-              fallback="normal"
-              options={{
-                low: t("blockOptions.low"),
-                normal: t("blockOptions.normal"),
-                high: t("blockOptions.high"),
-              }}
-              help={t("blockOptions.priorityHelp")}
-            />
-          )}
+          {visible && <Priority />}
+          {!visible &&
+            preview &&
+            previewSource &&
+            preview.settings.enabled !== false &&
+            kind !== "buttons" && (
+              <Controls.Provider
+                value={{
+                  block: preview,
+                  source: previewSource,
+                  layer: controls.layer,
+                  canReadRules: controls.canReadRules,
+                }}
+              >
+                <section
+                  className="grid min-w-0 gap-3 border-t pt-3"
+                  data-testid="effective-settings"
+                >
+                  <h4 className="font-semibold">{t("blockOptions.effective")}</h4>
+                  <BlockOptions />
+                  <Priority />
+                </section>
+              </Controls.Provider>
+            )}
           {change && onRemove && kind !== "heading" && (
             <div className="grid min-w-0 gap-1 border-t pt-3">
               <Button type="button" variant="outline" disabled={referenced} onClick={onRemove}>

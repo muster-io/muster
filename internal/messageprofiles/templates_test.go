@@ -110,6 +110,15 @@ func TestProfileInlineDryRun(t *testing.T) {
 	}{
 		{"/document/blocks/3/settings/template", func(d *Document) { d.Blocks[3].Settings["format"] = "a" }},
 		{"/document/blocks/3/settings/template", func(d *Document) { d.Blocks[3].Settings["format"] = "b" }},
+		{"/document/blocks/3/settings/template", func(d *Document) { delete(d.Blocks[3].Settings, "format") }},
+		{"/document/blocks/3/settings/template", func(d *Document) {
+			// The Thread inherits the template and the implicit B, but remains visible.
+			d.Blocks[3].Settings = map[string]any{"enabled": false, "template": multiline}
+		}},
+		{"/document/thread/template", func(d *Document) {
+			d.Blocks[3].Settings = map[string]any{"template": "{{/* first\nsecond */}}ok"}
+			d.Thread = map[string]any{"template": multiline}
+		}},
 		{"/document/profile_channels/slack/thread/format", func(d *Document) {
 			d.ProfileChannels = map[string]Override{"slack": {Thread: map[string]any{"format": "b"}}}
 		}},
@@ -149,6 +158,26 @@ func TestProfileInlineDryRun(t *testing.T) {
 	}
 }
 
+func TestPinnedLineFormatDryRun(t *testing.T) {
+	s, _ := writer()
+	check := s.PinnedTemplates()
+	const multiline = `{{"first\nsecond"}}`
+	for _, format := range []string{"c", "d"} {
+		settings := map[string]any{"format": format, "template": multiline}
+		if err := check(settings, true); err != nil {
+			t.Fatalf("multiline output in %s: %v", format, err)
+		}
+	}
+	// The cached output must still be checked against each recipient's format.
+	settings := map[string]any{"enabled": false, "template": multiline}
+	channel := Channel{Blocks: []Block{{ID: alertsID, Kind: "alerts", Settings: settings}}}
+	err := channel.ApplyPinned([]LegacyChange{{Field: alertsField, Value: true}}, check)
+	if f, ok := errors.AsType[*FieldError](err); !ok || f.Pointer != string(alertsField) || f.Code != "invalid_format" ||
+		settings["enabled"] != false || settings["format"] != nil || strings.Contains(f.Detail, "first") {
+		t.Fatalf("unexpected result enabling implicit B: %v", err)
+	}
+}
+
 func TestRouteCommonTemplateDryRun(t *testing.T) {
 	s, _ := writer()
 	doc := profileDraft().Document
@@ -173,6 +202,8 @@ func TestRouteCommonTemplateDryRun(t *testing.T) {
 			t.Fatalf("expected %s, got %v", tc.path, err)
 		}
 	}
+	// Keep other channels multiline so only Slack's A can reject this common edit.
+	doc.Blocks[3].Settings["format"] = "d"
 	doc.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"format": "a"}}}}}
 	d := Differences{Route: Override{Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ println .Labels.pod }}"}}}},
 		Channels: map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"template": "{{ .Labels.pod }}"}}}}}}

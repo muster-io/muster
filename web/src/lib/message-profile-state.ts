@@ -13,6 +13,7 @@ import type {
   MessageProfileDraftChannel,
   ProfileLayer,
   ProfileOverride,
+  ProfileSources,
   Route,
   RouteInput,
 } from "../api/gen/model";
@@ -286,6 +287,32 @@ export function structure(draft: EditorDraft, route?: Route, channel?: Channel):
   return channel
     ? overlay(local, "route_channel", route?.message_profile?.route_channels?.[channel])
     : local;
+}
+
+// The Thread has its own sequence of sparse edits, including its own
+// visibility. Unpinned settings follow the final Alerts block. Keep only
+// explicit Thread sources here so inherited Root settings stay identifiable.
+export function threadStyle(
+  draft: EditorDraft,
+  alerts?: MessageBlock,
+  route?: Route,
+  channel?: Channel,
+) {
+  const settings = { ...alerts?.settings };
+  delete settings.enabled;
+  const sources: ProfileSources = {};
+  const apply = (layer: ProfileLayer, override?: ProfileOverride) => {
+    for (const [key, value] of Object.entries(override?.thread ?? {})) {
+      if (override?.reset_thread?.includes(key)) continue;
+      settings[key] = value;
+      sources[key] = layer;
+    }
+  };
+  apply("profile", draft.document);
+  if (channel) apply("profile_channel", draft.document.profile_channels?.[channel]);
+  apply("route", draft.local);
+  if (channel) apply("route_channel", route?.message_profile?.route_channels?.[channel]);
+  return { settings, sources };
 }
 
 // Explicitly replacing the common order supersedes position anchors in this
