@@ -63,7 +63,31 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	c.notify("tprofile", "partial resolution")
 	const strike = "<s>" + open + "finished" + endTags + "</s>\n<s>" + open + "second" + endTags + "</s>"
 	eventually(t, "edit both resolved lines", func() bool { return strings.Contains(channel()[0].Text, strike) })
-	c.settled()
+	// Sending the edit and applying its Line result are independent.
+	// Read all counters and the settled condition in one snapshot. Keep
+	// the applied attempts too, since a new result can be consumed before
+	// the next observation.
+	const observations = `SELECT jsonb_build_object(
+		'groups', (SELECT count(*) FROM alert_groups),
+		'timeline', (SELECT count(*) FROM timeline_entries),
+		'deliveries', (SELECT jsonb_agg(jsonb_build_array(id,state,desired_version,actual_version) ORDER BY id) FROM deliveries),
+		'replies', (SELECT jsonb_agg(jsonb_build_array(id,state) ORDER BY id) FROM thread_replies),
+		'updates', (SELECT count(*) FROM open_group_updates),
+		'results', (SELECT count(*) FROM profile_template_results),
+		'attempts', (SELECT jsonb_agg(jsonb_build_array(alert_group_id,channel,block_id,slot,attempt,diagnostic)
+			ORDER BY org_id,alert_group_id,channel,block_id,slot) FROM profile_template_failures)
+	)::text`
+	var state string
+	eventually(t, "Telegram Root edit and Line result", func() bool {
+		state = h.text(t, `SELECT coalesce((`+observations+`
+			WHERE NOT EXISTS (SELECT FROM deliveries WHERE state='pending')
+			AND NOT EXISTS (SELECT FROM thread_replies WHERE state IN ('collecting','pending'))
+			AND NOT EXISTS (SELECT FROM open_group_updates)
+			AND NOT EXISTS (SELECT FROM profile_template_results)
+			AND EXISTS (SELECT FROM profile_template_failures f JOIN alert_groups g ON g.org_id=f.org_id AND g.id=f.alert_group_id
+				WHERE g.public_id='`+group+`' AND f.channel='telegram' AND f.slot='line' AND f.since IS NULL)), '')`)
+		return state != ""
+	})
 	_, tag := rt.read()
 	blocks[1]["settings"] = profileJSON{"text": "Draft <alerts> & @ops"}
 	draft := profileJSON{"channel": "telegram", "document": doc, "language": "en", "destination_id": dest, "route_id": route, "route_etag": tag, "alert_group_id": group}
@@ -71,8 +95,19 @@ func TestTelegramMessageProfiles(t *testing.T) {
 		t.Helper()
 		return client.json(http.MethodPost, path, draftJSON(t, profileJSON{"profile_draft": d}), status)
 	}
+	original := channel()[0]
 	before := len(channel())
 	replies := len(tg.botReplies())
+	unchanged := func(step string) {
+		t.Helper()
+		if after := h.text(t, observations); after != state {
+			t.Fatalf("%s changed group or queue state: before %s, after %s", step, state, after)
+		}
+		m := channel()[0]
+		if m.Text != original.Text || len(m.Edits) != len(original.Edits) || strings.Contains(m.Text, "Draft") || len(tg.botReplies()) != replies {
+			t.Fatalf("%s changed the Root or discussion", step)
+		}
+	}
 	send(saToken(t, r, "telegram-draft-viewer", "viewer"), draft, 403)
 	for _, tc := range []struct {
 		field  string
@@ -88,13 +123,11 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	if len(channel()) != before || len(tg.botReplies()) != replies {
 		t.Fatal("a refusal sent a message")
 	}
-	const changes = `SELECT (SELECT count(*) FROM alert_groups)+(SELECT count(*) FROM timeline_entries)
- +(SELECT coalesce(sum(desired_version),0) FROM deliveries)+(SELECT count(*) FROM open_group_updates)
- +(SELECT count(*) FROM profile_template_results)`
-	state := h.count(t, changes)
+	unchanged("refused drafts")
 	compare := func(d profileJSON, exact bool) faketelegram.Message {
 		t.Helper()
 		preview := api.json(http.MethodPost, profilePreviews, draftJSON(t, d), 200)
+		unchanged("profile preview")
 		n := len(channel())
 		result := send(api, d, 200)
 		steps := result["steps"].([]any)
@@ -109,6 +142,7 @@ func TestTelegramMessageProfiles(t *testing.T) {
 			exact && m.Text != messages.TestMark("en")+"\n"+text || !measured.Fits || budget["used"] != float64(measured.Used) || budget["basis"] != "payload" || len(tg.botReplies()) != replies {
 			t.Fatalf("preview %s %v test %s", text, budget, m.Text)
 		}
+		unchanged("draft test")
 		return m
 	}
 	test := compare(draft, true)
@@ -118,6 +152,7 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	if answer := tg.press(test.ID, 5001, "Ack", ""); answer.Text != textTestMessage {
 		t.Fatalf("test press %+v", answer)
 	}
+	unchanged("test press")
 	blocks[4]["settings"] = profileJSON{"enabled": false}
 	if hidden := compare(draft, true); len(hidden.ReplyMarkup) != 0 {
 		t.Fatalf("unexpected controls %s", hidden.ReplyMarkup)
@@ -151,10 +186,9 @@ func TestTelegramMessageProfiles(t *testing.T) {
 		!strings.HasSuffix(plain.Text, "…\nsecond") {
 		t.Fatalf("plain retry %+v %q", plainBudget, plain.Text)
 	}
-	if h.count(t, changes) != state || len(tg.botReplies()) != replies || strings.Contains(channel()[0].Text, "Draft") {
-		t.Fatal("a test changed the Alert Group")
-	}
+	unchanged("plain test retry")
 	api.json(http.MethodPost, path, `{"source":{"kind":"example"}}`, 200)
+	unchanged("example test")
 	c.alert("tprofile", "tprofile-2", draftJSON(t, labels("new")), "")
 	c.notify("tprofile", "new alerts added")
 	eventually(t, "new Alert sent to discussion copy", func() bool {

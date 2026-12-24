@@ -58,6 +58,7 @@ files_touched:
   - internal/messages/profilemeasure.go
   - internal/runtime/runtime.go
   - test/e2e/telegram_message_profiles_test.go
+  - test/e2e/thread_presentation_test.go
   - test/e2e/mattermost_profile_test.go
 acceptance:
   - "[C-44.FR-17, C-44.AC-17] The C-38 test and preview preserve nested formatting, visible text, emoji and links up to the 4096-character channel limit after markup processing."
@@ -103,6 +104,18 @@ keyboard and parsed text with preview, allowing the test marker and signed ident
 test control and check the private answer and absence of changes to the Alert Group. Omit permissions
 and change the Connection or either chat during the limiter wait. A refusal sends nothing. A late
 success cannot recover a different binding. Retain the old source test and C-42 and C-43 controls.
+
+Run `TestTelegramMessageProfiles` with one replica and two. Before the first refusal or draft
+request, wait for the normal edit and its Line result to settle in one database snapshot.
+Compare the Alert Groups, Timeline, delivery versions, Thread replies, open group updates,
+queued template results and applied template attempts separately. Check the original post,
+discussion and inert test press as well.
+
+In `TestLegacyThreadEvidence` replay a sent row with its original event data removed.
+Verify NULL at the write, then check the sent row for any unexpected keys. Only the private
+`_profile` retry data for that same reply may appear. Compare the posted body with the preview
+of its public Timeline entry. Verify the degraded Snooze end, changed Alert, unchanged Alert
+and absence of private data in preview.
 
 Check 4,095, 4,096 and 4,097 UTF-16 units after parsing, with astral emoji, combining marks,
 entities, nested tags, multiline strike, named links and callback data of 63, 64 and 65 bytes.
@@ -157,6 +170,11 @@ None.
   needs the common labels saved at that event to identify the added Alert in automatic mode.
   Reuse those pairs only for the single eligible row. Keep the ordinary Instance labels first
   and respect explicit selection. This also covers the path used after a new Publication.
+
+- The delivery worker can cache a rendered reply even for a legacy queue row. Verify the original
+  event separately from that private cache. A successful Line result from a real Root edit also
+  settles independently of the Telegram request. Both checks need the queue state at the
+  corresponding transaction boundary.
 
 - The actual adapter, test sender, shared draft checks, post-template projection and runtime wiring
   own this path. The copy buffer lives in delivery. Correct its scoped queries and the saved-address
