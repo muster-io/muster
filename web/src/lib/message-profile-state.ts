@@ -82,6 +82,116 @@ export function movable(block: MessageBlock) {
   return !["heading", "service", "buttons"].includes(block.kind);
 }
 
+const repeatable = ["information", "labels", "annotations", "custom_text"];
+
+export function availableKinds(document: MessageProfileDocument) {
+  const blocks = [
+    ...document.blocks,
+    ...Object.values(document.profile_channels ?? {}).flatMap((layer) => layer.blocks ?? []),
+  ];
+  return [
+    "summary",
+    "description",
+    "information",
+    "labels",
+    "annotations",
+    "alerts",
+    "links",
+    "custom_text",
+    "service",
+    "buttons",
+  ].filter((kind) => repeatable.includes(kind) || !blocks.some((block) => block.kind === kind));
+}
+
+export function addBlock(draft: EditorDraft, block: MessageBlock): EditorDraft {
+  if (!availableKinds(draft.document).includes(block.kind)) return draft;
+  const blocks = [...draft.document.blocks];
+  const at = blocks.findIndex(
+    (b) => block.kind !== "buttons" && (b.kind === "buttons" || b.kind === "service"),
+  );
+  blocks.splice(at < 0 ? blocks.length : at, 0, block);
+  return { ...draft, document: { ...draft.document, blocks } };
+}
+
+export function referencedBlock(document: MessageProfileDocument, id: string) {
+  return Object.values(document.profile_channels ?? {}).some(
+    (layer) =>
+      layer.order?.includes(id) ||
+      layer.changes?.some((change) => [change.id, change.after, change.before].includes(id)),
+  );
+}
+
+export function removeBlock(draft: EditorDraft, id: string): EditorDraft {
+  if (referencedBlock(draft.document, id)) return draft;
+  const blocks = draft.document.blocks.filter(
+    (block) => block.id !== id || block.kind === "heading",
+  );
+  return blocks.length === draft.document.blocks.length
+    ? draft
+    : { ...draft, document: { ...draft.document, blocks } };
+}
+
+export type Settings = MessageBlock["settings"];
+
+// Undefined is a reset. The API replaces the supplied layer, so deleting one
+// key restores its parent without materialising any other inherited value.
+function applySettings(settings: Settings, patch: Settings) {
+  const next = { ...settings, ...patch };
+  for (const key of Object.keys(patch)) {
+    if (patch[key] === undefined) delete next[key];
+  }
+  return next;
+}
+
+export function changeSettings(
+  layer: ProfileOverride,
+  id: string,
+  patch: Settings,
+): ProfileOverride {
+  const next = { ...layer };
+  const local = layer.blocks?.some((block) => block.id === id);
+  if (local) {
+    next.blocks = layer.blocks?.map((block) =>
+      block.id === id ? { ...block, settings: applySettings(block.settings, patch) } : block,
+    );
+  }
+  const changes = [...(layer.changes ?? [])];
+  const index = changes.findIndex((change) => change.id === id);
+  if (local && index < 0) return next;
+  const change = { ...changes[index], id };
+  const settings = applySettings(
+    change.settings ?? {},
+    local ? Object.fromEntries(Object.keys(patch).map((key) => [key, undefined])) : patch,
+  );
+  if (Object.keys(settings).length) change.settings = settings;
+  else delete change.settings;
+  const reset = change.reset?.filter((key) => !Object.hasOwn(patch, key));
+  if (reset?.length) change.reset = reset;
+  else delete change.reset;
+  if (change.settings || change.reset || change.after || change.before) {
+    changes[index < 0 ? changes.length : index] = change;
+  } else if (index >= 0) changes.splice(index, 1);
+  if (changes.length) next.changes = changes;
+  else delete next.changes;
+  return next;
+}
+
+export function editSettings(
+  draft: EditorDraft,
+  route: boolean,
+  id: string,
+  patch: Settings,
+): EditorDraft {
+  if (route) {
+    const local = changeSettings(draft.local ?? {}, id, patch);
+    return { ...draft, local: Object.keys(local).length ? local : undefined };
+  }
+  const blocks = draft.document.blocks.map((block) =>
+    block.id === id ? { ...block, settings: applySettings(block.settings, patch) } : block,
+  );
+  return { ...draft, document: { ...draft.document, blocks } };
+}
+
 export interface Structure {
   blocks: MessageBlock[];
   sources: BlockSource[];

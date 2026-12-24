@@ -155,6 +155,110 @@ async function move() {
   await expect.element(page.getByText("Unsaved changes")).toBeVisible();
 }
 
+const property = (name: string) =>
+  page.getByTestId("block-properties").getByLabelText(name, { exact: true });
+
+test("adding and removing a block by ID restores the original draft", async () => {
+  await show({ permissions: editors });
+  await tree().getByLabelText("Add block").selectOptions("description");
+  await property("When values differ").selectOptions("per_alert");
+  await expect.element(save()).toBeEnabled();
+  await page.getByRole("button", { name: "Remove block" }).click();
+  await expect.element(tree().getByRole("button", { name: "Description" })).not.toBeInTheDocument();
+  await expect.element(save()).toBeDisabled();
+  expect(writes()).toEqual([]);
+});
+
+test("a refused Route edit keeps sparse properties and focuses the submitted occurrence after a move", async () => {
+  await show({
+    route: opsRoute,
+    permissions: editors,
+    respond: (_path, method) =>
+      method === "PUT"
+        ? reply(
+            422,
+            problem(422, {
+              errors: [
+                {
+                  pointer: "/message_profile/route_override/changes/0/settings/caption",
+                  code: "invalid_format",
+                },
+              ],
+            }),
+          )
+        : undefined,
+  });
+  await tree().getByRole("button", { name: "Common Labels" }).click();
+  await property("Block caption").fill("Queue");
+  await move();
+  await tree().getByRole("button", { name: "Alerts" }).click();
+  await save().click();
+  await page.getByRole("button", { name: "Check Common Labels" }).click();
+  await expect.element(property("Block caption")).toHaveValue("Queue");
+  await expect.element(property("Block caption")).toHaveAttribute("aria-invalid", "true");
+  await expect.element(property("Block caption")).toHaveFocus();
+  await expect.element(save()).toBeDisabled();
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0]).toMatchObject({
+    method: "PUT",
+    path: routeUrl,
+    match: opsRoute.etag,
+    body: {
+      message_profile: {
+        route_override: {
+          order: [groupLabels, commonLabels, alerts],
+          thread: { show_resolved: false },
+          changes: [
+            {
+              id: commonLabels,
+              settings: { caption: "Queue", allow: [], repeat: true, bold_names: false },
+            },
+          ],
+        },
+      },
+    },
+  });
+  await property("Block caption").fill("Fixed");
+  await expect.element(save()).toBeEnabled();
+  expect(writes()).toHaveLength(1);
+});
+
+test("revoking Link rule access during preflight keeps the draft and stops the write", async () => {
+  const check = delayedReply();
+  const id = "KR000000000001";
+  const block = { id: "MB000000000020", kind: "links", settings: { rules: [id] } };
+  const blocks = [...operations.document.blocks];
+  blocks.splice(4, 0, block);
+  const profile = { ...operations, document: { blocks } };
+  let reads = 0;
+  const permissions: Permission[] = [...editors, "link-rules:read"];
+  const { client } = await show({
+    permissions,
+    profile,
+    respond: (path, method) => {
+      if (path === "/api/v1/link-rules")
+        return reply(200, { items: [{ id, name: "Explore" }], next_cursor: null });
+      if (path === profileUrl && method === "GET" && ++reads === 2) return check.response;
+      return undefined;
+    },
+  });
+  await tree().getByRole("button", { name: "Links" }).click();
+  await expect.element(page.getByRole("checkbox", { name: "Explore" })).toBeChecked();
+  await property("Link placement").selectOptions("label");
+  await save().click();
+  await expect.poll(() => reads).toBe(2);
+  seedSession(client, PETR, "admin", editors);
+  await expect.element(save()).not.toBeInTheDocument();
+  await expect.element(page.getByText("Explore")).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Reading Link rules is required/)).toBeVisible();
+  check.finish(reply(200, profile));
+  await expect.poll(() => client.isMutating()).toBe(0);
+  expect(writes()).toEqual([]);
+  seedSession(client, PETR, "admin", permissions);
+  await expect.element(property("Link placement")).toHaveValue("label");
+  await expect.element(save()).toBeEnabled();
+});
+
 test("reconnecting after an offline test never sends the previous sample", async () => {
   const { client } = await show({ permissions: testers, route: opsRoute });
   await page.getByLabelText("Destination").selectOptions(opsTarget.id);

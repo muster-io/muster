@@ -1,75 +1,121 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import type { TFunction } from "i18next";
+import { Trash2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { BlockSource, MessageBlock, ProfileLayer } from "../api/gen/model";
+import { movable } from "../lib/message-profile-state";
 import { blockName } from "../lib/message-profiles";
+import { MessageAlertOptions } from "./message-alert-options";
+import {
+  type BlockControls,
+  Choice,
+  Controls,
+  Flag,
+  sourceName,
+  useControls,
+} from "./message-block-controls";
+import { MessageBlockFields } from "./message-block-fields";
+import { MessageHeadingOptions } from "./message-heading-options";
+import { MessageLabelOptions } from "./message-label-options";
+import { MessageLinkOptions } from "./message-link-options";
+import { Button } from "./ui/button";
 
-function sourceName(t: TFunction, layer: ProfileLayer) {
-  switch (layer) {
-    case "route":
-      return t("profileEditor.route");
-    case "route_channel":
-      return t("profileEditor.routeChannel");
-    case "profile_channel":
-      return t("profileEditor.profileChannel");
+function BlockOptions() {
+  const { block } = useControls();
+  switch (block.kind) {
+    case "heading":
+    case "summary":
+    case "description":
+    case "custom_text":
+      return <MessageHeadingOptions />;
+    case "labels":
+    case "annotations":
+      return <MessageLabelOptions />;
+    case "information":
+    case "service":
+      return <MessageBlockFields service={block.kind === "service"} />;
+    case "alerts":
+      return <MessageAlertOptions />;
+    case "links":
+      return <MessageLinkOptions />;
     default:
-      return t("profileEditor.profile");
+      return null;
   }
 }
 
-function sourceValue(t: TFunction, value: unknown, labelSource: boolean) {
-  if (value === true) return t("profileEditor.yes");
-  if (value === false) return t("profileEditor.no");
-  if (labelSource && value === "group") return t("messageProfiles.blocks.groupLabels");
-  if (labelSource && value === "common") return t("messageProfiles.blocks.commonLabels");
-  return typeof value === "string" ? value : JSON.stringify(value);
-}
-
 export function MessageBlockProperties({
-  block,
-  source,
-}: {
-  block: MessageBlock;
-  source: BlockSource;
+  disabled,
+  onRemove,
+  referenced,
+  ...controls
+}: BlockControls & {
+  disabled?: boolean;
+  referenced?: boolean;
+  onRemove?: () => void;
 }) {
   const { t } = useTranslation();
+  const { block, source, change, issue } = controls;
+  const { kind } = block;
+  const visible = block.settings.enabled !== false;
+  const origin = controls.previewSource ?? source;
   return (
     <div
-      className="flex min-w-0 flex-col gap-4 text-sm wrap-anywhere"
+      className="flex min-w-0 flex-col gap-3 text-sm wrap-anywhere"
       data-testid="block-properties"
     >
       <div>
         <h3 className="font-semibold text-primary">{blockName(t, block)}</h3>
         <code className="text-xs text-muted-foreground">{block.id}</code>
       </div>
-      <dl className="grid gap-2 rounded-lg bg-muted/60 p-3">
-        <div>
-          <dt className="text-xs text-muted-foreground">{t("profileEditor.addedIn")}</dt>
-          <dd>{sourceName(t, source.presence)}</dd>
+      <dl className="grid min-w-0 gap-1 rounded-lg bg-muted/60 p-3 text-xs">
+        <div className="flex flex-wrap justify-between gap-x-2">
+          <dt className="text-muted-foreground">{t("profileEditor.addedIn")}</dt>
+          <dd>{sourceName(t, origin.presence)}</dd>
         </div>
-        <div>
-          <dt className="text-xs text-muted-foreground">{t("profileEditor.orderedIn")}</dt>
-          <dd>{sourceName(t, source.position)}</dd>
+        <div className="flex flex-wrap justify-between gap-x-2">
+          <dt className="text-muted-foreground">{t("profileEditor.orderedIn")}</dt>
+          <dd>{sourceName(t, origin.position)}</dd>
         </div>
       </dl>
-      <dl className="divide-y">
-        {Object.entries(block.settings).map(([key, value]) => (
-          <div className="flex flex-col gap-1 py-2 first:pt-0" key={key}>
-            <dt className="flex flex-wrap items-center justify-between gap-1">
-              <code className="text-xs">{key}</code>
-              <span className="text-xs text-muted-foreground">
-                {sourceName(t, source.settings[key] ?? source.presence)}
-              </span>
-            </dt>
-            <dd className="whitespace-pre-wrap">
-              {sourceValue(t, value, block.kind === "labels" && key === "source")}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <Controls.Provider value={controls}>
+        <fieldset disabled={disabled} className="grid min-w-0 gap-4">
+          {change && <p className="text-xs text-muted-foreground">{t("blockOptions.pinHelp")}</p>}
+          {kind !== "heading" && (
+            <Flag
+              name="enabled"
+              fallback={true}
+              label={t("blockOptions.visible")}
+              help={kind === "buttons" ? t("blockOptions.buttonsHelp") : undefined}
+            />
+          )}
+          {(visible || issue) && <BlockOptions />}
+          {visible && movable(block) && kind !== "links" && (
+            <Choice
+              name="priority"
+              label={t("blockOptions.priority")}
+              fallback="normal"
+              options={{
+                low: t("blockOptions.low"),
+                normal: t("blockOptions.normal"),
+                high: t("blockOptions.high"),
+              }}
+              help={t("blockOptions.priorityHelp")}
+            />
+          )}
+          {change && onRemove && kind !== "heading" && (
+            <div className="grid min-w-0 gap-1 border-t pt-3">
+              <Button type="button" variant="outline" disabled={referenced} onClick={onRemove}>
+                <Trash2Icon aria-hidden />
+                {t("blockOptions.removeBlock")}
+              </Button>
+              {referenced && (
+                <p className="text-xs text-muted-foreground">{t("blockOptions.inUse")}</p>
+              )}
+            </div>
+          )}
+        </fieldset>
+      </Controls.Provider>
     </div>
   );
 }

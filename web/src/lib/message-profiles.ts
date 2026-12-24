@@ -123,13 +123,17 @@ export function profileUsage(routes: Pick<Route, "name" | "message_profile">[], 
   return usage;
 }
 
-/** A blank profile still requires its own Heading. Each random byte supplies five bits. */
-export function blankProfile(): MessageProfileDocument {
+/** Each random byte supplies five bits of a fresh occurrence ID. */
+export function newMessageBlock(kind: string): MessageBlock {
   const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
   const id =
     "MB" +
     Array.from(crypto.getRandomValues(new Uint8Array(12)), (n) => alphabet.charAt(n & 31)).join("");
-  return { blocks: [{ id, kind: "heading", settings: {} }] };
+  return { id, kind, settings: {} };
+}
+
+export function blankProfile(): MessageProfileDocument {
+  return { blocks: [newMessageBlock("heading")] };
 }
 
 export function blockName(t: TFunction, block: MessageBlock): string {
@@ -145,6 +149,7 @@ export function blockName(t: TFunction, block: MessageBlock): string {
     case "labels":
       if (block.settings.source === "group") return t("messageProfiles.blocks.groupLabels");
       if (block.settings.source === "common") return t("messageProfiles.blocks.commonLabels");
+      if (block.settings.source === "route") return t("blockOptions.routeLabels");
       return t("messageProfiles.blocks.labels");
     case "annotations":
       return t("messageProfiles.blocks.annotations");

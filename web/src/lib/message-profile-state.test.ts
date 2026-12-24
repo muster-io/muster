@@ -12,18 +12,79 @@ import {
   opsTarget,
 } from "../test/fixtures/message-profiles";
 import {
+  addBlock,
   assignedProfile,
+  availableKinds,
+  changeSettings,
+  editSettings,
   editorDraft,
   hasOrder,
   movable,
   moveBlock,
+  referencedBlock,
+  removeBlock,
   resetOrder,
   rootDraft,
   routeOrderInput,
   structure,
 } from "./message-profile-state";
+import { newMessageBlock } from "./message-profiles";
 
 const original = editorDraft(operations, opsRoute);
+
+test("adding and removing common occurrences respects fixed ends and dependent blocks", () => {
+  const extra = newMessageBlock("labels");
+  const draft = addBlock(original, extra);
+  expect(draft.document.blocks.slice(-3).map((block) => block.kind)).toEqual([
+    "labels",
+    "service",
+    "buttons",
+  ]);
+  expect(availableKinds(draft.document)).toContain("labels");
+  expect(addBlock(draft, newMessageBlock("alerts"))).toBe(draft);
+  expect(addBlock(draft, newMessageBlock("buttons"))).toBe(draft);
+  expect(removeBlock(draft, "MB000000000011")).toBe(draft);
+  expect(referencedBlock(draft.document, alerts)).toBe(true);
+  expect(removeBlock(draft, alerts)).toBe(draft);
+  expect(removeBlock(draft, extra.id)).toEqual(original);
+  expect(extra.id).toMatch(/^MB[0-9A-HJKMNP-TV-Z]{12}$/);
+});
+
+test("property changes preserve equal values, false, empty arrays and sparse anchors until explicitly reset", () => {
+  const local = {
+    thread: { show_resolved: false },
+    order: [alerts, commonLabels],
+    changes: [{ id: commonLabels, after: alerts, reset: ["allow", "priority"] }],
+  };
+  const patch = { repeat: true, bold_names: false, allow: [] };
+  const edited = editSettings({ ...original, local }, true, commonLabels, patch);
+  expect(edited.document).toBe(original.document);
+  expect(edited.local).toEqual({
+    ...local,
+    changes: [{ id: commonLabels, after: alerts, reset: ["priority"], settings: patch }],
+  });
+  const reset = editSettings(edited, true, commonLabels, { repeat: undefined, allow: undefined });
+  expect(reset.local).toEqual({
+    ...local,
+    changes: [
+      { id: commonLabels, after: alerts, reset: ["priority"], settings: { bold_names: false } },
+    ],
+  });
+  const empty = editSettings(editorDraft(operations), true, alerts, { enabled: false });
+  expect(editSettings(empty, true, alerts, { enabled: undefined }).local).toBeUndefined();
+});
+
+test("a local occurrence keeps its anchor and distinct settings from an inherited occurrence", () => {
+  const block = newMessageBlock("labels");
+  const local = {
+    blocks: [block],
+    changes: [{ id: block.id, before: alerts, settings: { labels: ["instance"], repeat: true } }],
+  };
+  expect(changeSettings(local, block.id, { labels: [] })).toEqual({
+    blocks: [{ ...block, settings: { labels: [] } }],
+    changes: [{ id: block.id, before: alerts, settings: { repeat: true } }],
+  });
+});
 
 describe("Message profile common order", () => {
   test("an omitted presentation never inherits a default", () => {
