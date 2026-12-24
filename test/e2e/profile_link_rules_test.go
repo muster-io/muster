@@ -7,6 +7,7 @@ package e2e
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,12 +25,15 @@ func TestProfileLinkRules(t *testing.T) {
 		return `{"name":"hosts","columns":["address"],"entries":[{"key":"prod","values":{"address":"https://` + host + `.example.org"}}]}`
 	}
 	table := api.json(http.MethodPost, tables, tableBody("old"), http.StatusCreated)["id"].(string)
-	create := func(name, path string) string {
-		t.Helper()
+	ruleBody := func(name, path string) string {
 		body := profileJSON{"name": name, "scope": profileJSON{"type": "label_value", "label": "pod"},
 			"matchers":     []profileJSON{{"label": "node", "op": "!=", "value": "east"}},
 			"url_template": `{{ lookup "hosts" .Labels.cluster "address" }}/` + path + `/{{ .Value }}`}
-		return api.json(http.MethodPost, rules, draftJSON(t, body), http.StatusCreated)["id"].(string)
+		return draftJSON(t, body)
+	}
+	create := func(name, path string) string {
+		t.Helper()
+		return api.json(http.MethodPost, rules, ruleBody(name, path), http.StatusCreated)["id"].(string)
 	}
 	first, second, duplicate := create("Logs", "logs"), create("Graph", "graph"), create("Copy", "graph")
 	// The example used for validation lacks category=linked.
@@ -102,6 +106,26 @@ func TestProfileLinkRules(t *testing.T) {
 			+ (SELECT count(*) FROM thread_replies WHERE state IN ('collecting','pending'))`) == 0
 	})
 	traffic := &layoutPreview{compact: c, h: h}
+	version := func() int64 {
+		return h.count(t, `SELECT d.desired_version FROM deliveries d JOIN alert_groups g
+			ON g.org_id=d.org_id AND g.id=d.alert_group_id WHERE g.public_id='`+id+`'`)
+	}
+	rename := func(rule, name, path string, edits int) {
+		t.Helper()
+		v, patches, notices := version(), len(c.patches(post.ID)), len(c.notifications())
+		api.json(http.MethodPut, rules+"/"+rule, ruleBody(name, path), http.StatusOK, "If-Match", "*")
+		c.settled()
+		if version() != v+int64(edits) || len(c.patches(post.ID)) != patches+edits || len(c.notifications()) != notices {
+			t.Fatalf("rename %s: version %d -> %d, edits %d, notifications %d", name, v, version(), len(c.patches(post.ID))-patches, len(c.notifications())-notices)
+		}
+	}
+	rename(first, "Hidden", "logs", 0)
+	rename(second, "Visible", "graph", 1)
+	if body := c.post(post.ID).attachment(t).Text; strings.Contains(body, "Hidden") || strings.Count(body, "[Visible]") != 2 {
+		t.Fatalf("incorrect link names: %s", body)
+	}
+	rename(second, "Graph", "graph", 1)
+	rename(first, "Logs", "logs", 0)
 	observations := func() string {
 		t.Helper()
 		state := h.text(t, `SELECT jsonb_build_array(
@@ -198,5 +222,51 @@ func TestProfileLinkRules(t *testing.T) {
 	next := c.fire("links2", "LinkedAgain", nil, labels("pod-2", "west"))
 	if pins(next, replacement) != 4 || pins(next, first) != 0 || !strings.Contains(c.root(c.number(next)).attachment(t).Text, "/replacement/") {
 		t.Fatal("new Alert Group did not pick the replacement")
+	}
+}
+
+func TestProfileBesideAlertLookupRerender(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, dests := newCompact(t, h, h.Replicas[0])
+	api := c.api
+	const empty = `{"name":"hosts","columns":["url"],"entries":[]}`
+	const populated = `{"name":"hosts","columns":["url"],"entries":[{"key":"prod","values":{"url":"https://inspect.example.org"}}]}`
+	table := api.json(http.MethodPost, "/api/v1/lookup-tables", empty, http.StatusCreated)["id"].(string)
+	api.json(http.MethodPost, "/api/v1/link-rules", draftJSON(t, profileJSON{
+		"name": "Inspect", "matchers": []profileJSON{}, "scope": profileJSON{"type": "label_value", "label": "pod"},
+		"url_template": `{{ lookup "hosts" .Labels.cluster "url" }}/{{ .Value }}`,
+	}), http.StatusCreated)
+	compact := readBuiltinProfiles(t, api)["compact"]
+	profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Beside", "source_id": compact["id"]}), http.StatusCreated)
+	doc := profile["document"].(profileJSON)
+	_, alerts := profileBlock(t, doc, "alerts")
+	alerts["settings"] = profileJSON{"format": "b", "order": "oldest", "show_resolved": false, "single": "all", "labels": []string{"pod"}}
+	doc["blocks"] = slices.Insert(doc["blocks"].([]any), 1, any(profileJSON{"id": "MB0000000000XA", "kind": "custom_text", "settings": profileJSON{"text": "Pinned note"}}))
+	api.json(http.MethodPut, profileURL(profile), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", profile["etag"].(string))
+	route := c.routeOf("Beside", "beside", []string{"alertname"}, dests[:1], "")
+	savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) { o["message_profile"] = profileJSON{"profile_id": profile["id"]} })
+	c.settled()
+	labels := func(pod string) map[string]string {
+		return map[string]string{"category": "beside", "pod": pod, "cluster": "prod"}
+	}
+	id := c.fire("beside", "TwoPods", nil, labels("live"), labels("retired"))
+	root := c.root(c.number(id))
+	c.alert("beside", "beside-1", draftJSON(t, labels("retired")), `,"status":"resolved"`)
+	c.notify("beside", "one alert resolved")
+	c.settled()
+	text := func() string { return c.post(root.ID).attachment(t).Text }
+	before := text()
+	if !strings.Contains(before, "Pinned note") || !strings.Contains(before, "live") || strings.Contains(before, "retired") || strings.Contains(before, "[Inspect]") {
+		t.Fatalf("empty Lookup: %s", before)
+	}
+	const link = " [Inspect](https://inspect.example.org/live)"
+	for _, body := range []string{populated, empty} {
+		n := len(c.patches(root.ID))
+		api.json(http.MethodPut, "/api/v1/lookup-tables/"+table, body, http.StatusOK, "If-Match", "*")
+		c.settled()
+		got := text()
+		if strings.Count(got, link) != 0 && body == empty || strings.Count(got, link) != 1 && body == populated || strings.ReplaceAll(got, link, "") != before || len(c.patches(root.ID)) != n+1 {
+			t.Fatalf("Lookup changed other content: %s -> %s", before, got)
+		}
 	}
 }

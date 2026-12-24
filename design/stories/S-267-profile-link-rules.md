@@ -16,12 +16,16 @@ files_touched:
   - internal/links/lookup_test.go
   - internal/links/rules.go
   - internal/links/query.sql
+  - internal/messageprofiles/profiles.go
+  - internal/messageprofiles/projection.go
+  - internal/messageprofiles/projection_test.go
   - internal/messages/message.go
   - internal/messages/profilelinks.go
   - internal/messages/profilelinks_test.go
   - internal/messages/profilepreview.go
   - internal/messages/profilepreview_test.go
   - internal/messages/profiletemplates.go
+  - internal/messages/profiletemplates_test.go
   - internal/messages/query.sql
   - internal/messages/render.go
   - internal/messages/render_test.go
@@ -33,6 +37,7 @@ files_touched:
   - test/e2e/message_settings_test.go
   - test/e2e/profile_labels_and_annotations_test.go
   - test/e2e/profile_link_rules_test.go
+  - test/load/profile_test.go
 acceptance:
   - "[C-44.FR-13, C-44.AC-13] A previously unmatched selected rule can match later. Updating a lookup changes the target on rerender. Deleting and recreating a rule under the same name does not add its new ID to an old Alert Group."
   - "[C-44.FR-33, C-44.AC-13] When two URLs match one displayed value, the first links the value and the other remains named beside it. Removing the label or shortening its row never moves either URL to a different Alert."
@@ -85,6 +90,17 @@ an alias and values with equal visible prefixes. In the existing two-Integration
 compare the href to the Integration and episode of the target row, then verify that a move never
 restores the first episode. Exercise Runbook, Dashboard and Source in both languages.
 
+Empty a Lookup table, populate it and empty it again. In each Root message keep the same Custom text,
+resolved visibility and Bridge commands, including the first Snooze duration. Repeat with a template.
+Rename the first rule on a linked value without changing its URL. Check the name in preview, unchanged
+Desired state version and no edit in the fake. Renaming a visible adjacent rule must still cause a Quiet edit.
+
+In both a real Alert Group and its Stored Snapshot, display only the oldest of 1001 firing Alerts.
+Check its two rule URLs and Source, including after a refire. Preserve the separate 1000-Alert template
+context. Compare plans and client allocations for both settings of the latest-episode check on PostgreSQL
+14 and 17. In Compact and a legacy presentation, refire and then move an Alert and verify that neither
+the earlier episode nor its links return in the Root message.
+
 **Failure check.** When two URLs match one displayed value, the first links the value and the other remains named beside it. Removing the label or shortening its row never moves either URL to a different Alert.
 
 ## Open questions
@@ -94,6 +110,13 @@ None.
 ## Notes
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
+- Until S-276, retain the C-38 delivery projection for a compatible Compact channel, legacy presentations
+  and successful Route Root templates. Check the resolved channel against the Compact preset and the
+  settings that the old layout can represent. A rule match or a Lookup result never chooses a renderer.
+  At S-276 remove this temporary Compact boundary for new groups. Preview already uses the actual placement.
+  Preserve the preceding compatibility checks independently of the new profile cases.
+- Use the already fetched display rows as additional link targets. Neither another Alert query nor a
+  larger template input is needed. Only the editor needs the source rule ID or the name behind an inline value.
 - S-262 already freezes every channel's selected IDs before matching. Reuse that document and the existing
   permission and error handling. The evaluator needs the selection, original pairs and a read-only mode.
   Select IDs before the rule read limit. Carry membership identity from the scoped Alert read through the semantic blocks and expose only public

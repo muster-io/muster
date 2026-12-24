@@ -16,10 +16,9 @@ import (
 // ProfileLink travels with its visible value, Alert or shared block. It has
 // no source label, template, editor position or diagnostic to leak on send.
 type ProfileLink struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Href   string `json:"href"`
-	RuleID string `json:"link_rule_id,omitempty"`
+	Kind string `json:"kind"`
+	Name string `json:"name,omitempty"`
+	Href string `json:"href"`
 }
 
 // ProfileLinkBlock locates visible links in the editor's ordered sections.
@@ -30,6 +29,7 @@ type ProfileLinkBlock struct {
 
 type ProfileLinkTarget struct {
 	ProfileLink
+	RuleID                           string
 	BlockID                          string
 	RowIndex, LabelIndex, ValueIndex *int
 	Inline                           bool
@@ -71,7 +71,7 @@ func linkBlock(blocks []messageprofiles.Block) int {
 
 // Keep the Link rule context independent of the user's display limit and
 // order. A live document always supplies a concrete list, even when empty.
-func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, blocks []messageprofiles.Block, preview bool) (*profileLinks, error) {
+func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, blocks []messageprofiles.Block, displayed []SourceAlert, preview bool) (*profileLinks, error) {
 	index := linkBlock(blocks)
 	if index < 0 {
 		return nil, nil
@@ -95,19 +95,32 @@ func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, b
 		if a.superseded || !a.Firing && !showResolved {
 			continue
 		}
-		if src.ID == 0 {
-			a.sampleIndex = i + 1
-		}
 		sample.Alerts = append(sample.Alerts, *a)
 	}
 	if src.ID == 0 {
 		legacySnapshotOrder(&sample)
 		sample.Alerts = sample.Alerts[:min(len(sample.Alerts), links.ReadAlerts)]
 	}
+	out.owners = make([]linkOwner, 0, len(sample.Alerts)+len(displayed))
 	for _, a := range sample.Alerts {
 		out.owners = append(out.owners, ownerOf(a))
 	}
-	result, err := r.links.EvaluateProfile(ctx, db, r.linkInput(&sample), links.Selection{IDs: ids, Preview: preview})
+	in := r.linkInput(&sample)
+	if src.TotalAlerts > links.ReadAlerts && len(displayed) > 0 {
+		// At most 20 displayed rows. Keep every original owner ahead of
+		// extra targets, even when the display sort reverses their order.
+		loc := location(src.TimeZone)
+		in.Targets = in.Data.Alerts
+		for _, a := range displayed {
+			owner := ownerOf(a)
+			if owner == (linkOwner{}) || slices.Contains(out.owners, owner) {
+				continue
+			}
+			out.owners = append(out.owners, owner)
+			in.Targets = append(in.Targets, alertData(a, loc))
+		}
+	}
+	result, err := r.links.EvaluateProfile(ctx, db, in, links.Selection{IDs: ids, Preview: preview})
 	if err != nil {
 		return nil, err
 	}
@@ -118,9 +131,10 @@ func (r *Renderer) readProfileLinks(ctx context.Context, db DBTX, src *Source, b
 	return out, nil
 }
 
-// A successful legacy Root template and an Ack Timeout notice have no
-// structured labels. Preserve their named shared list with the same IDs.
-func (p *profileLinks) shared() []links.Link {
+// A successful legacy Root, Compact projection or Ack Timeout notice has
+// one shared line. Include the original distinguishing value where C-38
+// may display it. Never reveal a filtered label in a link caption.
+func (p *profileLinks) shared(src *Source, markup Markup) []links.Link {
 	if p == nil {
 		return nil
 	}
@@ -129,7 +143,11 @@ func (p *profileLinks) shared() []links.Link {
 	for _, c := range p.Links {
 		if !seen[c.URL] {
 			seen[c.URL] = true
-			out = append(out, c.Link)
+			l := c.Link
+			if c.Label != "" && src.profileLabelAllowed(markup, "labels", c.Label) && src.profileLabelAllowed(markup, "alerts", c.Label) {
+				l.Name += ": " + profileSingleLine(c.Value)
+			}
+			out = append(out, l)
 		}
 	}
 	return out
@@ -248,8 +266,8 @@ func (p *ProfilePreview) bindLinks(src *Source, in ProfileRequest, data profileD
 		if seen[candidate.URL] {
 			continue
 		}
-		item := ProfileLinkTarget{BlockID: section.ID, ProfileLink: ProfileLink{Kind: candidate.Kind,
-			RuleID: candidate.Rule, Name: profileSingleLine(Value(candidate.Name)), Href: candidate.URL}}
+		item := ProfileLinkTarget{BlockID: section.ID, RuleID: candidate.Rule, ProfileLink: ProfileLink{Kind: candidate.Kind,
+			Name: profileSingleLine(Value(candidate.Name)), Href: candidate.URL}}
 		if candidate.Kind != links.KindRule {
 			item.Name = T(src.Route.Language, "link."+candidate.Kind, nil)
 		}
@@ -294,5 +312,11 @@ func (item *ProfileLinkTarget) attach(v *ProfileValue, at valuePosition) {
 	}
 	item.BlockID, item.LabelIndex, item.ValueIndex = at.block, &at.label, &at.value
 	item.Inline = len(v.Links[at.value]) == 0
-	v.Links[at.value] = append(v.Links[at.value], item.ProfileLink)
+	visible := item.ProfileLink
+	if item.Inline {
+		// Only the displayed value supplies the link text.
+		// Preserve the name in the preview target only.
+		visible.Name = ""
+	}
+	v.Links[at.value] = append(v.Links[at.value], visible)
 }

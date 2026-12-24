@@ -669,3 +669,59 @@ func TestLegacyOrderRestoresPositionsOnly(t *testing.T) {
 		t.Fatalf("explicit clear left %s: %v", raw, err)
 	}
 }
+
+func TestProfileCompactCompatibility(t *testing.T) {
+	doc := builtin(Compact)
+	legacy := oldLayout()
+	legacy.OwnLabels, legacy.OwnLayout = true, true
+	legacy.Order = []string{"alerts", "labels", "text", "fields"}
+	legacy.Fields, legacy.Limit = []string{"started_at", "label:pod", "firing_total"}, 12
+	changes, err := ApplyLegacy(doc, Differences{}, Differences{}, legacy.Changes(Legacy{}, true, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, choice := range []Differences{{}, changes} {
+		pins, err := Freeze(doc, choice, []string{"KR0000000000AA", "KR0000000000AB"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]Channel
+		raw, _ := json.Marshal(pins)
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		for name, pin := range got {
+			if !pin.CanProjectCompact() {
+				t.Fatalf("%s: %s", name, raw)
+			}
+		}
+	}
+	for _, edit := range []struct {
+		kind, key string
+		value     any
+	}{
+		{"heading", "show_number", false}, {"alerts", "show_resolved", false},
+		{"alerts", "order", "oldest"}, {"labels", "aliases", map[string]string{"zone": "region"}},
+		{"information", "fields", []string{"duration"}}, {"description", "differences", "per_alert"},
+		{"links", "placement", "label"}, {"links", "placement", "shared"}, {"service", "enabled", false},
+	} {
+		c := Channel{Blocks: builtin(Compact).Blocks}
+		b, _ := one(Resolved{Blocks: c.Blocks}, edit.kind)
+		b.Settings[edit.key] = edit.value
+		if c.CanProjectCompact() {
+			t.Errorf("lost %s.%s", edit.kind, edit.key)
+		}
+	}
+	c := Channel{Blocks: builtin(Compact).Blocks}
+	c.Blocks[1], c.Blocks[2] = c.Blocks[2], c.Blocks[1]
+	if c.CanProjectCompact() {
+		t.Error("projected reversed text")
+	}
+	for _, kind := range []string{"custom_text", "labels"} {
+		c := Channel{Blocks: builtin(Compact).Blocks}
+		c.Blocks[5] = Block{ID: c.Blocks[5].ID, Kind: kind}
+		if c.CanProjectCompact() {
+			t.Errorf("lost %s", kind)
+		}
+	}
+}

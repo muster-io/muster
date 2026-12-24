@@ -6,6 +6,7 @@ package messages
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/muster-io/muster/internal/links"
 	linkdb "github.com/muster-io/muster/internal/links/dbgen"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 const (
@@ -27,6 +29,14 @@ const (
 type profileRuleStore struct {
 	draftRuleStore
 	rules []linkdb.ListLinkRulesRow
+	host  string
+}
+
+func (s *profileRuleStore) GetLookupCells(_ context.Context, p linkdb.GetLookupCellsParams) ([]byte, error) {
+	if p.Name != "hosts" || p.Key != "prod" {
+		return nil, fmt.Errorf("unexpected lookup %s %s", p.Name, p.Key)
+	}
+	return json.Marshal(map[string]string{"address": s.host})
 }
 
 func (s *profileRuleStore) ListLinkRules(_ context.Context, p linkdb.ListLinkRulesParams) ([]linkdb.ListLinkRulesRow, error) {
@@ -281,7 +291,7 @@ func TestProfileLinksDeliveryAndCompatibility(t *testing.T) {
 		if err != nil || out.Message.Body == nil || !strings.Contains(out.Message.Body.Text, "[pod-2](https://graph/west)") || strings.Contains(out.Message.Text(), "https://logs/") || len(out.Message.Blocks) != 2 {
 			t.Fatalf("tracked %v: %+v %v", tracked, out, err)
 		}
-		if row := out.Message.Blocks[1].Rows[0]; row.Episode != 1 || row.AlertID != 102 || row.Labels[0].Links[0][0].RuleID != secondRule {
+		if row := out.Message.Blocks[1].Rows[0]; row.Episode != 1 || row.AlertID != 102 || row.Labels[0].Links[0][0].Href != "https://graph/west" || row.Labels[0].Links[0][0].Name != "" {
 			t.Fatalf("lost attachment %+v", row)
 		}
 	}
@@ -318,7 +328,7 @@ func TestProfileLinksIgnoreSupersededEpisodes(t *testing.T) {
 	r, _ := linkRenderer(t, &fakeQueries{group: g})
 	copyOf := *g
 	copyOf.Alerts = append([]SourceAlert{old, moved}, g.Alerts...)
-	set, err := r.readProfileLinks(t.Context(), &previewTx{}, &copyOf, linkRequest(g, "label").Blocks, true)
+	set, err := r.readProfileLinks(t.Context(), &previewTx{}, &copyOf, linkRequest(g, "label").Blocks, nil, true)
 	if err != nil || len(set.Links) != 6 || len(set.owners) != 2 || set.owners[0].episode != 2 || set.Links[0].URL != "https://logs/east" {
 		t.Fatalf("eligible links %+v, %v", set, err)
 	}
@@ -367,5 +377,223 @@ func TestProfileLinksLegacyText(t *testing.T) {
 	m := render()
 	if m.Body == nil || strings.Count(m.Body.Text, "https://prom/") != 2 || strings.Count(m.Body.Text, "[Graph]") != 2 || strings.Contains(m.Body.Text, "[Source]") || strings.Contains(m.Body.Text, "[Logs]") {
 		t.Fatalf("custom lines %+v", m.Body)
+	}
+}
+
+func TestProfileLinksStableLayoutAndCommands(t *testing.T) {
+	g := linkSample()
+	g.Alerts[1].Firing = false
+	g.Alerts[1].GeneratorURL = "https://source/hidden"
+	g.Alerts[1].Annotations = map[string]string{"runbook_url": "https://manual/hidden"}
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	r.links = r.links.(previewRuleService).Service
+	store.rules[0].UrlTemplate = `{{ lookup "hosts" .Labels.cluster "address" }}/{{ .Value }}`
+	for _, mk := range []Markup{MarkupCommonMark, MarkupMrkdwn, MarkupMarkdown, MarkupHTML} {
+		for _, custom := range []string{"text", "template"} {
+			in := linkRequest(g, "beside_alert")
+			in.Blocks[1].Settings["show_resolved"] = false
+			in.Blocks[2].Settings["rules"] = []string{firstRule}
+			in.Blocks = append(in.Blocks,
+				messageprofiles.Block{ID: "tail", Kind: "custom_text", Settings: map[string]any{custom: "Keep this line"}},
+				messageprofiles.Block{ID: "buttons", Kind: "buttons"})
+			ch := channelName(mk)
+			p := &Presentation{Language: "en", SnoozeDurations: []int64{3600, 7200},
+				Layouts:  map[string]routing.MessageLayout{ch: routing.DefaultMessageLayout()},
+				Channels: map[string]messageprofiles.Channel{ch: {Blocks: in.Blocks}}}
+			r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return p, nil })
+			var before Message
+			for i, host := range []string{"", "https://lookup", ""} {
+				store.host = host
+				src, err := r.Load(t.Context(), nil, g.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got Rendered
+				if custom == "template" {
+					a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+					got, err = r.ProfileRoot(t.Context(), nil, a, mk)
+				} else {
+					got, err = r.RootWithoutAttempt(t.Context(), nil, src, mk)
+				}
+				m := got.Message
+				if err != nil || m.Body == nil || strings.Count(m.Body.Text, "Keep this line") != 1 || strings.Contains(m.Body.Text, "pod-2") || strings.Contains(m.Body.Text, "hidden") || !strings.Contains(m.Body.Text, "pod-10") || strings.Contains(m.Body.Text, "https://lookup/pod-10") != (i == 1) {
+					t.Fatalf("%s %s %d: %+v %v", mk, custom, i, m.Body, err)
+				}
+				if mk == MarkupCommonMark || mk == MarkupMrkdwn {
+					if !slices.Equal(m.SnoozeSeconds, p.SnoozeDurations) || !strings.Contains(CommandsLine(m, false), "snooze 1h") || !strings.Contains(CommandsLine(m, true), "snooze 1h") {
+						t.Fatalf("%s %s commands: %s", mk, custom, CommandsLine(m, false))
+					}
+				} else if len(m.SnoozeSeconds) > 0 {
+					t.Fatalf("changed %s state", mk)
+				}
+				if i == 0 {
+					before = m
+					continue
+				}
+				if i == 1 {
+					if len(m.Blocks[1].Rows) != 1 || len(m.Blocks[1].Rows[0].Links) != 1 {
+						t.Fatalf("missing named link: %+v", m.Blocks[1])
+					}
+					m.Blocks[1].Rows[0].Links = nil
+					m.Body.Text = before.Body.Text
+				}
+				if !reflect.DeepEqual(m, before) {
+					t.Fatalf("%s %s changed surrounding blocks: %+v -> %+v", mk, custom, before, m)
+				}
+			}
+		}
+	}
+}
+
+func TestProfileLinksDesiredState(t *testing.T) {
+	g := linkSample()
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "label")
+	state := func(first string) string {
+		t.Helper()
+		out := mustLinkPreview(t, r, in)
+		raw, err := json.Marshal(out.Message)
+		if err != nil || strings.Contains(string(raw), first) || strings.Contains(string(raw), firstRule) || strings.Contains(string(raw), secondRule) || out.Sections[2].Links.Items[0].Name != first {
+			t.Fatalf("editor metadata in Desired state: %s %v", raw, err)
+		}
+		return string(raw)
+	}
+	old := state("Logs")
+	store.rules[0].Name = "Hidden"
+	if state("Hidden") != old {
+		t.Fatal("an invisible rename changed the payload")
+	}
+	store.rules[1].Name = "Visible"
+	if next := state("Hidden"); next == old || !strings.Contains(next, "Visible") {
+		t.Fatal("a visible rename did not change the payload")
+	}
+}
+
+func TestProfileLinksOutsideTemplateSample(t *testing.T) {
+	g := source("firing", ReadAlerts+1)
+	snapshot := make([]map[string]any, len(g.Alerts))
+	for i := range g.Alerts {
+		a := &g.Alerts[i]
+		a.Firing, a.AlertID, a.Episode = true, int64(i+1), 1
+		a.Labels["node"] = a.Labels["pod"]
+		if i == ReadAlerts {
+			a.GeneratorURL, a.Episode = "https://source/p1001", 2
+		}
+		snapshot[i] = map[string]any{"status": "firing", "labels": a.Labels, "startsAt": a.StartsAt, "generatorURL": a.GeneratorURL, "fingerprint": a.Fingerprint}
+	}
+	raw, err := json.Marshal(map[string]any{"receiver": "lab", "status": "firing", "alerts": snapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeQueries{group: g, snapshots: [][]byte{raw}}
+	r, store := linkRenderer(t, f)
+	store.rules[0].UrlTemplate = "https://logs/{{ .Labels.node }}/{{ len .Alerts }}"
+	in := linkRequest(g, "label")
+	in.Blocks[1].Settings = map[string]any{"order": "oldest", "limit": 1, "labels": []string{"pod"}}
+	in.Blocks[2].Settings["rules"] = []string{firstRule, secondRule}
+	check := func(text string, n int) {
+		t.Helper()
+		for _, link := range []string{fmt.Sprintf("https://logs/p1001/%d", n), "https://graph/p1001", "https://source/p1001"} {
+			if strings.Count(text, link) != 1 {
+				t.Fatalf("missing %s in %s", link, text)
+			}
+		}
+	}
+	for _, kind := range []string{"group", "snapshot", "refire"} {
+		in.AlertGroupID, in.SnapshotID = g.PublicID, ""
+		n := ReadAlerts
+		switch kind {
+		case "snapshot":
+			in.AlertGroupID, in.SnapshotID = "", "SS000000000000"
+		case "refire":
+			old := g.Alerts[ReadAlerts]
+			old.Episode, old.superseded, old.Firing = 1, true, false
+			old.Labels = map[string]string{"pod": "p1001", "node": "retired"}
+			old.GeneratorURL = "https://source/retired"
+			g.Alerts = append([]SourceAlert{old}, g.Alerts...)
+			g.TotalAlerts++
+			n--
+		}
+		out := mustLinkPreview(t, r, in)
+		items := out.Sections[2].Links.Items
+		if len(items) != 3 || !items[0].Inline || items[1].Inline || items[2].Kind != links.KindSource || strings.Contains(out.Output, "retired") {
+			t.Fatalf("%s: %+v %s", kind, items, out.Output)
+		}
+		check(out.Output, n)
+	}
+	p := &Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: in.Blocks}}}
+	r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return p, nil })
+	r.links = r.links.(previewRuleService).Service
+	src, err := r.Load(t.Context(), nil, g.ID)
+	if err != nil || len(src.Alerts) != ReadAlerts {
+		t.Fatalf("template context changed: %v", err)
+	}
+	got, err := r.RootWithoutAttempt(t.Context(), nil, src, MarkupMarkdown)
+	if err != nil || got.Message.Blocks[1].Rows[0].Episode != 2 {
+		t.Fatalf("missing latest episode: %+v %v", got, err)
+	}
+	check(got.Message.Body.Text, ReadAlerts-1)
+}
+
+func TestProfileLinksLegacyEpisodes(t *testing.T) {
+	g := linkSample()
+	old := g.Alerts[0]
+	old.Firing, old.superseded, old.Episode = false, true, 1
+	old.Annotations = map[string]string{"runbook_url": "https://manual/retired"}
+	g.Alerts = append(g.Alerts, old)
+	g.TotalAlerts++
+	r, store := linkRenderer(t, &fakeQueries{group: g})
+	r.links = r.links.(previewRuleService).Service
+	for i, part := range []string{"logs", "graph"} {
+		store.rules[i].UrlTemplate = `{{ lookup "hosts" .Labels.cluster "address" }}/` + part + "/{{ .Labels.node }}"
+	}
+	in := linkRequest(g, "shared")
+	in.Blocks[2].Settings["rules"] = []string{firstRule, secondRule}
+	p := &Presentation{Language: "en", Legacy: true, InstanceLabels: []string{"pod"}, Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: in.Blocks}}}
+	r.SetPinnedPresentations(func(context.Context, DBTX, int64) (*Presentation, error) { return p, nil })
+	render := func() Message {
+		t.Helper()
+		src, err := r.Load(t.Context(), nil, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.RootWithoutAttempt(t.Context(), nil, src, MarkupMarkdown)
+		if err != nil || len(r.Data(src).Alerts) != len(g.Alerts) || strings.Contains(got.Message.Text(), "retired") {
+			t.Fatalf("template context or links: %+v %v", got, err)
+		}
+		return got.Message
+	}
+	checkPair := func() {
+		t.Helper()
+		m := render()
+		if a := m.AlertsLine; a == nil || a.Total != 2 || !slices.Equal(a.Values, []AlertValue{{Value: "pod-2"}, {Value: "pod-10"}}) {
+			t.Fatalf("refire duplicated or equal fingerprint dropped: %+v", a)
+		}
+	}
+	checkPair()
+	store.host = "https://lookup"
+	checkPair()
+	if got := render().Links[1:]; !slices.Equal(got, []Link{
+		{Text: "Logs: pod-10", URL: "https://lookup/logs/east"},
+		{Text: "Logs: pod-2", URL: "https://lookup/logs/west"},
+		{Text: "Graph: pod-10", URL: "https://lookup/graph/east"},
+		{Text: "Graph: pod-2", URL: "https://lookup/graph/west"},
+	}) {
+		t.Fatalf("C-38 link line: %+v", got)
+	}
+	p.Exclusions = []string{"pod"}
+	if m := render(); strings.Contains(m.Text(), "pod-") || !strings.Contains(m.Text(), "https://lookup/logs/east") {
+		t.Fatalf("filtered label in caption: %s", m.Text())
+	}
+	p.Exclusions = nil
+	// A move excludes the latest episode in SQL. Its predecessor stays
+	// in .Alerts for a legacy template but never reappears in Compact.
+	g.Alerts = g.Alerts[1:]
+	g.TotalAlerts--
+	for _, host := range []string{"https://lookup", ""} {
+		store.host = host
+		if m := render(); m.AlertsLine != nil || strings.Contains(m.Text(), "pod-10") || strings.Contains(m.Text(), "/east") {
+			t.Fatalf("moved episode returned: %+v", m)
+		}
 	}
 }

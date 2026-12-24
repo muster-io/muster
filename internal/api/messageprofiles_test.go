@@ -362,7 +362,7 @@ func (f *linkProfileRenderer) PreviewProfile(_ context.Context, req messages.Pro
 			{AlertID: 42, Episode: 2, IntegrationID: "NT0000000000AA", Fingerprint: "fp", Labels: []messages.ProfileValue{{Key: "pod", Values: []string{"pod-1"}}}},
 		}}},
 		{ID: req.Blocks[2].ID, Status: "rendered", Diagnostic: "link_rule_failed", Links: &messages.ProfileLinkBlock{Placement: "label", Items: []messages.ProfileLinkTarget{
-			{ProfileLink: messages.ProfileLink{Kind: "link_rule", Name: "Logs", RuleID: ruleID, Href: "https://logs/pod-1"}, BlockID: req.Blocks[1].ID, Inline: true, RowIndex: new(0), LabelIndex: new(0), ValueIndex: new(0)},
+			{ProfileLink: messages.ProfileLink{Kind: "link_rule", Name: "Logs", Href: "https://logs/pod-1"}, RuleID: ruleID, BlockID: req.Blocks[1].ID, Inline: true, RowIndex: new(0), LabelIndex: new(0), ValueIndex: new(0)},
 			{ProfileLink: messages.ProfileLink{Kind: "source", Name: "Source", Href: "https://source/"}, BlockID: req.Blocks[1].ID, RowIndex: new(0)},
 		}}},
 	}}, nil

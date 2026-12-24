@@ -154,7 +154,7 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 	return row, f.err("GetGroupIDByPublicID")
 }
 
-func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow,
+func (f *fakeQueries) ListRenderAlerts(_ context.Context, p dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow,
 	error) {
 	var out []dbgen.ListRenderAlertsRow
 	for _, a := range f.group.Alerts {
@@ -170,7 +170,7 @@ func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsPa
 		}
 		out = append(out, row)
 	}
-	return out, f.err("ListRenderAlerts")
+	return out[:min(len(out), int(p.Lim))], f.err("ListRenderAlerts")
 }
 
 func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error) {
@@ -178,7 +178,8 @@ func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAler
 	if f.profileData != nil {
 		return *f.profileData, f.err("GetProfileAlerts")
 	}
-	data := sampleProfileData(f.group.Alerts, p)
+	eligible := slices.DeleteFunc(slices.Clone(f.group.Alerts), func(a SourceAlert) bool { return a.superseded })
+	data := sampleProfileData(eligible, p)
 	var pairs []profileAggregate
 	for _, values := range []map[string]profileAggregate{data.labels, data.annotations} {
 		for _, aggregate := range values {

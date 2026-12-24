@@ -835,6 +835,55 @@ func ProjectChannel(c Channel, ch string, previous Legacy, compact *Differences)
 	return v
 }
 
+var compactRoot = preset(Compact)
+
+// CanProjectCompact is the temporary delivery boundary before S-276.
+// The old layout accepts only Compact's blocks and the fields its editor
+// can change. Check the frozen channel, never the availability of a URL.
+func (c Channel) CanProjectCompact() bool {
+	if len(c.Blocks) != len(compactRoot.Blocks) {
+		return false
+	}
+	for _, original := range compactRoot.Blocks {
+		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == original.Kind })
+		if i < 0 || original.Kind == "summary" && (i+1 == len(c.Blocks) || c.Blocks[i+1].Kind != "description") {
+			return false
+		}
+		settings := c.Blocks[i].Settings
+		for key, value := range original.Settings {
+			switch (slot{original.Kind, key}) {
+			case slots[fieldsField]:
+				fields, ok := stringList(settings[key])
+				if !ok || slices.Contains(fields, "duration") || slices.Contains(fields, "resolved_at") {
+					return false
+				}
+			case slots[limitField], slot{"links", "rules"}, slot{"buttons", "enabled"}:
+				// The pinned limit, selected rule IDs and button flag
+				// are applied independently in the preceding layout.
+			default:
+				if settings[key] != value {
+					return false
+				}
+			}
+		}
+		for key := range settings {
+			if _, ok := original.Settings[key]; !ok && !isLegacySetting(slot{original.Kind, key}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLegacySetting(s slot) bool {
+	for _, editable := range slots {
+		if editable == s {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyPinned binds against the private, already resolved channel of one
 // recipient, including hidden occurrences. No parent is consulted again.
 func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck) error {

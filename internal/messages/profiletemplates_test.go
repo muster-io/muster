@@ -203,6 +203,29 @@ func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
 	// A legacy save removes the last templates. The first render still
 	// retires both slots. The second has no tracking or extra writes.
 	p.Root = ""
+	// A legacy presentation keeps the C-38 projection. A new profile
+	// uses its own blocks, even after removal of the last template.
+	afterRemoval := func(t *testing.T, src *Source, legacy bool) Rendered {
+		t.Helper()
+		p.Legacy = legacy
+		src.usePresentation(p)
+		r := withFake(t, &fakeQueries{group: src})
+		var got Rendered
+		var err error
+		if p.Tracked {
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err = r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
+		} else {
+			if a, err := r.BeginProfileAttempt(t.Context(), nil, src); err != nil || a != nil {
+				t.Fatalf("last template still tracked: %+v %v", a, err)
+			}
+			got, err = r.RootWithoutAttempt(t.Context(), nil, src, MarkupMarkdown)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
 	delete(p.Channels["mattermost"].Blocks[0].Settings, "template")
 	p.Labels = []string{"secret", "private_note"}
 	p.Exclusions = []string{"secret", "private_*"}
@@ -215,25 +238,12 @@ func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
 			a.Labels["private_note"] = "hidden-" + a.Labels["pod"]
 			delete(src.Alerts[i].Labels, "pod")
 		}
-		src.usePresentation(p)
-		r := withFake(t, &fakeQueries{group: src})
-		var got Rendered
-		if tracked {
-			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
-			var err error
-			got, err = r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
-			if err != nil {
-				t.Fatal(err)
+		for _, legacy := range []bool{true, false} {
+			got := afterRemoval(t, src, legacy)
+			raw, _ := json.Marshal(got.Message)
+			if strings.Contains(string(raw), "hidden-") || strings.Contains(string(raw), "private_note") || strings.Contains(string(raw), "secret") || len(got.Message.Buttons) > 0 || got.KeyID != "" || strings.Contains(got.Message.Text(), "Pods are down") != legacy {
+				t.Fatalf("tracked=%v legacy=%v: %s (key %s)", tracked, legacy, raw, got.KeyID)
 			}
-		} else {
-			if a, err := r.BeginProfileAttempt(t.Context(), nil, src); err != nil || a != nil {
-				t.Fatalf("last template still tracked: %+v %v", a, err)
-			}
-			got = r.Root(src, MarkupMarkdown)
-		}
-		raw, _ := json.Marshal(got.Message)
-		if strings.Contains(string(raw), "hidden-") || strings.Contains(string(raw), "private_note") || strings.Contains(string(raw), "secret") || len(got.Message.Buttons) > 0 || got.KeyID != "" || !strings.Contains(got.Message.Text(), "Pods are down") {
-			t.Fatalf("tracked=%v: %s (key %s)", tracked, raw, got.KeyID)
 		}
 		if src.Alerts[0].Labels["secret"] != "hidden-value" {
 			t.Fatal("mutated Alert input")
@@ -263,19 +273,13 @@ func TestProfileRootAndHeadingRecoverTogether(t *testing.T) {
 					a.Labels["private_note"] = "note-" + a.Labels["pod"]
 					delete(a.Labels, "pod")
 				}
-				src.usePresentation(p)
-				r := withFake(t, &fakeQueries{group: src})
-				var got Rendered
-				if tracked {
-					a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
-					var err error
-					got, err = r.ProfileRoot(t.Context(), nil, a, MarkupMarkdown)
-					if err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					got = r.Root(src, MarkupMarkdown)
+				got := afterRemoval(t, src, false)
+				text := got.Message.Text()
+				if strings.Contains(text, "note-p1") != (allow == "alerts") || strings.Contains(text, "2 values") != (allow == "labels") ||
+					strings.Contains(text, Escaper(MarkupMarkdown)("private_note")) != (allow != "neither") || len(got.Message.Buttons) != 0 || got.KeyID != "" {
+					t.Fatalf("tracked=%t: %s", tracked, text)
 				}
+				got = afterRemoval(t, src, true)
 				m := got.Message
 				if (len(m.KeyLabels) > 0) != (allow == "labels") || (m.AlertsLine != nil) != (allow == "alerts") ||
 					(allow == "labels" && (m.KeyLabels[0].Name != "private_note" || m.KeyLabels[0].Count != 2)) ||

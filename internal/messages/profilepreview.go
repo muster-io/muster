@@ -95,16 +95,22 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			legacySnapshotOrder(src)
 			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
 		}
-		if err == nil && in.Event == "" && linkBlock(in.Blocks) >= 0 {
+		withLinks := in.Event == "" && linkBlock(in.Blocks) >= 0
+		if err == nil && withLinks && src.ID == 0 {
+			for i := range src.Alerts {
+				src.Alerts[i].sampleIndex = i + 1
+			}
+		}
+		if err == nil && content {
+			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
+		}
+		if err == nil && withLinks {
 			if src.ID != 0 {
 				if err := r.readRenderAlerts(ctx, tx, src, true); err != nil {
 					return err
 				}
 			}
-			in.links, err = r.readProfileLinks(ctx, tx, src, in.Blocks, true)
-		}
-		if err == nil && content {
-			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
+			in.links, err = r.readProfileLinks(ctx, tx, src, in.Blocks, data.rows, true)
 		}
 		return err
 	})

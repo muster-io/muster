@@ -134,13 +134,19 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		read := &profileRead{Pool: pool}
 		q := dbgen.New(read)
 		var old []dbgen.ListRenderAlertsRow
-		read.measure(t, "ListRenderAlerts", func() error {
-			old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts})
-			return err
-		})
-		if len(old) != messages.ReadAlerts || old[0].Total != 1001 || old[len(old)-1].Fingerprint != "fp-1000" {
-			t.Fatal("wrong legacy sample")
+		measureContext := func(name string) {
+			t.Helper()
+			for _, latest := range []bool{false, true} {
+				read.measure(t, fmt.Sprintf("%s/check_latest=%t", name, latest), func() error {
+					old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts, CheckLatest: latest})
+					return err
+				})
+				if len(old) != messages.ReadAlerts || old[0].Total != 1001 || old[len(old)-1].Fingerprint != "fp-1000" || old[0].Superseded {
+					t.Fatal("wrong template sample")
+				}
+			}
 		}
+		measureContext("ListRenderAlerts")
 		var got dbgen.GetProfileAlertsRow
 		params := dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true,
 			ActiveOrder: "identifier", InstanceLabels: []string{"pod"}, ResolvedOrder: "latest",
@@ -231,10 +237,7 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		if _, err := pool.Exec(ctx, "ANALYZE alert_group_alerts"); err != nil {
 			t.Fatal(err)
 		}
-		read.measure(t, "ListRenderAlerts/large", func() error {
-			old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts})
-			return err
-		})
+		measureContext("ListRenderAlerts/large")
 		for _, keys := range [][]string{{"reason"}, {}} {
 			params.AnnotationKeys, params.UniqueAnnotationKeys = keys, keys
 			measureProfile(fmt.Sprintf("GetProfileAlerts/unique%v", keys))

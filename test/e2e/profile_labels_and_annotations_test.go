@@ -79,7 +79,11 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	draft := profileJSON{"document": profileJSON{"blocks": blocks}, "channel": "telegram", "route_id": route, "language": "en"}
 	preview := func(id string) []profileJSON {
 		t.Helper()
-		draft["alert_group_id"] = id
+		if id == "" {
+			delete(draft, "alert_group_id")
+		} else {
+			draft["alert_group_id"] = id
+		}
 		out := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
 		sections := make([]profileJSON, len(blocks))
 		for i, v := range out["sections"].([]any) {
@@ -191,6 +195,10 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	firstAlert = alert("Pods", "same", "pod-a", "again", start.Add(2*time.Minute))
 	send(c.integration, "Pods", firstAlert)
 	check(2, "again")
+	c.settled()
+	if text := c.root(c.number(group)).attachment(t).Text; strings.Count(text, "pod-a") != 1 || strings.Count(text, "pod-b") != 1 || strings.Contains(text, "~~pod-") {
+		t.Fatalf("Compact repeated a superseded membership: %s", text)
+	}
 	secondAlert["status"], secondAlert["endsAt"] = "resolved", start.Add(3*time.Minute)
 	send(second, "Pods", secondAlert)
 	c.command(group, "resolve")
@@ -237,13 +245,50 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	}
 	large[1000]["labels"].(profileJSON)["node"] = "B"
 	large[1000]["annotations"].(profileJSON)["detail"] = "different"
+	large[1000]["startsAt"] = start.Add(-2 * time.Hour)
+	large[1000]["generatorURL"] = "https://source.example.org/first"
 	send(second, "Large", large...)
 	group = h.text(t, `SELECT public_id FROM alert_groups WHERE group_key_values->>'alertname'='Large'`)
+	snapshot := h.text(t, `SELECT public_id FROM stored_snapshots WHERE source='webhook' AND state='processed' ORDER BY id DESC LIMIT 1`)
 	s := preview(group)
 	if s[8]["firing_count"] != float64(1001) || len(s[8]["rows"].([]any)) != 5 || s[5]["output"] != "pod: 1001 values" ||
 		strings.Contains(s[2]["output"].(string), "node") || s[6]["status"] != "empty" {
 		t.Fatalf("comparison was limited: %v", s)
 	}
+	another := api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Details","matchers":[],
+		"scope":{"type":"label_value","label":"pod"},"url_template":"https://detail.example.org/{{ .Labels.node }}/{{ .Value }}"}`, http.StatusCreated)
+	linkSettings["rules"], linkSettings["enabled"] = []string{link["id"].(string), another["id"].(string)}, true
+	list["limit"], list["order"] = 1, "oldest"
+	checkOldest := func(id, source string, episode float64) {
+		t.Helper()
+		s := preview(id)
+		rows := s[8]["rows"].([]any)
+		if s[8]["firing_count"] != float64(1001) || len(rows) != 1 || rows[0].(profileJSON)["fingerprint"] != "large-1000" || id != "" && rows[0].(profileJSON)["episode"] != episode {
+			t.Fatalf("oldest membership: %v", s[8])
+		}
+		items := s[9]["links"].(profileJSON)["items"].([]any)
+		want := []string{"https://pods.example.org/pod-1000", "https://detail.example.org/B/pod-1000", "https://source.example.org/" + source}
+		if len(items) != len(want) {
+			t.Fatalf("outside sample: %v", items)
+		}
+		for i, item := range items {
+			l := item.(profileJSON)
+			if l["href"] != want[i] || l["inline"] != (i == 0) || l["block_id"] != blocks[8]["id"] || l["row_index"] != float64(0) || strings.Count(s[8]["output"].(string), want[i]) != 1 {
+				t.Fatalf("source %s: %v / %v", source, l, s[8])
+			}
+		}
+	}
+	checkOldest(group, "first", 1)
+	draft["stored_snapshot_id"] = snapshot
+	checkOldest("", "first", 0)
+	delete(draft, "stored_snapshot_id")
+	last := large[1000]
+	last["status"], last["endsAt"] = "resolved", start.Add(-90*time.Minute)
+	send(second, "Large", large[0], last)
+	last["status"], last["endsAt"], last["startsAt"] = "firing", "0001-01-01T00:00:00Z", start.Add(-time.Hour)
+	last["generatorURL"] = "https://source.example.org/refire"
+	send(second, "Large", large[0], last)
+	checkOldest(group, "refire", 2)
 }
 
 // Pause the renderer at a real SQL statement boundary. The webhook goes

@@ -62,6 +62,17 @@ type Input struct {
 	Group string
 	Route string
 	Data  templates.Data
+	// A profile may display rows outside the bounded C-12 template
+	// context. Those Alerts supply .Labels and .Value and their own
+	// annotation links, without changing .Alerts in any template.
+	Targets templates.Alerts
+}
+
+func (in Input) targets() templates.Alerts {
+	if in.Targets != nil {
+		return in.Targets
+	}
+	return in.Data.Alerts
 }
 
 // Data is what a Link rule's URL template sees: the data of a message template, Labels — the common labels for the
@@ -123,7 +134,7 @@ func (s *Service) EvaluateProfile(ctx context.Context, db DBTX, in Input, select
 	if err != nil {
 		return ProfileResult{}, err
 	}
-	for i, a := range in.Data.Alerts {
+	for i, a := range in.targets() {
 		add := func(kind, name, raw string) {
 			if u := templates.SafeURL(raw); u != "" {
 				out.Links = append(out.Links, Candidate{Link: Link{Kind: kind, Name: name, URL: u}, Index: i})
@@ -151,7 +162,7 @@ func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selectio
 		if !matchers.All(r.compiled, common) {
 			continue
 		}
-		links, err := s.ruleLinks(r, env, in.Data, selection.Preview)
+		links, err := s.ruleLinks(r, env, in, selection.Preview)
 		if err != nil {
 			out.Failed = true
 			if !selection.Preview {
@@ -165,7 +176,8 @@ func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selectio
 }
 
 // ruleLinks are the links of one rule, or the error of its template.
-func (s *Service) ruleLinks(r Rule, env templates.Env, d templates.Data, preview bool) ([]Candidate, error) {
+func (s *Service) ruleLinks(r Rule, env templates.Env, in Input, preview bool) ([]Candidate, error) {
+	d := in.Data
 	t, err := s.parse(r.URLTemplate)
 	if err != nil {
 		return nil, err
@@ -191,7 +203,7 @@ func (s *Service) ruleLinks(r Rule, env templates.Env, d templates.Data, preview
 		return out, err
 	}
 	seen := map[string]bool{}
-	for i, a := range d.Alerts {
+	for i, a := range in.targets() {
 		v := a.Labels[r.Scope.Label]
 		if v == "" || seen[v] {
 			continue
