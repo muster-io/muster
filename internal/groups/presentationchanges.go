@@ -16,7 +16,6 @@ import (
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
-	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/organization"
 	orgdb "github.com/muster-io/muster/internal/organization/dbgen"
@@ -55,6 +54,11 @@ func decodePresentation(raw []byte) (*Presentation, error) {
 		if len(p.Channels[ch].Blocks) == 0 {
 			return nil, errors.New("incomplete Alert Group presentation")
 		}
+	}
+	// Earlier pins stored the complete C-38 settings in each frozen
+	// channel. Reconstruct the view from that pin, never the live Route.
+	if len(p.Layouts) == 0 {
+		pinLayouts(&p, routing.LegacyPresentation(nil, p.Labels, p.DisplayGroupKey, p.SeverityLabel, p.TeamLabel), nil)
 	}
 	return &p, nil
 }
@@ -240,7 +244,7 @@ type presentationWakeups interface {
 
 type presentationSaves interface {
 	presentationWakeups
-	StartPresentation(context.Context, dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error)
+	StartPresentation(context.Context, int64) (bool, error)
 	LockPresentationWork(context.Context, int64) (int64, error)
 	PresentationRecipients(context.Context, dbgen.PresentationRecipientsParams) ([]dbgen.PresentationRecipientsRow, error)
 	RememberDisplayGroupKey(context.Context, dbgen.RememberDisplayGroupKeyParams) (int64, error)
@@ -248,8 +252,8 @@ type presentationSaves interface {
 }
 
 func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID int64, kind string, edit presentationEdit) (bool, error) {
-	mode, err := q.StartPresentation(ctx, dbgen.StartPresentationParams{OrgID: s.orgID, Development: s.development, LiveSince: s.real.Now().Add(-keyring.LiveExpiry)})
-	if err != nil || mode.Legacy {
+	backfill, err := q.StartPresentation(ctx, s.orgID)
+	if err != nil || backfill {
 		return false, err
 	}
 	if _, err := q.LockPresentationWork(ctx, s.orgID); err != nil {
@@ -260,12 +264,7 @@ func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID 
 		return false, err
 	}
 	work := map[int64]bool{}
-	legacy := false
 	for _, row := range rows {
-		if row.Legacy {
-			legacy = true
-			continue
-		}
 		p, err := decodePresentation(row.Document)
 		if err != nil {
 			return false, err
@@ -324,7 +323,7 @@ func (s *Service) captureEdit(ctx context.Context, q presentationSaves, routeID 
 			return false, err
 		}
 	}
-	return !legacy, nil
+	return true, nil
 }
 
 func (s *Service) wakePresentation(ctx context.Context, q presentationWakeups, routeID int64, kind string) error {

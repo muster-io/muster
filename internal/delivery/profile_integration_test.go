@@ -11,15 +11,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/ingest"
+	keydb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // Use native Mattermost posts with two different amounts of space left
@@ -263,6 +267,229 @@ func TestIntegrationBridgeProfileProjection(t *testing.T) {
 			calls[0].Message.Kind != messages.KindRoot || !calls[0].Message.HasProfile() ||
 			!strings.Contains(strings.Join(calls[0].Message.Notices, " "), "No longer updated here") {
 			t.Fatalf("final reply after restart %+v", calls)
+		}
+	})
+}
+
+// Only the second group is created after activation. Both pending
+// republications are handled by a fresh worker with the same capabilities.
+func TestIntegrationProfileCompactPointer(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), newProfileQueue(t, s)
+		conn, dest := l.bridgeDestination(t)
+		l.attach(t, dest)
+		l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"structured_blocks":true},"limits":{"max_body_length":4000}}',
+			bridge_info_read_at=$1 WHERE org_id=$2 AND id=$3`, l.business.Now(), l.orgID, conn)
+		l.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
+			pin, _, err := groups.ReadPresentation(ctx, tx, l.orgID, id)
+			return pin, err
+		})
+		l.groups = groups.New(groups.Config{OrgID: l.orgID, Store: groups.NewStore(l.d.Pool), Business: l.business, Real: l.real,
+			Log: l.logger, Audit: audit.NewWriter(l.logger, l.business), CapturePresentations: true})
+		l.sink = ingest.Chain(routing.NewRouter(l.orgID), l.groups)
+		l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business,
+			Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
+		l.groups.SetRerender(l.svc.Enqueue)
+		l.a.Adapters[delivery.TypeBridge] = windowed(l.rec)
+		for _, name := range []string{"Legacy", "Compact"} {
+			compact := name == "Compact"
+			l.rec.Reset()
+			l.rec.Script(deliverytest.MethodPublish, publishedAs(name+"1", name+"-thread"))
+			l.fire(t, name, name+"/a")
+			l.round(t, l.a)
+			if calls := l.rec.Calls(); callMethods(calls) != "publish" || calls[0].Message.HasProfile() != compact {
+				t.Fatalf("%s initial publication: %+v", name, calls)
+			}
+			l.rec.Reset()
+			l.business.Advance(11 * time.Minute)
+			l.ack(t, l.group(t, name))
+			if !compact {
+				finishProfileBackfill(t, l)
+				if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active {
+					t.Fatalf("activation with queued edit: %v %v", active, err)
+				}
+			}
+			l.rec.Script(deliverytest.MethodPublish, publishedAs(name+"2", name+"-next"))
+			restarted := l.worker("r1")
+			restarted.Adapters[delivery.TypeBridge] = windowed(l.rec)
+			l.round(t, restarted)
+			calls := l.rec.Calls()
+			if callMethods(calls) != "publish,reply" || calls[0].Message.HasProfile() != compact ||
+				calls[0].Loudness != groups.Quiet || calls[0].Message.Colour != messages.ColourAcknowledged {
+				t.Fatalf("%s republication: %+v", name, calls)
+			}
+			reply := calls[1]
+			blocks := reply.Message.Blocks
+			if reply.Root.MessageID != name+"1" || reply.Root.ThreadAnchorID != name+"-thread" ||
+				reply.Loudness != groups.Quiet || len(reply.Mentions) != 0 || len(reply.Message.Buttons) != 0 ||
+				!strings.Contains(textOf(reply), "https://chat.example.org/m/"+name+"2") ||
+				compact && (len(blocks) != 1 || blocks[0].Source != messages.Republication) || !compact && len(blocks) != 0 {
+				t.Fatalf("%s pointer: %+v", name, reply)
+			}
+		}
+	})
+}
+
+func newProfileQueue(t *testing.T, s dbtest.Server) *live {
+	t.Helper()
+	ctx, l := t.Context(), setupLive(t, s)
+	l.fresh(t, 1000, 1)
+	pool := l.d.Pool
+	if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), l.orgID, l.business.Now()); err != nil {
+		t.Fatal(err)
+	}
+	now := l.real.Now()
+	if err := keydb.New(pool).RecordReplica(ctx, keydb.RecordReplicaParams{
+		ReplicaID: "r1", Version: "dev", KeyIds: []string{}, StartedAt: now, RefreshedAt: now, MessageProfilePhase: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+func finishProfileBackfill(t *testing.T, l *live) {
+	t.Helper()
+	for range 20 {
+		work, err := l.groups.BackfillPresentations(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !work {
+			return
+		}
+	}
+	t.Fatal("backfill never reached the end of the queue")
+}
+
+// While a Publication or edit is in flight, another transaction takes
+// the delivery out of the pending index. The owner of that call has no
+// registration. Only the late response releases the claim in these runs.
+func TestIntegrationProfileLateLease(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), newProfileQueue(t, s)
+		l.fire(t, "late", "Disk/a")
+		finishProfileBackfill(t, l)
+		send := func(method, state string) {
+			t.Helper()
+			var checked bool
+			answer := deliverytest.OK()
+			answer.Then = func() {
+				tag, err := l.d.Pool.Exec(ctx, `UPDATE deliveries SET state=$2
+                     WHERE org_id=$1 AND state='pending' AND lease_owner='r2' AND lease_until>$3`,
+					l.orgID, state, l.real.Now())
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Errorf("%s in flight: %s, %v", method, tag, err)
+					return
+				}
+				if active, err := l.groups.ActivatePresentations(ctx, "r1"); active || err != nil {
+					t.Errorf("activation during %s: %v, %v", state, active, err)
+					return
+				}
+				checked = true
+			}
+			l.rec.Script(method, answer)
+			l.round(t, l.b)
+			if !checked {
+				t.Fatalf("missed outstanding %s", method)
+			}
+		}
+		send(deliverytest.MethodPublish, "withheld")
+		l.ack(t, l.group(t, "Disk"))
+		send(deliverytest.MethodUpdate, "retired")
+		if ok, err := l.groups.ActivatePresentations(ctx, "r1"); !ok || err != nil {
+			t.Fatalf("late claims released: %v %v", ok, err)
+		}
+		l.round(t, l.a)
+		calls := l.rec.Calls()
+		if methods(calls) != "publish,update" || calls[0].Answered.MessageID == "" ||
+			calls[1].MessageID != calls[0].Answered.MessageID ||
+			l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='retired' AND publications=1
+                AND message_id=$2 AND lease_owner IS NULL AND lease_until IS NULL`, l.orgID, calls[0].Answered.MessageID) != 1 {
+			t.Fatalf("lost or repeated the late result: %+v", calls)
+		}
+	})
+}
+
+// TestIntegrationProfileQueueActivation runs the real claims, leases and
+// outcome writes on either side of activation. Both queued operations were
+// prepared by the legacy renderer. The boundary must not touch either.
+func TestIntegrationProfileQueueActivation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx, l := t.Context(), newProfileQueue(t, s)
+		pool, now := l.d.Pool, l.real.Now()
+		l.fire(t, "queue", "Disk/a")
+		l.round(t, l.a)
+		pubs := only(l.rec.Calls(), deliverytest.MethodPublish)
+		if len(pubs) != 1 || pubs[0].Answered.MessageID == "" {
+			t.Fatalf("original publication: %+v", pubs)
+		}
+		root := pubs[0].Answered.MessageID
+		l.rec.Reset()
+		l.fire(t, "queue", "Disk/a", "Disk/b")
+		finishProfileBackfill(t, l)
+		check := func(want bool) {
+			t.Helper()
+			ready, err := l.groups.ActivatePresentations(ctx, "r1")
+			if err != nil || ready != want {
+				t.Fatalf("activation %v, want %v: %v", ready, want, err)
+			}
+		}
+		// Hold each lease past a different instant. The timer also
+		// exercises the restriction on the stale scanner's owner suffix.
+		l.exec(t, `UPDATE deliveries SET lease_owner='gone', lease_until=$2 WHERE org_id=$1`, l.orgID, now.Add(time.Second))
+		l.exec(t, `UPDATE thread_replies SET lease_owner='gone', lease_until=$2 WHERE org_id=$1`, l.orgID, now.Add(2*time.Second))
+		l.exec(t, `INSERT INTO timers(org_id,alert_group_id,kind,deadline,created_at,updated_at,lease_owner,lease_until)
+            SELECT org_id,id,'snooze_end',$2,$2,$2,'r1/stale-scan',$3 FROM alert_groups WHERE org_id=$1`,
+			l.orgID, l.business.Now(), now.Add(3*time.Second))
+		state := func() string {
+			t.Helper()
+			var value string
+			err := pool.QueryRow(ctx, `SELECT jsonb_build_array(to_jsonb(d),to_jsonb(r))::text
+                FROM deliveries d JOIN thread_replies r ON r.org_id=d.org_id AND r.delivery_id=d.id
+                WHERE d.org_id=$1 AND d.state='pending' AND r.state IN ('pending','collecting')`, l.orgID).Scan(&value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value
+		}
+		before := state()
+		service := messageprofiles.New(l.orgID, messageprofiles.NewStore(pool))
+		l.business.Advance(time.Hour)
+		for _, remaining := range []int64{3, 2, 1, 0} {
+			status, err := service.UpgradeStatus(ctx, l.real.Now())
+			if err != nil || status.LegacyLeases != remaining {
+				t.Fatalf("expected %d old leases, got %+v: %v", remaining, status, err)
+			}
+			check(remaining == 0)
+			l.real.Advance(time.Second)
+		}
+		if before != state() || len(l.rec.Calls()) != 0 {
+			t.Fatal("activation changed the queue or sent a message")
+		}
+		l.round(t, l.b)
+		l.round(t, l.a)
+		calls := l.rec.Calls()
+		updates, replies := only(calls, deliverytest.MethodUpdate), only(calls, deliverytest.MethodReply)
+		if len(calls) != 2 || len(updates) != 1 || len(replies) != 1 ||
+			updates[0].MessageID != root || updates[0].Loudness != groups.Quiet || replies[0].MessageID != root {
+			t.Fatalf("old queue did not resume under %s: %+v", root, calls)
+		}
+		g := l.group(t, "Disk")
+		l.resolve(t, g)
+		l.round(t, l.a)
+		l.round(t, l.b)
+		cutoff := l.business.Now().AddDate(10, 0, 0)
+		if n, err := l.svc.PruneReplies(ctx, cutoff); err != nil || n == 0 {
+			t.Fatalf("prune replies %d: %v", n, err)
+		}
+		if n, err := l.svc.PruneDeliveries(ctx, cutoff); err != nil || n != 1 {
+			t.Fatalf("prune deliveries %d: %v", n, err)
+		}
+		if r, err := groups.Purge(ctx, groups.NewStore(pool), l.orgID, cutoff); err != nil || r.Summaries != 1 {
+			t.Fatalf("prune group %+v: %v", r, err)
+		}
+		if l.count(t, "SELECT count(*) FROM alert_group_presentations WHERE org_id=$1", l.orgID) != 0 {
+			t.Fatal("retention left the presentation behind")
 		}
 	})
 }

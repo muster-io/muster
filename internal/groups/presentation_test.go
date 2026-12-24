@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
 	"github.com/muster-io/muster/internal/keyring"
@@ -67,7 +68,7 @@ func TestPresentationLegacyAndProfile(t *testing.T) {
 		}
 		for ch, c := range got.Channels {
 			i := slices.IndexFunc(c.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "links" })
-			if i < 0 || c.Blocks[i].Settings["placement"] != placement ||
+			if i < 0 || c.Blocks[i].Settings["placement"] != placement || !got.Layouts[ch].Equal(layout) ||
 				c.Blocks[1].Kind != "alerts" || c.Blocks[1].Settings["limit"] != 3 || c.Thread["limit"] != 3 {
 				t.Errorf("%s: %+v", ch, c)
 			}
@@ -92,12 +93,15 @@ func TestPresentationLegacyAndProfile(t *testing.T) {
 }
 
 type presentationDB struct {
-	start  dbgen.StartPresentationParams
-	groups []int64
-	saved  []dbgen.SavePresentationParams
-	cursor dbgen.CheckpointPresentationParams
-	fail   string
-	stop   context.CancelFunc
+	start    int64
+	backfill bool
+	groups   []int64
+	saved    []dbgen.SavePresentationParams
+	cursor   dbgen.CheckpointPresentationParams
+	fail     string
+	stop     context.CancelFunc
+	calls    []string
+	real     *clock.Manual
 }
 
 var errPin = errors.New("presentation write failed")
@@ -108,9 +112,9 @@ func (d *presentationDB) failure(step string) error {
 	}
 	return nil
 }
-func (d *presentationDB) StartPresentation(_ context.Context, p dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error) {
-	d.start = p
-	return dbgen.StartPresentationRow{Legacy: !p.Development}, d.failure("start")
+func (d *presentationDB) StartPresentation(_ context.Context, org int64) (bool, error) {
+	d.start = org
+	return d.backfill, d.failure("start")
 }
 func (d *presentationDB) LockPresentationBatch(context.Context, int64) (int64, error) {
 	if d.fail == "busy" {
@@ -154,7 +158,7 @@ func TestPresentationAtCreation(t *testing.T) {
 		h := newHarness(t)
 		d := &presentationDB{fail: fail}
 		h.db.presentationQueries = d
-		h.svc.capturePresentations, h.svc.development = true, true
+		h.svc.capturePresentations = true
 		h.clock.Advance(24 * time.Hour)
 		a := h.alert(2, "warning", map[string]string{"alertname": "Probe"})
 		_, err := h.apply(ingest.ChangeFired, a)
@@ -164,7 +168,7 @@ func TestPresentationAtCreation(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || d.start.OrgID != orgID || !d.start.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) || len(d.saved) != 1 {
+		if err != nil || d.start != orgID || len(d.saved) != 1 {
 			t.Fatalf("start %+v %v", d, err)
 		}
 		r := d.saved[0]
@@ -196,9 +200,89 @@ func TestPresentationCheckpoint(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	d.stop = cancel
-	h.svc.RunPresentationBackfill(ctx, nil, nil)
+	h.svc.RunPresentationBackfill(ctx, nil, nil, "current")
 	if d.cursor.Finished || d.cursor.AfterGroupID != 7 {
 		t.Fatal(d.cursor)
 	}
 
+}
+
+func (d *presentationDB) BeginPresentationActivation(context.Context) error {
+	d.calls = append(d.calls, "begin")
+	return d.failure("begin")
+}
+
+func (d *presentationDB) PresentationCandidate(_ context.Context, p dbgen.PresentationCandidateParams) (dbgen.PresentationCandidateRow, error) {
+	d.calls = append(d.calls, "candidate")
+	if p.OrgID != orgID || p.ReplicaID != "current" || !p.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) {
+		return dbgen.PresentationCandidateRow{}, errors.New("wrong candidate")
+	}
+	if d.fail == "active" {
+		return dbgen.PresentationCandidateRow{Phase: "active"}, nil
+	}
+	return dbgen.PresentationCandidateRow{Phase: "backfill", ClaimRevision: 9, Eligible: d.fail != "draining"}, d.failure("candidate")
+}
+
+func (d *presentationDB) RetainedPresentationClaims(_ context.Context, p dbgen.RetainedPresentationClaimsParams) (dbgen.RetainedPresentationClaimsRow, error) {
+	d.calls = append(d.calls, "claims")
+	if p.OrgID != orgID || !p.RealNow.Equal(t0) || !p.LiveSince.Equal(t0.Add(-keyring.LiveExpiry)) {
+		return dbgen.RetainedPresentationClaimsRow{}, errors.New("wrong retained claims scan")
+	}
+	return dbgen.RetainedPresentationClaimsRow{Retained: []byte("{}"), Supported: d.fail != "lost"}, d.failure("claims")
+}
+
+func (d *presentationDB) RepairPresentationGap(context.Context, int64) (int64, error) {
+	d.calls = append(d.calls, "repair")
+	if d.fail == "gap" {
+		return 1, nil
+	}
+	return 0, d.failure("repair")
+}
+
+func (d *presentationDB) LockPresentationActivation(context.Context, int64) (int64, error) {
+	d.calls = append(d.calls, "lock")
+	if d.fail == "busy" {
+		return 0, pgx.ErrNoRows
+	}
+	if d.fail == "rewind" {
+		d.real.Advance(-time.Second)
+	} else {
+		d.real.Advance(time.Second)
+	}
+	return orgID, d.failure("lock")
+}
+
+func (d *presentationDB) ActivatePresentations(_ context.Context, p dbgen.ActivatePresentationsParams) (int64, error) {
+	d.calls = append(d.calls, "switch")
+	if p.OrgID != orgID || p.ReplicaID != "current" || !p.RealNow.Equal(t0.Add(time.Second)) ||
+		p.ClaimRevision != 9 || string(p.Retained) != "{}" || !p.LiveSince.Valid || !p.LiveSince.Time.Equal(p.RealNow.Add(-keyring.LiveExpiry)) {
+		return 0, errors.New("stale activation instant")
+	}
+	if d.fail == "dirty" {
+		return 0, nil
+	}
+	return 1, d.failure("switch")
+}
+
+func TestPresentationActivation(t *testing.T) {
+	h := newHarness(t)
+	h.clock.Advance(24 * time.Hour)
+	order := []string{"begin", "candidate", "claims", "repair", "lock", "switch"}
+	for _, tc := range []struct {
+		step           string
+		n              int
+		active, failed bool
+	}{
+		{"begin", 1, false, true}, {"candidate", 2, false, true}, {"draining", 2, false, false}, {"active", 2, true, false},
+		{"claims", 3, false, true}, {"lost", 3, false, false}, {"repair", 4, false, true}, {"gap", 4, false, false},
+		{"busy", 5, false, false}, {"lock", 5, false, true}, {"rewind", 5, false, false},
+		{"switch", 6, false, true}, {"dirty", 6, false, false}, {"", 6, true, false},
+	} {
+		d := &presentationDB{fail: tc.step, real: clock.NewManual(t0)}
+		h.db.presentationQueries, h.svc.real = d, d.real
+		got, err := h.svc.ActivatePresentations(t.Context(), "current")
+		if got != tc.active || (err != nil) != tc.failed || !slices.Equal(d.calls, order[:tc.n]) {
+			t.Fatalf("%s: activated %t after %v, %v", tc.step, got, d.calls, err)
+		}
+	}
 }

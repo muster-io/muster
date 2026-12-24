@@ -93,14 +93,14 @@ func TestPresentationBackfillUpgrade(t *testing.T) {
 		cursor := scalar[int64](f, `SELECT after_group_id FROM message_profile_dirty
             WHERE org_id=$1 AND source='organization'`, f.org)
 		if !scalar[bool](f, `SELECT a.version=b.version AND a.replica_id<>b.replica_id
-             AND a.message_profile_phase=0 AND b.message_profile_phase=1
+             AND a.message_profile_phase=0 AND b.message_profile_phase=2
              FROM replicas a,replicas b WHERE a.replica_id=$1 AND b.replica_id=$2`, oldID, currentID) ||
 			cursor != ids[n-2] || status["legacy_replicas"] != float64(1) || status["draining"] != float64(1) ||
 			status["missing_presentations"] != float64(1) || status["alert_groups"] != float64(n) ||
 			scalar[int](f, "SELECT count(*) FROM alert_group_presentations WHERE org_id=$1", f.org) != n-1 {
 			t.Fatalf("cursor=%d, registrations and committed batch: %v", cursor, status)
 		}
-		t.Logf("same label dev, support 0/1, checkpoint=%d, status=%v", cursor, status)
+		t.Logf("same label dev, support 0/2, checkpoint=%d, status=%v", cursor, status)
 		current.Crash(t)
 		last.release()
 		if f.observe("after candidate crash", 0) != before {

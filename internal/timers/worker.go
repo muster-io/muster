@@ -117,7 +117,7 @@ func (s pgStore) Claim(ctx context.Context, l db.Lease, orgID int64, kinds []str
 func (s pgStore) Fire(ctx context.Context, l db.Lease, orgID int64, t Timer, h Handler) (func(context.Context),
 	error) {
 	var after func(context.Context)
-	err := pgx.BeginFunc(ctx, s.begin, func(tx pgx.Tx) error {
+	err := db.Write(ctx, s.begin, func(tx pgx.Tx) error {
 		after = nil
 		q := s.queries(tx)
 		held, err := q.HoldsTimer(ctx, dbgen.HoldsTimerParams{OrgID: orgID, ID: t.ID, Owner: l.Owner,

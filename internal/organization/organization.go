@@ -262,7 +262,7 @@ type pgSettings struct {
 }
 
 func (s pgSettings) InTx(ctx context.Context, f func(SettingsQueries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(newSettingsQueries(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(newSettingsQueries(tx)) })
 }
 
 // Service reads and changes the organization resource and the outbound address policy of the Organization.

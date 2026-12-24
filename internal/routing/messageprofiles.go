@@ -41,11 +41,19 @@ type presentation struct {
 	edits  []messageprofiles.LegacyChange
 }
 
-// SetMessageProfiles enables development reads and writes before delivery cutover.
+// SetMessageProfiles installs the profile resolver. A mixed installation
+// keeps the old columns authoritative until the locked switch commits.
 func (s *Service) SetMessageProfiles(profiles *messageprofiles.Service) { s.profiles = profiles }
 
-// A production write preserves candidate columns byte for byte. In development
-// read the parent in the Route query, including for every item of a list.
+func (s *Service) lockPresentation(ctx context.Context, q Queries) (bool, error) {
+	if s.profiles == nil {
+		return false, nil
+	}
+	return dbgen.New(q.DB()).LockRoutePresentation(ctx, s.orgID)
+}
+
+// Read the parent in the Route query, including for every item of a list.
+// While it is absent, preserve the new columns byte for byte.
 func (s *Service) readPresentation(rt *Route, row dbgen.GetRouteRow) error {
 	rt.presentation = presentation{id: row.MessageProfileID, raw: row.MessageOverrides}
 	if s.profiles == nil || !row.ProfilePublicID.Valid {
@@ -130,13 +138,6 @@ func layoutFromLegacy(v messageprofiles.Legacy, fallback MessageLayout) MessageL
 		layout.Fields = fallback.Fields
 	}
 	return layout
-}
-
-// CanShowProfileFields checks the original Information list before the
-// compatibility view can skip unsupported fields or substitute a fallback.
-func (l MessageLayout) CanShowProfileFields(names []string) bool {
-	l.Fields = layoutFields(names)
-	return len(l.Fields) == len(names) && l.Validate() == nil
 }
 
 func layoutFields(names []string) []LayoutField {
@@ -322,8 +323,8 @@ func (r Route) LegacyEdits() (messageprofiles.LegacyEdits, error) {
 	return messageprofiles.ResolveLegacyEdits(current, changes, fallback, compact)
 }
 
-// PinnedLayout keeps the representable C-38 settings while profile-aware
-// rendering is staged.
+// PinnedLayout keeps the representable C-38 settings for historical
+// groups and the frames of successful Route templates.
 func PinnedLayout(c messageprofiles.Channel, name string, previous messageprofiles.Legacy, compact *messageprofiles.Differences) MessageLayout {
 	v := messageprofiles.ProjectChannel(c, name, previous, compact)
 	return layoutFromLegacy(v, layoutFromLegacy(previous, DefaultMessageLayout()))

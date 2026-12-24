@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	// MessageProfilePhase advertises backfill support, independently of the displayed build version.
-	MessageProfilePhase = 1
+	// MessageProfilePhase advertises both readers, compatible writes
+	// during backfill and the transaction-local writer after activation.
+	MessageProfilePhase = 2
 
 	// KeyRecordRefresh is replica.key_record_refresh: how often a replica refreshes its record.
 	KeyRecordRefresh = 30 * time.Second

@@ -6,6 +6,7 @@
 package delivery_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,7 +19,29 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest"
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
 	mentionsdb "github.com/muster-io/muster/internal/mentions/dbgen"
+	"github.com/muster-io/muster/internal/messageprofiles"
 )
+
+func TestIntegrationStormProfileStyle(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newProfileQueue(t, s)
+		ctx, q := t.Context(), deliverydb.New(l.d.Pool)
+		l.exec(t, `UPDATE organizations SET message_status_styles =
+            jsonb_set(message_status_styles,'{storm}','{"emoji":"⚡","color":"#123456"}') WHERE id=$1`, l.orgID)
+		if raw, err := q.GetStormStyle(ctx, l.orgID); err != nil || raw != nil {
+			t.Fatalf("style visible before activation: %s %v", raw, err)
+		}
+		finishProfileBackfill(t, l)
+		if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active {
+			t.Fatalf("activation: %v %v", active, err)
+		}
+		var style messageprofiles.StatusStyle
+		raw, err := q.GetStormStyle(ctx, l.orgID)
+		if err != nil || json.Unmarshal(raw, &style) != nil || style.Emoji != "⚡" || style.Color != "#123456" {
+			t.Fatalf("active style: %s %v", raw, err)
+		}
+	})
+}
 
 // TestEnsureStormSummaryRevives is C-11.FR-6 on PostgreSQL: EnsureStormSummary of a Storm summary that left its
 // Destination — retired after it was published, or withheld before — publishes it afresh, as RejoinDelivery does a

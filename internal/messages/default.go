@@ -350,11 +350,8 @@ func (r *Renderer) compactBody(m *Message, src *Source, markup Markup, layout La
 		return nil
 	}
 	line, fail := r.alertsLine(src, markup, false)
-	if fail != nil {
-		return fail
-	}
 	m.AlertsLine = line
-	return nil
+	return fail
 }
 
 // keyLabels are item 4 (C-29.FR-2): each label of the Route's "Labels in the message", in its order, as its value when
@@ -510,16 +507,28 @@ func (r *Renderer) alertsLine(src *Source, markup Markup, always bool) (*AlertsL
 		return out, nil
 	}
 	group, loc := r.groupData(src), location(src.TimeZone)
+	var failure *Failure
 	for _, a := range listed {
 		start := r.real.Now()
 		text, err := r.execute(TemplateLine, *t, SafeLine(alertData(a, loc), group, markup))
 		observe(TemplateLine, r.real.Now().Sub(start))
 		if err != nil {
-			return nil, &Failure{Template: TemplateLine, Error: sandboxError(err)}
+			failure = &Failure{Template: TemplateLine, Error: sandboxError(err)}
+			if always || src.presentation == nil || !src.presentation.Legacy {
+				return nil, failure
+			}
+			// Keep the C-38 position and every successful sibling. The
+			// identifying label passed this channel's exclusion check.
+			replacement := T(language(src.Route.Language), "profile.fallback", nil)
+			if v := a.Labels[label]; label != "" && v != "" {
+				replacement = Value(label) + ": " + Value(v)
+			}
+			out.Lines = append(out.Lines, AlertLine{Text: replacement, Resolved: !a.Firing})
+			continue
 		}
 		out.Lines = append(out.Lines, AlertLine{Text: Neutralize(text), Resolved: !a.Firing, Markup: markup})
 	}
-	return out, nil
+	return out, failure
 }
 
 // distinct are the distinct values of each label, in natural order, at most AlertsListed per label.

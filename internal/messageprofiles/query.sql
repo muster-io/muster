@@ -185,6 +185,10 @@ WHERE org_id = @org_id AND message_profile_id = @profile_id::bigint AND deleted_
 DELETE FROM message_profiles
 WHERE org_id = @org_id AND id = @id AND version = @expected AND system_key IS NULL;
 
+-- name: ProfilesReady :one
+-- Availability is safe to expose without any operator information.
+SELECT (phase = 'active')::boolean FROM message_profile_upgrade WHERE org_id = @org_id;
+
 -- name: ReadProfileUpgrade :one
 -- Only the status operation counts the complete backlog. The worker itself
 -- reads one checkpoint and at most one batch. An unknown lease owner, even
@@ -207,10 +211,12 @@ WITH live AS (
 )
 SELECT u.phase, progress.total, progress.missing,
        (SELECT count(*) FROM message_profile_dirty d WHERE d.org_id = @org_id) AS dirty_sources,
-       (SELECT count(*) FROM live WHERE message_profile_phase = 0) AS legacy_replicas,
-       (NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= @live_since::timestamptz))::integer AS draining,
+       (SELECT count(*) FROM live WHERE message_profile_phase < 2) AS legacy_replicas,
+       (u.writer_since IS NULL OR u.writer_since > @live_since::timestamptz OR NOT EXISTS (
+           SELECT FROM message_profile_drain drain
+           WHERE drain.registered AND drain.refreshed_at <= @live_since::timestamptz))::integer AS draining,
        (SELECT count(*) FROM claims c WHERE NOT EXISTS
-          (SELECT FROM live r WHERE r.message_profile_phase >= 1
+          (SELECT FROM live r WHERE r.message_profile_phase >= 2 AND r.replica_id <> ''
              AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan')))) AS legacy_leases
 FROM message_profile_upgrade u CROSS JOIN progress
 WHERE u.org_id = @org_id;

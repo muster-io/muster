@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/integrations"
@@ -155,7 +156,10 @@ func (f *profileFixture) start(parts ...templatePart) *ProfileAttempt {
 
 func (f *profileFixture) queue(a *ProfileAttempt) {
 	f.t.Helper()
-	if err := f.r.QueueProfileAttempt(f.t.Context(), f.pool, a); err != nil {
+	ctx := f.t.Context()
+	if err := db.Write(ctx, f.pool, func(tx pgx.Tx) error {
+		return f.r.QueueProfileAttempt(ctx, tx, a)
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 }

@@ -2443,22 +2443,18 @@ UPDATE pages SET state = 'not_delivered', ended_at = @at::timestamptz
 WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND id = ANY(@ids::bigint[])
   AND kind = 'direct_message' AND state = 'pending';
 
--- Every creation runs this in the same transaction as InsertGroup. A missing
--- registration is never evidence that an old writer has finished draining.
+-- The phase lock precedes the choice of presentation. A transaction that
+-- waited for the switch reads the committed phase under READ COMMITTED.
 -- name: StartPresentation :one
-SELECT set_config('muster.message_profile_writer', '1', true)::text AS writer,
-       (NOT @development::boolean OR
-        EXISTS (SELECT FROM replicas WHERE message_profile_phase = 0 AND refreshed_at > @live_since::timestamptz) OR
-        NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= @live_since::timestamptz))::boolean AS legacy
+SELECT (phase = 'backfill')::boolean AS legacy
 FROM message_profile_upgrade
-WHERE org_id = @org_id AND phase = 'backfill'
+WHERE org_id = @org_id
 FOR KEY SHARE;
 
 -- name: LockPresentationBatch :one
 -- One batch per Organization on any replica. The lock is compatible with source
 -- writers' KEY SHARE locks. A crash releases it with the uncommitted checkpoint.
 SELECT u.org_id FROM message_profile_upgrade u
-CROSS JOIN (SELECT set_config('muster.message_profile_writer', '1', true)) writer
 WHERE u.org_id = @org_id AND u.phase = 'backfill'
   AND EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = @org_id)
 FOR NO KEY UPDATE OF u SKIP LOCKED;
@@ -2586,10 +2582,8 @@ SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_r
 FROM alert_group_presentations p
 LEFT JOIN alert_group_presentation_changes c ON c.org_id = @org_id AND c.alert_group_id = p.alert_group_id
 WHERE p.org_id = @org_id AND p.alert_group_id = @alert_group_id
-  -- A legacy backfill copy can lag a compatible Route edit. Continue using
-  -- the preceding reader until the copy has actually become authoritative.
-  AND (NOT p.legacy OR EXISTS (SELECT FROM message_profile_upgrade u
-       WHERE u.org_id = @org_id AND u.phase = 'active'));
+  AND EXISTS (SELECT FROM message_profile_upgrade u
+              WHERE u.org_id = @org_id AND u.phase = 'active');
 
 -- name: WakePresentationRoute :exec
 -- LockPresentationWork serializes this insert with the last batch, even
@@ -2625,3 +2619,96 @@ WHERE c.org_id = @org_id AND c.work_route_id = @from_route_id
   AND g.org_id = @org_id AND g.id = c.alert_group_id
   AND g.moved_from_route_id = @from_route_id AND g.route_id = @to_route_id
   AND c.applied_revision < c.desired_revision;
+
+-- name: PresentationCandidate :one
+-- Keep the retained summary scan and exclusive lock out of the normal
+-- poll while an earlier reader is live or the safety interval is open.
+SELECT u.phase, u.claim_revision,
+       (u.phase = 'backfill' AND u.writer_since IS NOT NULL
+        AND u.writer_since <= @live_since::timestamptz
+        AND EXISTS (SELECT FROM message_profile_drain d
+                    WHERE d.registered AND d.refreshed_at <= @live_since)
+        AND EXISTS (SELECT FROM replicas r WHERE r.replica_id = @replica_id::text
+                    AND r.message_profile_phase >= 2 AND r.refreshed_at > @live_since)
+        AND NOT EXISTS (SELECT FROM replicas r
+                        WHERE r.message_profile_phase < 2 AND r.refreshed_at > @live_since)
+        AND NOT EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = @org_id)
+       )::boolean AS eligible
+FROM message_profile_upgrade u
+WHERE u.org_id = @org_id;
+
+-- name: RepairPresentationGap :execrows
+-- Do the anti-join without the exclusive phase lock. Every concurrent
+-- insertion or removal of a retained group's document leaves either a
+-- complete pin or a dirty checkpoint. Repair a pre-existing hole by
+-- restarting the bounded sweep, never by copying all groups at once.
+WITH gap AS (
+    SELECT g.org_id
+    FROM alert_groups g
+    JOIN message_profile_upgrade u ON u.org_id = @org_id AND u.phase = 'backfill'
+    WHERE g.org_id = @org_id AND NOT EXISTS (
+        SELECT FROM alert_group_presentations p WHERE p.org_id = @org_id AND p.alert_group_id = g.id)
+    LIMIT 1 FOR KEY SHARE OF u
+)
+INSERT INTO message_profile_dirty (org_id, source, source_id)
+SELECT @org_id::bigint, 'organization', @org_id::bigint FROM gap
+ON CONFLICT (org_id, source, source_id) DO UPDATE
+SET revision = message_profile_dirty.revision + 1, after_group_id = 0
+WHERE message_profile_dirty.org_id = @org_id;
+
+-- name: RetainedPresentationClaims :one
+-- An outstanding call can have a lease after the row leaves the
+-- pending index. Read history before locking the phase. The claim
+-- revision was read before this snapshot. Keep at most one
+-- deadline per live owner and never take the lock with unknown owners.
+WITH held AS (
+    SELECT d.lease_owner, d.lease_until FROM deliveries d
+    WHERE d.org_id = @org_id AND d.state <> 'pending' AND d.lease_until > @real_now::timestamptz
+    UNION ALL SELECT t.lease_owner, t.lease_until FROM thread_replies t
+    WHERE t.org_id = @org_id AND t.state NOT IN ('pending','collecting') AND t.lease_until > @real_now
+), owners AS (
+    SELECT coalesce(h.lease_owner, '') AS owner, max(h.lease_until) AS deadline FROM held h GROUP BY h.lease_owner
+)
+SELECT coalesce(jsonb_object_agg(o.owner, o.deadline) FILTER (WHERE r.replica_id IS NOT NULL), '{}')::jsonb AS retained,
+       coalesce(bool_and(r.replica_id IS NOT NULL), true)::boolean AS supported
+FROM owners o LEFT JOIN replicas r ON r.replica_id = o.owner AND o.owner <> ''
+    AND r.refreshed_at > @live_since::timestamptz AND r.message_profile_phase >= 2;
+
+-- name: LockPresentationActivation :one
+-- This must be a separate statement from ActivatePresentations. A prior
+-- writer can commit after the snapshot taken by this command.
+SELECT org_id FROM message_profile_upgrade WHERE org_id = @org_id AND phase = 'backfill'
+FOR UPDATE SKIP LOCKED;
+
+-- name: ActivatePresentations :execrows
+-- Registration, removal and every protected write take KEY SHARE before
+-- commit. Read pending work through its partial indexes. The retained
+-- deadlines still describe all other states only at the same revision.
+WITH live AS (
+    SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > @live_since::timestamptz
+), claims AS (
+    SELECT d.lease_owner, false AS ingest FROM deliveries d
+    WHERE d.org_id = @org_id AND d.state = 'pending' AND d.lease_until > @real_now::timestamptz
+    UNION ALL SELECT t.lease_owner, false FROM thread_replies t
+    WHERE t.org_id = @org_id AND t.state IN ('pending','collecting') AND t.lease_until > @real_now
+    UNION ALL SELECT c.key, false FROM jsonb_each_text(@retained::jsonb) c WHERE c.value::timestamptz > @real_now
+    UNION ALL SELECT w.leased_by, false FROM open_group_updates w WHERE w.org_id = @org_id AND w.lease_until > @real_now
+    UNION ALL SELECT m.lease_owner, false FROM timers m WHERE m.org_id = @org_id AND m.lease_until > @real_now
+    UNION ALL SELECT i.lease_owner, true FROM ingest_claims i WHERE i.org_id = @org_id AND i.lease_until > @real_now
+)
+UPDATE message_profile_upgrade u SET phase = 'active'
+WHERE u.org_id = @org_id AND u.phase = 'backfill'
+  AND u.claim_revision = @claim_revision::bigint
+  AND jsonb_typeof(@retained::jsonb) = 'object'
+  AND current_setting('muster.message_profile_writer', true) = '2'
+  AND u.writer_since <= @live_since
+  AND EXISTS (SELECT FROM message_profile_drain d WHERE d.registered AND d.refreshed_at <= @live_since)
+  AND EXISTS (SELECT FROM live WHERE replica_id = @replica_id::text AND message_profile_phase >= 2)
+  AND NOT EXISTS (SELECT FROM live WHERE message_profile_phase < 2)
+  AND NOT EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = @org_id)
+  AND NOT EXISTS (SELECT FROM open_group_updates w
+                  WHERE w.org_id = @org_id AND NOT w.presentation_work
+                    AND w.kind IN ('route_message_labels', 'route_message_settings', 'organization_message_settings'))
+  AND NOT EXISTS (SELECT FROM claims c WHERE NOT EXISTS (
+      SELECT FROM live r WHERE r.message_profile_phase >= 2 AND r.replica_id <> ''
+        AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan'))));

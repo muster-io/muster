@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/clock"
 )
@@ -37,6 +38,13 @@ func TestLeaseParams(t *testing.T) {
 type fakeTx struct {
 	pgx.Tx
 	committed, rolledBack bool
+	writer                bool
+	markErr               error
+}
+
+func (t *fakeTx) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	t.writer = sql == "SET LOCAL muster.message_profile_writer = '2'" && len(args) == 0
+	return pgconn.CommandTag{}, t.markErr
 }
 
 func (t *fakeTx) Commit(context.Context) error {
@@ -52,15 +60,16 @@ func (t *fakeTx) Rollback(context.Context) error {
 }
 
 type fakeBeginner struct {
-	tx  *fakeTx
-	err error
+	markErr error
+	tx      *fakeTx
+	err     error
 }
 
 func (b *fakeBeginner) Begin(context.Context) (pgx.Tx, error) {
 	if b.err != nil {
 		return nil, b.err
 	}
-	b.tx = &fakeTx{}
+	b.tx = &fakeTx{markErr: b.markErr}
 	return b.tx, nil
 }
 
@@ -72,8 +81,8 @@ func TestClaim(t *testing.T) {
 	b := &fakeBeginner{}
 	var got ClaimParams
 	rows, err := Claim(t.Context(), b, l, 3, func(_ context.Context, tx pgx.Tx, p ClaimParams) ([]int64, error) {
-		if tx != b.tx {
-			t.Error("the claim ran outside the transaction")
+		if tx != b.tx || !b.tx.writer {
+			t.Error("the claim ran outside the marked transaction")
 		}
 		got = p
 		return []int64{1, 2}, nil
@@ -158,4 +167,22 @@ func TestPoller(t *testing.T) {
 		t.Error("a round ran after the context ended")
 		return nil
 	})
+}
+
+func TestWriteOne(t *testing.T) {
+	fail := errors.New("writer setup failed")
+	b := &fakeBeginner{markErr: fail}
+	run := func(tx pgx.Tx) (int, error) {
+		if tx != b.tx || !b.tx.writer || b.tx.markErr != nil {
+			t.Fatal("query outside a marked transaction")
+		}
+		return 5, nil
+	}
+	if value, err := WriteOne(t.Context(), b, run); !errors.Is(err, fail) || value != 0 || !b.tx.rolledBack {
+		t.Fatalf("failure returned %v, %v, rollback %v", value, err, b.tx.rolledBack)
+	}
+	b.markErr = nil
+	if value, err := WriteOne(t.Context(), b, run); err != nil || value != 5 || !b.tx.committed {
+		t.Fatalf("write returned %v, %v, commit %v", value, err, b.tx.committed)
+	}
 }

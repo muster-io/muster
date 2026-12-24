@@ -25,9 +25,9 @@ import (
 	"github.com/muster-io/muster/internal/templates"
 )
 
-// MessageProfiles is the Organization's catalogue. A nil service keeps these
-// operations unavailable outside development mode until the transition.
+// MessageProfiles is the Organization's catalogue.
 type MessageProfiles interface {
+	Ready(context.Context) (bool, error)
 	CheckDraft(context.Context, messageprofiles.DraftAccess) error
 	ChangeProfile(context.Context, messageprofiles.ImpactRequest) (messageprofiles.Impact, error)
 	Create(context.Context, messageprofiles.Requester, messageprofiles.Creation) (messageprofiles.Profile, error)
@@ -36,13 +36,29 @@ type MessageProfiles interface {
 	Get(ctx context.Context, id string) (messageprofiles.Profile, error)
 }
 
+// A successful check is stable for the remainder of the request because
+// activation is one-way. Never cache a negative result across requests.
+func (s *Server) requireProfiles(ctx context.Context) error {
+	if s.messageProfiles == nil {
+		return errNotImplemented
+	}
+	ready, err := s.messageProfiles.Ready(ctx)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return errNotImplemented
+	}
+	return nil
+}
+
 const messageProfilesCursor = "message-profiles"
 
 // ListMessageProfiles returns one page and the presentation defaults from the same read.
 func (s *Server) ListMessageProfiles(ctx context.Context, req gen.ListMessageProfilesRequestObject) (
 	gen.ListMessageProfilesResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	var after idKey
 	if ok, err := decodeCursor(req.Params.Cursor, messageProfilesCursor, &after); err != nil {
@@ -81,8 +97,8 @@ func messageProfileSummaryOf(p messageprofiles.Summary) gen.MessageProfileSummar
 // GetMessageProfile returns the saved document, with the same ETag as the summary.
 func (s *Server) GetMessageProfile(ctx context.Context, req gen.GetMessageProfileRequestObject) (
 	gen.GetMessageProfileResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	p, err := s.messageProfiles.Get(ctx, req.ProfileId)
 	if err != nil {
@@ -190,8 +206,8 @@ func profileRequester(ctx context.Context, read bool) (messageprofiles.Requester
 
 // CreateMessageProfile creates a new document or copies an authorized source.
 func (s *Server) CreateMessageProfile(ctx context.Context, req gen.CreateMessageProfileRequestObject) (gen.CreateMessageProfileResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	b := req.Body
 	if b == nil {
@@ -219,8 +235,8 @@ func (s *Server) CreateMessageProfile(ctx context.Context, req gen.CreateMessage
 
 // UpdateMessageProfile also reads the document, including on metadata-only writes.
 func (s *Server) UpdateMessageProfile(ctx context.Context, req gen.UpdateMessageProfileRequestObject) (gen.UpdateMessageProfileResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	by, err := profileRequester(ctx, true)
 	if err != nil {
@@ -316,8 +332,8 @@ type renderedDraft struct {
 // renderDraft shares the reference checks, samples, layer resolution and
 // renderer. Only a test binds the preview to a specific posting address.
 func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string) (*renderedDraft, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	if b == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
@@ -693,8 +709,8 @@ func profileSources(in map[string]messageprofiles.Layer) gen.ProfileSources {
 
 // AnalyzeMessageProfileChange lists the actual choices before any write.
 func (s *Server) AnalyzeMessageProfileChange(ctx context.Context, req gen.AnalyzeMessageProfileChangeRequestObject) (gen.AnalyzeMessageProfileChangeResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	if req.Body == nil {
 		return nil, errBodyMissing
@@ -712,8 +728,8 @@ func (s *Server) AnalyzeMessageProfileChange(ctx context.Context, req gen.Analyz
 
 // ApplyMessageProfileChange recomputes the analysis inside the write transaction.
 func (s *Server) ApplyMessageProfileChange(ctx context.Context, req gen.ApplyMessageProfileChangeRequestObject) (gen.ApplyMessageProfileChangeResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return nil, err
 	}
 	if req.Body == nil {
 		return nil, errBodyMissing

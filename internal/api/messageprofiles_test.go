@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -25,6 +26,8 @@ const (
 )
 
 type fakeProfiles struct {
+	backfill     bool
+	readyErr     error
 	access       *messageprofiles.DraftAccess
 	change       *messageprofiles.ImpactRequest
 	created      []messageprofiles.Creation
@@ -36,6 +39,10 @@ type fakeProfiles struct {
 	profile      messageprofiles.Profile
 	after        int64
 	limit, reads int
+}
+
+func (f *fakeProfiles) Ready(context.Context) (bool, error) {
+	return !f.backfill, f.readyErr
 }
 
 func (f *fakeProfiles) List(_ context.Context, after int64, limit int) (messageprofiles.Page, error) {
@@ -103,6 +110,31 @@ func TestMessageProfileReads(t *testing.T) {
 	if f.reads != 4 {
 		t.Errorf("%d reads, want four", f.reads)
 	}
+}
+
+func TestMessageProfileReadiness(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"message-profiles:read"}
+	f := &fakeProfiles{backfill: true}
+	x.srv.messageProfiles = f
+	me := func(ready bool) {
+		t.Helper()
+		a := x.call(t, http.MethodGet, "/api/v1/me", "", "Cookie", "viewer-cookie")
+		if a.status != http.StatusOK || a.json(t)["message_profiles_ready"] != ready || len(a.json(t)["permissions"].([]any)) != 2 {
+			t.Fatalf("getMe = %d %s", a.status, a.body)
+		}
+	}
+	me(false)
+	if a := x.call(t, http.MethodGet, profilesURL, "", "Cookie", viewerCookie); a.status != http.StatusForbidden || f.reads != 0 {
+		t.Fatalf("unprivileged catalogue = %d %s", a.status, a.body)
+	}
+	if a := x.as(t, fullToken, http.MethodGet, profilesURL, ""); a.status != http.StatusNotImplemented || f.reads != 0 {
+		t.Fatalf("mixed catalogue = %d %s", a.status, a.body)
+	}
+	f.backfill = false
+	me(true)
+	f.readyErr = errors.New("unavailable")
+	me(false)
 }
 
 func TestMessageProfilePermissionAndActivation(t *testing.T) {

@@ -912,14 +912,26 @@ func TestThreadMixedWriters(t *testing.T) {
 
 func TestProfileThreadCompactPointer(t *testing.T) {
 	for _, active := range []bool{false, true} {
-		e, _, _ := publishedWindowed(t)
+		e, d, _ := publishedWindowed(t)
 		e.business.Set(business0.Add(11 * time.Minute))
 		e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
 		e.acknowledged(t, 2)
-		renderer := &messages.Renderer{}
+		// The restarted worker sees the queued Root. A renderer connected
+		// after enqueue cannot tell whether that message had profile blocks.
 		if active {
-			renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) { return nil, nil })
+			m, err := messages.ReadStoredMessage(d.payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Blocks = []messages.ProfileBlock{{ID: "heading", Kind: "heading",
+				Header: &messages.HeaderBlock{Text: m.Lines[0], ShowNumber: true, ShowTitle: true}}}
+			d.payload = m.StoredMessage()
 		}
+		renderer := &messages.Renderer{}
+		renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) {
+			t.Error("pointer looked up a new presentation")
+			return nil, nil
+		})
 		e.w.Renderer = delivery.MessageRenderer{Renderer: renderer}
 		e.round(t)
 		calls := e.rec.Calls()
@@ -927,7 +939,8 @@ func TestProfileThreadCompactPointer(t *testing.T) {
 			t.Fatalf("calls %s", callMethods(calls))
 		}
 		reply := calls[1]
-		if reply.Loudness != groups.Quiet || len(reply.Mentions) != 0 || len(reply.Message.Buttons) != 0 || !strings.Contains(textOf(reply), "https://chat.example.org/m/m2") ||
+		if reply.Root.MessageID != "m1" || reply.Root.ThreadAnchorID != "t-1" ||
+			reply.Loudness != groups.Quiet || len(reply.Mentions) != 0 || len(reply.Message.Buttons) != 0 || !strings.Contains(textOf(reply), "https://chat.example.org/m/m2") ||
 			active && (len(reply.Message.Blocks) != 1 || reply.Message.Blocks[0].Source != messages.Republication) ||
 			!active && len(reply.Message.Blocks) != 0 {
 			t.Fatalf("active=%t: %+v", active, reply)

@@ -7,6 +7,8 @@ import type { Theme } from './theme';
 import type { User } from './user';
 
 export interface Me {
+  /** True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts. */
+  message_profiles_ready?: boolean;
   user: User;
   /** Effective Permissions of the caller, narrowed by the token if one is used. */
   permissions: Permission[];

@@ -190,7 +190,7 @@ func (w *Worker) windowHold(ctx context.Context, org int64, d Destination, win *
 func (w *Worker) pointerMessage(m Message, link string) Message {
 	reply := Message{Kind: messages.KindReply, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour,
 		Lines: []string{messages.T(m.Language, "reply.pointer", messages.Args{"link": link})}, Buttons: []messages.Button{}}
-	if renderer, ok := w.Renderer.(MessageRenderer); ok && renderer.UsesPinnedPresentations() {
+	if m.HasProfile() || len(m.Blocks) > 0 {
 		messages.StructureThread(&reply, messages.Republication)
 	}
 	return reply

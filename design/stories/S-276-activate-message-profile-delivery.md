@@ -7,6 +7,87 @@ layer: L2
 depends_on: [S-301, S-270, S-271, S-272, S-273, S-256, S-239]
 covers: [C-44.FR-22, C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22, C-12.FR-1, C-12.FR-6]
 files_touched:
+  - internal/delivery/threads_test.go
+  - internal/messages/default.go
+  - internal/messageprofiles/projection.go
+  - internal/messageprofiles/projection_test.go
+  - internal/routing/messageprofiles_test.go
+  - internal/api/messageprofiles_test.go
+  - internal/runtime/runtime_test.go
+  - internal/api/system.go
+  - internal/groups/move.go
+  - internal/delivery/editwindow.go
+  - internal/delivery/enqueue.go
+  - internal/messages/profiletemplates_test.go
+  - internal/messages/profilethread_test.go
+  - internal/bridge/envelope.go
+  - internal/mattermost/layout.go
+  - internal/messages/profileheading.go
+  - internal/db/db_test.go
+  - internal/delivery/rounds_test.go
+  - internal/gateways/calls.go
+  - internal/integrations/integrations.go
+  - internal/messages/templatefailures_integration_test.go
+  - internal/routing/routes_integration_test.go
+  - internal/delivery/profile_integration_test.go
+  - internal/accountlinks/accountlinks.go
+  - internal/connections/connections.go
+  - internal/destinations/delete.go
+  - internal/escalation/chains.go
+  - internal/ingest/worker.go
+  - internal/keyring/rotate.go
+  - internal/links/lookup.go
+  - internal/maintenance/windows.go
+  - internal/notificationrules/rules.go
+  - internal/outgoingheartbeat/sender.go
+  - internal/teams/teams.go
+  - internal/timers/worker.go
+  - internal/tokens/tokens.go
+  - internal/users/admin.go
+  - internal/users/users.go
+  - internal/db/claim_test.go
+  - internal/delivery/gate_test.go
+  - internal/delivery/worker_test.go
+  - internal/delivery/pages.go
+  - internal/timers/worker_test.go
+  - internal/messages/render_test.go
+  - design/stories/README.md
+  - design/stories/S-287-mark-test-destinations.md
+  - design/stories/S-288-editor-test-root-sessions.md
+  - design/stories/S-295-retain-message-profile-versions.md
+  - design/db/schema.md
+  - internal/db/migrations/0095_profile_activation.up.sql
+  - internal/db/migrations/0095_profile_activation.down.sql
+  - internal/db/migrate_test.go
+  - internal/db/profilewriter.go
+  - internal/db/claim.go
+  - internal/keyring/replicas.go
+  - internal/keyring/replicas_test.go
+  - internal/messageprofiles/query.sql
+  - internal/messageprofiles/profiles.go
+  - internal/messageprofiles/upgrade_test.go
+  - internal/groups/query.sql
+  - internal/groups/presentationchanges.go
+  - internal/groups/presentationchanges_test.go
+  - internal/groups/presentation_integration_test.go
+  - internal/groups/presentationchanges_integration_test.go
+  - internal/groups/presentation_test.go
+  - internal/routing/query.sql
+  - internal/routing/messageprofiles.go
+  - internal/routing/routes.go
+  - internal/organization/organization.go
+  - internal/messages/templatefailures.go
+  - internal/messages/profiletemplates.go
+  - internal/messages/profilelinks.go
+  - internal/messages/profilelinks_test.go
+  - internal/delivery/delivery.go
+  - internal/api/routes.go
+  - internal/api/profile.go
+  - internal/api/organization.go
+  - test/upgrade/presentations_test.go
+  - test/upgrade/legacy_test.go
+  - test/upgrade/rolling_test.go
+  - test/e2e/pin_alert_group_presentation_test.go
   - internal/runtime/runtime.go
   - internal/api/server.go
   - internal/runtime/bootstrap.go
@@ -34,6 +115,7 @@ files_touched:
   - test/load/profile_test.go
   - Makefile
   - api/openapi.yaml
+  - api/embed_test.go
   - api/README.md
   - internal/api/problem.go
   - internal/api/server_test.go
@@ -67,21 +149,29 @@ issue: 1005
 
 ## Contracts
 
+- `getMe` and `updateMe` return the optional boolean `Me.message_profiles_ready`. Absent means false. Only committed activation makes it true. It confers no permission. The existing `getMessageProfileUpgradeStatus` and its counts still require `system-status:read`. Before activation, new operations and new input variants return 501. Legacy inputs keep their original permissions and output.
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-22, C-44.FR-31, C-44.FR-32, C-44.FR-34, C-44.AC-22.
 - `message_profile_upgrade`, `alert_group_presentations`, `open_group_updates`, `deliveries`, `thread_replies`, `Desired state`, `C-11`, `C-29.FR-2`, `C-38.FR-14`, `NFR-1 through NFR-3`.
 - Use flat domain packages and scoped queries. For a new operation update OpenAPI before generation. For a database change use expand/contract, update the schema and do not edit an applied migration.
 
 ## Steps
 
-1. Describe the input, response, permissions and problem variants in the specification. Regenerate and check compatibility with an existing request.
-2. Connect the dispatcher and delivery renderer to the pinned document and accepted overrides. Exercise real events against each native adapter and Bridge with old and new payloads. Keep separate expected results in TestCompactLayout, TestBridgeLayout, TestLayoutPreview, TestLayoutTestMessage and TestBridgeAttachedLine. Apply only the configured Storm style to a Storm summary. Compare its text, batching and notification effects before and after. Verify the old Desired state hash and compare the new blocks after a restart.
-3. Prove the successful and refused or degraded cases in `web/e2e/route-message-layout-preview.spec.ts`. Compare observed side effects with the acceptance statements. Finish with `make ci test-integration e2e upgrade-check`.
+1. Correct this contract, the migration register, schema and API first. Expand with 0095. Regenerate the clients, server and queries. Check up, down and up on separate PostgreSQL 14 and 17 databases, the old and new registration cases and the previous API shape. Check that the driver applies 0095 and rejects a newer schema.
+2. Protect every transaction that writes the guarded data, including short single-statement claims, renewal, provisioning, cleanup and shared template result processing. Test writer 2 with registration support still below 2. In Page tests distinguish transaction setup from writing Account link status, including failures and replays. Exercise competing transactions in both orders. Check all readiness predicates. Count live leases even on withheld and retired deliveries. Scan historical states outside the exclusive lock and check the observed revision, owners and deadlines under the lock. Release and retry on new dirty work or a changed revision and resume after rollback.
+3. Connect the dispatcher, renderer, API and workers. Check readiness per request, including the optional settings and System status fields. Exercise movement with outstanding work, the original Thread path during backfill and notices captured on the active path. Verify the Storm glyph and attachment colour in the native formats. Advertise support 2 only with all paths ready. Test the real 0.2.5 upgrade and a fresh active installation separately. Preserve C-38 for earlier groups. Use profile blocks for new Compact and Detailed groups. Compare the legacy hash, the new blocks after restart and only the configured style change on a Storm summary.
+4. Verify all four channels and the existing Route editor. Check the load reports and large-group fixtures independently. Finish with `make ci test-integration e2e upgrade-check`.
 
 ## Verification
 
+Check the mixed catalogue with a token holding `message-profiles:read` (501) and an otherwise authenticated identity missing it (403). Check `TestProfileThreadCompactPointer` and `TestIntegrationProfileCompactPointer` with an expired Bridge edit window. After restart the pointer under the original Thread is Quiet and links to the new Root. Preserve an old queued plain pointer across activation and structure the pointer of an actual new Compact group.
+
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-Run make upgrade-check with the S-300 fixture and old queued work. In dev compare preview, C-38 and a saved equivalent on all fakes, then add and resolve an Alert and count edits by original ID. Include the existing Route preview Playwright spec in make e2e and compare the original assertion set with the profile path.
+Run `make upgrade-check` with the S-300 fixture and distinct executables. On PostgreSQL 14 and 17 pause 0.2.5 before and after first guard access, remove its registration and verify the real-clock drain, lost and expired owners, support 0 and 1, equal display labels, rollback, a late old write and a racing new group. Keep old retries, addresses, leases, operation keys and cursors. Move a pending delivery to withheld or retired with an outstanding response, release or expire that claim, change its owner, delete the row and return another row to pending. Exercise a change between the scan and switch. Record both real registration timestamps and the barrier before and after removal of the old binary. Only in the disposable fixture, backdate the two real-time drain timestamps to test expiry. Leave phase, claims and dirty work under the control of the actual worker. A publication without an answer follows C-11. Prove a clean restart and no delivery caused by activation. Verify no transaction-local writer survives commit or rollback on a reused connection.
+
+While mixed, save limit 3 on the candidate then 7 on 0.2.5. Check all channels, independent false and empty choices, legacy templates, the Default route and later Destinations. After activation exercise A at 3, B at 10, a language change with A closed and then both open, Reopen, independent resets, changed parent, moves and repeated claims.
+
+In dev compare a draft with two independently configured Labels blocks, an Alert line and both Route and channel changes through preview, test and the saved equivalent on all fakes. Add and resolve an Alert. Verify the original Root IDs and Thread addresses, Quiet edits, test markers and inert actions, template failure and recovery, Attach, Detach, Pages and gateway isolation. Compare the order, rendered text and serialized Desired state of a successful historical Line with 0.2.5. A failed Line substitutes only that Alert, preserves the channel failure and records recovery only on execution. Check an event with no visible rows in between. Keep separate legacy and active expectations in TestCompactLayout, TestBridgeLayout, TestLayoutPreview, TestLayoutTestMessage and TestBridgeAttachedLine. Include `web/e2e/route-message-layout-preview.spec.ts` and prove readiness without operator rights. Check the original request and the rejected draft separately on 0.2.5 and before activation. Check 1,001 Alerts, 3,000 links, link ownership after reductions and constant database and sandbox work across size candidates.
 
 **Required separate load evidence.** Run after the automated checks release their ports. Follow the two isolated environments in the nightly load job at the candidate revision. Start a fresh `muster dev` with fake Mattermost, wait for readiness, select the profile under test and run `make load-test` against it. Save the ingestion and handoff reports and stop this fixture. Separately start the compose example with the candidate image, the C-01.FR-15 database settings and its metrics listener bound to loopback. Confirm readiness and collect peak working sets while running `make load-test LOAD_TEST_FLAGS=-destination=none` with the compose test identity and metrics URL. Save both peaks and the sum, check the NFR-3 budget explicitly and tear down the isolated fixture. Compare 0.2.5 and both candidate presets on equivalent data. Missing samples do not pass. The extra large Alert Group case is measured separately.
 
@@ -93,6 +183,8 @@ None.
 
 ## Notes
 
+- S-271 took physical migration 0094. Use 0095 for the activation fence. Move only the three pending reservations of S-287, S-288 and S-295 and update the register. Record the contract changes for `stories-sync` in the pull request.
+- The original file list missed transactions outside delivery, registration, the schema, compatibility reads and the real upgrade fixtures. Keep the stages independently verifiable in one change. Publishing the support level separately could activate while a reader still uses live settings or a worker cannot record its outcome. Extend the explicit paths before touching each additional writer.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.
 - Suggested commit — `feat(messages): activate profiles and reconcile existing Root messages`.
 

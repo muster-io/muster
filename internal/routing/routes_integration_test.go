@@ -31,6 +31,11 @@ func TestIntegrationRouteMessageProfile(t *testing.T) {
 		if err := messageprofiles.Ensure(ctx, store, e.orgID, t0); err != nil {
 			t.Fatal(err)
 		}
+		// This fixture exercises profile-aware Route reads and writes after
+		// activation. The mixed phase reads only the old columns.
+		if _, err := e.d.Pool.Exec(ctx, "UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", e.orgID); err != nil {
+			t.Fatal(err)
+		}
 		c := clock.NewManual(t0)
 		profiles := messageprofiles.New(e.orgID, store).WithWrites(audit.NewWriter(logging.New(io.Discard, logging.LevelInfo), c), c, templates.New(c, clock.Real{}))
 		e.svc.SetMessageProfiles(profiles)

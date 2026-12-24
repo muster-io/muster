@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/db"
@@ -299,6 +300,10 @@ func (s *heldStore) WipeDestinationSecrets(context.Context, dbgen.WipeDestinatio
 }
 
 type heldTx struct{ pgx.Tx }
+
+func (heldTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
 
 func (heldTx) Commit(context.Context) error   { return nil }
 func (heldTx) Rollback(context.Context) error { return nil }

@@ -29,8 +29,8 @@ export const GetMessageProfileUpgradeStatusResponse = zod.object({
   "alert_groups": zod.int().min(getMessageProfileUpgradeStatusResponseAlertGroupsMin),
   "missing_presentations": zod.int().min(getMessageProfileUpgradeStatusResponseMissingPresentationsMin),
   "dirty_sources": zod.int().min(getMessageProfileUpgradeStatusResponseDirtySourcesMin).describe('Sources with unfinished batches or intervening changes.'),
-  "legacy_replicas": zod.int().min(getMessageProfileUpgradeStatusResponseLegacyReplicasMin).describe('Live replicas without support for this transition.'),
-  "draining": zod.int().min(getMessageProfileUpgradeStatusResponseDrainingMin).max(getMessageProfileUpgradeStatusResponseDrainingMax).describe('One during the initial or last removed replica\'s safety interval.'),
+  "legacy_replicas": zod.int().min(getMessageProfileUpgradeStatusResponseLegacyReplicasMin).describe('Live replicas with support below 2, including backfill-only replicas.'),
+  "draining": zod.int().min(getMessageProfileUpgradeStatusResponseDrainingMin).max(getMessageProfileUpgradeStatusResponseDrainingMax).describe('One while waiting for initial support 2 or for the safety interval after an earlier replica.'),
   "legacy_leases": zod.int().min(getMessageProfileUpgradeStatusResponseLegacyLeasesMin).describe('Unexpired claims whose owner has no live supporting registration.')
 })
 
@@ -106,7 +106,7 @@ export const ListMessageProfilesResponse = zod.object({
 })
 
 /**
- * Available in development mode during the transition. Requires message-profiles:write.
+ * Available after activation. Requires message-profiles:write.
  * Supply either an independent document or source_id. Copying additionally requires
  * message-profiles:read and rewrites every internal block ID and reference. A copy starts
  * with its own name, owner, management mark and content revision. An optional source_etag
@@ -278,7 +278,7 @@ export const GetMessageProfileResponse = zod.object({
 }))
 
 /**
- * Available in development mode during the transition. Requires both message-profiles:write
+ * Available after activation. Requires both message-profiles:write
  * and message-profiles:read because the response includes the saved document even for a rename.
  * Omitted fields are unchanged. A document replaces all saved presentation settings. A content
  * change increments content_revision. A rename or management mark changes only the ETag.
@@ -397,7 +397,7 @@ export const UpdateMessageProfileResponse = zod.object({
 }))
 
 /**
- * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * Available after activation. Requires message-profiles:read, the initiating
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -730,7 +730,7 @@ export const AnalyzeMessageProfileChangeResponse = zod.object({
 })
 
 /**
- * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * Available after activation. Requires message-profiles:read, the initiating
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -1067,7 +1067,7 @@ export const ApplyMessageProfileChangeResponse = zod.object({
 })
 
 /**
- * Available in development mode during the transition. Nothing is saved, queued or sent.
+ * Available after activation. Nothing is saved, queued or sent.
  * Requires templates:preview and the read permission of each referenced Message profile, Route,
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
  * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.

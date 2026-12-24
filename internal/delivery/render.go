@@ -110,6 +110,7 @@ type ReplyView struct {
 // received, Language the language of its Route and SnoozeSeconds its Route's Snooze durations, which the button set of
 // each Destination names (C-28.FR-8).
 type Roots struct {
+	backfill      bool
 	capture       func(*messages.ThreadEventData, messages.Markup) ([]byte, error)
 	Messages      map[messages.Markup]messages.Rendered
 	Failures      []messages.Failure
@@ -151,6 +152,7 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 	if err != nil {
 		return Roots{}, err
 	}
+	out.backfill = r.UsesPinnedPresentations() && !src.HasPresentation()
 	var rendered []string
 	failed := map[string]bool{}
 	for _, mk := range markups {

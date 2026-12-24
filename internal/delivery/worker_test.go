@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/clock"
@@ -211,6 +212,7 @@ type fakeDB struct {
 	mu sync.Mutex
 	// orgButtons is the Organization's button set as organizations.buttons stores it, nil for every button.
 	orgButtons []byte
+	stormStyle []byte
 	dests      map[int64]*fakeDest
 	routes     map[int64]fakeRoute
 	routeDests map[int64][]int64
@@ -2465,6 +2467,10 @@ func (t fakeTx) end() {
 		*t.done = true
 		t.b.open--
 	}
+}
+
+func (fakeTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
 }
 
 func (t fakeTx) Commit(context.Context) error {

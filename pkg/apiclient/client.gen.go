@@ -9386,6 +9386,9 @@ type MattermostLinkStarted struct {
 
 // Me defines model for Me.
 type Me struct {
+	// MessageProfilesReady True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts.
+	MessageProfilesReady *bool `json:"message_profiles_ready,omitempty"`
+
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
 
@@ -9943,13 +9946,13 @@ type MessageProfileUpgradeStatus struct {
 	// DirtySources Sources with unfinished batches or intervening changes.
 	DirtySources int64 `json:"dirty_sources"`
 
-	// Draining One during the initial or last removed replica's safety interval.
+	// Draining One while waiting for initial support 2 or for the safety interval after an earlier replica.
 	Draining int64 `json:"draining"`
 
 	// LegacyLeases Unexpired claims whose owner has no live supporting registration.
 	LegacyLeases int64 `json:"legacy_leases"`
 
-	// LegacyReplicas Live replicas without support for this transition.
+	// LegacyReplicas Live replicas with support below 2, including backfill-only replicas.
 	LegacyReplicas       int64 `json:"legacy_replicas"`
 	MissingPresentations int64 `json:"missing_presentations"`
 
@@ -11631,8 +11634,8 @@ type Route struct {
 	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout RouteMessageLayout `json:"message_layout"`
 
-	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-	// Until activation other builds omit it and return 501 on writes that include it.
+	// MessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation all servers omit it and return 501 on writes that include it.
 	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -11734,8 +11737,8 @@ type RouteInput struct {
 	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
 
-	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-	// Until activation other builds omit it and return 501 on writes that include it.
+	// MessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation all servers omit it and return 501 on writes that include it.
 	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -11838,8 +11841,8 @@ type RouteMessageLayoutField struct {
 // RouteMessageLayoutFieldName A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
 type RouteMessageLayoutFieldName string
 
-// RouteMessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-// Until activation other builds omit it and return 501 on writes that include it.
+// RouteMessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+// Until activation all servers omit it and return 501 on writes that include it.
 // A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 // A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 // of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -18771,7 +18774,7 @@ type ClientInterface interface {
 
 	// TestDestinationWithBody Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -18780,7 +18783,7 @@ type ClientInterface interface {
 
 	// TestDestination Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19175,7 +19178,7 @@ type ClientInterface interface {
 
 	// GetMe Read own profile
 	//
-	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`).
+	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
 	//
 	// Corresponds with GET /me (the `GetMe` operationId).
 	GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19621,7 +19624,7 @@ type ClientInterface interface {
 
 	// ApplyMessageProfileChangeWithBody Confirm a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -19641,7 +19644,7 @@ type ClientInterface interface {
 
 	// ApplyMessageProfileChange Confirm a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -19661,7 +19664,7 @@ type ClientInterface interface {
 
 	// AnalyzeMessageProfileChangeWithBody Analyze a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -19680,7 +19683,7 @@ type ClientInterface interface {
 
 	// AnalyzeMessageProfileChange Analyze a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -19699,7 +19702,7 @@ type ClientInterface interface {
 
 	// PreviewMessageProfileWithBody Resolve and preview a Message profile draft
 	//
-	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Available after activation. Nothing is saved, queued or sent.
 	// Requires templates:preview and the read permission of each referenced Message profile, Route,
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -19733,7 +19736,7 @@ type ClientInterface interface {
 
 	// PreviewMessageProfile Resolve and preview a Message profile draft
 	//
-	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Available after activation. Nothing is saved, queued or sent.
 	// Requires templates:preview and the read permission of each referenced Message profile, Route,
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -19781,7 +19784,7 @@ type ClientInterface interface {
 
 	// CreateMessageProfileWithBody Create or copy a Message profile
 	//
-	// Available in development mode during the transition. Requires message-profiles:write.
+	// Available after activation. Requires message-profiles:write.
 	// Supply either an independent document or source_id. Copying additionally requires
 	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
 	// with its own name, owner, management mark and content revision. An optional source_etag
@@ -19797,7 +19800,7 @@ type ClientInterface interface {
 
 	// CreateMessageProfile Create or copy a Message profile
 	//
-	// Available in development mode during the transition. Requires message-profiles:write.
+	// Available after activation. Requires message-profiles:write.
 	// Supply either an independent document or source_id. Copying additionally requires
 	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
 	// with its own name, owner, management mark and content revision. An optional source_etag
@@ -19820,7 +19823,7 @@ type ClientInterface interface {
 
 	// UpdateMessageProfileWithBody Edit a custom Message profile
 	//
-	// Available in development mode during the transition. Requires both message-profiles:write
+	// Available after activation. Requires both message-profiles:write
 	// and message-profiles:read because the response includes the saved document even for a rename.
 	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 	// change increments content_revision. A rename or management mark changes only the ETag.
@@ -19837,7 +19840,7 @@ type ClientInterface interface {
 
 	// UpdateMessageProfile Edit a custom Message profile
 	//
-	// Available in development mode during the transition. Requires both message-profiles:write
+	// Available after activation. Requires both message-profiles:write
 	// and message-profiles:read because the response includes the saved document even for a rename.
 	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 	// change increments content_revision. A rename or management mark changes only the ETag.
@@ -19900,14 +19903,14 @@ type ClientInterface interface {
 
 	// GetOrganization Read the Organization
 	//
-	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
+	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear after activation with `message-profiles:read`.
 	//
 	// Corresponds with GET /organization (the `GetOrganization` operationId).
 	GetOrganization(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UpdateOrganizationWithBody Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -19916,7 +19919,7 @@ type ClientInterface interface {
 
 	// UpdateOrganization Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -20102,7 +20105,7 @@ type ClientInterface interface {
 
 	// UpdateRouteWithBody Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -20111,7 +20114,7 @@ type ClientInterface interface {
 
 	// UpdateRoute Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -20127,7 +20130,7 @@ type ClientInterface interface {
 
 	// MoveOpenAlertGroups Move open Alert Groups to the Default route
 	//
-	// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. In isolated development the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
+	// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. After profile activation the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
 	//
 	// Corresponds with POST /routes/{route_id}/move-open-alert-groups (the `MoveOpenAlertGroups` operationId).
 	MoveOpenAlertGroups(ctx context.Context, routeId RouteId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20479,7 +20482,7 @@ type ClientInterface interface {
 
 	// DeleteTeam Delete a Team
 	//
-	// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
+	// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. After activation, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
 	//
 	// Corresponds with DELETE /teams/{team_id} (the `DeleteTeam` operationId).
 	DeleteTeam(ctx context.Context, teamId TeamId, params *DeleteTeamParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22057,7 +22060,7 @@ func (c *Client) CreateDestinationTestRunStep(ctx context.Context, destinationId
 
 // TestDestinationWithBody Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes any type of body and a specified content type.
 //
@@ -22076,7 +22079,7 @@ func (c *Client) TestDestinationWithBody(ctx context.Context, destinationId Dest
 
 // TestDestination Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23001,7 +23004,7 @@ func (c *Client) EndMaintenanceWindow(ctx context.Context, maintenanceWindowId M
 
 // GetMe Read own profile
 //
-// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`).
+// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
 //
 // Corresponds with GET /me (the `GetMe` operationId).
 func (c *Client) GetMe(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -23987,7 +23990,7 @@ func (c *Client) RemoveTotp(ctx context.Context, body RemoveTotpJSONRequestBody,
 
 // ApplyMessageProfileChangeWithBody Confirm a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -24017,7 +24020,7 @@ func (c *Client) ApplyMessageProfileChangeWithBody(ctx context.Context, params *
 
 // ApplyMessageProfileChange Confirm a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -24047,7 +24050,7 @@ func (c *Client) ApplyMessageProfileChange(ctx context.Context, params *ApplyMes
 
 // AnalyzeMessageProfileChangeWithBody Analyze a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -24076,7 +24079,7 @@ func (c *Client) AnalyzeMessageProfileChangeWithBody(ctx context.Context, params
 
 // AnalyzeMessageProfileChange Analyze a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -24105,7 +24108,7 @@ func (c *Client) AnalyzeMessageProfileChange(ctx context.Context, params *Analyz
 
 // PreviewMessageProfileWithBody Resolve and preview a Message profile draft
 //
-// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Available after activation. Nothing is saved, queued or sent.
 // Requires templates:preview and the read permission of each referenced Message profile, Route,
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -24149,7 +24152,7 @@ func (c *Client) PreviewMessageProfileWithBody(ctx context.Context, contentType 
 
 // PreviewMessageProfile Resolve and preview a Message profile draft
 //
-// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Available after activation. Nothing is saved, queued or sent.
 // Requires templates:preview and the read permission of each referenced Message profile, Route,
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -24227,7 +24230,7 @@ func (c *Client) ListMessageProfiles(ctx context.Context, params *ListMessagePro
 
 // CreateMessageProfileWithBody Create or copy a Message profile
 //
-// Available in development mode during the transition. Requires message-profiles:write.
+// Available after activation. Requires message-profiles:write.
 // Supply either an independent document or source_id. Copying additionally requires
 // message-profiles:read and rewrites every internal block ID and reference. A copy starts
 // with its own name, owner, management mark and content revision. An optional source_etag
@@ -24253,7 +24256,7 @@ func (c *Client) CreateMessageProfileWithBody(ctx context.Context, contentType s
 
 // CreateMessageProfile Create or copy a Message profile
 //
-// Available in development mode during the transition. Requires message-profiles:write.
+// Available after activation. Requires message-profiles:write.
 // Supply either an independent document or source_id. Copying additionally requires
 // message-profiles:read and rewrites every internal block ID and reference. A copy starts
 // with its own name, owner, management mark and content revision. An optional source_etag
@@ -24296,7 +24299,7 @@ func (c *Client) GetMessageProfile(ctx context.Context, profileId MessageProfile
 
 // UpdateMessageProfileWithBody Edit a custom Message profile
 //
-// Available in development mode during the transition. Requires both message-profiles:write
+// Available after activation. Requires both message-profiles:write
 // and message-profiles:read because the response includes the saved document even for a rename.
 // Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 // change increments content_revision. A rename or management mark changes only the ETag.
@@ -24323,7 +24326,7 @@ func (c *Client) UpdateMessageProfileWithBody(ctx context.Context, profileId Mes
 
 // UpdateMessageProfile Edit a custom Message profile
 //
-// Available in development mode during the transition. Requires both message-profiles:write
+// Available after activation. Requires both message-profiles:write
 // and message-profiles:read because the response includes the saved document even for a rename.
 // Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 // change increments content_revision. A rename or management mark changes only the ETag.
@@ -24456,7 +24459,7 @@ func (c *Client) GetOpenApiSpec(ctx context.Context, reqEditors ...RequestEditor
 
 // GetOrganization Read the Organization
 //
-// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
+// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear after activation with `message-profiles:read`.
 //
 // Corresponds with GET /organization (the `GetOrganization` operationId).
 func (c *Client) GetOrganization(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -24473,7 +24476,7 @@ func (c *Client) GetOrganization(ctx context.Context, reqEditors ...RequestEdito
 
 // UpdateOrganizationWithBody Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes any type of body and a specified content type.
 //
@@ -24492,7 +24495,7 @@ func (c *Client) UpdateOrganizationWithBody(ctx context.Context, params *UpdateO
 
 // UpdateOrganization Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -24918,7 +24921,7 @@ func (c *Client) GetRoute(ctx context.Context, routeId RouteId, reqEditors ...Re
 
 // UpdateRouteWithBody Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 //
 // Takes any type of body and a specified content type.
 //
@@ -24937,7 +24940,7 @@ func (c *Client) UpdateRouteWithBody(ctx context.Context, routeId RouteId, param
 
 // UpdateRoute Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -24973,7 +24976,7 @@ func (c *Client) ListRouteLabelSuggestions(ctx context.Context, routeId RouteId,
 
 // MoveOpenAlertGroups Move open Alert Groups to the Default route
 //
-// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. In isolated development the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
+// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. After profile activation the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
 //
 // Corresponds with POST /routes/{route_id}/move-open-alert-groups (the `MoveOpenAlertGroups` operationId).
 func (c *Client) MoveOpenAlertGroups(ctx context.Context, routeId RouteId, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -25785,7 +25788,7 @@ func (c *Client) CreateTeam(ctx context.Context, body CreateTeamJSONRequestBody,
 
 // DeleteTeam Delete a Team
 //
-// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
+// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. After activation, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
 //
 // Corresponds with DELETE /teams/{team_id} (the `DeleteTeam` operationId).
 func (c *Client) DeleteTeam(ctx context.Context, teamId TeamId, params *DeleteTeamParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -38781,7 +38784,7 @@ type ClientWithResponsesInterface interface {
 
 	// TestDestinationWithBodyWithResponse Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38790,7 +38793,7 @@ type ClientWithResponsesInterface interface {
 
 	// TestDestinationWithResponse Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -39237,7 +39240,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetMeWithResponse Read own profile
 	//
-	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`).
+	// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39723,7 +39726,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyMessageProfileChangeWithBodyWithResponse Confirm a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -39743,7 +39746,7 @@ type ClientWithResponsesInterface interface {
 
 	// ApplyMessageProfileChangeWithResponse Confirm a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -39763,7 +39766,7 @@ type ClientWithResponsesInterface interface {
 
 	// AnalyzeMessageProfileChangeWithBodyWithResponse Analyze a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -39782,7 +39785,7 @@ type ClientWithResponsesInterface interface {
 
 	// AnalyzeMessageProfileChangeWithResponse Analyze a Message profile change
 	//
-	// Available in development mode until activation. Requires message-profiles:read, the initiating
+	// Available after activation. Requires message-profiles:read, the initiating
 	// write permission and the write permission of each affected resource that would change. Reading
 	// Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 	// default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -39801,7 +39804,7 @@ type ClientWithResponsesInterface interface {
 
 	// PreviewMessageProfileWithBodyWithResponse Resolve and preview a Message profile draft
 	//
-	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Available after activation. Nothing is saved, queued or sent.
 	// Requires templates:preview and the read permission of each referenced Message profile, Route,
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -39835,7 +39838,7 @@ type ClientWithResponsesInterface interface {
 
 	// PreviewMessageProfileWithResponse Resolve and preview a Message profile draft
 	//
-	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Available after activation. Nothing is saved, queued or sent.
 	// Requires templates:preview and the read permission of each referenced Message profile, Route,
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -39887,7 +39890,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateMessageProfileWithBodyWithResponse Create or copy a Message profile
 	//
-	// Available in development mode during the transition. Requires message-profiles:write.
+	// Available after activation. Requires message-profiles:write.
 	// Supply either an independent document or source_id. Copying additionally requires
 	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
 	// with its own name, owner, management mark and content revision. An optional source_etag
@@ -39903,7 +39906,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateMessageProfileWithResponse Create or copy a Message profile
 	//
-	// Available in development mode during the transition. Requires message-profiles:write.
+	// Available after activation. Requires message-profiles:write.
 	// Supply either an independent document or source_id. Copying additionally requires
 	// message-profiles:read and rewrites every internal block ID and reference. A copy starts
 	// with its own name, owner, management mark and content revision. An optional source_etag
@@ -39928,7 +39931,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateMessageProfileWithBodyWithResponse Edit a custom Message profile
 	//
-	// Available in development mode during the transition. Requires both message-profiles:write
+	// Available after activation. Requires both message-profiles:write
 	// and message-profiles:read because the response includes the saved document even for a rename.
 	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 	// change increments content_revision. A rename or management mark changes only the ETag.
@@ -39945,7 +39948,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateMessageProfileWithResponse Edit a custom Message profile
 	//
-	// Available in development mode during the transition. Requires both message-profiles:write
+	// Available after activation. Requires both message-profiles:write
 	// and message-profiles:read because the response includes the saved document even for a rename.
 	// Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 	// change increments content_revision. A rename or management mark changes only the ETag.
@@ -40016,7 +40019,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetOrganizationWithResponse Read the Organization
 	//
-	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
+	// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear after activation with `message-profiles:read`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -40025,7 +40028,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateOrganizationWithBodyWithResponse Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40034,7 +40037,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateOrganizationWithResponse Update the Organization
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40246,7 +40249,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithBodyWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40255,7 +40258,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40273,7 +40276,7 @@ type ClientWithResponsesInterface interface {
 
 	// MoveOpenAlertGroupsWithResponse Move open Alert Groups to the Default route
 	//
-	// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. In isolated development the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
+	// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. After profile activation the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -40677,7 +40680,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteTeamWithResponse Delete a Team
 	//
-	// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
+	// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. After activation, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -61468,7 +61471,7 @@ func (c *ClientWithResponses) CreateDestinationTestRunStepWithResponse(ctx conte
 
 // TestDestinationWithBodyWithResponse Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61483,7 +61486,7 @@ func (c *ClientWithResponses) TestDestinationWithBodyWithResponse(ctx context.Co
 
 // TestDestinationWithResponse Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests return 501 before activation or if the adapter is unavailable. A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -62248,7 +62251,7 @@ func (c *ClientWithResponses) EndMaintenanceWindowWithResponse(ctx context.Conte
 
 // GetMeWithResponse Read own profile
 //
-// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`).
+// The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and the caller's Permissions for access. A missing readiness field means false.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -63058,7 +63061,7 @@ func (c *ClientWithResponses) RemoveTotpWithResponse(ctx context.Context, body R
 
 // ApplyMessageProfileChangeWithBodyWithResponse Confirm a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -63084,7 +63087,7 @@ func (c *ClientWithResponses) ApplyMessageProfileChangeWithBodyWithResponse(ctx 
 
 // ApplyMessageProfileChangeWithResponse Confirm a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -63110,7 +63113,7 @@ func (c *ClientWithResponses) ApplyMessageProfileChangeWithResponse(ctx context.
 
 // AnalyzeMessageProfileChangeWithBodyWithResponse Analyze a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -63135,7 +63138,7 @@ func (c *ClientWithResponses) AnalyzeMessageProfileChangeWithBodyWithResponse(ct
 
 // AnalyzeMessageProfileChangeWithResponse Analyze a Message profile change
 //
-// Available in development mode until activation. Requires message-profiles:read, the initiating
+// Available after activation. Requires message-profiles:read, the initiating
 // write permission and the write permission of each affected resource that would change. Reading
 // Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
 // default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -63160,7 +63163,7 @@ func (c *ClientWithResponses) AnalyzeMessageProfileChangeWithResponse(ctx contex
 
 // PreviewMessageProfileWithBodyWithResponse Resolve and preview a Message profile draft
 //
-// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Available after activation. Nothing is saved, queued or sent.
 // Requires templates:preview and the read permission of each referenced Message profile, Route,
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -63200,7 +63203,7 @@ func (c *ClientWithResponses) PreviewMessageProfileWithBodyWithResponse(ctx cont
 
 // PreviewMessageProfileWithResponse Resolve and preview a Message profile draft
 //
-// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Available after activation. Nothing is saved, queued or sent.
 // Requires templates:preview and the read permission of each referenced Message profile, Route,
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -63270,7 +63273,7 @@ func (c *ClientWithResponses) ListMessageProfilesWithResponse(ctx context.Contex
 
 // CreateMessageProfileWithBodyWithResponse Create or copy a Message profile
 //
-// Available in development mode during the transition. Requires message-profiles:write.
+// Available after activation. Requires message-profiles:write.
 // Supply either an independent document or source_id. Copying additionally requires
 // message-profiles:read and rewrites every internal block ID and reference. A copy starts
 // with its own name, owner, management mark and content revision. An optional source_etag
@@ -63292,7 +63295,7 @@ func (c *ClientWithResponses) CreateMessageProfileWithBodyWithResponse(ctx conte
 
 // CreateMessageProfileWithResponse Create or copy a Message profile
 //
-// Available in development mode during the transition. Requires message-profiles:write.
+// Available after activation. Requires message-profiles:write.
 // Supply either an independent document or source_id. Copying additionally requires
 // message-profiles:read and rewrites every internal block ID and reference. A copy starts
 // with its own name, owner, management mark and content revision. An optional source_etag
@@ -63329,7 +63332,7 @@ func (c *ClientWithResponses) GetMessageProfileWithResponse(ctx context.Context,
 
 // UpdateMessageProfileWithBodyWithResponse Edit a custom Message profile
 //
-// Available in development mode during the transition. Requires both message-profiles:write
+// Available after activation. Requires both message-profiles:write
 // and message-profiles:read because the response includes the saved document even for a rename.
 // Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 // change increments content_revision. A rename or management mark changes only the ETag.
@@ -63352,7 +63355,7 @@ func (c *ClientWithResponses) UpdateMessageProfileWithBodyWithResponse(ctx conte
 
 // UpdateMessageProfileWithResponse Edit a custom Message profile
 //
-// Available in development mode during the transition. Requires both message-profiles:write
+// Available after activation. Requires both message-profiles:write
 // and message-profiles:read because the response includes the saved document even for a rename.
 // Omitted fields are unchanged. A document replaces all saved presentation settings. A content
 // change increments content_revision. A rename or management mark changes only the ETag.
@@ -63465,7 +63468,7 @@ func (c *ClientWithResponses) GetOpenApiSpecWithResponse(ctx context.Context, re
 
 // GetOrganizationWithResponse Read the Organization
 //
-// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
+// Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear after activation with `message-profiles:read`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -63480,7 +63483,7 @@ func (c *ClientWithResponses) GetOrganizationWithResponse(ctx context.Context, r
 
 // UpdateOrganizationWithBodyWithResponse Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -63495,7 +63498,7 @@ func (c *ClientWithResponses) UpdateOrganizationWithBodyWithResponse(ctx context
 
 // UpdateOrganizationWithResponse Update the Organization
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. In isolated development, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. After profile activation, a change to severity_label, team_label, instance_labels, time_zone, workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the profile default, palette or exclusions preserves existing presentations. Before activation a request that supplies new presentation fields returns 501. Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -63851,7 +63854,7 @@ func (c *ClientWithResponses) GetRouteWithResponse(ctx context.Context, routeId 
 
 // UpdateRouteWithBodyWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -63866,7 +63869,7 @@ func (c *ClientWithResponses) UpdateRouteWithBodyWithResponse(ctx context.Contex
 
 // UpdateRouteWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. In isolated development, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes. After profile activation, changes to the legacy layout, labels, language, Snooze durations and root or line template take effect on exactly the Alert Groups open on this Route at commit. A reset binds the value at that instant. A field with no unique mapping in any affected pinned presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is written or queued. A profile change alone applies to future Alert Groups only.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -63896,7 +63899,7 @@ func (c *ClientWithResponses) ListRouteLabelSuggestionsWithResponse(ctx context.
 
 // MoveOpenAlertGroupsWithResponse Move open Alert Groups to the Default route
 //
-// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. In isolated development the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
+// Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted. A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its Alerts resolve or a person resolves it. After profile activation the group keeps its pinned presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -64576,7 +64579,7 @@ func (c *ClientWithResponses) CreateTeamWithResponse(ctx context.Context, body C
 
 // DeleteTeamWithResponse Delete a Team
 //
-// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
+// Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once. A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in `in_use_by`; its `chain_entries` are removed with it. After activation, even an unused Message profile owned by this Team returns 409 team_in_use. Move or delete those profiles first.
 //
 // Returns a wrapper object for the known response body format(s).
 //

@@ -105,7 +105,7 @@ func rootPostFit(m messages.Message, l look, mentions []string) (post, messages.
 	fit := messages.FitTo(m, max(limit, 1), l.markup)
 	m = fit.Short
 	m.Fields = fields
-	att := attachment{Fallback: cutEnd(fallback(m), l.limit), Color: messages.StatusColour(m.Colour),
+	att := attachment{Fallback: cutEnd(fallback(m), l.limit), Color: m.StatusStyle().Color,
 		Text: text(m, l, mentions), Actions: actions(m.Buttons, l)}
 	if h := m.Heading; h != nil {
 		att.Title = "#" + strconv.FormatInt(h.Number, 10) + " " + templates.StripTokens(h.Title)

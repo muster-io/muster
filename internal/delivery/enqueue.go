@@ -910,7 +910,7 @@ type replyCapture struct {
 }
 
 func (rp *reply) prepare(ctx context.Context, q queries, how enqueueing, d Destination) error {
-	if rp.capture == nil || sendsRequests(d.Type) {
+	if rp.capture == nil || how.roots.backfill || sendsRequests(d.Type) {
 		return nil
 	}
 	if rp.capture.data != nil {

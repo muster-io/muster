@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	msg "github.com/muster-io/muster/internal/messages"
@@ -24,7 +26,13 @@ import (
 const PresentationBatch = 25
 
 type presentationQueries interface {
-	StartPresentation(context.Context, dbgen.StartPresentationParams) (dbgen.StartPresentationRow, error)
+	StartPresentation(context.Context, int64) (bool, error)
+	BeginPresentationActivation(context.Context) error
+	PresentationCandidate(context.Context, dbgen.PresentationCandidateParams) (dbgen.PresentationCandidateRow, error)
+	RetainedPresentationClaims(context.Context, dbgen.RetainedPresentationClaimsParams) (dbgen.RetainedPresentationClaimsRow, error)
+	RepairPresentationGap(context.Context, int64) (int64, error)
+	LockPresentationActivation(context.Context, int64) (int64, error)
+	ActivatePresentations(context.Context, dbgen.ActivatePresentationsParams) (int64, error)
 	LockPresentationBatch(context.Context, int64) (int64, error)
 	NextPresentationSource(context.Context, int64) (dbgen.NextPresentationSourceRow, error)
 	PresentationGroups(context.Context, dbgen.PresentationGroupsParams) ([]int64, error)
@@ -51,6 +59,7 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 	if legacy {
 		p.Styles, p.Exclusions = messageprofiles.PreviousStyles(), []string{}
 		p.Channels, err = messageprofiles.FreezeLegacy(doc, previous, in.RuleIds)
+		pinLayouts(&p, previous, nil)
 		return p, err
 	}
 	if err := json.Unmarshal(in.MessageStatusStyles, &p.Styles); err != nil {
@@ -72,15 +81,19 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 	if err != nil {
 		return Presentation{}, err
 	}
-	p.Layouts = make(map[string]routing.MessageLayout, len(p.Channels))
 	var compact *messageprofiles.Differences
 	if in.SystemKey.String == messageprofiles.Compact {
 		compact = &differences
 	}
+	pinLayouts(&p, previous, compact)
+	return p, nil
+}
+
+func pinLayouts(p *Presentation, previous messageprofiles.Legacy, compact *messageprofiles.Differences) {
+	p.Layouts = make(map[string]routing.MessageLayout, len(p.Channels))
 	for name, c := range p.Channels {
 		p.Layouts[name] = routing.PinnedLayout(c, name, previous, compact)
 	}
-	return p, nil
 }
 
 func pinPresentation(ctx context.Context, q presentationQueries, orgID, id int64, legacy bool) error {
@@ -142,13 +155,80 @@ func (s *Service) BackfillPresentations(ctx context.Context) (bool, error) {
 	return work && err == nil, err
 }
 
+// A REPEATABLE READ database default would hide work committed between
+// the first snapshot and the exclusive lock. Select the isolation before
+// any snapshots are taken, even on an installation with that default.
+func (q pgQueries) BeginPresentationActivation(ctx context.Context) error {
+	_, err := q.exec.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+	return err
+}
+
+// ActivatePresentations attempts the one-way switch, returning true only
+// after observing or committing the active phase. The candidate read is
+// advisory. It avoids a retained-summary scan while old replicas are live.
+// A gap restarts a bounded sweep. While holding the exclusive lock we only
+// check the final tail, in a new READ COMMITTED snapshot after taking it.
+func (s *Service) ActivatePresentations(ctx context.Context, replica string) (bool, error) {
+	var active bool
+	err := s.store.InTx(ctx, func(q Queries) error {
+		if err := q.BeginPresentationActivation(ctx); err != nil {
+			return err
+		}
+		candidate, err := q.PresentationCandidate(ctx, dbgen.PresentationCandidateParams{
+			OrgID: s.orgID, ReplicaID: replica, LiveSince: s.real.Now().UTC().Add(-keyring.LiveExpiry),
+		})
+		if err != nil {
+			return err
+		}
+		if !candidate.Eligible {
+			active = candidate.Phase == "active"
+			return nil
+		}
+		scan := s.real.Now().UTC()
+		claims, err := q.RetainedPresentationClaims(ctx, dbgen.RetainedPresentationClaimsParams{
+			OrgID: s.orgID, RealNow: scan, LiveSince: scan.Add(-keyring.LiveExpiry),
+		})
+		if err != nil || !claims.Supported {
+			return err
+		}
+		if repaired, err := q.RepairPresentationGap(ctx, s.orgID); err != nil || repaired != 0 {
+			return err
+		}
+		if _, err := q.LockPresentationActivation(ctx, s.orgID); errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		now := s.real.Now().UTC()
+		if now.Before(scan) {
+			return nil
+		}
+		n, err := q.ActivatePresentations(ctx, dbgen.ActivatePresentationsParams{
+			ClaimRevision: candidate.ClaimRevision, Retained: claims.Retained,
+			OrgID: s.orgID, ReplicaID: replica, RealNow: now,
+			LiveSince: pgtype.Timestamptz{Time: now.Add(-keyring.LiveExpiry), Valid: true},
+		})
+		active = n == 1
+		return err
+	})
+	return active && err == nil, err
+}
+
 // RunPresentationBackfill starts immediately and polls for late writes even
-// after an empty sweep. In development the same poll applies committed
+// after an empty sweep. Once activation commits the same poll applies
 // template results without executing a template or enqueuing a delivery.
-func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer) {
+func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer, replica string) {
+	var active bool
 	for ctx.Err() == nil {
-		work, err := s.BackfillPresentations(ctx)
-		if s.development && renderer != nil {
+		var work bool
+		var err error
+		if !active {
+			work, err = s.BackfillPresentations(ctx)
+			if !work && err == nil {
+				active, err = s.ActivatePresentations(ctx, replica)
+			}
+		}
+		if active && renderer != nil {
 			n, resultErr := renderer.ApplyProfileResults(ctx, PresentationBatch, func(ctx context.Context, tx msg.DBTX, id int64, at time.Time, detail string) error {
 				return RecordSystemEntry(ctx, tx, SystemEntry{OrgID: s.orgID, AlertGroupID: id, At: at, System: SystemFallbackTemplateUsed, Detail: detail})
 			})

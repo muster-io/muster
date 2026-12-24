@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (94)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (95)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":94`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":95`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":94`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":95`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (94)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (95)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":94`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":95`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8239,5 +8239,93 @@ func TestIntegrationTelegramPublicationMigration(t *testing.T) {
 			t.Fatal("an old writer inherited the preceding Publication")
 		}
 		check(true, true)
+	})
+}
+
+// A preparation release can create the Organization and lose a support-1
+// registration before the new drain trigger exists. No group is needed.
+func TestIntegrationProfileActivationMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 95))
+		e.exec(t, `INSERT INTO message_profile_drain(registered, refreshed_at) VALUES (true, '-infinity');
+			INSERT INTO replicas(replica_id, version, key_ids, started_at, refreshed_at, message_profile_phase)
+			VALUES ('retired','dev','{}','2026-10-01','2026-10-02',1);
+			DELETE FROM replicas WHERE replica_id = 'retired'`)
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE registered AND refreshed_at = '-infinity'`) != 1 {
+			t.Fatal("expected an unobserved removal before expansion")
+		}
+		const column = `SELECT count(*) FROM information_schema.columns WHERE table_name = 'message_profile_upgrade'
+			AND ((column_name = 'writer_since' AND is_nullable = 'YES')
+				OR (column_name = 'claim_revision' AND is_nullable = 'NO'))`
+		const guards = `SELECT count(*) FROM pg_trigger WHERE tgenabled = 'O'
+			AND tgname IN ('profile_result_guard','missing_presentation','message_profile_registration_history')`
+		for pass := range 2 {
+			if e.count(t, column) != 0 || e.count(t, guards) != 0 {
+				t.Fatal("activation objects before expansion")
+			}
+			e.step(t, 1)
+			if e.count(t, column) != 2 || e.count(t, guards) != 5 ||
+				e.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE NOT preexisting
+					AND phase = 'backfill' AND writer_since IS NULL AND claim_revision = 0`) != 1 {
+				t.Fatal("existing installation skipped the new drain")
+			}
+			if pass == 0 {
+				e.step(t, -1)
+			}
+		}
+		e.exec(t, `INSERT INTO replicas(replica_id, version, key_ids, started_at, refreshed_at, message_profile_phase)
+			VALUES ('old','dev','{}','2026-10-01','2026-10-02',0), ('preparing','dev','{}','2026-10-01','2026-10-03',1);
+			DELETE FROM replicas WHERE replica_id = 'old'`)
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE refreshed_at = '2026-10-02'`) != 1 {
+			t.Fatal("lost the last support-0 refresh")
+		}
+		e.exec(t, `DELETE FROM replicas WHERE replica_id = 'preparing'`)
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE refreshed_at = '2026-10-03'`) != 1 ||
+			e.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE writer_since IS NULL`) != 1 {
+			t.Fatal("a support-1 removal skipped or started the new interval")
+		}
+		start := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
+		args := keyringdb.RecordReplicaParams{
+			ReplicaID: "current", Version: "dev", KeyIds: []string{"key"}, StartedAt: start, RefreshedAt: start,
+		}
+		for _, phase := range []int32{1, 2, 2} {
+			args.MessageProfilePhase = phase
+			if err := keyringdb.New(e.d.Pool).RecordReplica(t.Context(), args); err != nil {
+				t.Fatal(err)
+			}
+			args.RefreshedAt = args.RefreshedAt.Add(time.Minute)
+		}
+		if e.count(t, `SELECT count(*) FROM message_profile_drain WHERE refreshed_at = '2026-10-05 00:00:00+00'`) != 1 ||
+			e.count(t, `SELECT count(*) FROM message_profile_upgrade
+				WHERE writer_since = '2026-10-05 00:01:00+00' AND phase = 'backfill'`) != 1 {
+			t.Fatal("replacement lost the prior refresh or restarted the support-2 interval")
+		}
+		e.exec(t, `INSERT INTO organizations (public_id, name, time_zone, severity_label, severity_mapping,
+			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+			oidc_token_grace_seconds, created_at, updated_at)
+			SELECT 'RG0000000000AB', 'New', time_zone, severity_label, severity_mapping,
+			severity_styles, critical_is_urgent, instance_labels, retention_stored_snapshots_days,
+			retention_alert_details_days, retention_alert_group_summaries_days, retention_audit_log_days, totp_required,
+			oidc_token_grace_seconds, created_at, updated_at FROM organizations`)
+		if e.count(t, `SELECT count(*) FROM message_profile_upgrade u JOIN organizations o ON o.id = u.org_id
+			WHERE o.name = 'New' AND u.writer_since = '-infinity' AND u.phase = 'backfill'`) != 1 ||
+			e.count(t, `SELECT count(*) FROM message_profile_drain WHERE refreshed_at = '2026-10-05 00:00:00+00'`) != 1 {
+			t.Fatal("a new Organization must still observe the shared drain")
+		}
+		e.exec(t, `UPDATE message_profile_upgrade SET phase = 'active'`)
+		const queue = `INSERT INTO profile_template_results
+			(org_id, attempt, alert_group_id, route_id, profile_id, content_revision, legacy, revision,
+			 document_hash, rendered_at, outcomes)
+			SELECT id, 1, 1, 1, 'profile', 1, true, 0, repeat('a', 32)::bytea, created_at, '[]'
+			FROM organizations`
+		_, err := e.d.Pool.Exec(t.Context(), queue)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != "message_profile_writer_check" {
+			t.Fatalf("unmarked template result: %v", err)
+		}
+		e.exec(t, "BEGIN; SET LOCAL muster.message_profile_writer = '2'; "+queue+"; COMMIT")
+		if e.count(t, "SELECT count(*) FROM profile_template_results") != 2 {
+			t.Fatal("missing marked template result")
+		}
 	})
 }

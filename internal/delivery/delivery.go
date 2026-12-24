@@ -542,7 +542,11 @@ type Store struct {
 // NewStore is the Store that begins its transactions with b and runs its other queries on d: the main pool for both.
 func NewStore(b db.Beginner, d dbgen.DBTX) *Store {
 	return &Store{begin: b, db: d, queries: func(d dbgen.DBTX) queries {
-		return pgQueries{Queries: dbgen.New(d), Store: internalalerts.NewStore(d), exec: d}
+		q := pgQueries{Queries: dbgen.New(d), Store: internalalerts.NewStore(d), exec: d}
+		if _, inTx := d.(pgx.Tx); inTx {
+			return q
+		}
+		return poolQueries{pgQueries: q, begin: b}
 	}}
 }
 
@@ -563,17 +567,61 @@ func (q pgQueries) RecordSystemEntry(ctx context.Context, e groups.SystemEntry) 
 	return groups.RecordSystemEntry(ctx, q.exec, e)
 }
 
+// poolQueries wraps only the writes that also run outside a larger
+// transaction. In particular, no lease renewal holds a transaction
+// through the adapter call. In a transaction pgQueries uses it directly.
+type poolQueries struct {
+	pgQueries
+	begin db.Beginner
+}
+
+func (s poolQueries) RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).RenewHeldDeliveryLease(ctx, arg)
+	})
+}
+
+func (s poolQueries) RenewHeldReplyLease(ctx context.Context, arg dbgen.RenewHeldReplyLeaseParams) (int64, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).RenewHeldReplyLease(ctx, arg)
+	})
+}
+
+func (s poolQueries) RecordDeliveryRetry(ctx context.Context, arg dbgen.RecordDeliveryRetryParams) (dbgen.RecordDeliveryRetryRow, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (dbgen.RecordDeliveryRetryRow, error) {
+		return dbgen.New(tx).RecordDeliveryRetry(ctx, arg)
+	})
+}
+
+func (s poolQueries) DropBrokenPageReplies(ctx context.Context, arg dbgen.DropBrokenPageRepliesParams) ([]dbgen.DropBrokenPageRepliesRow, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) ([]dbgen.DropBrokenPageRepliesRow, error) {
+		return dbgen.New(tx).DropBrokenPageReplies(ctx, arg)
+	})
+}
+
+func (s poolQueries) DeleteExpiredDeliveries(ctx context.Context, arg dbgen.DeleteExpiredDeliveriesParams) (int64, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).DeleteExpiredDeliveries(ctx, arg)
+	})
+}
+
+func (s poolQueries) DeleteExpiredReplies(ctx context.Context, arg dbgen.DeleteExpiredRepliesParams) (int64, error) {
+	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).DeleteExpiredReplies(ctx, arg)
+	})
+}
+
 // q are the queries over the pool.
 func (s *Store) q() queries { return s.queries(s.db) }
 
 // inTx runs f in one short transaction.
 func (s *Store) inTx(ctx context.Context, f func(q queries) error) error {
-	return pgx.BeginFunc(ctx, s.begin, func(tx pgx.Tx) error { return f(s.queries(tx)) })
+	return db.Write(ctx, s.begin, func(tx pgx.Tx) error { return f(s.queries(tx)) })
 }
 
 // inTxWith runs f in one short transaction with the transaction itself, which the renderer reads through.
 func (s *Store) inTxWith(ctx context.Context, f func(tx dbgen.DBTX, q queries) error) error {
-	return pgx.BeginFunc(ctx, s.begin, func(tx pgx.Tx) error { return f(tx, s.queries(tx)) })
+	return db.Write(ctx, s.begin, func(tx pgx.Tx) error { return f(tx, s.queries(tx)) })
 }
 
 // Config is what a Service needs.

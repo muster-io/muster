@@ -26,15 +26,25 @@ func (s *upgradeStore) ReadProfileUpgrade(_ context.Context, p dbgen.ReadProfile
 	return dbgen.ReadProfileUpgradeRow{Phase: "backfill", Total: 21, Missing: 11, DirtySources: 3, LegacyReplicas: 2, Draining: 1, LegacyLeases: 4}, s.fail
 }
 
+func (s *upgradeStore) ProfilesReady(_ context.Context, id int64) (bool, error) {
+	return id == 21, s.fail
+}
+
 func TestUpgradeCounts(t *testing.T) {
 	s := new(upgradeStore)
 	svc := New(21, s)
+	if ready, err := svc.Ready(t.Context()); !ready || err != nil {
+		t.Fatalf("ready %v: %v", ready, err)
+	}
 	got, err := svc.UpgradeStatus(t.Context(), t0)
 	if err != nil || got != (UpgradeStatus{"backfill", 21, 11, 3, 2, 1, 4}) ||
 		s.got != (dbgen.ReadProfileUpgradeParams{OrgID: 21, RealNow: t0, LiveSince: t0.Add(-keyring.LiveExpiry)}) {
 		t.Fatalf("status %+v, query %+v, error %v", got, s.got, err)
 	}
 	s.fail = errors.New("read")
+	if ready, err := svc.Ready(t.Context()); ready || !errors.Is(err, s.fail) {
+		t.Fatalf("unavailable %v: %v", ready, err)
+	}
 	if _, err := svc.UpgradeStatus(t.Context(), t0); !errors.Is(err, s.fail) {
 		t.Fatal(err)
 	}

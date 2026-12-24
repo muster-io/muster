@@ -520,8 +520,8 @@ func (s *Server) routeWriteInput(ctx context.Context, b gen.RouteInput) (routing
 	if p == nil {
 		return in, nil
 	}
-	if s.messageProfiles == nil {
-		return in, errNotImplemented
+	if err := s.requireProfiles(ctx); err != nil {
+		return in, err
 	}
 	id, err := identity(ctx)
 	if err != nil {

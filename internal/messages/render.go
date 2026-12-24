@@ -381,7 +381,7 @@ func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source, incl
 
 // withLinks computes the links of src through db (C-12.FR-9).
 func (r *Renderer) withLinks(ctx context.Context, db DBTX, src *Source) error {
-	// The isolated reader selects the channel's frozen IDs before evaluating
+	// The profile reader selects the channel's frozen IDs before evaluating
 	// anything, including templates that would report a live failure.
 	if r.links == nil || src.presentation != nil {
 		return nil
@@ -431,7 +431,7 @@ type Presentation struct {
 	InstanceLabels  []string                           `json:"instance_labels"`
 }
 
-// SetPinnedPresentations installs the isolated development reader. All
+// SetPinnedPresentations installs the phase-aware reader. All
 // delivery paths use it, including re-publication and a later Destination.
 func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (*Presentation, error)) {
 	r.pinned = f
@@ -440,6 +440,9 @@ func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (
 // UsesPinnedPresentations reports which renderer this process has enabled.
 // A Compact Root can be identical on both sides of the upgrade.
 func (r *Renderer) UsesPinnedPresentations() bool { return r != nil && r.pinned != nil }
+
+// HasPresentation is the phase observed in the delivery transaction.
+func (src *Source) HasPresentation() bool { return src.presentation != nil }
 
 func (src *Source) usePresentation(p *Presentation) {
 	src.presentation = p
@@ -459,8 +462,8 @@ func (src *Source) usePresentation(p *Presentation) {
 	src.Route.AckTimeoutNotice = text(p.AckTimeout)
 }
 
-// Keep the C-38 renderer until the profile renderer takes over. Use the
-// group's own compatibility projection rather than re-reading its parent.
+// Historical groups and explicit Route templates use the group's own
+// compatibility projection without re-reading its parent.
 func (src *Source) forMarkup(markup Markup) *Source {
 	if src.presentation == nil {
 		return src
@@ -473,7 +476,9 @@ func (src *Source) forMarkup(markup Markup) *Source {
 	out := *src
 	l := LayoutSettings(layout)
 	out.Route.Layout = &l
-	out.Route.MessageLabels = src.presentation.Channels[name].LegacyLabels(src.presentation.Labels)
+	if !src.presentation.Legacy || src.presentation.OwnLabels {
+		out.Route.MessageLabels = src.presentation.Channels[name].LegacyLabels(src.presentation.Labels)
+	}
 	return &out
 }
 
@@ -671,6 +676,13 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	}
 	if fail := r.compactBody(&m, src, markup, layout); fail != nil {
 		out.Failure = fail
+		if m.AlertsLine != nil {
+			// The pinned historical Line already substituted only failed
+			// rows. Preserve the original block order and failure evidence.
+			m.Order = orderFor(m, layout, markup)
+			out.Message = m
+			return out
+		}
 		out.Message = fallback()
 		return out
 	}

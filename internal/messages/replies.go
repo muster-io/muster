@@ -70,25 +70,33 @@ type ReplyInput struct {
 
 // Reply renders the Thread reply in of the Alert Group groupID, reading through db.
 func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyInput) (Message, error) {
+	var src *Source
+	var err error
 	if r.pinned != nil && (len(in.EventSeqs) > 0 || !in.DetailsSince.IsZero() || len(in.EventData) > 0 || in.Page != nil) {
-		src, err := r.loadGroup(ctx, db, groupID)
+		src, err = r.loadGroup(ctx, db, groupID)
 		if err != nil {
 			return Message{}, err
 		}
-		// A pre-upgrade group can still be waiting for its presentation.
-		// Keep the notice, including any prepared body, without guessing
-		// display rules or looking up the current Alert by fingerprint.
-		if src.presentation == nil {
-			src.presentation = &Presentation{}
+		// A captured event requires the event-time reader even if the pin
+		// is unavailable. Ordinary rows still use the old path in backfill.
+		if src.presentation != nil || len(in.EventData) != 0 {
+			if src.presentation == nil {
+				src.presentation = &Presentation{}
+			}
+			return r.queuedThread(ctx, db, src, in)
 		}
-		return r.queuedThread(ctx, db, src, in)
+		if in.Page != nil {
+			return PageMessage(src.Route.Language, src.Route.Name, src.TimeZone, src.Status, *in.Page), nil
+		}
 	}
 	if in.Event == EventAckTimeout {
 		return r.ackTimeoutNotice(ctx, db, groupID, in)
 	}
-	src, err := r.loadGroup(ctx, db, groupID)
-	if err != nil {
-		return Message{}, err
+	if src == nil {
+		src, err = r.loadGroup(ctx, db, groupID)
+		if err != nil {
+			return Message{}, err
+		}
 	}
 	lang := language(src.Route.Language)
 	m := Message{Kind: KindReply, Language: lang, TimeZone: src.TimeZone, Colour: src.Status, Buttons: []Button{}}

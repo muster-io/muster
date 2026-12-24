@@ -147,11 +147,12 @@ func TestPresentationRecipients(t *testing.T) {
 		{ID: 6, RouteID: 3, Document: raw, Revision: 1},
 	}}
 	edit := organizationEdit(organization.Organization{}, organization.Organization{TimeZone: "Asia/Tokyo"})
+	q.backfill = true
 	capture := func() (bool, error) { return s.captureEdit(ctx, q, 0, KindRouteMessageSettings, edit) }
 	if got, err := capture(); err != nil || got || len(q.wakes) > 0 {
 		t.Fatalf("legacy %v %v", got, err)
 	}
-	s.development = true
+	q.backfill = false
 	for _, fail := range []string{"start", "lock", "list", "save", "stale", "wake", "notify"} {
 		q.fail = fail
 		if got, err := capture(); err == nil || got {
@@ -172,8 +173,9 @@ func TestPresentationRecipients(t *testing.T) {
 		}
 	}
 	q.recipients[0].Legacy = true
-	if got, err := capture(); err != nil || got {
-		t.Fatalf("legacy fallback %v %v", got, err)
+	q.savedEdits, q.wakes = nil, nil
+	if got, err := capture(); err != nil || !got || len(q.savedEdits) != 3 || len(q.wakes) != 2 || q.savedEdits[0].AlertGroupID != 4 {
+		t.Fatalf("legacy recipients %v %v: %+v", got, err, q.savedEdits)
 	}
 	q.recipients[1].Document = nil
 	if got, err := capture(); err == nil || got {
@@ -326,7 +328,6 @@ func TestPresentationTeamLabelCoalesced(t *testing.T) {
 
 func TestPresentationKeyWithoutVisibleChange(t *testing.T) {
 	h := newHarness(t)
-	h.svc.development = true
 	in := presentationInputs()
 	in.GroupKey = []string{"alertname", "system", "team"}
 	p, err := presentationOf(in, false)

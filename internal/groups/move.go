@@ -91,7 +91,14 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 		if route.IsDefault {
 			return ErrDefaultRoute
 		}
-		transfer := s.development && s.capturePresentations
+		transfer := false
+		if s.capturePresentations {
+			legacy, err := q.StartPresentation(ctx, s.orgID)
+			if err != nil {
+				return err
+			}
+			transfer = !legacy
+		}
 		if transfer {
 			if _, err := dbgen.New(q.DB()).LockPresentationWork(ctx, s.orgID); err != nil {
 				return err

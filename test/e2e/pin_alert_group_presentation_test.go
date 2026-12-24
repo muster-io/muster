@@ -29,14 +29,18 @@ func TestPresentationStatusScopes(t *testing.T) {
 		body := draftJSON(t, profileJSON{"name": permission, "permissions": []string{permission}})
 		return patClient{t: t, base: r.App, token: admin.json(http.MethodPost, "/api/v1/me/personal-access-tokens", body, http.StatusCreated)["value"].(string)}
 	}
-	for _, denied := range []patClient{token("message-profiles:read"), saToken(t, r, "status-viewer", "viewer")} {
+	limited := token("message-profiles:read")
+	if me := limited.json(http.MethodGet, "/api/v1/me", "", http.StatusOK); me["message_profiles_ready"] != true {
+		t.Fatal("profile reader cannot tell whether profiles are active")
+	}
+	for _, denied := range []patClient{limited, saToken(t, r, "status-viewer", "viewer")} {
 		if a := denied.do(http.MethodGet, profileProgress, ""); a.status != http.StatusForbidden {
 			t.Fatalf("status read: %d", a.status)
 		}
 	}
 	reader := token("system-status:read")
 	status := reader.json(http.MethodGet, profileProgress, "", http.StatusOK)
-	if len(status) != 7 || status["phase"] != "backfill" || status["legacy_replicas"] != float64(0) ||
+	if len(status) != 7 || status["phase"] != "active" || status["legacy_replicas"] != float64(0) ||
 		status["missing_presentations"] != float64(0) || status["draining"] != float64(0) {
 		t.Fatalf("status %+v", status)
 	}

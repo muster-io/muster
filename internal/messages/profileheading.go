@@ -25,7 +25,8 @@ type HeaderBlock struct {
 	Color      string `json:"color"`
 }
 
-func (m Message) profileStyle() messageprofiles.StatusStyle {
+// StatusStyle resolves the status used in headings and native attachments.
+func (m Message) StatusStyle() messageprofiles.StatusStyle {
 	var style messageprofiles.StatusStyle
 	if s := m.StatusStyles; s != nil {
 		switch m.Colour {
@@ -46,12 +47,12 @@ func (m Message) profileStyle() messageprofiles.StatusStyle {
 	return style
 }
 
-func (m Message) profileEmoji() string { return m.profileStyle().Emoji }
+func (m Message) profileEmoji() string { return m.StatusStyle().Emoji }
 
 // A caller may supply a rendered title. Composition never executes the
 // template, changes the Alert Group or puts the status inside the link.
 func profileHeader(m Message, s map[string]any, title string) *HeaderBlock {
-	style := m.profileStyle()
+	style := m.StatusStyle()
 	h := &HeaderBlock{URL: SafeURL(m.Heading.URL), ShowNumber: s["show_number"] != false, ShowTitle: s["show_title"] != false,
 		Status: m.Colour, StatusWord: m.StatusWord, Emoji: style.Emoji, Color: style.Color}
 	if h.ShowNumber {

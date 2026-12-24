@@ -7,8 +7,8 @@ import type { ProfileOverride } from './profileOverride';
 import type { PublicId } from './publicId';
 
 /**
- * In development, a Route including the Default route returns this field only with message-profiles:read.
- * Until activation other builds omit it and return 501 on writes that include it.
+ * After activation, a Route including the Default route returns this field only with message-profiles:read.
+ * Until activation all servers omit it and return 501 on writes that include it.
  * A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
  * A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
  * of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an

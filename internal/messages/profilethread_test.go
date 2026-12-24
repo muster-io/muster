@@ -235,6 +235,23 @@ func TestProfileThreadLegacyAndExpiry(t *testing.T) {
 	}
 }
 
+func TestProfileThreadDuringBackfill(t *testing.T) {
+	g := linkSample()
+	r, _ := threadFixture(t, g, messageprofiles.Channel{})
+	g.presentation = nil
+	in := ReplyInput{Event: EventSnoozeEnded, Seq: 11, EventSeqs: []int64{11}, DetailsSince: t0, Markup: MarkupHTML}
+	m, err := r.Reply(t.Context(), nil, g.ID, in)
+	if err != nil || m.HasProfile() || len(m.Blocks) != 0 || len(m.Lines) != 1 || m.Lines[0] != T("en", "reply.snoozeEnded", nil) {
+		t.Fatalf("backfill changed an old Thread reply: %+v %v", m, err)
+	}
+	in.Page = &PageInput{}
+	m, err = r.Reply(t.Context(), nil, g.ID, in)
+	want, pageErr := r.Page(t.Context(), nil, g.ID, *in.Page)
+	if err != nil || pageErr != nil || m.HasProfile() || m.Text() != want.Text() {
+		t.Fatalf("backfill changed a Page: %q %v %v", m.Text(), err, pageErr)
+	}
+}
+
 func TestProfileThreadMissingPresentation(t *testing.T) {
 	for _, lang := range []string{"en", "ru"} {
 		g := linkSample()

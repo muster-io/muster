@@ -2307,7 +2307,10 @@ type directLinkWrites struct {
 
 func (w *directLinkWrites) Begin(context.Context) (pgx.Tx, error) { return w, nil }
 
-func (w *directLinkWrites) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+func (w *directLinkWrites) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql == "SET LOCAL muster.message_profile_writer = '2'" && len(args) == 0 {
+		return pgconn.CommandTag{}, nil
+	}
 	w.args = args
 	if w.fail {
 		return pgconn.CommandTag{}, errBoom

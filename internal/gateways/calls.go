@@ -210,7 +210,7 @@ type pgCallStore struct {
 // InCallTx runs f in a READ COMMITTED transaction, whatever the database's default: the lock order of calls relies on
 // each statement seeing what the holder of a lock committed before it (calls.go, Lock order).
 func (s pgCallStore) InCallTx(ctx context.Context, f func(tx DBTX, q CallQueries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"); err != nil {
 			return fmt.Errorf("set the isolation of the transaction: %w", err)
 		}

@@ -26,13 +26,16 @@ func (s *Server) GetMe(ctx context.Context, _ gen.GetMeRequestObject) (gen.GetMe
 	if err != nil {
 		return nil, err
 	}
-	return gen.GetMe200JSONResponse(meOf(u, id.Permissions)), nil
+	return gen.GetMe200JSONResponse(s.meOf(ctx, u, id.Permissions)), nil
 }
 
 // meOf is the profile of the user u with the caller's effective Permissions; the theme is there, never on User,
 // which the list of users also shows to Admins (C-39.FR-2).
-func meOf(u users.User, perms []auth.Permission) gen.Me {
-	return gen.Me{User: userOf(u), Permissions: permissionsOf(perms), Theme: gen.Theme(u.Theme)}
+func (s *Server) meOf(ctx context.Context, u users.User, perms []auth.Permission) gen.Me {
+	// Keep an independent login or profile save usable if the optional
+	// readiness check is unavailable. Each profile action checks again.
+	return gen.Me{User: userOf(u), Permissions: permissionsOf(perms), Theme: gen.Theme(u.Theme),
+		MessageProfilesReady: new(s.requireProfiles(ctx) == nil)}
 }
 
 // UpdateMe is updateMe: the name, the time zone, the language and the theme. An omitted time zone or language keeps
@@ -75,7 +78,7 @@ func (s *Server) UpdateMe(ctx context.Context, req gen.UpdateMeRequestObject) (g
 	if err != nil {
 		return nil, err
 	}
-	return gen.UpdateMe200JSONResponse(meOf(u, id.Permissions)), nil
+	return gen.UpdateMe200JSONResponse(s.meOf(ctx, u, id.Permissions)), nil
 }
 
 // ChangePassword is changePassword: it needs the current password and ends the user's other sessions.

@@ -1063,7 +1063,7 @@ server prerequisite of the C-46 frontend, including S-292. No product release or
 
 #### Readiness and migration order
 
-The proposed migrations 0088–0097 are contiguous at this baseline. Check the actual tip before the first merge
+The proposed migrations 0088–0098 are contiguous at this baseline. Check the actual tip before the first merge
 and renumber pending migration pairs together if the tip changes. Never replace an applied migration. S-266 explicitly follows S-301 to preserve migration order. The
 [activation protocol](../prd/l2/C-44-message-profiles.md#activation-protocol) applies to every transition.
 
@@ -1076,9 +1076,10 @@ and renumber pending migration pairs together if the tip changes. Never replace 
 | `0092_profile_template_failures` | S-266 | Render existing templates and track independent failures |
 | `0093_thread_presentation_data` | S-268 | Render Thread replies from the correct Alert episode |
 | `0094_telegram_publications` | S-271 | Bind Telegram posts to their original channel |
-| `0095_test_destinations` | S-287 | Mark test Destinations and bind confirmation to the actual target |
-| `0096_message_test_sessions` | S-288 | Send and update a marked test Root message in an editor session |
-| `0097_profile_history` | S-295 | Retain versioned Message profile content on save |
+| `0095_profile_activation` | S-276 | Drain both older replica generations and protect template results |
+| `0096_test_destinations` | S-287 | Mark test Destinations and bind confirmation to the actual target |
+| `0097_message_test_sessions` | S-288 | Send and update a marked test Root message in an editor session |
+| `0098_profile_history` | S-295 | Retain versioned Message profile content on save |
 
 S-258 supplies the basic draft contract in an isolated dev installation. S-263 to S-269 supply content.
 S-270 adds the C-38 test input and each channel is proved on its fake before S-276 enables production delivery.

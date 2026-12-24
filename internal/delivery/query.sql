@@ -3953,3 +3953,10 @@ UPDATE thread_replies
 SET event_data = jsonb_set(coalesce(event_data, '{}'::jsonb), '{_profile}', @payload::jsonb)
 WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text
   AND lease_until > @now::timestamptz AND event_seqs = @seqs::bigint[];
+
+-- name: GetStormStyle :one
+-- Read once for the batch. A Storm uses only its own palette entry.
+SELECT CASE WHEN u.phase = 'active' THEN o.message_status_styles->'storm' END::jsonb AS style
+FROM message_profile_upgrade u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = @org_id;

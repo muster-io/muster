@@ -140,12 +140,18 @@ The `PublicId` schema carries the pattern, and the database pins each table's pr
 
 ## Message profiles
 
+`GET /me` and `PUT /me` include `message_profiles_ready` in the caller's profile.
+Treat an absent field as false. Refresh the profile to see a completed switch. The flag
+becomes true only after activation commits. Check each permission independently.
+Before activation the new operations, new Route or Organization inputs and a Destination
+test with `profile_draft` return 501. The old representations and test with `source` remain available.
+
 `GET /message-profile-upgrade` takes `system-status:read`. It exposes only the persisted phase and
 counts, including the Organization's missing presentations and dirty sources. Replica liveness,
 the initial and last-refresh drain and unexpired legacy claims use real time. The endpoint is
 read-only. Empty queues do not switch delivery or prove the absence of in-flight transactions.
 
-During the C-44 transition these reads are available in `muster dev`. Both require `message-profiles:read`.
+After activation both catalogue reads require `message-profiles:read`.
 `GET /message-profiles` includes only the Organization's presentation defaults alongside the page of summaries.
 Use the stable `system_key` (`compact` or `detailed`) to identify a built-in, then follow its `id` with
 `GET /message-profiles/{profile_id}` for the document. Each Message block keeps its own ID, including repeated
@@ -154,7 +160,7 @@ Organization's defaults. Profile writes require `message-profiles:write` and can
 
 ### Create or edit a profile
 
-In `muster dev`, create a profile with `POST /message-profiles`, a name and either a `document` or a
+Create a profile with `POST /message-profiles`, a name and either a `document` or a
 `source_id`. Creating from scratch takes `message-profiles:write`. Copying also requires
 `message-profiles:read`. The optional `source_etag` checks the source before copying. Block IDs,
 channel order, changes and anchors are remapped together. The copy keeps no reference to the parent.
@@ -167,7 +173,7 @@ rename returns the saved document. Omit the document to preserve it. Omit `manag
 mark. Changing content advances the content revision and ETag. Only the ETag advances on a rename.
 A no-op writes nothing. Explicit Link rule IDs require `link-rules:read`.
 
-The Organization returns presentation settings to profile readers in development mode. An
+The Organization returns presentation settings to profile readers after activation. An
 `organization:write` token can still send the old request unchanged. Supplying
 `default_message_profile_id` also requires `message-profiles:read` and a built-in or Organization
 profile. Replace all five entries of `message_status_styles` together and pass an empty
@@ -181,7 +187,7 @@ profile ID does not match the `resource_id` filter.
 
 ### Assign a Message profile to a Route
 
-In development, `Route.message_profile` is visible only with `message-profiles:read`, including on list,
+After activation, `Route.message_profile` is visible only with `message-profiles:read`, including on list,
 create, update and reorder responses and in Route Audit log diffs. To write it, combine that permission
 with `routes:write`. The Default route follows the same rules. Send `{"profile_id":null}` inside
 `message_profile` to inherit the Organization choice or name an existing profile of the Organization
@@ -208,7 +214,7 @@ A missing or repeated target returns `422 ambiguous_message_profile_field` at th
 Edit by block ID in `message_profile` or use the editor. Contradictory changes through the two views
 also fail atomically. Neither failure advances the Route ETag, records a success or queues delivery.
 
-In isolated development a legacy write also checks the same field against every affected
+After activation a legacy write also checks the same field against every affected
 Alert Group, including its four channels and earlier edits. A refusal never identifies those
 groups. A successful write fixes the open recipients, changed values and resolved resets at
 commit. The next event sees them before the quiet re-render worker runs. Reopen and movement
@@ -217,7 +223,7 @@ and exclusions continue to apply only to future groups.
 
 ### Confirming a Message profile change
 
-In `muster dev`, POST a [ProfileChange](openapi.yaml) to `/message-profile-changes/preview`. Check
+POST a [ProfileChange](openapi.yaml) to `/message-profile-changes/preview`. Check
 the before and after choices, losses and revisions, including every channel. When `complete` is false,
 supply the requested default or Route replacements and analyze again. Discard the result to cancel.
 To confirm, POST `{"change": <the same proposal>, "confirmation": <the returned proof>}` to
@@ -232,7 +238,7 @@ A confirmed switch preserves unrelated configuration, management marks and exist
 
 ### Preview a draft
 
-In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every
+`POST /message-profile-previews` takes `templates:preview` and the read permission for every
 referenced Message profile, Route, Destination or explicit Link rule. For an Alert Group or Stored Snapshot also
 include `alert-groups:read` and `alerts:read`. A Stored Snapshot additionally needs `stored-snapshots:read`.
 Omitting both sample IDs always selects the built-in example. The independent `POST /template-previews` request
@@ -304,8 +310,8 @@ Send `POST /destinations/{destination_id}/tests` with the body
 The nested object accepts the same Root message sample, document, differences and parent ETags as
 `POST /message-profile-previews`. Omit `source` and both outer layout fields. A server that still
 requires `source` rejects this request without posting. The original `source` form still needs only
-`destinations:test`. During the transition only development mode enables the new form, on
-Mattermost, Telegram and Slack. A Slack test posts one Quiet Root message to the checked channel.
+`destinations:test`. After activation the new form is available on Mattermost, Telegram, Slack
+and Bridge. A Slack test posts one Quiet Root message to the checked channel.
 For Telegram the test posts once to the checked channel. Its automatic
 copy in the linked discussion group is not a second test. An unavailable adapter returns 501.
 

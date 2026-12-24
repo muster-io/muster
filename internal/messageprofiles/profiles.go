@@ -92,6 +92,7 @@ type Page struct {
 
 // Queries are the scoped reads and the writes of a single transaction.
 type Queries interface {
+	ProfilesReady(context.Context, int64) (bool, error)
 	ReadProfileUpgrade(context.Context, dbgen.ReadProfileUpgradeParams) (dbgen.ReadProfileUpgradeRow, error)
 	impactQueries
 	audit.Store
@@ -138,7 +139,7 @@ func NewStore(pool *pgxpool.Pool) Store {
 }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesFor(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesFor(tx)) })
 }
 
 // Ensure creates only missing built-ins and settings. Locking the Organization first

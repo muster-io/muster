@@ -3402,6 +3402,21 @@ func (q *Queries) GetStormRankTime(ctx context.Context, arg GetStormRankTimePara
 	return created_at, err
 }
 
+const getStormStyle = `-- name: GetStormStyle :one
+SELECT CASE WHEN u.phase = 'active' THEN o.message_status_styles->'storm' END::jsonb AS style
+FROM message_profile_upgrade u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1
+`
+
+// Read once for the batch. A Storm uses only its own palette entry.
+func (q *Queries) GetStormStyle(ctx context.Context, orgID int64) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getStormStyle, orgID)
+	var style []byte
+	err := row.Scan(&style)
+	return style, err
+}
+
 const getTelegramPressBinding = `-- name: GetTelegramPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name, r.language,
        r.snooze_durations_seconds

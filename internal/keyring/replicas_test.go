@@ -171,6 +171,9 @@ func TestIntegrationReplicaRecords(t *testing.T) {
 // TestIntegrationProfileRegistration uses equal display labels and distinct
 // registrations. Recovery after a record is lost must advertise support again.
 func TestIntegrationProfileRegistration(t *testing.T) {
+	if MessageProfilePhase != 2 {
+		t.Fatal("replica cannot take part in profile activation")
+	}
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
 		d := openMigrated(t, s)
@@ -192,7 +195,6 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 		}
 		exec(`INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at)
             VALUES ('legacy','dev','{}',$1,$1)`, realClock.Now())
-		oldRefresh := realClock.Now()
 		r := NewRecorder(k, store, realClock, logging.New(&bytes.Buffer{}, logging.LevelInfo), "new", "same", "dev")
 		if err := r.Start(ctx); err != nil {
 			t.Fatal(err)
@@ -214,6 +216,10 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 			}
 			check()
 		}
+		// A silent 0.2.5 refresh can be newer than either replacement.
+		// Keep this exact timestamp even after its graceful removal.
+		oldRefresh := realClock.Now()
+		exec("UPDATE replicas SET refreshed_at=$1 WHERE replica_id='legacy'", oldRefresh)
 		exec("DELETE FROM replicas WHERE replica_id='legacy'")
 		var remembered time.Time
 		if err := d.Pool.QueryRow(ctx, `SELECT refreshed_at FROM message_profile_drain WHERE registered`).Scan(&remembered); err != nil || !remembered.Equal(oldRefresh) {
