@@ -13,9 +13,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { getGetMessageProfileQueryKey } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
+import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
 import {
   alerts,
   commonLabels,
@@ -68,15 +70,17 @@ afterEach(() => {
 interface Options {
   route?: Route;
   profile?: MessageProfile;
+  directId?: string;
   permissions?: Permission[];
   ready?: boolean | null;
   defaultId?: () => string;
-  respond?: (path: string, method: string) => Response | undefined;
+  respond?: (path: string, method: string) => Response | Promise<Response> | undefined;
 }
 
 async function show({
   route,
   profile = operations,
+  directId,
   permissions = readers,
   ready = true,
   defaultId,
@@ -123,12 +127,14 @@ async function show({
   });
   const router = createRouter({
     routeTree: createRootRoute({
-      component: () =>
-        route ? (
+      component: () => {
+        if (route && directId) return <MessageLayoutPage routeId={directId} profile />;
+        return route ? (
           <MessageProfileEditor route={route} />
         ) : (
-          <MessageProfileEditor profileId={profile.id} />
-        ),
+          <MessageProfileEditor profileId={directId ?? profile.id} />
+        );
+      },
     }),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
@@ -236,6 +242,161 @@ function middles(container: ReturnType<typeof tree>) {
 }
 
 const output = () => page.getByTestId("profile-preview");
+
+function delayedReply() {
+  let finish!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  return { response, finish };
+}
+
+test("a background profile change cancels a Route save even if its earlier check returns the old profile", async () => {
+  const check = delayedReply();
+  let reads = 0;
+  const { client } = await show({
+    permissions: editors,
+    route: opsRoute,
+    respond: (path, method) => {
+      if (path !== profileUrl || method !== "GET") return undefined;
+      reads++;
+      if (reads === 2) return check.response;
+      if (reads === 1) return reply(200, operations);
+      return reply(200, {
+        ...operations,
+        etag: '"4"',
+        document: { ...operations.document, blocks: documentOrder(reversed) },
+      });
+    },
+  });
+  await move();
+  await save().click();
+  await expect.poll(() => reads).toBe(2);
+  await client.refetchQueries({ queryKey: getGetMessageProfileQueryKey(operations.id) });
+  await expect.element(page.getByRole("alert")).toMatchTextContent("Your draft is still here");
+  check.finish(reply(200, operations));
+  await expect.poll(() => client.isMutating()).toBe(0);
+  expect(writes()).toEqual([]);
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  await expect.element(save()).toBeDisabled();
+  expect(middles(tree())).toEqual([groupLabels, commonLabels, alerts]);
+});
+
+const moved = [groupLabels, commonLabels, alerts];
+
+function savedParent(route: Route | undefined, order: string[], etag: string) {
+  if (!route)
+    return {
+      ...operations,
+      document: { ...operations.document, blocks: documentOrder(order) },
+      etag,
+    };
+  return {
+    ...route,
+    message_profile: {
+      ...route.message_profile,
+      route_override: { ...route.message_profile?.route_override, order },
+    },
+    etag,
+  };
+}
+
+test.each([
+  { owner: "profile", timing: "before" },
+  { owner: "profile", timing: "after" },
+  { owner: "route", timing: "before" },
+  { owner: "route", timing: "after" },
+])(
+  "an old preview 412 arriving $timing a successful $owner response cannot block the next edit",
+  async ({ owner, timing }) => {
+    const route = owner === "route" ? opsRoute : undefined;
+    const oldPreview = delayedReply();
+    const put = delayedReply();
+    let previews = 0;
+    const { client } = await show({
+      route,
+      directId: route?.id ?? operations.id,
+      permissions: testers,
+      respond: (path, method) => {
+        if (method === "PUT") return put.response;
+        if (path === preview) {
+          previews++;
+          if (previews === 2) return oldPreview.response;
+        }
+        return undefined;
+      },
+    });
+    await expect.element(output()).toBeVisible();
+    await move();
+    await save().click();
+    await expect.poll(() => writes().length).toBe(1);
+    await expect.poll(() => previews).toBe(2);
+    if (timing === "before") {
+      oldPreview.finish(reply(412, problem(412)));
+      await expect.element(page.getByRole("alert")).toMatchTextContent("Your draft is still here");
+    }
+    put.finish(reply(200, savedParent(route, moved, '"5"')));
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    await expect.element(output()).toBeVisible();
+    if (timing === "after") {
+      oldPreview.finish(reply(412, problem(412)));
+      await oldPreview.response;
+    }
+    await expect.poll(() => client.isFetching()).toBe(0);
+    await move();
+    await expect.element(output()).toBeVisible();
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(save()).toBeEnabled();
+    expect(calls.filter((call) => call.path === preview).at(-1)?.body).toMatchObject(
+      route ? { route_etag: '"5"', profile_etag: operations.etag } : { profile_etag: '"5"' },
+    );
+    expect(writes()).toHaveLength(1);
+  },
+);
+
+test.each(["route", "profile"])(
+  "two saves from a direct %s alias use successive ETags",
+  async (owner) => {
+    const route = owner === "route" ? { ...opsRoute, id: "RT00000000001N" } : undefined;
+    const target = route ?? operations;
+    const directId = target.id.toLowerCase().replaceAll("0", "o").replaceAll("1", "l");
+    const prefix = (route ? routes : catalogue) + "/";
+    const path = prefix + target.id;
+    const direct = prefix + directId;
+    const twice = [commonLabels, groupLabels, alerts];
+    const { client } = await show({
+      route,
+      directId,
+      permissions: editors,
+      respond: (url, method) => {
+        if (url !== direct && url !== path) return undefined;
+        const count = writes().length;
+        if (count === 0) return reply(200, target);
+        if (method === "PUT" && url !== path) return reply(400, problem(400));
+        return reply(
+          200,
+          count === 1 ? savedParent(route, moved, '"5"') : savedParent(route, twice, '"6"'),
+        );
+      },
+    });
+    await move();
+    expect(calls.some((call) => call.path === direct && call.method === "GET")).toBe(true);
+    await save().click();
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    await move();
+    await save().click();
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    expect(writes()).toMatchObject([
+      { method: "PUT", path, match: target.etag },
+      { method: "PUT", path, match: '"5"' },
+    ]);
+    for (const key of [direct, path]) {
+      expect(client.getQueryData([key])).toMatchObject({ id: target.id, etag: '"6"' });
+    }
+    expect(middles(tree())).toEqual(twice);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  },
+);
 
 test.each(["profile channel", "preview Route"])(
   "a %s override leaves the displayed profile order editable",

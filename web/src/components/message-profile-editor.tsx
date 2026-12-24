@@ -3,7 +3,7 @@
 
 // The saved parent and the editable common layer stay pinned while the editor
 // is open. Selecting a Route as preview context never changes the save target.
-import { hashKey, useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -58,9 +58,11 @@ import { Label } from "./ui/label";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 import { cn } from "./ui/utils";
 
-type Entry = { profileId: string; route?: never } | { route: Route; profileId?: never };
+type Entry =
+  | { profileId: string; route?: never; routeKey?: never }
+  | { route: Route; routeKey?: QueryKey; profileId?: never };
 
-export function MessageProfileEditor({ profileId, route }: Entry) {
+export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
   const { t } = useTranslation();
   const ready = useMessageProfilesReady();
   const canRead = useCan("message-profiles:read");
@@ -84,12 +86,28 @@ export function MessageProfileEditor({ profileId, route }: Entry) {
   return (
     <>
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}
-      <ReadProfile key={route?.id ?? id} id={id} route={route} defaultId={defaultId} />
+      <ReadProfile
+        key={route?.id ?? id}
+        id={id}
+        route={route}
+        routeKey={routeKey}
+        defaultId={defaultId}
+      />
     </>
   );
 }
 
-function ReadProfile({ id, route, defaultId }: { id: string; route?: Route; defaultId: string }) {
+function ReadProfile({
+  id,
+  route,
+  routeKey,
+  defaultId,
+}: {
+  id: string;
+  route?: Route;
+  routeKey?: QueryKey;
+  defaultId: string;
+}) {
   const { t } = useTranslation();
   const [original] = useState(id);
   const read = useGetMessageProfile(original, {
@@ -105,14 +123,26 @@ function ReadProfile({ id, route, defaultId }: { id: string; route?: Route; defa
   return (
     <>
       {read.isError && <MessageProfileReadError read={read} />}
-      <Editor profile={profile} route={route} defaultId={defaultId} />
+      <Editor
+        profile={profile}
+        profileKey={read.queryKey}
+        route={route}
+        routeKey={routeKey}
+        defaultId={defaultId}
+      />
     </>
   );
 }
 
 type Panel = "structure" | "properties" | "preview";
 
-function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) {
+function Editor({
+  profile,
+  profileKey,
+  route,
+  routeKey,
+  defaultId,
+}: Parents & { defaultId: string }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const [base, setBase] = useState<Parents>({ profile, route });
@@ -152,7 +182,7 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
     ...draft,
     local: base.route ? draft.local : view?.message_profile?.route_override,
   };
-  const parents = { profile: base.profile, route: view };
+  const parents = { profile: base.profile, profileKey, route: view, routeKey };
   const needsRules =
     needsLinkRules(active.document) ||
     (!!active.local && referencesRules(active.local)) ||
@@ -160,7 +190,14 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
   const permitted = !needsRules || canReadRules;
   const editable =
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
-  const beginCheck = useProfileCheck(editable);
+  const previewAllowed = canPreview && permitted;
+  const choices = useProfileSample(previewAllowed, sample, view);
+  const request = rootDraft(base.profile, active, sample, view);
+  const preview = useProfilePreview(request, choices.available && !stale);
+  const outdated = stale || isStale(preview.error);
+  // A background read can observe a newer parent while an older check is
+  // still in flight. Its response must no longer authorize a write.
+  const beginCheck = useProfileCheck(editable && !outdated && !profileUnsupported(preview.error));
   const save = useMutation({
     networkMode: "always",
     retry: false,
@@ -178,11 +215,6 @@ function Editor({ profile, route, defaultId }: Parents & { defaultId: string }) 
     },
   });
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
-  const previewAllowed = canPreview && permitted;
-  const choices = useProfileSample(previewAllowed, sample, view);
-  const request = rootDraft(base.profile, active, sample, view);
-  const preview = useProfilePreview(request, choices.available && !stale);
-  const outdated = stale || isStale(preview.error);
   const effective = preview.result ?? structure(active, view, sample.channel);
   const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
   const source = effective.sources.find((s) => s.id === block?.id);

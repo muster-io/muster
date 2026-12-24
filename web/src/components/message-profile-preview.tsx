@@ -21,7 +21,20 @@ import { cn } from "./ui/utils";
 
 export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) {
   const instance = useId();
-  const [stopped, setStopped] = useState<Error>();
+  // A 412 belongs to the parents of this preview. The server can accept a
+  // save and reject the old preview before the new ETag reaches the editor.
+  // A 501 still stops the operation for the lifetime of the editor.
+  const version = JSON.stringify([
+    draft.profile_id,
+    draft.profile_etag,
+    draft.route_id,
+    draft.route_etag,
+  ]);
+  const [failure, setFailure] = useState<{ version: string; error: Error }>();
+  const stopped =
+    failure && (failure.version === version || profileUnsupported(failure.error))
+      ? failure.error
+      : undefined;
   const key = JSON.stringify(draft);
   const settled = useDebounced(key, key, PREVIEW_DELAY_MS);
   const current = enabled && key === settled;
@@ -34,9 +47,9 @@ export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) 
     refetchOnReconnect: false,
     gcTime: 0,
   });
-  const failure = preview.error;
-  if (!stopped && failure && (isStale(failure) || profileUnsupported(failure))) {
-    setStopped(failure);
+  const error = preview.error;
+  if (current && !stopped && error && (isStale(error) || profileUnsupported(error))) {
+    setFailure({ version, error });
   }
   return {
     result: current && !stopped && preview.isSuccess ? preview.data : undefined,

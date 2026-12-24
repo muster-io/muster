@@ -545,3 +545,39 @@ for (const language of ["en", "ru"]) {
     },
   );
 }
+
+for (const owner of ["profile", "route"]) {
+  test(
+    "two saves without reloading a direct " + owner + " link use successive ETags",
+    async ({ page }) => {
+      await signInAdmin(page);
+      const route = owner === "route";
+      const path = route ? routePath() : profilePath();
+      const id = (route ? seed.route.id : seed.profile.id).toLowerCase();
+      await page.goto(
+        route ? "/routes/" + id + "/message-layout?profile=true" : "/message-profiles/" + id,
+      );
+      await expect(result(page)).toBeVisible();
+      let { etag } = await admin.call<{ etag: string }>("GET", path);
+      for (const direction of ["Move down", "Move up"]) {
+        await occurrence(tree(page), group).click();
+        await button(page, direction).click();
+        await expect(save(page)).toBeEnabled();
+        const put = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === path && response.request().method() === "PUT",
+        );
+        await save(page).click();
+        const updated = await put;
+        expect(updated.status(), await updated.text()).toBe(200);
+        expect(await updated.request().headerValue("if-match")).toBe(etag);
+        await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+        await expect(result(page)).toBeVisible();
+        const fresh = await admin.call<{ etag: string }>("GET", path);
+        expect(fresh.etag).not.toBe(etag);
+        etag = fresh.etag;
+      }
+      await expect(page.getByText(/Your draft is still here/)).toHaveCount(0);
+    },
+  );
+}

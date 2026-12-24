@@ -145,6 +145,32 @@ test.each(["markdown", "commonmark", "mrkdwn"] as const)(
   },
 );
 
+test.each([
+  { format: "markdown", output: "*текст* \\*literal\\* **bold**", literal: "*literal*" },
+  { format: "commonmark", output: "*текст* \\*literal\\* **bold**", literal: "*literal*" },
+  { format: "mrkdwn", output: "_текст_ _\u200bliteral_\u200b *bold*", literal: "_literal_" },
+] as const)(
+  "Custom text in $format shows italic and escaped markers",
+  async ({ format, output, literal }) => {
+    const id = "MB000000000023";
+    const result = profilePreview("Template", [
+      { id, kind: "custom_text", settings: { format, template: output } },
+    ]);
+    result.format = format;
+    result.sections = [{ id, status: "rendered", output }];
+    await render(
+      <I18nextProvider i18n={i18n}>
+        <MessageProfilePreview result={result} selected={id} onSelect={vi.fn()} />
+      </I18nextProvider>,
+    );
+    const content = page.getByRole("button", { name: "Custom text" }).element();
+    expect(content.textContent).toBe("текст " + literal + " bold");
+    expect(content.querySelectorAll("em")).toHaveLength(1);
+    expect(content.querySelector("em")?.textContent).toBe("текст");
+    expect(content.querySelector("strong")?.textContent).toBe("bold");
+  },
+);
+
 async function alertRows(format: ReturnType<typeof profilePreview>["format"], output: string) {
   const result = profilePreview();
   result.format = format;

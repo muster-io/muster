@@ -87,7 +87,7 @@ export function MessageLayoutPage({
           {query.isError ? problemText(t, query.error) : t("common.loading")}
         </p>
       ) : profile ? (
-        <MessageProfileEditor route={route} />
+        <MessageProfileEditor route={route} routeKey={query.queryKey} />
       ) : (
         <MessageLayoutEditor current={route} />
       )}

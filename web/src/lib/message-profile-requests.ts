@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { onlineManager, type QueryClient } from "@tanstack/react-query";
+import { hashKey, onlineManager, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 
 import {
@@ -24,6 +24,8 @@ import { type EditorDraft, assignedProfile, routeOrderInput } from "./message-pr
 export interface Parents {
   profile: MessageProfile;
   route?: Route;
+  profileKey?: QueryKey;
+  routeKey?: QueryKey;
 }
 
 export class ProfileOffline extends Error {}
@@ -51,11 +53,29 @@ export function useProfileCheck(active = true) {
   };
 }
 
-export function refreshParents(client: QueryClient, { profile, route }: Parents) {
+// A direct link may use a different spelling of a public_id. Keep the key
+// returned by the active read in sync with links built from the API response.
+function readKeys(canonical: QueryKey, active?: QueryKey) {
+  return active && hashKey(active) !== hashKey(canonical) ? [canonical, active] : [canonical];
+}
+
+export function refreshParents(client: QueryClient, parents: Parents) {
+  const { profile, route, profileKey, routeKey } = parents;
   void client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
-  void client.invalidateQueries({ queryKey: getGetMessageProfileQueryKey(profile.id) });
   void client.invalidateQueries({ queryKey: getListRoutesQueryKey() });
-  if (route) void client.invalidateQueries({ queryKey: getGetRouteQueryKey(route.id) });
+  for (const queryKey of readKeys(getGetMessageProfileQueryKey(profile.id), profileKey)) {
+    void client.invalidateQueries({ queryKey });
+  }
+  if (route) {
+    for (const queryKey of readKeys(getGetRouteQueryKey(route.id), routeKey)) {
+      void client.invalidateQueries({ queryKey });
+    }
+  }
+}
+
+async function cacheSaved(client: QueryClient, keys: QueryKey[], updated: MessageProfile | Route) {
+  await Promise.all(keys.map((queryKey) => client.cancelQueries({ queryKey })));
+  for (const queryKey of keys) client.setQueryData(queryKey, updated);
 }
 
 /** Neither Route nor profile ETag changes when a clean inheritor switches
@@ -97,9 +117,7 @@ export async function saveOrder(
     const updated = await updateRoute(route.id, routeOrderInput(route, draft.local), {
       headers: { "If-Match": route.etag },
     });
-    const queryKey = getGetRouteQueryKey(route.id);
-    await client.cancelQueries({ queryKey });
-    client.setQueryData(queryKey, updated);
+    await cacheSaved(client, readKeys(getGetRouteQueryKey(route.id), parents.routeKey), updated);
     void client.invalidateQueries({ queryKey: getListRoutesQueryKey() });
     return { profile, route: updated };
   }
@@ -110,9 +128,11 @@ export async function saveOrder(
       headers: { "If-Match": profile.etag },
     },
   );
-  const queryKey = getGetMessageProfileQueryKey(profile.id);
-  await client.cancelQueries({ queryKey });
-  client.setQueryData(queryKey, updated);
+  await cacheSaved(
+    client,
+    readKeys(getGetMessageProfileQueryKey(profile.id), parents.profileKey),
+    updated,
+  );
   void client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
   void client.invalidateQueries({ queryKey: getListRoutesQueryKey() });
   return { profile: updated, route };

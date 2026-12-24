@@ -25,8 +25,8 @@ const tags = new Map<string, Tag>([
 ]);
 const htmlTokens = /<\/?(?:b|strong|i|em|u|s|del|strike|code|pre|a)(?: [^>]*)?>/gi;
 // Markdown permits backslash escapes only before ASCII punctuation.
-const markdownTokens = /\\[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]|\*\*|~~|[\r\n]/g;
-const slackTokens = /[*_~`@]\u200b|[*~]|[\r\n]/g;
+const markdownTokens = /\\[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]|\*\*?|~~|[\r\n]/g;
+const slackTokens = /[*_~`@]\u200b|[*_~]|[\r\n]/g;
 
 // Match slackStrikeContent: punctuation inside a word stays literal.
 function slackBoundary(char: string | undefined) {
@@ -48,6 +48,7 @@ function textOnly(text: string, format: Format) {
 function marker(token: string, format: Format): Tag | undefined {
   if (format === "html") return tags.get(token.replace(/^<\/?|>$/g, "").toLowerCase());
   if (token === "~~" || token === "~") return "s";
+  if (token === (format === "mrkdwn" ? "_" : "*")) return "em";
   if (token === "**" || token === "*") return "strong";
   return undefined;
 }
@@ -113,6 +114,11 @@ export function profileText(format: Format, kind: string, text: string): ReactNo
     if (!Tag) continue;
     if (format !== "html") {
       const opening = stack.findLastIndex((frame) => frame.tag === Tag);
+      // A lone Markdown list marker followed by a space cannot start italics.
+      if (Tag === "em" && !input[opening >= 0 ? match.index - 1 : start]?.trim()) {
+        literal(token);
+        continue;
+      }
       if (opening >= 0) flushUnpaired(opening + 1);
     }
     const top = stack.at(-1);
