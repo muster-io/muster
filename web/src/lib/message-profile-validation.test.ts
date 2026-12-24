@@ -12,6 +12,38 @@ import { draftIssue, serverIssue, validateBlocks } from "./message-profile-valid
 const id = alerts;
 const compact = { id, field: "format", code: "compact" };
 
+test("edited Route channel settings override the saved map even when clearing the last invalid Thread pin", () => {
+  const document = { blocks: [list({ format: "d", labels: ["one", "two"] })] };
+  const channels = { telegram: { thread: { format: "a" } } };
+  expect(draftIssue({ document, channels }, opsRoute, "route_channel")).toMatchObject({
+    id,
+    field: "labels",
+    channel: "telegram",
+    source: "route_channel",
+    thread: true,
+  });
+  expect(
+    draftIssue(
+      { document, channels: {} },
+      { ...opsRoute, message_profile: { route_channels: channels } },
+      "route_channel",
+    ),
+  ).toBeUndefined();
+  expect(
+    draftIssue(
+      { document, channels: { slack: { thread: { limit: 21 } } } },
+      opsRoute,
+      "route_channel",
+    ),
+  ).toMatchObject({
+    id,
+    field: "limit",
+    channel: "slack",
+    source: "route_channel",
+    thread: true,
+  });
+});
+
 function list(settings: Settings) {
   return { id, kind: "alerts", settings };
 }

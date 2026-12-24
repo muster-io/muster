@@ -158,9 +158,13 @@ export async function saveOrder(
   signal.throwIfAborted();
   const { profile, route } = parents;
   if (routeMode && route) {
-    const updated = await updateRoute(route.id, routeOrderInput(route, draft.local), {
-      headers: { "If-Match": route.etag },
-    });
+    const updated = await updateRoute(
+      route.id,
+      routeOrderInput(route, draft.local, draft.channels),
+      {
+        headers: { "If-Match": route.etag },
+      },
+    );
     await cacheSaved(client, readKeys(getGetRouteQueryKey(route.id), parents.routeKey), updated);
     void client.invalidateQueries({ queryKey: getListRoutesQueryKey() });
     return { profile, route: updated };

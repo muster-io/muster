@@ -120,31 +120,74 @@ export function MessageProfilePreview({
         {!budget.fits && " · " + t("profileEditor.overLimit")}
       </p>
       <div className="grid min-w-0 gap-1 rounded-lg border bg-muted/30 p-1">
-        {result.sections.map((section) => {
-          const block = result.blocks.find((b) => b.id === section.id);
-          if (!block) return null;
-          const active = selected === section.id;
-          const text = profileText(result.format, block.kind, section.output);
-          const description =
-            text.length || section.buttons?.items.length ? prefix + "-" + section.id : undefined;
-          // Keep the actual heading link outside the selection button. Never
-          // turn markup or example data into a navigation target.
-          const heading = section.heading;
-          if (
-            result.sample === "alert_group" &&
-            block.kind === "heading" &&
-            heading &&
-            /^https?:\/\//i.test(heading.url) &&
-            URL.canParse(heading.url)
-          ) {
+        {result.thread_event && (
+          <div
+            className="grid gap-2 p-2 wrap-anywhere whitespace-pre-wrap"
+            data-testid="thread-output"
+          >
+            {result.thread_event.degraded && (
+              <p className="text-xs text-muted-foreground">{t("profileLayers.degraded")}</p>
+            )}
+            <div>{profileText(result.format, "alerts", result.output)}</div>
+            {result.thread_event.buttons?.items.map((item, index) => (
+              <span key={index} className="rounded border bg-background px-2 py-1 text-xs">
+                {item.label}
+              </span>
+            ))}
+          </div>
+        )}
+        {!result.thread_event &&
+          result.sections.map((section) => {
+            const block = result.blocks.find((b) => b.id === section.id);
+            if (!block) return null;
+            const active = selected === section.id;
+            const text = profileText(result.format, block.kind, section.output);
+            const description =
+              text.length || section.buttons?.items.length ? prefix + "-" + section.id : undefined;
+            // Keep the actual heading link outside the selection button. Never
+            // turn markup or example data into a navigation target.
+            const heading = section.heading;
+            if (
+              result.sample === "alert_group" &&
+              block.kind === "heading" &&
+              heading &&
+              /^https?:\/\//i.test(heading.url) &&
+              URL.canParse(heading.url)
+            ) {
+              return (
+                <div
+                  key={section.id}
+                  className={cn(
+                    "flex min-w-0 items-start gap-1 rounded-md border border-transparent px-1 py-1 font-semibold text-primary",
+                    active && "border-primary bg-primary/5",
+                  )}
+                >
+                  <button
+                    type="button"
+                    data-block={section.id}
+                    aria-label={blockName(t, block)}
+                    aria-describedby={description}
+                    aria-pressed={active}
+                    onClick={() => onSelect(section.id)}
+                    className="rounded-md px-1.5 py-1 hover:bg-muted focus-visible:outline-2"
+                  >
+                    {heading.emoji}
+                  </button>
+                  <a
+                    id={description}
+                    className="min-w-0 py-1 wrap-anywhere underline"
+                    href={heading.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {heading.text}
+                  </a>
+                </div>
+              );
+            }
             return (
-              <div
-                key={section.id}
-                className={cn(
-                  "flex min-w-0 items-start gap-1 rounded-md border border-transparent px-1 py-1 font-semibold text-primary",
-                  active && "border-primary bg-primary/5",
-                )}
-              >
+              <Fragment key={section.id}>
+                {block.kind === "buttons" && notices}
                 <button
                   type="button"
                   data-block={section.id}
@@ -152,56 +195,33 @@ export function MessageProfilePreview({
                   aria-describedby={description}
                   aria-pressed={active}
                   onClick={() => onSelect(section.id)}
-                  className="rounded-md px-1.5 py-1 hover:bg-muted focus-visible:outline-2"
+                  className={cn(
+                    "min-w-0 rounded-md border border-transparent px-2 py-1.5 text-left wrap-anywhere whitespace-pre-wrap hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
+                    active && "border-primary bg-primary/5",
+                    section.heading && "font-semibold text-primary",
+                    !text.length && "text-xs text-muted-foreground",
+                  )}
                 >
-                  {heading.emoji}
+                  {section.buttons?.items.length ? (
+                    <span id={description} className="flex flex-wrap gap-1">
+                      {section.buttons.items.map((item, index) => (
+                        <span
+                          key={index}
+                          className="rounded border bg-background px-2 py-1 text-xs"
+                        >
+                          {item.label}
+                        </span>
+                      ))}
+                    </span>
+                  ) : text.length ? (
+                    <span id={description}>{text}</span>
+                  ) : (
+                    blockName(t, block) + " · " + unavailable(t, section)
+                  )}
                 </button>
-                <a
-                  id={description}
-                  className="min-w-0 py-1 wrap-anywhere underline"
-                  href={heading.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {heading.text}
-                </a>
-              </div>
+              </Fragment>
             );
-          }
-          return (
-            <Fragment key={section.id}>
-              {block.kind === "buttons" && notices}
-              <button
-                type="button"
-                data-block={section.id}
-                aria-label={blockName(t, block)}
-                aria-describedby={description}
-                aria-pressed={active}
-                onClick={() => onSelect(section.id)}
-                className={cn(
-                  "min-w-0 rounded-md border border-transparent px-2 py-1.5 text-left wrap-anywhere whitespace-pre-wrap hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
-                  active && "border-primary bg-primary/5",
-                  section.heading && "font-semibold text-primary",
-                  !text.length && "text-xs text-muted-foreground",
-                )}
-              >
-                {section.buttons?.items.length ? (
-                  <span id={description} className="flex flex-wrap gap-1">
-                    {section.buttons.items.map((item, index) => (
-                      <span key={index} className="rounded border bg-background px-2 py-1 text-xs">
-                        {item.label}
-                      </span>
-                    ))}
-                  </span>
-                ) : text.length ? (
-                  <span id={description}>{text}</span>
-                ) : (
-                  blockName(t, block) + " · " + unavailable(t, section)
-                )}
-              </button>
-            </Fragment>
-          );
-        })}
+          })}
         {!result.blocks.some((block) => block.kind === "buttons") && notices}
       </div>
       {diagnostics.length > 0 && (

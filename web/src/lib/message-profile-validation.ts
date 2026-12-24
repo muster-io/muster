@@ -14,6 +14,7 @@ import type {
 } from "../api/gen/model";
 import { PreviewMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
 import { fieldErrorText, isApiError } from "./api";
+import { channels } from "./message-profile-layers";
 import {
   type Channel,
   type EditorDraft,
@@ -231,6 +232,9 @@ export function validateBlocks(blocks: MessageBlock[]): BlockIssue | undefined {
 // A Route can override a profile channel's setting on a shared block.
 // Neither common editor can edit a block added only in a channel.
 function canChange(source: BlockSource | undefined, field: string, owner: ProfileLayer) {
+  if (owner === "route_channel") return !!source;
+  if (owner === "profile_channel")
+    return source?.presence === "profile_channel" || source?.presence === "profile";
   if (!source || (source.presence !== "profile" && source.presence !== owner)) return false;
   const origin = source.settings[field];
   return owner === "route" ? origin !== "route_channel" : !origin || origin === owner;
@@ -302,10 +306,15 @@ function scopeIssue(
   const thread = threadStyle(draft, alerts, route, channel);
   const { settings } = thread;
   const id = alerts?.id ?? "";
-  const issue = styleIssue(id, settings);
+  const issue = blockIssue({
+    id: alerts?.id ?? draft.document.blocks[0]?.id ?? "",
+    kind: "alerts",
+    settings,
+  });
   if (issue)
     return {
       ...issue,
+      id,
       field:
         issue.code === "line"
           ? alertCorrection(issue.field, source, owner, thread.sources)
@@ -331,7 +340,6 @@ function scopeIssue(
   };
 }
 
-const channels: Channel[] = ["mattermost", "slack", "telegram", "bridge"];
 export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLayer = "profile") {
   const root = { document: draft.document };
   const shared = scopeIssue(root, owner);
@@ -346,10 +354,10 @@ export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLaye
       if (inherited) return inherited;
     }
     if (draft.local && draft.document.profile_channels?.[channel]) {
-      const local = scopeIssue(draft, owner, channel);
+      const local = scopeIssue({ ...draft, channels: undefined }, owner, channel);
       if (local) return local;
     }
-    if (route?.message_profile?.route_channels?.[channel]) {
+    if ((draft.channels ?? route?.message_profile?.route_channels)?.[channel]) {
       const effective = scopeIssue(draft, owner, channel, route);
       if (effective) return effective;
     }

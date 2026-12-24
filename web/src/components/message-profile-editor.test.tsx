@@ -18,6 +18,7 @@ import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
+import { alertGroup } from "../test/fixtures/alert-groups";
 import {
   alerts,
   commonLabels,
@@ -55,6 +56,7 @@ const sendButton = () => page.getByTestId("profile-test");
 const tree = () => page.getByRole("region", { name: "Structure" });
 const calls: { method: string; path: string; body: unknown; match: string | null }[] = [];
 const writes = () => calls.filter((call) => call.method !== "GET" && call.path !== preview);
+const latest = () => calls.filter((call) => call.path === preview).at(-1)?.body;
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
@@ -160,6 +162,120 @@ const property = (name: string) =>
 
 const alertsButton = () => tree().getByRole("button", { name: /^Alerts/ });
 const inlineIssue = () => page.getByTestId("block-properties").getByRole("alert");
+
+test("a channel edit without preview saves only the changed map and keeps the other differences", async () => {
+  const { client } = await show({ route: opsRoute, permissions: editors });
+  await page.getByLabelText("Settings layer").selectOptions("channel");
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("slack");
+  await alertsButton().click();
+  await property("Alert limit").fill("7");
+  await property("Include resolved Alerts").selectOptions("no");
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("telegram");
+  await expect.element(property("Alert limit")).toHaveValue(5);
+  seedSession(client, PETR, "admin", readers);
+  await expect.element(save()).not.toBeInTheDocument();
+  await expect.element(property("Alert limit")).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+  seedSession(client, PETR, "admin", editors);
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("slack");
+  await expect.element(property("Alert limit")).toHaveValue(7);
+  await save().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]).toMatchObject({
+    path: routeUrl,
+    match: opsRoute.etag,
+    method: "PUT",
+  });
+  const { name, matchers, group_key, policy } = opsRoute;
+  expect(writes()[0]?.body).toEqual({
+    name,
+    matchers,
+    group_key,
+    policy,
+    message_profile: {
+      route_channels: {
+        ...opsRoute.message_profile?.route_channels,
+        slack: { changes: [{ id: alerts, settings: { limit: 7, show_resolved: false } }] },
+      },
+    },
+  });
+  expect(calls.some((call) => call.path === preview)).toBe(false);
+});
+
+test("only a matching entry on the selected group can reach Thread preview and tests always use Root", async () => {
+  const group = alertGroup();
+  const another = alertGroup({ id: "AG000000000021" });
+  const entry = { id: "TE000000000011", event: "alerts_added", at: "2026-12-01T12:00:00Z" };
+  const notice = { ...entry, id: "TE000000000012", event: "ack_timeout" };
+  await show({
+    permissions: [...testers, "alert-groups:read", "alerts:read"],
+    route: opsRoute,
+    respond: (path) => {
+      if (path === "/api/v1/alert-groups")
+        return reply(200, { items: [group, another], next_cursor: null });
+      if (path.endsWith("/timeline"))
+        return reply(200, {
+          items: path.includes(group.id) ? [entry, notice] : [],
+          next_cursor: null,
+        });
+      return undefined;
+    },
+  });
+  await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+  await expect.element(sendButton()).toBeEnabled();
+  await page.getByLabelText("Message", { exact: true }).selectOptions("thread");
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("option", { name: /TE000000000012/ }))
+    .not.toBeInTheDocument();
+  const pick = page.getByLabelText("Timeline entry");
+  await pick.selectOptions(entry.id);
+  await expect.poll(latest).toMatchObject({
+    event: "alerts_added",
+    timeline_entry_id: entry.id,
+    alert_group_id: group.id,
+  });
+  await page.getByLabelText("Thread event").selectOptions("ack_timeout");
+  await expect.element(pick).toHaveValue("");
+  await pick.selectOptions(notice.id);
+  await expect.poll(latest).toMatchObject({ event: "ack_timeout", timeline_entry_id: notice.id });
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(another.id);
+  await expect.poll(latest).toMatchObject({ event: "ack_timeout", alert_group_id: another.id });
+  expect(latest()).not.toHaveProperty("timeline_entry_id");
+  await page.getByLabelText("Thread event").selectOptions("republication");
+  await expect.poll(latest).toMatchObject({ republication: true, alert_group_id: another.id });
+  expect(latest()).not.toHaveProperty("event");
+  expect(latest()).not.toHaveProperty("timeline_entry_id");
+  await page.getByLabelText("Message", { exact: true }).selectOptions("root");
+  await sendButton().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]?.body).toEqual({ profile_draft: latest() });
+  for (const key of ["event", "republication", "timeline_entry_id"])
+    expect(latest()).not.toHaveProperty(key);
+});
+
+test("template transfer needs both write permissions and template preview", async () => {
+  const route = {
+    ...opsRoute,
+    policy: { ...opsRoute.policy, templates: { root_message: "Saved" } },
+  };
+  const { client } = await show({ permissions: editors, route });
+  const trigger = page.getByRole("button", { name: "Transfer template" });
+  await expect.element(trigger).not.toBeInTheDocument();
+  seedSession(client, PETR, "admin", testers);
+  await expect.element(trigger).toBeEnabled();
+  for (const right of ["message-profiles:write", "routes:write"]) {
+    seedSession(
+      client,
+      PETR,
+      "admin",
+      testers.filter((permission) => permission !== right),
+    );
+    await expect.element(trigger).not.toBeInTheDocument();
+  }
+  expect(writes()).toEqual([]);
+});
 
 test.each([true, false])(
   "channel settings are visible for a re-enabled list with write access %s",

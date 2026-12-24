@@ -3,14 +3,18 @@
 
 // Authoring uses the stored layers. Only the preview response is authoritative
 // for effective values and diagnostics. Its flattened blocks are never saved.
+import { hashKey } from "@tanstack/react-query";
+
 import type {
   BlockSource,
   Language,
+  LifecycleEvent,
   MessageBlock,
   MessageProfile,
   MessageProfileDocument,
   MessageProfileDraft,
   MessageProfileDraftChannel,
+  ProfileChannels,
   ProfileLayer,
   ProfileOverride,
   ProfileSources,
@@ -23,6 +27,7 @@ export type Channel = MessageProfileDraftChannel;
 export interface EditorDraft {
   document: MessageProfileDocument;
   local?: ProfileOverride;
+  channels?: ProfileChannels;
 }
 
 export interface Sample {
@@ -32,6 +37,8 @@ export interface Sample {
   destinationId: string | null;
   destinationEtag?: string;
   groupId: string;
+  event?: LifecycleEvent | "republication";
+  entry?: string;
 }
 
 export function assignedProfile(route: Route, defaultId: string): string | undefined {
@@ -41,7 +48,12 @@ export function assignedProfile(route: Route, defaultId: string): string | undef
 }
 
 export function editorDraft(profile: MessageProfile, route?: Route): EditorDraft {
-  return { document: profile.document, local: route?.message_profile?.route_override };
+  const assignment = route?.message_profile;
+  return {
+    document: profile.document,
+    local: assignment?.route_override,
+    channels: assignment?.route_channels,
+  };
 }
 
 export function rootDraft(
@@ -60,7 +72,7 @@ export function rootDraft(
       route_id: route.id,
       route_etag: route.etag,
       route_override: draft.local,
-      route_channels: route.message_profile?.route_channels,
+      route_channels: draft.channels ?? route.message_profile?.route_channels,
     }),
     channel: sample.channel,
     language: sample.language,
@@ -72,11 +84,37 @@ export function rootDraft(
   };
 }
 
-export function routeOrderInput(route: Route, local?: ProfileOverride): RouteInput {
+export function previewDraft(root: MessageProfileDraft, sample: Sample): MessageProfileDraft {
+  if (!sample.event) return root;
+  if (sample.event === "republication") return { ...root, republication: true };
+  return {
+    ...root,
+    event: sample.event,
+    ...(sample.groupId && sample.entry && { timeline_entry_id: sample.entry }),
+  };
+}
+
+export function routeOrderInput(
+  route: Route,
+  local?: ProfileOverride,
+  channels?: ProfileChannels,
+): RouteInput {
   const { name, matchers, group_key, policy } = route;
-  // Only the edited common layer is replaced. Leave the profile choice, channel
-  // differences, legacy layout and labels untouched, including on Default.
-  return { name, matchers, group_key, policy, message_profile: { route_override: local ?? {} } };
+  // Each supplied section is replaced as a whole. Never submit an unrelated
+  // layer or erase the assignment when only a channel has changed.
+  const before = route.message_profile;
+  const byChannel = channels && hashKey([channels]) !== hashKey([before?.route_channels ?? {}]);
+  const common = !byChannel || hashKey([local]) !== hashKey([before?.route_override]);
+  return {
+    name,
+    matchers,
+    group_key,
+    policy,
+    message_profile: {
+      ...(common && { route_override: local ?? {} }),
+      ...(byChannel && { route_channels: channels }),
+    },
+  };
 }
 
 export function movable(block: MessageBlock) {
@@ -136,7 +174,7 @@ export type Settings = MessageBlock["settings"];
 
 // Undefined is a reset. The API replaces the supplied layer, so deleting one
 // key restores its parent without materialising any other inherited value.
-function applySettings(settings: Settings, patch: Settings) {
+export function applySettings(settings: Settings, patch: Settings) {
   const next = { ...settings, ...patch };
   for (const key of Object.keys(patch)) {
     if (patch[key] === undefined) delete next[key];
@@ -285,7 +323,11 @@ export function structure(draft: EditorDraft, route?: Route, channel?: Channel):
     : profile;
   const local = overlay(shared, "route", draft.local);
   return channel
-    ? overlay(local, "route_channel", route?.message_profile?.route_channels?.[channel])
+    ? overlay(
+        local,
+        "route_channel",
+        (draft.channels ?? route?.message_profile?.route_channels)?.[channel],
+      )
     : local;
 }
 
@@ -311,13 +353,14 @@ export function threadStyle(
   apply("profile", draft.document);
   if (channel) apply("profile_channel", draft.document.profile_channels?.[channel]);
   apply("route", draft.local);
-  if (channel) apply("route_channel", route?.message_profile?.route_channels?.[channel]);
+  if (channel)
+    apply("route_channel", (draft.channels ?? route?.message_profile?.route_channels)?.[channel]);
   return { settings, sources };
 }
 
 // Explicitly replacing the common order supersedes position anchors in this
 // layer alone. Retain every setting, reset, added block and Thread difference.
-function withOrder(layer: ProfileOverride | undefined, order?: string[]): ProfileOverride {
+export function withOrder(layer: ProfileOverride | undefined, order?: string[]): ProfileOverride {
   const { order: _previous, changes, ...rest } = layer ?? {};
   const retained = changes
     ?.map(({ before: _before, after: _after, ...change }) => change)
@@ -344,7 +387,9 @@ export function hasOrder(layer?: ProfileOverride) {
 export function editableBlocks(draft: EditorDraft, routeOrder: boolean, channel?: Channel) {
   if (!routeOrder) return [...draft.document.blocks];
   const ids = new Set([...draft.document.blocks, ...(draft.local?.blocks ?? [])].map((b) => b.id));
-  return structure(draft, undefined, channel).blocks.filter((b) => ids.has(b.id));
+  return structure({ ...draft, channels: undefined }, undefined, channel).blocks.filter((b) =>
+    ids.has(b.id),
+  );
 }
 
 export function moveBlock(

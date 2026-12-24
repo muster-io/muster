@@ -60,6 +60,12 @@ export function MessageProfileTest({
     },
   });
   const sent = send.isSuccess ? sentText(t, send.data.result, send.data.name) : null;
+  if (
+    draft.event !== undefined ||
+    draft.timeline_entry_id !== undefined ||
+    draft.republication !== undefined
+  )
+    return null;
   return (
     <section className="grid min-w-0 gap-2 border-t pt-3">
       <p className="text-xs text-muted-foreground">

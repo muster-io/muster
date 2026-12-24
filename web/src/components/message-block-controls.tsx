@@ -6,7 +6,7 @@ import { PinIcon, Undo2Icon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useId } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { BlockSource, MessageBlock, ProfileLayer } from "../api/gen/model";
+import type { BlockSource, MessageBlock, ProfileLayer, ProfileSources } from "../api/gen/model";
 import type { Settings } from "../lib/message-profile-state";
 import {
   type BlockIssue,
@@ -29,6 +29,7 @@ export interface BlockControls {
   issue?: BlockIssue;
   change?: (patch: Settings) => void;
   canReadRules?: boolean;
+  inherited?: ProfileSources;
 }
 
 export const Controls = createContext<BlockControls | null>(null);
@@ -84,9 +85,12 @@ export function Setting({
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const { block, source, layer, change, issue, preview, previewSource } = useControls();
+  const { block, source, layer, change, issue, preview, previewSource, inherited } = useControls();
   const value = block.settings[name] ?? fallback;
   const origin = source.settings[name];
+  const parent = !origin && inherited?.[name];
+  const fallbackName =
+    inheritedFrom ?? (parent ? t("messageProfiles.blocks.alerts") : sourceName(t));
   const owned = origin === layer;
   const finalOrigin = previewSource?.settings[name];
   const error = issue?.field === name ? issueText(t, issue) : undefined;
@@ -138,8 +142,11 @@ export function Setting({
             {error}
           </p>
         )}
-        <span>{!origin && inheritedFrom ? inheritedFrom : sourceName(t, origin)}</span>
-        {preview && finalOrigin && finalOrigin !== origin && (
+        <span>
+          {origin ? sourceName(t, origin) : fallbackName}
+          {parent && " · " + sourceName(t, parent)}
+        </span>
+        {preview && finalOrigin && finalOrigin !== (origin ?? parent) && (
           <span className="text-foreground">
             {t("blockOptions.inPreview", {
               source: sourceName(t, finalOrigin),
