@@ -13,8 +13,10 @@ files_touched:
   - web/src/components/message-profile-list.tsx
   - web/src/components/message-profile-list.test.tsx
   - web/src/components/message-profile-form.tsx
+  - web/src/components/message-profile-read-error.tsx
   - web/src/components/message-profile-defaults.tsx
   - web/src/components/message-profile-defaults.test.tsx
+  - web/src/components/message-profile-settings.test.tsx
   - web/src/components/managed-by.tsx
   - web/src/components/managed-by.test.tsx
   - web/src/components/organization-form.tsx
@@ -73,6 +75,8 @@ Use Playwright against `muster dev` in English and Russian at 1280 px and 360 px
 3. As Admin create a blank profile with one Heading and a fresh `MB` ID. Separately copy Detailed to Operations with `source_id` and `source_etag`. Check distinct block IDs and rename the copy with its own `If-Match`. Read back the unchanged source and restore the copy's name. Check current use against all Routes, including the Default route, distinguishing explicit choices and inheritance. Check a second catalogue page.
 4. On a clean Organization, explicitly assign Compact to one Route. In Alert handling select Operations, change all five status styles and set exact and wildcard exclusions. Check the outgoing update and its `If-Match`, reload and compare the settings with the API. Verify the explicit choice and the inherited choice separately. A Team profile must be absent from the selector. Clear exclusions with an empty list. Restore the original settings and remove the test data.
 5. Save and read back 👩‍❤️‍💋‍👩 (eight code points). Refuse 👩🏿‍❤️‍💋‍👩, two emoji and plain text. Keep the server's field errors and the entered values visible. Verify that a save elsewhere in Organization omits the presentation fields.
+6. Activate while editing Instance labels at the same Organization ETag. Save the draft without sending unchanged presentation values. With Organization write only, save a legacy change. Add profile read alone to select a default. Compare Copy and Rename with explicit Link rule IDs and with all rules.
+7. Delay a save and try closing its dialog. Deliver an old read after a successful rename and check the next version used. Fail background reads with 503 during a rename and a palette edit. Preserve both drafts while access remains. After a 501 change Instance labels, wait for the live Organization refresh and check that only an explicit reload retries the catalogue.
 
 **Failure checks.** Exercise a missing or false readiness flag and missing read permission, including direct navigation. Check no catalogue, preview, change or test requests and no new Organization inputs. A 501 leaves the existing interface usable without retrying the unavailable operation. Exercise separate profile and Organization write rights. For a customized inheriting Route, changing the default must stop at `409 profile_impact_required`. Also provoke a stale ETag (412). Preserve the draft in both cases, with no automatic retry, confirmation or partial update.
 
@@ -86,6 +90,7 @@ None.
 - The Organization sub-navigation owns the catalogue link at its own address, after Link rules. The shell derives its Permissions from that list. Its component test and the navigation, Organization and phone Playwright specs assert the exact Permissions, links or count.
 - The shared profile helpers and fixtures cover activation, cursor pages, fresh block IDs and usage. `MessageProfileSummary` has no counts. Resolve usage from the catalogue default and authorized Route reads, and Team names from authorized Team reads. The profile form handles creation, copy and rename. Add the Message profile kind to the shared Managed by warning so it names the correct object.
 - The common Organization form currently spreads the read model into every update. Omit presentation settings unless explicitly edited. Refine the generated input schema for emoji by Unicode code point. The response schema and HTML `maxlength` count UTF-16 code units. The API validates the complete emoji.
+- Share the failed-read message and explicit reload between the catalogue, profile detail and Organization form. Exercise activation and independent Permissions in the real Alert handling form with controlled API responses, since the built-in roles do not separate these Permissions.
 - S-281 owns the confirmation dialog. Until then surface the refusal and retain the pending change for review.
 - Suggested commit — `feat(web): open the Message profile catalogue and select an Organization default`.
 

@@ -13,14 +13,33 @@ import {
 } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { useGetMe } from "../api/gen/endpoints/profile/profile";
 import { getListTeamsQueryKey, listTeams } from "../api/gen/endpoints/teams/teams";
-import type { MessageBlock, MessageProfileDocument, Route } from "../api/gen/model";
+import type {
+  MessageBlock,
+  MessageProfileDocument,
+  ProfileOverride,
+  Route,
+} from "../api/gen/model";
 import { isApiError, problemText } from "./api";
 import { registerHint } from "./live";
 
 export function useMessageProfilesReady(): boolean | undefined {
   const me = useGetMe({ query: { enabled: false } });
   if (me.isPending) return undefined;
-  return me.isSuccess && me.data.message_profiles_ready === true;
+  return profileReadData(me)?.message_profiles_ready === true;
+}
+
+// An older server will not start supporting the operation on a focus or live hint.
+// An explicit refetch still works on a disabled query.
+export function profileUnsupported(error: unknown) {
+  return isApiError(error) && error.status === 501;
+}
+
+// Keep an editor mounted through a transient failure. Never keep showing data on
+// a refusal, a removed profile or an unsupported operation.
+export function profileReadData<T>(read: { data: T | undefined; error: unknown }): T | undefined {
+  if (isApiError(read.error) && (read.error.status < 500 || read.error.status === 501))
+    return undefined;
+  return read.data;
 }
 
 export function profileProblem(t: TFunction, error: unknown): string {
@@ -54,7 +73,7 @@ export function useProfileCatalogue(enabled: boolean) {
     queryKey: [...getListMessageProfilesQueryKey(), "all"],
     queryFn: ({ signal }) =>
       allPages((cursor) => listMessageProfiles({ limit: 500, cursor }, { signal })),
-    enabled,
+    enabled: (query) => enabled && !profileUnsupported(query.state.error),
     retry: false,
   });
 }
@@ -66,6 +85,26 @@ export function useProfileTeams(enabled: boolean) {
     enabled,
     retry: false,
   });
+}
+
+function referencesRules(layer: ProfileOverride): boolean {
+  return (
+    layer.blocks?.some(
+      ({ settings }) => Array.isArray(settings.rules) && settings.rules.length > 0,
+    ) === true ||
+    layer.changes?.some(
+      ({ settings, reset }) =>
+        !reset?.includes("rules") && Array.isArray(settings?.rules) && settings.rules.length > 0,
+    ) === true
+  );
+}
+
+/** A copy and a rename both validate the whole document, including channel overrides. */
+export function needsLinkRules(document: MessageProfileDocument): boolean {
+  return (
+    referencesRules(document) ||
+    Object.values(document.profile_channels ?? {}).some(referencesRules)
+  );
 }
 
 type Usage = { explicit: string[]; inherited: string[] };

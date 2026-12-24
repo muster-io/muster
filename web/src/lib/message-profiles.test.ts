@@ -3,7 +3,33 @@
 
 import { describe, expect, test } from "vitest";
 
-import { blankProfile, profileUsage } from "./message-profiles";
+import { blankProfile, needsLinkRules, profileUsage } from "./message-profiles";
+
+test("Link rule references include channel additions and sparse edits except reset rules", () => {
+  const id = "MB000000000005";
+  const settings = { rules: ["KR0000000000AA"] };
+  const blocks = [{ id, kind: "links", settings: { rules: [] } }];
+  const change = { id, settings };
+  expect(needsLinkRules({ blocks })).toBe(false);
+  expect(
+    needsLinkRules({
+      blocks,
+      profile_channels: { slack: { changes: [change] } },
+    }),
+  ).toBe(true);
+  expect(
+    needsLinkRules({
+      blocks,
+      profile_channels: { slack: { changes: [{ ...change, reset: ["rules"] }] } },
+    }),
+  ).toBe(false);
+  expect(
+    needsLinkRules({
+      blocks: [],
+      profile_channels: { telegram: { blocks: [{ id, kind: "links", settings }] } },
+    }),
+  ).toBe(true);
+});
 
 describe("a blank profile", () => {
   test("starts with one Heading with a fresh canonical Message block ID", () => {

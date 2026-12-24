@@ -21,7 +21,7 @@ import {
 import type { MessageProfile, Team } from "../api/gen/model";
 import { CreateMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
 import { applyFieldErrors, fieldErrorText, isApiError, isStale } from "../lib/api";
-import { blankProfile, profileProblem } from "../lib/message-profiles";
+import { blankProfile, needsLinkRules, profileProblem } from "../lib/message-profiles";
 import { useCan } from "./app-shell";
 import { ManagedByWarning } from "./managed-by";
 import { Field } from "./organization-form";
@@ -59,10 +59,28 @@ export function MessageProfileForm({ action, teams, onSaved }: Props) {
   const trigger = useRef<HTMLButtonElement>(null);
   const canRead = useCan("message-profiles:read");
   const canWrite = useCan("message-profiles:write");
-  if (!canRead || !canWrite || (action.kind === "rename" && action.profile.system_key !== null))
+  const canReadRules = useCan("link-rules:read");
+  const save = useProfileSave((profile) => {
+    setEditing(null);
+    onSaved(profile);
+  });
+  const current = editing ?? action;
+  if (
+    !canRead ||
+    !canWrite ||
+    (current.kind === "rename" && current.profile.system_key !== null) ||
+    (current.kind !== "create" && !canReadRules && needsLinkRules(current.profile.document))
+  )
     return null;
   return (
-    <Dialog open={editing !== null} onOpenChange={(open) => setEditing(open ? action : null)}>
+    <Dialog
+      open={editing !== null}
+      onOpenChange={(open) => {
+        if (save.isPending) return;
+        save.reset();
+        setEditing(open ? action : null);
+      }}
+    >
       <DialogTrigger
         render={<Button ref={trigger} variant={action.kind === "create" ? "default" : "outline"} />}
       >
@@ -84,40 +102,21 @@ export function MessageProfileForm({ action, teams, onSaved }: Props) {
         )}
       </DialogTrigger>
       <DialogContent
-        closeLabel={t("common.close")}
+        closeLabel={save.isPending ? undefined : t("common.close")}
         finalFocus={trigger}
         className="max-h-[90dvh] overflow-y-auto"
       >
-        {editing !== null && (
-          <EditName
-            action={editing}
-            teams={teams}
-            onSaved={(saved) => {
-              setEditing(null);
-              onSaved(saved);
-            }}
-          />
-        )}
+        {editing !== null && <EditName action={editing} teams={teams} save={save} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function EditName({ action, teams, onSaved }: Props) {
-  const { t } = useTranslation();
-  const id = useId();
+function useProfileSave(onSaved: Props["onSaved"]) {
   const client = useQueryClient();
   const canReadTeams = useCan("teams:read");
-  const form = useForm<Values>({
-    resolver: zodResolver(schema),
-    defaultValues: {
-      name: action.kind === "rename" ? action.profile.name : "",
-      owning_team_id: "",
-    },
-  });
-  const { errors } = form.formState;
-  const save = useMutation({
-    mutationFn: ({ name, owning_team_id }: Values) => {
+  return useMutation({
+    mutationFn: ({ action, name, owning_team_id }: Values & { action: Action }) => {
       if (action.kind === "rename") {
         return updateMessageProfile(
           action.profile.id,
@@ -134,19 +133,40 @@ function EditName({ action, teams, onSaved }: Props) {
       });
     },
     retry: false,
-    onSuccess: (profile) => {
-      client.setQueryData(getGetMessageProfileQueryKey(profile.id), profile);
+    onSuccess: async (profile) => {
+      // A reopened row can still have a read of the old ETag in flight.
+      const queryKey = getGetMessageProfileQueryKey(profile.id);
+      await client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, profile);
       void client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
       onSaved(profile);
     },
-    onError: (error) => {
-      if (isApiError(error) && error.code === "name_taken") {
-        form.setError("name", { message: "name_taken" }, { shouldFocus: true });
-      } else if (isApiError(error) && error.errors?.length) {
-        applyFieldErrors(error, form.setError, ["name", "owning_team_id"], (code) => code);
-      }
+  });
+}
+
+function EditName({
+  action,
+  teams,
+  save,
+}: Pick<Props, "action" | "teams"> & { save: ReturnType<typeof useProfileSave> }) {
+  const { t } = useTranslation();
+  const id = useId();
+  const canReadTeams = useCan("teams:read");
+  const form = useForm<Values>({
+    resolver: zodResolver(schema),
+    defaultValues: {
+      name: action.kind === "rename" ? action.profile.name : "",
+      owning_team_id: "",
     },
   });
+  const { errors } = form.formState;
+  const onError = (error: unknown) => {
+    if (isApiError(error) && error.code === "name_taken") {
+      form.setError("name", { message: "name_taken" }, { shouldFocus: true });
+    } else if (isApiError(error) && error.errors?.length) {
+      applyFieldErrors(error, form.setError, ["name", "owning_team_id"], (code) => code);
+    }
+  };
   const blocked =
     save.isPending ||
     isStale(save.error) ||
@@ -177,7 +197,7 @@ function EditName({ action, teams, onSaved }: Props) {
         noValidate
         className="flex min-w-0 flex-col gap-4"
         onSubmit={form.handleSubmit((values) => {
-          if (!blocked) save.mutate(values);
+          if (!blocked) save.mutate({ action, ...values }, { onError });
         })}
       >
         <Field
@@ -234,7 +254,10 @@ function EditName({ action, teams, onSaved }: Props) {
           </p>
         )}
         <DialogFooter>
-          <DialogClose render={<Button type="button" variant="outline" />}>
+          <DialogClose
+            disabled={save.isPending}
+            render={<Button type="button" variant="outline" />}
+          >
             {t("common.cancel")}
           </DialogClose>
           <Button type="submit" disabled={blocked}>

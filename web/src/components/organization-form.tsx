@@ -103,8 +103,8 @@ export interface OrganizationForm<V extends FieldValues> {
   formRef: RefObject<HTMLFormElement | null>;
   onSubmit: (event?: BaseSyntheticEvent) => Promise<void>;
   state: SaveState;
-  /** Takes up a version this page's own user saved elsewhere on the page, at once and without a read. */
-  adopt: (org: Organization) => void;
+  /** Takes up a save elsewhere on the page, or fields newly visible at the same version. */
+  adopt: (org: Organization, options?: { keepDirtyValues: true }) => void;
 }
 
 /**
@@ -169,10 +169,10 @@ export function useOrganizationForm<V extends FieldValues>(
         form.reset(values(fresh));
       });
   };
-  const adopt = (org: Organization) => {
+  const adopt = (org: Organization, keep?: { keepDirtyValues: true }) => {
     setReplaced(base.etag);
     setBase(org);
-    form.reset(values(org));
+    form.reset(values(org), keep && { ...keep, keepErrors: true, keepTouched: true });
   };
   const onSubmit = form.handleSubmit(
     (v) => {

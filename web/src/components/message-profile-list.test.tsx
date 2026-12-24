@@ -16,9 +16,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import {
+  getGetMessageProfileQueryKey,
+  getListMessageProfilesQueryKey,
+} from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { Permission } from "../api/gen/model";
 import i18n from "../i18n";
+import { applyHint } from "../lib/live";
 import { defaults, detailed, managed } from "../test/fixtures/message-profiles";
 import { PETR, problem, reply, seedSession } from "../test/fixtures/schedules";
 // oxlint-disable-next-line import/no-unassigned-import -- position the dialog above Base UI's inert backdrop
@@ -28,6 +33,7 @@ import { MessageProfileList } from "./message-profile-list";
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const calls: string[] = [];
 const profiles = "/api/v1/message-profiles";
+const payments = profiles + "/" + managed.id;
 const read: Permission = "message-profiles:read";
 
 beforeEach(async () => {
@@ -41,7 +47,7 @@ afterEach(() => {
 async function show(
   permissions: Permission[],
   readiness: boolean | undefined,
-  unavailable = false,
+  handle?: (url: URL, init: RequestInit) => Response | Promise<Response> | undefined,
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedSession(client, PETR, "admin", permissions);
@@ -55,8 +61,9 @@ async function show(
       location.origin,
     );
     calls.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+    const custom = handle?.(url, init ?? {});
+    if (custom) return Promise.resolve(custom);
     if (url.pathname === profiles) {
-      if (unavailable) return Promise.resolve(reply(501, problem(501)));
       const next = url.searchParams.get("cursor") === "second";
       return Promise.resolve(
         reply(200, {
@@ -67,7 +74,7 @@ async function show(
       );
     }
     if (url.pathname === profiles + "/" + detailed.id) return Promise.resolve(reply(200, detailed));
-    if (url.pathname === profiles + "/" + managed.id) {
+    if (url.pathname === payments) {
       return Promise.resolve(
         init?.method === "PUT" ? reply(412, problem(412)) : reply(200, managed),
       );
@@ -101,6 +108,7 @@ async function show(
       </QueryClientProvider>
     </I18nextProvider>,
   );
+  return client;
 }
 
 describe("Message profile catalogue", () => {
@@ -113,17 +121,32 @@ describe("Message profile catalogue", () => {
     },
   );
 
-  test("a write permission alone cannot open the catalogue", async () => {
-    await show(["message-profiles:write", "organization:write"], true);
-    await expect.element(page.getByRole("heading", { name: "No access" })).toBeVisible();
-    expect(calls).toEqual([]);
-  });
+  test.each(["organization:write", "message-profiles:write"] as const)(
+    "%s alone cannot open the catalogue",
+    async (permission) => {
+      await show([permission], true);
+      await expect.element(page.getByRole("heading", { name: "No access" })).toBeVisible();
+      expect(calls).toEqual([]);
+    },
+  );
 
-  test("a 501 stops at the first read, with no supporting requests", async () => {
-    await show([read, "message-profiles:write", "teams:read", "routes:read"], true, true);
+  test("a 501 stops supporting reads and automatic refresh until an explicit reload", async () => {
+    let unavailable = true;
+    const client = await show(
+      [read, "message-profiles:write", "teams:read", "routes:read"],
+      true,
+      (url) => (unavailable && url.pathname === profiles ? reply(501, problem(501)) : undefined),
+    );
     await expect.element(page.getByText(/Message profiles are unavailable/)).toBeVisible();
+    unavailable = false;
+    applyHint(client, { type: "organization", id: null });
+    client.getQueryCache().onFocus();
+    await client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
     expect(calls).toHaveLength(1);
     expect(button("Create profile").elements()).toHaveLength(0);
+    await userEvent.click(button("Reload"));
+    await expect.element(button("Payments")).toBeVisible();
+    await expect.element(button("Create profile")).toBeVisible();
   });
 
   test("only profile read and Organization write allow inspection, without an Organization, Route or Team read", async () => {
@@ -140,8 +163,16 @@ describe("Message profile catalogue", () => {
     }
   });
 
-  test("profile write without Organization write can rename a managed copy, retaining a refused name", async () => {
-    await show([read, "message-profiles:write", "routes:read", "teams:read"], true);
+  test("keeps a refused name through background errors until read access is lost", async () => {
+    let offline = false;
+    const client = await show(
+      [read, "message-profiles:write", "routes:read", "teams:read"],
+      true,
+      (url) =>
+        offline && (url.pathname === profiles || url.pathname === payments)
+          ? reply(503, problem(503))
+          : undefined,
+    );
     await expect.element(page.getByText("Team Finance")).toBeVisible();
     await userEvent.click(button("Detailed"));
     await expect.element(page.getByText("Inherited by Default")).toBeVisible();
@@ -163,6 +194,105 @@ describe("Message profile catalogue", () => {
       );
     await expect.element(input).toHaveValue("Keep this");
     await expect.element(save).toBeDisabled();
+    offline = true;
+    await client.invalidateQueries({ queryKey: getGetMessageProfileQueryKey(managed.id) });
+    await client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
+    await vi.waitFor(() =>
+      expect(document.body.textContent?.match(/Something went wrong\. Try again\./g)).toHaveLength(
+        2,
+      ),
+    );
+    await expect.element(input).toHaveValue("Keep this");
+    await expect.element(save).toBeDisabled();
     expect(calls.filter((c) => c.startsWith("PUT "))).toHaveLength(1);
+    seedSession(client, PETR, "admin", ["message-profiles:write"]);
+    await expect.element(page.getByRole("heading", { name: "No access" })).toBeVisible();
+    await expect.element(dialog).not.toBeInTheDocument();
+  });
+
+  test.each([
+    { rules: "all", allowed: true },
+    { rules: ["KR0000000000AA"], allowed: false },
+  ])("Copy and Rename without link-rules:read for rules $rules", async ({ rules, allowed }) => {
+    const links = { id: "MB000000000005", kind: "links", settings: { rules } };
+    const profile = { ...managed, document: { blocks: [...managed.document.blocks, links] } };
+    const client = await show([read, "message-profiles:write"], true, (url) =>
+      url.pathname === payments ? reply(200, profile) : undefined,
+    );
+    await userEvent.click(button("Payments"));
+    await expect.element(page.getByText("Message blocks", { exact: true })).toBeVisible();
+    for (const name of ["Copy", "Rename"]) {
+      expect(button(name).elements()).toHaveLength(allowed ? 1 : 0);
+    }
+    seedSession(client, PETR, "admin", [read, "message-profiles:write", "link-rules:read"]);
+    await expect.element(button("Copy")).toBeVisible();
+    await expect.element(button("Rename")).toBeVisible();
+  });
+
+  test("a pending rename cannot be dismissed and a late read cannot replace the new ETag", async () => {
+    let finishRead!: (value: Response) => void;
+    let finishSave!: (value: Response) => void;
+    let finishCopy!: (value: Response) => void;
+    const oldRead = new Promise<Response>((resolve) => {
+      finishRead = resolve;
+    });
+    const pending = new Promise<Response>((resolve) => {
+      finishSave = resolve;
+    });
+    const copying = new Promise<Response>((resolve) => {
+      finishCopy = resolve;
+    });
+    const late: RequestInit[] = [];
+    const versions: (string | null)[] = [];
+    const copies: unknown[] = [];
+    let delay = false;
+    await show([read, "message-profiles:write"], true, (url, init) => {
+      if (url.pathname === payments && init.method === "PUT") {
+        versions.push(new Headers(init.headers).get("If-Match"));
+        return pending;
+      }
+      if (url.pathname === payments && delay) {
+        late.push(init);
+        return oldRead;
+      }
+      if (url.pathname === profiles && init.method === "POST") {
+        copies.push(typeof init.body === "string" ? JSON.parse(init.body) : null);
+        return copying;
+      }
+      return undefined;
+    });
+    await userEvent.click(button("Payments"));
+    await expect.element(button("Rename")).toBeVisible();
+    await userEvent.click(button("Payments"));
+    delay = true;
+    await userEvent.click(button("Payments"));
+    await expect.poll(() => late.length).toBe(1);
+    await userEvent.click(button("Rename"));
+    const dialog = page.getByRole("dialog");
+    const input = dialog.getByLabelText("Profile name");
+    await userEvent.fill(input, "Renamed");
+    await userEvent.click(button("Save"));
+    await expect.element(button("Cancel")).toBeDisabled();
+    await expect.element(button("Save")).toBeDisabled();
+    await expect.element(input).toBeDisabled();
+    expect(button("Close").elements()).toHaveLength(0);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input).toHaveValue("Renamed");
+    expect(versions).toEqual([managed.etag]);
+    const saved = { ...managed, name: "Renamed", etag: '"4"' };
+    finishSave(reply(200, saved));
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(late[0]?.signal?.aborted).toBe(true);
+    finishRead(reply(200, managed));
+    await userEvent.click(button("Copy"));
+    await userEvent.fill(input, "Another");
+    await userEvent.click(button("Save"));
+    await expect.element(button("Cancel")).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(input).toHaveValue("Another");
+    finishCopy(reply(412, problem(412)));
+    await expect.element(dialog.getByRole("alert")).toBeVisible();
+    await expect.element(button("Save")).toBeDisabled();
+    expect(copies).toEqual([{ name: "Another", source_id: saved.id, source_etag: saved.etag }]);
   });
 });

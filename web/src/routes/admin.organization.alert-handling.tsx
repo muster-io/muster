@@ -7,6 +7,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { Controller, FormProvider, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
@@ -19,6 +20,7 @@ import { Label } from "../components/ui/label";
 import { DefaultNotificationRules } from "../components/default-notification-rules";
 import { ButtonSetEditor } from "../components/button-set-editor";
 import { LABEL_NAME } from "../components/labels-editor";
+import { MessageProfileReadError } from "../components/message-profile-read-error";
 import {
   MessageProfileDefaults,
   presentationFields,
@@ -37,7 +39,7 @@ import { Card, CardContent } from "../components/ui/card";
 import { isApiError } from "../lib/api";
 import { itemErrors, organizationButtons, organizationButtonsInput } from "../lib/button-sets";
 import {
-  profileProblem,
+  profileReadData,
   useMessageProfilesReady,
   useProfileCatalogue,
 } from "../lib/message-profiles";
@@ -80,20 +82,23 @@ const schema = z
   });
 type AlertHandlingValues = z.infer<typeof schema>;
 
+function hasPresentation(org: Organization) {
+  return (
+    org.default_message_profile_id !== undefined &&
+    org.message_status_styles !== undefined &&
+    org.message_label_exclusions !== undefined
+  );
+}
+
 function AlertHandlingForm({ organization }: { organization: Organization }) {
   const { t } = useTranslation();
   const canWrite = useCan("organization:write");
   const canReadProfiles = useCan("message-profiles:read");
   const ready = useMessageProfilesReady();
-  const enabled =
-    canWrite &&
-    canReadProfiles &&
-    ready === true &&
-    organization.default_message_profile_id !== undefined &&
-    organization.message_status_styles !== undefined &&
-    organization.message_label_exclusions !== undefined;
+  const enabled = canWrite && canReadProfiles && ready === true && hasPresentation(organization);
   const catalogue = useProfileCatalogue(enabled);
-  const { form, formRef, onSubmit, state, adopt, refused } =
+  const data = enabled ? profileReadData(catalogue) : undefined;
+  const { form, formRef, onSubmit, state, base, adopt, refused } =
     useOrganizationForm<AlertHandlingValues>({
       organization,
       values: (org) => ({
@@ -102,8 +107,8 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
         instance_labels: org.instance_labels,
         buttons: organizationButtons(org.buttons),
       }),
-      patch: (v, base) => ({
-        ...(enabled && catalogue.isSuccess ? presentationPatch(v, base) : {}),
+      patch: (v, current) => ({
+        ...(data && hasPresentation(current) ? presentationPatch(v, current) : {}),
         direct_messages: v.direct_messages,
         instance_labels: v.instance_labels.map((l) => l.trim()),
         buttons: organizationButtonsInput(v.buttons),
@@ -118,6 +123,13 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
       resolver: zodResolver(schema),
     });
   const { errors, dirtyFields } = form.formState;
+  // Activation can reveal fields without a new Organization version. Seed the
+  // newly visible controls and their comparison base before registering them.
+  useEffect(() => {
+    if (enabled && organization.etag === base.etag && !hasPresentation(base)) {
+      adopt(organization, { keepDirtyValues: true });
+    }
+  }, [enabled, organization, base, adopt]);
   const choice = useWatch({ control: form.control, name: "default_message_profile_id" });
   const changed = !!(
     dirtyFields.default_message_profile_id ||
@@ -128,7 +140,7 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
   const unavailable = isApiError(state.error) && state.error.status === 501;
   const held =
     (impact && choice === refused?.default_message_profile_id) ||
-    (changed && (!enabled || !catalogue.isSuccess || unavailable));
+    (changed && (!data || unavailable));
   const blocked = held || state.stale || state.pending || !canWrite;
   const labelErrors = useWatch({ control: form.control, name: "instance_labels" }).map((_, i) =>
     errorText(t, errors.instance_labels?.[i]),
@@ -148,16 +160,12 @@ function AlertHandlingForm({ organization }: { organization: Organization }) {
         className="flex flex-col gap-6"
         onSubmit={blocked ? (event) => event.preventDefault() : onSubmit}
       >
-        {enabled && catalogue.isSuccess && (
+        {data && hasPresentation(base) && (
           <FormProvider {...form}>
-            <MessageProfileDefaults profiles={catalogue.data.items} />
+            <MessageProfileDefaults profiles={data.items} />
           </FormProvider>
         )}
-        {enabled && catalogue.isError && (
-          <p role="alert" className="text-sm text-destructive">
-            {profileProblem(t, catalogue.error)}
-          </p>
-        )}
+        {enabled && catalogue.isError && <MessageProfileReadError read={catalogue} />}
         <Card>
           <CardContent>
             <Controller

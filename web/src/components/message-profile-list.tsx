@@ -14,7 +14,8 @@ import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { MessageProfile, MessageProfileSummary, Team } from "../api/gen/model";
 import {
   blockName,
-  profileProblem,
+  profileReadData,
+  profileUnsupported,
   profileUsage,
   useMessageProfilesReady,
   useProfileCatalogue,
@@ -23,6 +24,7 @@ import {
 import { NoPermission, useCan } from "./app-shell";
 import { ManagedByBadge } from "./managed-by";
 import { MessageProfileForm } from "./message-profile-form";
+import { MessageProfileReadError } from "./message-profile-read-error";
 import { PageHeading } from "./organization-form";
 import { Card, CardContent } from "./ui/card";
 
@@ -43,15 +45,20 @@ function ProfileContent({
   onSaved: (profile: MessageProfile) => void;
 }) {
   const { t } = useTranslation();
-  const read = useGetMessageProfile(id, { query: { retry: false } });
-  if (!read.isSuccess) {
-    return (
-      <p role="status">{read.isError ? profileProblem(t, read.error) : t("common.loading")}</p>
+  const read = useGetMessageProfile(id, {
+    query: { retry: false, enabled: (query) => !profileUnsupported(query.state.error) },
+  });
+  const profile = profileReadData(read);
+  if (!profile) {
+    return read.isError ? (
+      <MessageProfileReadError read={read} />
+    ) : (
+      <p role="status">{t("common.loading")}</p>
     );
   }
-  const profile = read.data;
   return (
     <div className="flex min-w-0 flex-col gap-4 border-t pt-4">
+      {read.isError && <MessageProfileReadError read={read} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">{t("messageProfiles.structure")}</h3>
         <div className="flex flex-wrap gap-2">
@@ -94,7 +101,8 @@ export function MessageProfileList() {
   const canReadRoutes = useCan("routes:read");
   const canReadTeams = useCan("teams:read");
   const catalogue = useProfileCatalogue(ready === true && canRead);
-  const loaded = ready === true && canRead && catalogue.isSuccess;
+  const data = profileReadData(catalogue);
+  const loaded = ready === true && canRead && data !== undefined;
   const routes = useListRoutes(undefined, {
     query: { enabled: loaded && canReadRoutes, retry: false },
   });
@@ -104,14 +112,14 @@ export function MessageProfileList() {
   if (!canRead) return <NoPermission />;
   if (ready === undefined) return <p role="status">{t("common.loading")}</p>;
   if (!ready) return <p role="status">{t("messageProfiles.unavailable")}</p>;
-  if (!catalogue.isSuccess) {
-    return (
-      <p role="status">
-        {catalogue.isError ? profileProblem(t, catalogue.error) : t("common.loading")}
-      </p>
+  if (!data) {
+    return catalogue.isError ? (
+      <MessageProfileReadError read={catalogue} />
+    ) : (
+      <p role="status">{t("common.loading")}</p>
     );
   }
-  const { items, default_message_profile_id: defaultId } = catalogue.data;
+  const { items, default_message_profile_id: defaultId } = data;
   const owners = canReadTeams && teams.isSuccess ? teams.data.items : [];
   const usage =
     canReadRoutes && routes.isSuccess ? profileUsage(routes.data.items, defaultId) : undefined;
@@ -133,6 +141,7 @@ export function MessageProfileList() {
           {t("messageProfiles.saved", { name: saved })}
         </p>
       )}
+      {catalogue.isError && <MessageProfileReadError read={catalogue} />}
       {canReadTeams && teams.isError && (
         <p role="alert" className="text-sm text-destructive">
           {t("messageProfiles.teamsUnavailable")}

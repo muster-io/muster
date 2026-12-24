@@ -204,7 +204,15 @@ test("one Organization entry leads to General, which saves the time zone of mess
     zone.locator("option", { hasText: /^Europe\/Berlin \(UTC\+0[12]:00\)$/ }),
   ).toHaveCount(1);
   await zone.selectOption("Europe/Berlin");
+  const sending = page.waitForRequest(
+    (req) => req.method() === "PUT" && req.url().endsWith("/api/v1/organization"),
+  );
   await save(page);
+  const body: unknown = (await sending).postDataJSON();
+  expect(body).toMatchObject({ time_zone: "Europe/Berlin" });
+  expect(body).not.toHaveProperty("default_message_profile_id");
+  expect(body).not.toHaveProperty("message_status_styles");
+  expect(body).not.toHaveProperty("message_label_exclusions");
   await expect(page.getByTestId("general-status")).toHaveText("Saved.");
   await shot(page, "organization-general");
   const org = await withAdmin((admin) =>

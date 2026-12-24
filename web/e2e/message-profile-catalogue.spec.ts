@@ -125,6 +125,7 @@ test.afterAll(async () => {
     await removeRoute(admin, customized);
     await removeRoute(admin, explicit);
     await organizationUpdate({
+      instance_labels: original.instance_labels,
       default_message_profile_id: original.default_message_profile_id,
       message_status_styles: original.message_status_styles,
       message_label_exclusions: original.message_label_exclusions,
@@ -507,22 +508,47 @@ for (const state of ["absent", "false", "501"] as const) {
     if (state !== "501")
       await expect(page.getByRole("link", { name: "Message profiles" })).toHaveCount(0);
     await expect(button(page, "Create profile")).toHaveCount(0);
+    const connected = page.waitForResponse(
+      (res) => res.ok() && new URL(res.url()).pathname === "/api/v1/live-updates",
+    );
     await page.goto(settings);
+    await connected;
     await expect(page.getByRole("heading", { name: "Alert handling", level: 1 })).toBeVisible();
     if (state === "501")
       await expect(page.getByText(/Message profiles are unavailable/)).toBeVisible();
     await expect(page.getByTestId("profile-defaults")).toHaveCount(0);
-    const unchanged = await saveRequest(page, "PUT", organization, 200);
+    const label = "mp_" + state;
+    await button(page, "Add label").click();
+    await page
+      .getByRole("textbox", { name: /^Instance labels, entry \d+$/ })
+      .last()
+      .fill(label);
+    // The Organization live hint invalidates both settings and the catalogue.
+    // Observe the actual reread before checking the unavailable operation.
+    const refreshed = page.waitForResponse(
+      (res) => res.request().method() === "GET" && new URL(res.url()).pathname === organization,
+    );
+    const saved = await saveRequest(page, "PUT", organization, 200);
+    expect(await (await refreshed).json()).toMatchObject({
+      instance_labels: expect.arrayContaining([label]),
+    });
+    await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
     for (const key of [
       "default_message_profile_id",
       "message_status_styles",
       "message_label_exclusions",
     ]) {
-      expect(unchanged.request().postDataJSON()).not.toHaveProperty(key);
+      expect(saved.request().postDataJSON()).not.toHaveProperty(key);
+    }
+    expect(requests).toEqual(state === "501" ? [profiles, profiles] : []);
+    if (state === "501") {
+      await page.unroute("**/api/v1/message-profiles?*");
+      await button(page, "Reload").click();
+      await expect(page.getByTestId("profile-defaults")).toBeVisible();
     }
     await page.goto(`/routes/${fixed.id}/message-layout`);
     await expect(page.getByTestId("layout-apply")).toBeVisible();
     await expect(page.getByTestId("layout-source")).toBeVisible();
-    expect(requests).toEqual(state === "501" ? [profiles, profiles] : []);
+    expect(requests).toEqual(state === "501" ? [profiles, profiles, profiles] : []);
   });
 }
