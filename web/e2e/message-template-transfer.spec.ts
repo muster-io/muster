@@ -7,6 +7,7 @@ import type {
   MessageProfile,
   MessageProfileDraft,
   MessageProfileList,
+  MessageProfilePreview,
   Route,
   RouteInput,
   RouteTemplates,
@@ -17,6 +18,7 @@ import {
   alertSample,
   dropOverrides,
   posts,
+  runbook,
   seedTransfer,
   templates,
   transferName,
@@ -247,7 +249,9 @@ for (const slot of ["line", "ack_timeout_notice"] as const) {
   );
 }
 
-test("a new Alert Group uses transferred Root, Line and Ack Timeout while the other Route keeps Compact", async () => {
+test("a new Alert Group uses transferred Root, Line and Ack Timeout while the other Route keeps Compact", async ({
+  page,
+}) => {
   const saved = await readRoute();
   expect(saved.policy.templates).toEqual({
     root_message: null,
@@ -276,15 +280,42 @@ test("a new Alert Group uses transferred Root, Line and Ack Timeout while the ot
   expect(attachment?.text).toContain("MovedLine west");
   expect(attachment?.actions?.length).toBeGreaterThan(0);
   await advance(121);
-  await expect
-    .poll(
-      async () =>
-        (await posts())
-          .filter((post) => post.root_id === sent?.id)
-          .map((post) => post.message)
-          .join("\n"),
-      { timeout: 30_000 },
-    )
-    .toContain("MovedTimeout " + futureGroup);
+  const notice = "MovedTimeout " + futureGroup;
+  const timeout = async () =>
+    (await posts()).find((post) => post.root_id === sent?.id && post.message.includes(notice));
+  await expect.poll(async () => (await timeout())?.message, { timeout: 30_000 }).toContain(runbook);
+  const delivered = (await timeout())?.message;
+  expect(delivered).toContain("Runbook");
+  await signInAdmin(page);
+  await page.goto("/routes/" + seed.route.id + "/message-layout?profile=true");
+  await page.locator("#profile-group").selectOption(id);
+  await page.locator("#editing-message").selectOption("thread");
+  await page.locator("#thread-event").selectOption("ack_timeout");
+  const read = page.waitForResponse((response) => {
+    if (new URL(response.url()).pathname !== "/api/v1/message-profile-previews") return false;
+    const draft: MessageProfileDraft = response.request().postDataJSON();
+    return (
+      draft.event === "ack_timeout" && !!draft.timeline_entry_id && draft.alert_group_id === id
+    );
+  });
+  await page.locator("#thread-entry").selectOption({ index: 1 });
+  const result: MessageProfilePreview = await (await read).json();
+  expect(result.output).toBe(notice);
+  const link = result.sections
+    .flatMap((part) => part.links?.items ?? [])
+    .find((item) => item.kind === "runbook");
+  expect(link).toMatchObject({ name: "Runbook", href: runbook });
+  const output = page.getByTestId("thread-output");
+  await expect(output).toContainText(notice);
+  await expect(output).toContainText("Runbook");
+  expect((await output.innerText()).match(/Runbook/g)).toHaveLength(1);
+  await shot(page, "transfer-ack-timeout");
+  const links = page.getByLabel("Show links in the Thread", { exact: true });
+  await links.selectOption("no");
+  await expect(output).not.toContainText("Runbook");
+  await expect(output).toContainText(notice);
+  await links.selectOption("yes");
+  await expect(output).toContainText("Runbook");
+  expect((await readRoute()).etag).toBe(saved.etag);
   await alertSample(seed.integration, futureGroup, true);
 });

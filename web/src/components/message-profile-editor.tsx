@@ -389,6 +389,7 @@ function Editor({
             <MessageTemplateTransfer
               profile={base.profile}
               route={base.route}
+              observed={{ route, profile, defaultId }}
               sample={sample}
               disabled={disabled || dirty}
               onChanged={() => {

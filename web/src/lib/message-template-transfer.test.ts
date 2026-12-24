@@ -97,6 +97,32 @@ test.each(slots)(
   },
 );
 
+test.each([false, true])("Root transfer keeps only visible channel Lines (local %s)", (local) => {
+  const profile = {
+    ...operations,
+    document: {
+      blocks: operations.document.blocks.map((item) =>
+        item.kind === "alerts" ? { ...item, settings: { format: "b" } } : item,
+      ),
+      profile_channels: {
+        telegram: { changes: [{ id: alerts, settings: { template: templates.line } }] },
+        slack: {
+          changes: [{ id: alerts, settings: { template: templates.line, enabled: false } }],
+        },
+        bridge: { changes: [{ id: alerts, settings: { enabled: true } }] },
+      },
+    },
+  };
+  const draft = transferDraft(profile, route, "root_message", templates.root_message, local);
+  expect(!!draft.local).toBe(local);
+  for (const channel of channels) {
+    const list = structure(draft, undefined, channel).blocks.find((item) => item.kind === "alerts");
+    expect(list?.settings.enabled).toBe(channel === "telegram");
+    if (channel === "telegram" || channel === "slack")
+      expect(list?.settings.template).toBe(templates.line);
+  }
+});
+
 test("only supported local slots change Route layers. Compact and Ack Timeout need an independent profile", () => {
   const compact = { ...operations, system_key: "compact" };
   for (const slot of slots) expect(supportsLocal(compact, route, slot)).toBe(false);

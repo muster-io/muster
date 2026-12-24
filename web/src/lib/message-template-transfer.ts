@@ -101,6 +101,7 @@ export function transferDraft(
     : { document: independent(profile.document) };
   if (slot === "ack_timeout_notice")
     return { document: { ...draft.document, ack_timeout_notice: text } };
+  const before = draft;
   const layer = local ? "route" : "profile";
   const override = local ? "route_channel" : "profile_channel";
   const initial = editLayer(draft, layer, "mattermost");
@@ -112,7 +113,7 @@ export function transferDraft(
     else if (initial.kinds.includes("alerts"))
       draft = initial.add({ ...newMessageBlock("alerts"), settings: row });
   } else {
-    for (const item of initial.blocks.filter(replacesBody)) {
+    for (const item of structure(before).blocks.filter(replacesBody)) {
       if (item.settings.enabled !== false)
         draft = editLayer(draft, layer, "mattermost").change(item.id, { enabled: false });
     }
@@ -131,6 +132,17 @@ export function transferDraft(
         draft = target.change(list.id, row);
       continue;
     }
+    // A channel can supply just a Line template and inherit the old common
+    // visibility. Hiding an ordinary common list must not hide that Line.
+    const previous = structure(before, undefined, channel).blocks.find(
+      (item) => item.kind === "alerts",
+    );
+    if (
+      previous?.settings.template &&
+      previous.settings.enabled !== false &&
+      target.alerts?.settings.enabled === false
+    )
+      draft = target.change(previous.id, { enabled: true });
     for (const item of target.blocks) {
       if (item.id !== body.id && item.settings.enabled !== false && replacesBody(item))
         draft = editLayer(draft, override, channel).change(item.id, { enabled: false });

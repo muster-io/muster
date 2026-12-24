@@ -12,7 +12,7 @@ import type { MessageProfile, Route } from "../api/gen/model";
 import type { EditorDraft, Sample } from "../lib/message-profile-state";
 import { comparisonRequests, type Slot } from "../lib/message-template-transfer";
 import { profileText } from "./message-profile-markup";
-import { ProfileIssues } from "./message-profile-preview";
+import { previewOutput, ProfileIssues } from "./message-profile-preview";
 
 interface Props {
   profile: MessageProfile;
@@ -99,7 +99,7 @@ export function MessageTemplateComparison({
             className="rounded-lg bg-muted p-3 wrap-anywhere whitespace-pre-wrap"
             data-testid="transfer-after"
           >
-            {profileText(next.format, kind, next.output)}
+            {profileText(next.format, kind, previewOutput(next))}
           </div>
         </div>
       </div>

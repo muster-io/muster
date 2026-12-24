@@ -91,6 +91,17 @@ function budgetText(t: TFunction, result: Result) {
   return t("profileEditor.points", values);
 }
 
+// Mattermost Ack Timeout replies carry only the notice in output. Other
+// messenger payloads can already include their links in the rendered body.
+export function previewOutput(result: Result) {
+  if (result.format !== "markdown" || result.thread_event?.kind !== "ack_timeout")
+    return result.output;
+  const links = result.sections.filter(
+    (item) => item.links && item.status === "rendered" && item.output,
+  );
+  return [result.output, ...links.map((item) => item.output)].join("\n");
+}
+
 export function MessageProfilePreview({
   result,
   selected,
@@ -128,7 +139,7 @@ export function MessageProfilePreview({
             {result.thread_event.degraded && (
               <p className="text-xs text-muted-foreground">{t("profileLayers.degraded")}</p>
             )}
-            <div>{profileText(result.format, "alerts", result.output)}</div>
+            <div>{profileText(result.format, "alerts", previewOutput(result))}</div>
             {result.thread_event.buttons?.items.map((item, index) => (
               <span key={index} className="rounded border bg-background px-2 py-1 text-xs">
                 {item.label}

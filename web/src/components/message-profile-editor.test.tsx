@@ -13,7 +13,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { getGetMessageProfileQueryKey } from "../api/gen/endpoints/message-profiles/message-profiles";
+import {
+  getGetMessageProfileQueryKey,
+  getListMessageProfilesQueryKey,
+} from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
@@ -851,6 +854,99 @@ function delayedReply() {
   });
   return { response, finish };
 }
+
+test.each(["version", "default"] as const)(
+  "a changed parent %s after local transfer invalidates the pending disable, even with an older successful GET",
+  async (change) => {
+    const line = "Pod {{ .Labels.pod }}";
+    const route: Route = {
+      ...opsRoute,
+      message_profile: { ...opsRoute.message_profile, profile_id: null },
+      policy: { ...opsRoute.policy, templates: { line } },
+    };
+    const settings = { format: "d", template: line, enabled: true };
+    const saved: Route = {
+      ...route,
+      etag: '"2"',
+      message_profile: {
+        ...route.message_profile,
+        route_override: {
+          ...route.message_profile?.route_override,
+          changes: [
+            ...(route.message_profile?.route_override?.changes ?? []),
+            { id: alerts, settings },
+          ],
+        },
+      },
+    };
+    const result = profilePreview(
+      line,
+      operations.document.blocks.map((item) => (item.id === alerts ? { ...item, settings } : item)),
+    );
+    result.profile_etag = operations.etag;
+    const section = result.sections.find((item) => item.id === alerts);
+    if (!section) throw new Error("Missing Alerts section");
+    section.template = { slot: "line", substituted: false };
+    const check = delayedReply();
+    let checking = false;
+    let waiting = false;
+    let current = route;
+    let defaultId = operations.id;
+    const { client } = await show({
+      route,
+      directId: route.id,
+      permissions: testers,
+      defaultId: () => defaultId,
+      respond: (path, method) => {
+        if (path === routeUrl) {
+          if (method === "PUT") current = saved;
+          return reply(200, current);
+        }
+        if (path === preview) return reply(200, result);
+        if (path === "/api/v1/template-previews")
+          return reply(200, {
+            output: line,
+            format: "markdown",
+            sample: "example",
+            valid: true,
+            errors: [],
+          });
+        if (path === profileUrl && checking) {
+          if (waiting) return reply(200, { ...operations, etag: '"4"' });
+          waiting = true;
+          return check.response;
+        }
+        return undefined;
+      },
+    });
+    await page.getByRole("button", { name: "Transfer template" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabelText("Transfer to").selectOptions("local");
+    await dialog.getByRole("button", { name: "Save settings on this Route" }).click();
+    const disable = dialog.getByRole("button", {
+      name: "Disable the Route template for Alert line",
+    });
+    await expect.element(disable).toBeEnabled();
+    await expect.poll(() => client.isFetching()).toBe(0);
+    checking = true;
+    await disable.click();
+    await expect.poll(() => waiting).toBe(true);
+    if (change === "default") defaultId = detailed.id;
+    await client.refetchQueries({
+      queryKey:
+        change === "default"
+          ? getListMessageProfilesQueryKey()
+          : getGetMessageProfileQueryKey(operations.id),
+    });
+    await expect.element(dialog.getByRole("alert")).toMatchTextContent("restart the comparison");
+    check.finish(reply(200, operations));
+    await expect.poll(() => client.isMutating()).toBe(0);
+    await expect.element(disable).toBeDisabled();
+    const updates = calls.filter((call) => call.method === "PUT");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.body).toMatchObject({ policy: { templates: { line } } });
+  },
+);
 
 test("a background profile change cancels a Route save even if its earlier check returns the old profile", async () => {
   const check = delayedReply();

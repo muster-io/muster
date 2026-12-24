@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useController, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
@@ -18,11 +18,16 @@ import {
   getListRoutesQueryKey,
   updateRoute,
 } from "../api/gen/endpoints/routes/routes";
-import type { MessageProfile, Route } from "../api/gen/model";
+import type { MessageProfile, MessageProfileList, Route } from "../api/gen/model";
 import { CreateMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
 import { ApiError, isApiError, isStale } from "../lib/api";
-import { checkParents, useProfileCheck } from "../lib/message-profile-requests";
-import { editorDraft, routeOrderInput, type Sample } from "../lib/message-profile-state";
+import { checkParents, ProfileOffline, useProfileCheck } from "../lib/message-profile-requests";
+import {
+  assignedProfile,
+  editorDraft,
+  routeOrderInput,
+  type Sample,
+} from "../lib/message-profile-state";
 import {
   needsLinkRules,
   profileReadData,
@@ -57,6 +62,7 @@ import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 interface TransferProps {
   profile: MessageProfile;
   route: Route;
+  observed: { route?: Route; profile: MessageProfile; defaultId: string };
   sample: Sample;
   disabled: boolean;
   onChanged: (route: Route) => void;
@@ -112,6 +118,7 @@ export function MessageTemplateTransfer(props: TransferProps) {
 function Transfer({
   profile,
   route,
+  observed,
   sample,
   first,
   disabled,
@@ -144,10 +151,14 @@ function Transfer({
     transferDraft(profile, route, first, template, false),
   );
   const catalogue = useProfileCatalogue(mode === "existing");
-  const existing = useGetMessageProfile(choice, {
+  // Continue observing the saved target after creation or assignment, when
+  // the enclosing editor may still be reading the original profile.
+  const existing = useGetMessageProfile(progress?.profile.id ?? choice, {
     query: {
       enabled: (q) =>
-        mode === "existing" && !!choice && !progress && !profileUnsupported(q.state.error),
+        !progress?.done &&
+        (!!progress || (mode === "existing" && !!choice)) &&
+        !profileUnsupported(q.state.error),
       retry: false,
     },
   });
@@ -171,18 +182,43 @@ function Transfer({
   const matches =
     valid && current.policy.templates[slot] === template && carriesTemplate(draft, slot, template);
   const allowed = canReadRules || !needsLinkRules(target.document);
-  const stale = disabled && !progress?.route;
-  const begin = useProfileCheck(!stale && allowed);
+  // Our first PUT makes the enclosing editor stale. Allow that exact Route
+  // revision while the original read catches up, but no other parent change.
+  const parent = assigned ? target : profile;
+  const changed = progress?.route
+    ? (observed.route?.etag !== route.etag && observed.route?.etag !== current.etag) ||
+      assignedProfile(current, observed.defaultId) !== parent.id ||
+      (parent.id === profile.id &&
+        (observed.profile.id !== parent.id || observed.profile.etag !== parent.etag))
+    : disabled;
+  const stale = changed || (!!progress && profileReadData(existing)?.etag !== target.etag);
+  const begin = useProfileCheck(
+    !stale && allowed && matches && hashKey([target.id, target.etag, current.etag, slot, sample]),
+  );
   const mutation = useMutation({
     networkMode: "always",
     retry: false,
     mutationFn: async (signal: AbortSignal): Promise<Progress> => {
-      await checkParents({ profile: assigned ? target : profile, route: current }, signal);
+      await checkParents({ profile: parent, route: current }, signal);
       if (action === "assign") {
         const latest = await getMessageProfile(target.id, { signal });
         if (latest.etag !== target.etag) throw new ApiError(412, {}, undefined);
       }
       signal.throwIfAborted();
+      // A query can update before React has committed its next render.
+      for (const expected of parent === target ? [target] : [parent, target]) {
+        const cached = client.getQueryState<MessageProfile>(
+          getGetMessageProfileQueryKey(expected.id),
+        );
+        if (cached && profileReadData(cached)?.etag !== expected.etag)
+          throw new ApiError(412, {}, undefined);
+      }
+      const list = client.getQueryData<MessageProfileList>([
+        ...getListMessageProfilesQueryKey(),
+        "all",
+      ]);
+      if (list && assignedProfile(current, list.default_message_profile_id) !== parent.id)
+        throw new ApiError(412, {}, undefined);
       if (action === "create") {
         const created = await createMessageProfile({
           name,
@@ -246,13 +282,16 @@ function Transfer({
     assign: t("templateTransfer.assign", { name: target.name }),
     disable: t("templateTransfer.disable", { slot: labels[slot] }),
   };
-  const conflict = isStale(mutation.error) || stale;
-  const held = isApiError(mutation.error) && mutation.error.code === "profile_impact_required";
+  const check = mutation.variables;
+  const error =
+    check?.aborted && !(check.reason instanceof ProfileOffline) ? undefined : mutation.error;
+  const conflict = isStale(error) || stale;
+  const held = isApiError(error) && error.code === "profile_impact_required";
   const canSubmit =
     !pending &&
     !conflict &&
     !held &&
-    !profileUnsupported(mutation.error) &&
+    !profileUnsupported(error) &&
     (action !== "create" ||
       (!!name && CreateMessageProfileBody.shape.name.safeParse(name).success));
   return (
@@ -369,7 +408,7 @@ function Transfer({
               {t("templateTransfer.held")}
             </p>
           )}
-          {mutation.error && !conflict && !held && <ProfileIssues error={mutation.error} />}
+          {error && !conflict && !held && <ProfileIssues error={error} />}
           {!allowed ? (
             <p role="alert">{t("blockOptions.rulesDenied")}</p>
           ) : !matches ? (

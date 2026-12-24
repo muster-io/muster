@@ -76,7 +76,9 @@ export async function draftResponse<T>(
 
 // Capture the lifetime at the click, before TanStack enters mutationFn.
 // A test belongs to one sample and a save to one mounted, writable editor.
-export function useProfileCheck(active = true) {
+// A comparison can switch versions while still valid. Use its identity as
+// the lifetime so that the earlier click cannot authorize the new version.
+export function useProfileCheck(active: boolean | string = true) {
   const checking = useRef<AbortController | null>(null);
   useLayoutEffect(() => {
     if (!active) return undefined;

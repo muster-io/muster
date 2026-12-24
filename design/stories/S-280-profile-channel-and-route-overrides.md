@@ -13,6 +13,7 @@ files_touched:
   - web/src/components/message-block-controls.tsx
   - web/src/components/message-profile-sample.tsx
   - web/src/components/message-profile-preview.tsx
+  - web/src/components/message-profile-preview.test.tsx
   - web/src/components/message-profile-test.tsx
   - web/src/components/message-profile-overrides.tsx
   - web/src/components/message-profile-overrides.test.tsx
@@ -76,6 +77,7 @@ issue: 1009
 2. Test additions, hiding, movement and reset by occurrence ID in each layer. Include missing anchors, repeated kinds, explicit false, empty lists, equal pins and a channel change while editing. In Playwright set Detailed's 10 to 5 for Telegram, then 20 on the Route and 7 on its Telegram layer. Reset to 20 and 5 and verify the sources and saved sparse layers. Insert a parent annotation after a block whose neighbours were reversed locally. Compare both channels and reload.
 3. Check Thread inheritance, separate formatting and reset, including placement shared, beside_alert and label, and explicit links_enabled false. Inspect Alerts added and Ack Timeout output. Offer only supported events and only matching Timeline entries for the selected group and event. Check the independent republication pointer. Verify no event fields reach Destination tests. Test a reader without preview permission, revoked access, delayed responses, a changed default and a 412 with retained input.
 4. Compare the original Root, Line and Ack Timeout separately with the candidate, using the same sample, channel and language for both previews. Verify body and system frame, Alerts settings and document-level notice. Cancel before saving and reload. Check Compact, shared profiles, a Route with differences, confirmation required, a conflict and a partial save. Verify actual saved state and continuation after reopening, preserving unrelated slots and Routes. Deliver a fresh Alert Group by webhook and advance the development clock through Ack Timeout. Inspect the fake messenger. Clean up isolated fixtures.
+5. Delay a version check during assignment and again before disabling a locally transferred template. Refresh the target or parent and verify that the old response cannot authorize a write. Keep a channel-only Line visible through Root transfer and an explicitly hidden Line hidden. Compare the Mattermost Ack Timeout preview with the Runbook in the delivered reply, switch Thread links off and on, and verify that each preview format displays the link once.
 
 **Failure check.** Cancelling a transfer leaves old templates active. Local changes on deleted blocks require impact confirmation. A conflicting save retains the open draft.
 
@@ -86,6 +88,7 @@ None.
 ## Notes
 
 - S-279 supplies the shared option controls, provenance and validation. Reuse its editor and the existing Route link to keep one draft and avoid resubmitting the whole Route form. The layer helpers handle ordering and sparse writes. The sample and preview components distinguish Thread requests from Root tests. Separate the comparison and transfer helpers and live fixtures because creating, assigning and disabling a slot have independent results and versions.
+- Cover the rendered preview directly because Mattermost supplies extra Ack Timeout links in a separate section while other messenger payloads can already include them in the output.
 - The browser check must cover an allowed user and the corresponding unavailable action. Preserve unsaved input on a failed request.
 - Suggested commit — `feat(web): override channel and Route structure and transfer templates`.
 

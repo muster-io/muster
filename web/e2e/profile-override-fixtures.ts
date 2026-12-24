@@ -26,6 +26,7 @@ import {
 
 export const overridesName = "Message layer example";
 export const transferName = "Message transfer example";
+export const runbook = "https://wiki.example.org/template-transfer";
 const destinations = "/api/v1/destinations";
 const receiver = "template-transfer-example";
 const channel = "ch-infra-notice";
@@ -141,6 +142,7 @@ export async function alertSample(integration: string, alertname: string, resolv
   for (const pod of ["east", "west"]) {
     await fam("PUT", path + "/alerts/" + pod, {
       labels: { alertname, category: receiver, pod, severity: "warning" },
+      annotations: { runbook_url: runbook },
       ...(resolved && { status: "resolved" }),
     });
   }
