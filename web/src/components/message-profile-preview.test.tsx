@@ -98,6 +98,50 @@ test("diagnostics select the exact occurrence and untrusted output never becomes
   await expect.element(page.getByTestId("profile-preview")).toMatchTextContent("&lt;img src=x&gt;");
 });
 
+async function alertRows(format: ReturnType<typeof profilePreview>["format"], output: string) {
+  const result = profilePreview();
+  result.format = format;
+  result.sections = [
+    { id: alerts, status: "rendered", output, firing_count: 1, resolved_count: 1 },
+  ];
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <MessageProfilePreview result={result} selected={alerts} onSelect={vi.fn()} />
+    </I18nextProvider>,
+  );
+  return page.getByRole("button", { name: "Alerts" }).element();
+}
+
+test("Slack keeps literal stars in both rows and strikes only the resolved row", async () => {
+  const content = await alertRows("mrkdwn", "2*3\n~2*3~");
+  expect(content.textContent).toBe("2*3\n2*3");
+  expect(content.querySelector("strong")).toBeNull();
+  expect(content.querySelectorAll("s")).toHaveLength(1);
+  expect(content.querySelector("s")?.textContent).toBe("2*3");
+  expect(content.lastChild).toBe(content.querySelector("s"));
+});
+
+test.each(["markdown", "commonmark"] as const)(
+  "%s keeps unmatched markers on their row and renders paired markers inside a strike",
+  async (format) => {
+    const content = await alertRows(format, "2**3\n~~**done** 2**3~~");
+    expect(content.textContent).toBe("2**3\ndone 2**3");
+    expect(content.querySelectorAll("s")).toHaveLength(1);
+    expect(content.querySelector("s")?.textContent).toBe("done 2**3");
+    expect(content.querySelectorAll("strong")).toHaveLength(1);
+    expect(content.querySelector("s > strong")?.textContent).toBe("done");
+  },
+);
+
+test.each(["markdown", "commonmark"] as const)(
+  "%s preserves paths and removes only punctuation escapes",
+  async (format) => {
+    const content = await alertRows(format, "C:\\logs\\prod\n~~pod\\_name C:\\\\logs\\\\prod~~");
+    expect(content.textContent).toBe("C:\\logs\\prod\npod_name C:\\logs\\prod");
+    expect(content.querySelector("s")?.textContent).toBe("pod_name C:\\logs\\prod");
+  },
+);
+
 test.each([
   {
     format: "markdown",
@@ -130,18 +174,8 @@ test.each([
 ] as const)(
   "mixed Alert rows in $format preserve punctuation and strike only the resolved row",
   async ({ format, value, start, end, link }) => {
-    const result = profilePreview();
-    result.format = format;
     const output = "One " + value + "\n" + start + "Two " + value + end + "\n" + link;
-    result.sections = [
-      { id: alerts, status: "rendered", output, firing_count: 1, resolved_count: 1 },
-    ];
-    await render(
-      <I18nextProvider i18n={i18n}>
-        <MessageProfilePreview result={result} selected={alerts} onSelect={vi.fn()} />
-      </I18nextProvider>,
-    );
-    const content = page.getByRole("button", { name: "Alerts" }).element();
+    const content = await alertRows(format, output);
     const label = 'pod_name: "Bob\'s" & <img>';
     expect(content.textContent).toBe("One " + label + "\nTwo " + label + "\nMore");
     expect(content.querySelectorAll("s")).toHaveLength(1);

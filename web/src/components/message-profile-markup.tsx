@@ -24,8 +24,14 @@ const tags = new Map<string, Tag>([
   ["pre", "code"],
 ]);
 const htmlTokens = /<\/?(?:b|strong|i|em|u|s|del|strike|code|pre|a)(?: [^>]*)?>/gi;
-const markdownTokens = /\\[^\r\n]|\*\*|~~/g;
-const slackTokens = /[*_~`@]\u200b|~|\*/g;
+// Markdown permits backslash escapes only before ASCII punctuation.
+const markdownTokens = /\\[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]|\*\*|~~|[\r\n]/g;
+const slackTokens = /[*_~`@]\u200b|[*~]|[\r\n]/g;
+
+// Match slackStrikeContent: punctuation inside a word stays literal.
+function slackBoundary(char: string | undefined) {
+  return !char || " \t\r\n.,!?;:()[]*_~`".includes(char);
+}
 
 function textOnly(text: string, format: Format) {
   if (format === "html") {
@@ -59,6 +65,14 @@ export function profileText(format: Format, text: string): ReactNode[] {
   const out: ReactNode[] = [];
   const stack: Frame[] = [];
   const current = () => stack.at(-1)?.nodes ?? out;
+  // A stray marker inside a resolved line must not swallow its closing
+  // strike or pair with a marker on the next Alert.
+  const flushUnpaired = (depth = 0) => {
+    while (stack.length > depth) {
+      const frame = stack.pop();
+      if (frame) current().push(frame.open, ...frame.nodes);
+    }
+  };
   const literal = (value: string) => {
     if (!value) return;
     current().push(
@@ -72,6 +86,11 @@ export function profileText(format: Format, text: string): ReactNode[] {
     const token = match[0];
     literal(input.slice(start, match.index));
     start = match.index + token.length;
+    if (token === "\n" || token === "\r") {
+      flushUnpaired();
+      literal(token);
+      continue;
+    }
     if (token.startsWith("\\")) {
       literal(token.slice(1));
       continue;
@@ -80,8 +99,20 @@ export function profileText(format: Format, text: string): ReactNode[] {
       literal(token.slice(0, -1));
       continue;
     }
+    if (
+      format === "mrkdwn" &&
+      !slackBoundary(input[match.index - 1]) &&
+      !slackBoundary(input[start])
+    ) {
+      literal(token);
+      continue;
+    }
     const Tag = marker(token, format);
     if (!Tag) continue;
+    if (format !== "html") {
+      const opening = stack.findLastIndex((frame) => frame.tag === Tag);
+      if (opening >= 0) flushUnpaired(opening + 1);
+    }
     const top = stack.at(-1);
     const closing = format === "html" ? token.startsWith("</") : top?.tag === Tag;
     if (!closing) {
@@ -92,9 +123,6 @@ export function profileText(format: Format, text: string): ReactNode[] {
     }
   }
   literal(input.slice(start));
-  // Keep unpaired delimiters visible, including literal template punctuation.
-  for (let top = stack.pop(); top; top = stack.pop()) {
-    current().push(top.open, ...top.nodes);
-  }
+  flushUnpaired();
   return out;
 }
