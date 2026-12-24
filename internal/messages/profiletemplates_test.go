@@ -64,7 +64,7 @@ func TestProfileTemplatePreview(t *testing.T) {
 		}
 		in.Event = EventAlertsAdded
 		in.Thread = map[string]any{"template": "thread {{ .Labels.pod }}", "limit": 1}
-		if got = preview(); got.Sections[5].TemplateSlot != "thread_line" || !strings.Contains(got.Output, "thread p1") || len(got.Message.Blocks) != 1 {
+		if got = preview(); got.Sections[5].TemplateSlot != "thread_line" || !strings.Contains(got.Output, "thread p1") || len(got.Message.Blocks) != 2 || got.Message.Blocks[0].Kind != "thread_event" {
 			t.Fatalf("thread: %+v", got)
 		}
 		in.Event = EventAckTimeout

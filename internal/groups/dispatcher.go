@@ -28,6 +28,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	msg "github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
@@ -107,7 +108,7 @@ type Queries interface {
 		[]dbgen.ListGroupFiringAlertsRow, error)
 	InsertTimelineEntry(ctx context.Context, arg dbgen.InsertTimelineEntryParams) error
 	InsertNote(ctx context.Context, arg dbgen.InsertNoteParams) error
-	ListJoinedDuringSnooze(ctx context.Context, arg dbgen.ListJoinedDuringSnoozeParams) ([]string, error)
+	ListJoinedDuringSnooze(ctx context.Context, arg dbgen.ListJoinedDuringSnoozeParams) ([]dbgen.ListJoinedDuringSnoozeRow, error)
 	ListOwnedGroups(ctx context.Context, arg dbgen.ListOwnedGroupsParams) ([]int64, error)
 	ListOpenGroupIDs(ctx context.Context, orgID int64) ([]int64, error)
 	InsertDowntimeEntries(ctx context.Context, arg dbgen.InsertDowntimeEntriesParams) error
@@ -421,6 +422,7 @@ type entry struct {
 	PreviousOwner *int64
 	SnoozeUntil   *time.Time
 	Fingerprints  []string
+	alerts        []*alertRow
 	ReplacedLabel string
 	Conflicts     []string
 	PeriodFrom    *time.Time
@@ -613,6 +615,7 @@ type TemplateFailure struct {
 // (C-36.FR-2, FR-3), which delivery and outgoing webhook events follow — its number in the Alert Group, the
 // fingerprints it names and its reason.
 type Recorded struct {
+	Thread       *msg.ThreadEventData `json:"-"`
 	Seq          int64
 	Event        Event
 	Variant      Variant
@@ -726,10 +729,11 @@ func (d *dispatcher) receivedAt(ctx context.Context, q Queries) (*time.Time, err
 // a change of a main Alert Group's keeping back reaches its attached Alert Groups in the same transaction
 // (followKeptBack).
 type dispatcher struct {
-	orgID int64
-	clock clock.Clock
-	log   *logging.Logger
-	audit *audit.Writer
+	captureThreads bool
+	orgID          int64
+	clock          clock.Clock
+	log            *logging.Logger
+	audit          *audit.Writer
 	// rerender is the re-render step, delivery's Enqueue; nil when nothing delivers, as in some tests.
 	rerender func(ctx context.Context, q Queries, r Rendering) error
 	// routeIDs names Routes by public_id for the metrics and the log lines.
@@ -1038,6 +1042,9 @@ func (d *dispatcher) record(ctx context.Context, q Queries, g *Group, actor Acto
 			rec := Recorded{Seq: g.EventSeq, Event: row.Event, Variant: row.Variant, Loudness: loudness,
 				Mentions: mentions, Fingerprints: e.Fingerprints, Reason: e.Reason, Destination: e.Destination,
 				Page: e.Page, Chain: e.Chain, Cause: e.Cause, End: e.WindowEnd, BySystem: e.BySystem}
+			if d.captureThreads {
+				rec.Thread = threadEvent(p, e.alerts)
+			}
 			if e.TeamID != nil {
 				rec.Team = *e.TeamID
 			}

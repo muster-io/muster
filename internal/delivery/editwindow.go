@@ -128,9 +128,13 @@ func (w *Worker) editWindow(ctx context.Context, d Destination) *editWindow {
 
 // pointerMessage is the pointer reply under a Root message replaced by m's: "This message is no longer updated. The
 // current one: {link}", in m's language.
-func pointerMessage(m Message, link string) Message {
-	return Message{Kind: messages.KindReply, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour,
+func (w *Worker) pointerMessage(m Message, link string) Message {
+	reply := Message{Kind: messages.KindReply, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour,
 		Lines: []string{messages.T(m.Language, "reply.pointer", messages.Args{"link": link})}, Buttons: []messages.Button{}}
+	if renderer, ok := w.Renderer.(MessageRenderer); ok && renderer.UsesPinnedPresentations() {
+		messages.StructureThread(&reply, messages.Republication)
+	}
+	return reply
 }
 
 // republished records a republication past the edit window that the messenger accepted: the new Root message

@@ -98,6 +98,9 @@ type queries interface {
 	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)
+	GetThreadPreview(ctx context.Context, arg dbgen.GetThreadPreviewParams) (dbgen.GetThreadPreviewRow, error)
+	GetThreadNotice(ctx context.Context, arg dbgen.GetThreadNoticeParams) ([]byte, error)
+	ListLegacyThreadAlerts(ctx context.Context, arg dbgen.ListLegacyThreadAlertsParams) ([]dbgen.ListLegacyThreadAlertsRow, error)
 	GetReplyEntry(ctx context.Context, arg dbgen.GetReplyEntryParams) (dbgen.GetReplyEntryRow, error)
 	GetPreviewRoute(ctx context.Context, arg dbgen.GetPreviewRouteParams) (dbgen.GetPreviewRouteRow, error)
 	GetRenderSettings(ctx context.Context, orgID int64) (dbgen.GetRenderSettingsRow, error)
@@ -160,6 +163,7 @@ const ReadAlerts = 1000
 // button set of the Destination a test message or a preview is for, which TestRoot applies (C-16.FR-4); nil shows
 // every button. Delivery applies each Destination's set to the Root messages it stores (ShownButtons).
 type Source struct {
+	threadGroupOnly   bool
 	presentation      *Presentation
 	ID                int64
 	PublicID          string
@@ -277,17 +281,18 @@ func (r RouteRef) layout() LayoutSettings {
 type SourceAlert struct {
 	superseded  bool
 	sampleIndex int
+	threadGroup *templates.AlertGroup
 	// Only an Alert Group read for a profile supplies membership identity.
-	AlertID       int64  `json:"alert_id"`
-	IntegrationID string `json:"integration_id"`
-	Episode       int64
-	Fingerprint   string
-	Labels        map[string]string
-	Annotations   map[string]string
-	StartsAt      time.Time  `json:"starts_at"`
-	EndsAt        *time.Time `json:"ended_at"`
-	GeneratorURL  string     `json:"generator_url"`
-	Firing        bool
+	AlertID       int64             `json:"alert_id"`
+	IntegrationID string            `json:"integration_id"`
+	Episode       int64             `json:"episode"`
+	Fingerprint   string            `json:"fingerprint"`
+	Labels        map[string]string `json:"labels"`
+	Annotations   map[string]string `json:"annotations"`
+	StartsAt      time.Time         `json:"starts_at"`
+	EndsAt        *time.Time        `json:"ended_at"`
+	GeneratorURL  string            `json:"generator_url"`
+	Firing        bool              `json:"firing"`
 }
 
 // readRenderAlerts supplies the same bounded context to live templates and
@@ -389,7 +394,13 @@ func (r *Renderer) withLinks(ctx context.Context, db DBTX, src *Source) error {
 
 // linkInput is src as its links are computed from: the values as received.
 func (r *Renderer) linkInput(src *Source) links.Input {
-	return links.Input{Group: src.PublicID, Route: src.Route.PublicID, Data: r.data(src)}
+	data := r.data(src)
+	if src.threadGroupOnly {
+		// The built-in Ack Timeout is firing. Its link context deliberately
+		// has no full Alert list from which to infer the status.
+		data.Status = templates.StatusFiring
+	}
+	return links.Input{Group: src.PublicID, Route: src.Route.PublicID, Data: data}
 }
 
 // Presentation is independent of its sources. The legacy column on the row
@@ -432,6 +443,10 @@ type Presentation struct {
 func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (*Presentation, error)) {
 	r.pinned = f
 }
+
+// UsesPinnedPresentations reports which renderer this process has enabled.
+// A Compact Root can be identical on both sides of the upgrade.
+func (r *Renderer) UsesPinnedPresentations() bool { return r != nil && r.pinned != nil }
 
 func (src *Source) usePresentation(p *Presentation) {
 	src.presentation = p

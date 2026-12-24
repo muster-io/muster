@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/muster-io/muster/internal/groups/dbgen"
@@ -72,10 +73,28 @@ func (t endSnooze) apply(ctx context.Context, q Queries, g *Group, c *change) er
 	if err != nil {
 		return fmt.Errorf("read the alerts that joined alert group #%d during its snooze: %w", g.Number, err)
 	}
+	var prints []string
+	var alerts []*alertRow
+	for _, m := range joined {
+		prints = append(prints, m.Fingerprint)
+		if !m.CurrentEpisode || m.State == "moved" {
+			continue
+		}
+		a := &alertRow{ID: m.AlertID, Episode: m.Episode, Fingerprint: m.Fingerprint, IntegrationPublicID: m.IntegrationPublicID, GeneratorURL: m.GeneratorUrl.String,
+			StartsAt: m.StartsAt.UTC(), Firing: m.State == "firing"}
+		if m.EndedAt.Valid {
+			end := m.EndedAt.Time.UTC()
+			a.EndedAt = &end
+		}
+		if err := readLabels(m.Labels, m.Annotations, a); err != nil {
+			return err
+		}
+		alerts = append(alerts, a)
+	}
 	clearSnooze(g)
 	g.Status = StatusFiring
 	c.reason = string(EventSnoozeEnded)
-	c.add(entry{Event: EventSnoozeEnded, From: StatusSnoozed, To: StatusFiring, Fingerprints: orEmpty(joined)})
+	c.add(entry{Event: EventSnoozeEnded, From: StatusSnoozed, To: StatusFiring, alerts: alerts, Fingerprints: orEmpty(slices.Compact(prints))})
 	return nil
 }
 

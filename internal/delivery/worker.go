@@ -1594,7 +1594,7 @@ func (w *Worker) pointer(ctx context.Context, org int64, a attempt, out Outcome)
 		Key: e.PointerKey(a.destination, a.row.ID, a.row.Publications)}
 	w.guardBridge(org, &c)
 	start := w.Lease.Clocks.Real.Now()
-	p := w.Adapters[a.destination.Type].Reply(ctx, c, rootOfRow(a.row), pointerMessage(a.message, link))
+	p := w.Adapters[a.destination.Type].Reply(ctx, c, rootOfRow(a.row), w.pointerMessage(a.message, link))
 	w.attempted(ctx, a.destination, a.row.Number, kindReply, p, 1, w.Lease.Clocks.Real.Now().Sub(start))
 	return &p
 }

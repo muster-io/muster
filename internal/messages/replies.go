@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,6 +54,9 @@ var windowCauses = []string{"window_ended", "window_closed", "window_deleted"}
 // Fallback with its detail, and what to run once the transaction of the render committed — the counter and the log
 // line of a failure — is handed to After, or run at once when After is nil.
 type ReplyInput struct {
+	EventSeqs    []int64
+	EventData    []byte
+	DetailsSince time.Time
 	Event        string
 	Seq          int64
 	Fingerprints []string
@@ -65,6 +69,19 @@ type ReplyInput struct {
 
 // Reply renders the Thread reply in of the Alert Group groupID, reading through db.
 func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyInput) (Message, error) {
+	if r.pinned != nil && (len(in.EventSeqs) > 0 || !in.DetailsSince.IsZero() || len(in.EventData) > 0) {
+		src, err := r.loadGroup(ctx, db, groupID)
+		if err != nil {
+			return Message{}, err
+		}
+		// A pre-upgrade group can still be waiting for its presentation.
+		// Keep the notice, including any prepared body, without guessing
+		// display rules or looking up the current Alert by fingerprint.
+		if src.presentation == nil {
+			src.presentation = &Presentation{}
+		}
+		return r.queuedThread(ctx, db, src, in)
+	}
 	if in.Event == EventAckTimeout {
 		return r.ackTimeoutNotice(ctx, db, groupID, in)
 	}

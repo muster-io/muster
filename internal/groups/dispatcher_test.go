@@ -1151,7 +1151,7 @@ func (h *harness) alert(route int64, level string, labels map[string]string, ann
 	}
 	lb, _ := json.Marshal(labels)
 	ab, _ := json.Marshal(ann)
-	h.db.alerts[id] = &dbgen.ListChangedAlertsRow{ID: id, IntegrationID: 5, Fingerprint: fingerprintOf(id),
+	h.db.alerts[id] = &dbgen.ListChangedAlertsRow{ID: id, IntegrationID: 5, IntegrationPublicID: h.db.ints[5].PublicID, Fingerprint: fingerprintOf(id),
 		Labels: lb, Annotations: ab, Status: "firing", StartsAt: t0, Episode: 1,
 		RouteID: pgtype.Int8{Int64: route, Valid: route != 0}, SeverityLevel: pgtype.Text{String: level, Valid: level != ""}}
 	return id
@@ -2097,5 +2097,45 @@ func TestLockAMainAttachedMeanwhile(t *testing.T) {
 	h.db.before["LockGroups"] = func() { h.db.before["LockGroups"] = func() { h.db.fail["LockGroups"] = errBoom } }
 	if _, err := lock(withHeld(t.Context(), nil), q, orgID, []int64{4}); !errors.Is(err, errBoom) {
 		t.Errorf("a main alert group that cannot be locked = %v", err)
+	}
+}
+
+func TestDispatchThreadEventIdentity(t *testing.T) {
+	h := newHarness(t)
+	h.svc.d.captureThreads = true
+	var captured []Recorded
+	h.svc.d.rerender = func(_ context.Context, _ Queries, r Rendering) error {
+		captured = append(captured, r.Events...)
+		return nil
+	}
+	add := func(pod string) int64 {
+		return h.alert(2, "warning", map[string]string{"alertname": "A", "cluster": "x", "pod": pod, "origin": "static-" + pod}, "reason", "reason-"+pod)
+	}
+	first := add("base")
+	h.changes(t, ingest.ChangeFired, first)
+	a, b := add("one"), add("two")
+	h.db.alerts[b].IntegrationID, h.db.alerts[b].IntegrationPublicID = 6, "NTBBBBBBBBBBBB"
+	h.db.alerts[b].Fingerprint = h.db.alerts[a].Fingerprint
+	h.db.alerts[b].GeneratorUrl = pgtype.Text{String: "https://source/two", Valid: true}
+	h.changes(t, ingest.ChangeFired, a, b)
+	i := slices.IndexFunc(captured, func(rec Recorded) bool { return rec.Event == EventAlertsAdded })
+	if i < 0 || captured[i].Thread == nil {
+		t.Fatalf("no captured additions: %+v", captured)
+	}
+	e := captured[i].Thread
+	if e.OrgID != orgID || e.Seq != captured[i].Seq || e.GroupID != h.groupOf(t, a).ID || len(e.Alerts) != 2 || e.Alerts[0].Fingerprint != e.Alerts[1].Fingerprint {
+		t.Fatalf("bad capture %+v", e)
+	}
+	h.resolve(t, a)
+	h.db.alerts[a].Labels = []byte(`{"alertname":"A","cluster":"x","pod":"new","origin":"changed"}`)
+	h.refire(t, a)
+	for _, row := range e.Alerts {
+		if row.Episode != 1 || row.Labels["origin"] != "static-"+row.Labels["pod"] || row.Annotations["reason"] != "reason-"+row.Labels["pod"] || row.IntegrationID != h.db.alerts[row.AlertID].IntegrationPublicID || row.AlertID == b && row.GeneratorURL != "https://source/two" {
+			t.Fatalf("wrong event values %+v", row)
+		}
+	}
+	raw, err := json.Marshal(captured[i])
+	if err != nil || bytes.Contains(raw, []byte("static-")) {
+		t.Fatalf("private event data escaped: %s, %v", raw, err)
 	}
 }

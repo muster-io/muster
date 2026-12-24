@@ -174,6 +174,7 @@ LEFT JOIN alert_groups og ON og.org_id = e.org_id AND og.id = e.other_alert_grou
 LEFT JOIN users au ON au.org_id = e.org_id AND au.id = e.actor_user_id
 LEFT JOIN service_accounts sa ON sa.org_id = e.org_id AND sa.id = e.actor_service_account_id
 WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
+  AND (sqlc.narg('since')::timestamptz IS NULL OR e.at >= sqlc.narg('since')::timestamptz)
 LIMIT 1;
 
 -- GetPreviewRoute reads a Route that is not deleted by public_id, for a preview or a test message, with its Group key,
@@ -485,3 +486,43 @@ DELETE FROM profile_template_failures f USING expired e
 WHERE f.org_id = @org_id AND f.alert_group_id = e.alert_group_id AND f.channel = e.channel
   AND f.slot = e.slot AND f.block_id = e.block_id
 RETURNING f.route_id, f.since;
+
+-- Select the queued event of this exact sample, preferring a captured copy
+-- over a concurrent old writer's reply. Never fetch the whole Timeline.
+-- name: GetThreadPreview :one
+SELECT CASE WHEN r.event_data ? (@event_seq::bigint)::text
+             THEN jsonb_build_object((@event_seq::bigint)::text, r.event_data -> (@event_seq::bigint)::text)
+             ELSE NULL END::jsonb AS event_data,
+       r.fingerprints, r.mentions, o.retention_alert_details_days
+FROM thread_replies r
+JOIN organizations o ON o.id = r.org_id
+WHERE r.org_id = @org_id AND r.alert_group_id = @alert_group_id AND r.event = @event
+  AND @event_seq::bigint = ANY(r.event_seqs)
+ORDER BY (r.event_data ? (@event_seq::bigint)::text) DESC NULLS LAST,
+         (r.event_data -> (@event_seq::bigint)::text ->> 'notice' = 'true') DESC NULLS LAST, r.id
+LIMIT 1;
+
+-- name: GetThreadNotice :one
+SELECT e.thread_notice
+FROM timeline_entries e
+WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event_seq = @event_seq::bigint
+  AND e.event = 'ack_timeout' AND e.at = @at AND e.at >= @since AND e.thread_notice IS NOT NULL
+LIMIT 1;
+
+-- Prove uniqueness before testing freshness. A moved or superseded Alert
+-- must not make another Integration's Alert appear unambiguous.
+-- name: ListLegacyThreadAlerts :many
+SELECT e.event_seq::bigint AS seq, a.fingerprint, m.alert_id, m.episode, i.public_id AS integration_public_id,
+       a.labels, m.annotations, m.starts_at, a.generator_url,
+       (a.episode = m.episode AND a.last_seen_at <= e.at AND m.state <> 'moved'
+        AND cardinality(array_positions(e.fingerprints, a.fingerprint)) = 1)::boolean AS unchanged,
+       count(*) OVER (PARTITION BY e.event_seq, a.fingerprint)::bigint AS matches
+FROM timeline_entries e
+JOIN alert_group_alerts m ON m.org_id = e.org_id AND m.alert_group_id = e.alert_group_id
+JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
+WHERE e.org_id = @org_id AND e.alert_group_id = @alert_group_id AND e.event = @event
+  AND e.event_seq = ANY(@seqs::bigint[]) AND e.at >= @since
+  AND m.joined_at <= e.at AND (m.ended_at IS NULL OR m.ended_at >= e.at)
+  AND a.fingerprint = ANY(e.fingerprints) AND a.fingerprint = ANY(@fingerprints::text[])
+ORDER BY e.event_seq, m.id;

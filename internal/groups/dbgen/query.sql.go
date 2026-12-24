@@ -2644,13 +2644,15 @@ func (q *Queries) ListChainAssignees(ctx context.Context, arg ListChainAssignees
 }
 
 const listChangedAlerts = `-- name: ListChangedAlerts :many
-SELECT a.id, a.integration_id, a.fingerprint, a.labels, a.annotations, a.static_label_conflicts, a.status,
+SELECT a.id, a.integration_id, i.public_id AS integration_public_id, a.generator_url,
+       a.fingerprint, a.labels, a.annotations, a.static_label_conflicts, a.status,
        a.starts_at, a.episode, a.route_id, a.severity_level,
        (a.unknown_team_value IS NULL
         AND NOT EXISTS (SELECT 1
                         FROM alert_teams t
                         WHERE t.org_id = a.org_id AND t.alert_id = a.id))::boolean AS no_teams
 FROM alerts a
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 WHERE a.org_id = $1 AND a.id = ANY($2::bigint[])
 `
 
@@ -2662,6 +2664,8 @@ type ListChangedAlertsParams struct {
 type ListChangedAlertsRow struct {
 	ID                   int64
 	IntegrationID        int64
+	IntegrationPublicID  string
+	GeneratorUrl         pgtype.Text
 	Fingerprint          string
 	Labels               []byte
 	Annotations          []byte
@@ -2688,6 +2692,8 @@ func (q *Queries) ListChangedAlerts(ctx context.Context, arg ListChangedAlertsPa
 		if err := rows.Scan(
 			&i.ID,
 			&i.IntegrationID,
+			&i.IntegrationPublicID,
+			&i.GeneratorUrl,
 			&i.Fingerprint,
 			&i.Labels,
 			&i.Annotations,
@@ -3212,9 +3218,10 @@ func (q *Queries) ListGroupAssignees(ctx context.Context, arg ListGroupAssignees
 
 const listGroupFiringAlerts = `-- name: ListGroupFiringAlerts :many
 SELECT m.id, m.alert_group_id, m.alert_id, m.episode, m.starts_at, m.annotations, a.integration_id, a.fingerprint,
-       a.labels, a.static_label_conflicts, a.severity_level, a.status
+       i.public_id AS integration_public_id, a.generator_url, a.labels, a.static_label_conflicts, a.severity_level, a.status
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 WHERE m.org_id = $1 AND m.alert_group_id = ANY($2::bigint[]) AND m.state = 'firing'
 ORDER BY m.alert_group_id, m.id
 `
@@ -3233,6 +3240,8 @@ type ListGroupFiringAlertsRow struct {
 	Annotations          []byte
 	IntegrationID        int64
 	Fingerprint          string
+	IntegrationPublicID  string
+	GeneratorUrl         pgtype.Text
 	Labels               []byte
 	StaticLabelConflicts []string
 	SeverityLevel        pgtype.Text
@@ -3259,6 +3268,8 @@ func (q *Queries) ListGroupFiringAlerts(ctx context.Context, arg ListGroupFiring
 			&i.Annotations,
 			&i.IntegrationID,
 			&i.Fingerprint,
+			&i.IntegrationPublicID,
+			&i.GeneratorUrl,
 			&i.Labels,
 			&i.StaticLabelConflicts,
 			&i.SeverityLevel,
@@ -4524,12 +4535,14 @@ WITH snoozed AS (
     ORDER BY t.at DESC, t.id DESC
     LIMIT 1
 )
-SELECT DISTINCT a.fingerprint
+SELECT a.fingerprint, m.alert_id, m.episode, i.public_id AS integration_public_id, m.starts_at, m.ended_at, m.state,
+       (a.episode = m.episode)::boolean AS current_episode, a.labels, m.annotations, a.generator_url
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 JOIN snoozed s ON m.joined_at > s.at OR (s.event = 'reopened' AND m.joined_at = s.at)
 WHERE m.org_id = $1 AND m.alert_group_id = $2
-ORDER BY a.fingerprint
+ORDER BY a.fingerprint, m.id
 `
 
 type ListJoinedDuringSnoozeParams struct {
@@ -4537,22 +4550,48 @@ type ListJoinedDuringSnoozeParams struct {
 	AlertGroupID int64
 }
 
+type ListJoinedDuringSnoozeRow struct {
+	Fingerprint         string
+	AlertID             int64
+	Episode             int64
+	IntegrationPublicID string
+	StartsAt            time.Time
+	EndedAt             pgtype.Timestamptz
+	State               string
+	CurrentEpisode      bool
+	Labels              []byte
+	Annotations         []byte
+	GeneratorUrl        pgtype.Text
+}
+
 // ListJoinedDuringSnooze lists the fingerprints of the Alerts that joined an Alert Group during its current Snooze
 // (C-09.FR-8): after the last Timeline entry that took it into snoozed from another status, and, when that entry is a
 // Reopen into snoozed, the Alerts that reopened it.
-func (q *Queries) ListJoinedDuringSnooze(ctx context.Context, arg ListJoinedDuringSnoozeParams) ([]string, error) {
+func (q *Queries) ListJoinedDuringSnooze(ctx context.Context, arg ListJoinedDuringSnoozeParams) ([]ListJoinedDuringSnoozeRow, error) {
 	rows, err := q.db.Query(ctx, listJoinedDuringSnooze, arg.OrgID, arg.AlertGroupID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []ListJoinedDuringSnoozeRow{}
 	for rows.Next() {
-		var fingerprint string
-		if err := rows.Scan(&fingerprint); err != nil {
+		var i ListJoinedDuringSnoozeRow
+		if err := rows.Scan(
+			&i.Fingerprint,
+			&i.AlertID,
+			&i.Episode,
+			&i.IntegrationPublicID,
+			&i.StartsAt,
+			&i.EndedAt,
+			&i.State,
+			&i.CurrentEpisode,
+			&i.Labels,
+			&i.Annotations,
+			&i.GeneratorUrl,
+		); err != nil {
 			return nil, err
 		}
-		items = append(items, fingerprint)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -8363,6 +8402,37 @@ func (q *Queries) SavePresentationChange(ctx context.Context, arg SavePresentati
 		arg.Revision,
 		arg.Fields,
 		arg.Document,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const saveThreadNotice = `-- name: SaveThreadNotice :execrows
+UPDATE timeline_entries
+SET thread_notice = $1::jsonb
+WHERE org_id = $2 AND alert_group_id = $3 AND at = $4
+  AND event_seq = $5::bigint AND event = 'ack_timeout' AND thread_notice IS NULL
+`
+
+type SaveThreadNoticeParams struct {
+	Notice       []byte
+	OrgID        int64
+	AlertGroupID int64
+	At           time.Time
+	EventSeq     int64
+}
+
+// Only the dispatcher's existing Ack Timeout entry receives this context.
+// Match the partition key and skip additional recipients of the same event.
+func (q *Queries) SaveThreadNotice(ctx context.Context, arg SaveThreadNoticeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveThreadNotice,
+		arg.Notice,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.At,
+		arg.EventSeq,
 	)
 	if err != nil {
 		return 0, err

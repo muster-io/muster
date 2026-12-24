@@ -151,11 +151,11 @@ func (t *snapshotChange) joins(ctx context.Context, q Queries, g *Group, s *slot
 			added = append(added, a)
 			continue
 		}
-		c.add(entry{Event: EventAlertReplaced, Fingerprints: []string{a.Fingerprint}, ReplacedLabel: label,
+		c.add(entry{Event: EventAlertReplaced, alerts: []*alertRow{a}, Fingerprints: []string{a.Fingerprint}, ReplacedLabel: label,
 			Conflicts: conflicts([]*alertRow{a})})
 	}
 	if len(added) > 0 {
-		c.add(entry{Event: EventAlertsAdded, Variant: statusVariant(g.Status), Fingerprints: fingerprints(added),
+		c.add(entry{Event: EventAlertsAdded, alerts: added, Variant: statusVariant(g.Status), Fingerprints: fingerprints(added),
 			Conflicts: conflicts(added)})
 	}
 	return t.e.teams(ctx, q, g, s.joins, c)
@@ -205,7 +205,7 @@ func (t *snapshotChange) reopen(ctx context.Context, q Queries, g *Group, s *slo
 	}
 	c.reason = string(EventReopened)
 	c.add(entry{Event: EventReopened, Variant: statusVariant(to), From: StatusResolved, To: to,
-		OwnerUserID: g.OwnerUserID, SnoozeUntil: g.SnoozeUntil, Fingerprints: fingerprints(s.joins),
+		OwnerUserID: g.OwnerUserID, SnoozeUntil: g.SnoozeUntil, alerts: s.joins, Fingerprints: fingerprints(s.joins),
 		Conflicts: conflicts(s.joins)})
 	return nil
 }
@@ -406,13 +406,13 @@ func (t *snapshotChange) resolutions(ctx context.Context, q Queries, g *Group, c
 		return nil
 	}
 	last := t.b.resolved[len(t.b.resolved)-1]
-	return t.e.resolve(ctx, q, g, t.route, last.reason, last.text, fingerprints(alerts), c)
+	return t.e.resolve(ctx, q, g, t.route, last.reason, last.text, alerts, c)
 }
 
 // resolve is the resolution by the system (C-09.FR-3, FR-4, FR-10): it ends any Snooze and acknowledgement, keeps
 // the status to return to, and opens the Reopen window, except on an Alert Group moved to the Default route.
 func (e *engine) resolve(ctx context.Context, q Queries, g *Group, route *routeInfo, reason, text string,
-	prints []string, c *change) error {
+	alerts []*alertRow, c *change) error {
 	from := g.Status
 	prior := &Prior{Status: from, OwnerUserID: g.OwnerUserID, SnoozeUntil: g.SnoozeUntil, SnoozeNoEnd: g.SnoozeNoEnd,
 		SnoozedWhileUrgent: g.SnoozedWhileUrgent, SnoozedByUserID: g.SnoozedByUserID,
@@ -432,7 +432,7 @@ func (e *engine) resolve(ctx context.Context, q Queries, g *Group, route *routeI
 		}
 	}
 	c.reason = reason
-	c.add(entry{Event: EventResolved, From: from, To: StatusResolved, Reason: reason, Fingerprints: prints})
+	c.add(entry{Event: EventResolved, From: from, To: StatusResolved, Reason: reason, alerts: alerts, Fingerprints: fingerprints(alerts)})
 	return nil
 }
 
@@ -569,6 +569,7 @@ func (e *engine) tailsOf(ctx context.Context, groupID, routeID int64) ([]*alertR
 	out := make([]*alertRow, 0, len(rows))
 	for _, r := range rows {
 		a := &alertRow{ID: r.AlertID, IntegrationID: r.IntegrationID, Fingerprint: r.Fingerprint,
+			IntegrationPublicID: r.IntegrationPublicID, GeneratorURL: r.GeneratorUrl.String,
 			Conflicts: r.StaticLabelConflicts, Firing: r.Status == "firing", StartsAt: r.StartsAt.UTC(),
 			Episode: r.Episode, RouteID: routeID, Severity: severityOf(r.SeverityLevel)}
 		if err := readLabels(r.Labels, r.Annotations, a); err != nil {

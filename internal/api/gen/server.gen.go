@@ -9770,7 +9770,9 @@ type MessageProfileDocument struct {
 // Explicit draft thread and profile_channels replace the corresponding document fields.
 // A draft based on a saved profile with changed common blocks must include its profile_etag.
 // A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
-// values returned by the individual reads. Omit event to preview the Root message.
+// values returned by the individual reads. Omit event and republication to preview the Root message.
+// A Thread inherits the Alerts settings. Its optional placement and links_enabled override
+// how the selected Links appear without changing which Link rules are selected.
 type MessageProfileDraft struct {
 	// AlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	AlertGroupId *PublicId                  `json:"alert_group_id,omitempty"`
@@ -9789,8 +9791,11 @@ type MessageProfileDraft struct {
 
 	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
 	// The Timeline kind of each event is given in `x-event-kinds`.
-	Event    *LifecycleEvent `json:"event,omitempty"`
-	Language *Language       `json:"language,omitempty"`
+	Event *LifecycleEvent `json:"event,omitempty"`
+
+	// EventSeq One queued event in alert_group_id matching event, including a member of a batch.
+	EventSeq *int64    `json:"event_seq,omitempty"`
+	Language *Language `json:"language,omitempty"`
 
 	// ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
 	ProfileChannels *ProfileChannels `json:"profile_channels,omitempty"`
@@ -9798,6 +9803,9 @@ type MessageProfileDraft struct {
 
 	// ProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ProfileId *PublicId `json:"profile_id,omitempty"`
+
+	// Republication Preview the pointer to a newer Publication. Excludes event and event_seq.
+	Republication *bool `json:"republication,omitempty"`
 
 	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
 	RouteChannels *ProfileChannels `json:"route_channels,omitempty"`
@@ -9847,7 +9855,12 @@ type MessageProfilePreview struct {
 	Sections        []ProfilePreviewSection     `json:"sections"`
 	Sources         []BlockSource               `json:"sources"`
 	Thread          map[string]interface{}      `json:"thread"`
-	ThreadSources   ProfileSources              `json:"thread_sources"`
+
+	// ThreadEvent A Thread reply without a Root heading. The notice carries the mandatory event text.
+	// The complete rendered body is in output. Optional rows and links use the corresponding
+	// sections. Buttons are inert. No private event input or internal identifier is returned.
+	ThreadEvent   *ThreadPresentation `json:"thread_event,omitempty"`
+	ThreadSources ProfileSources      `json:"thread_sources"`
 }
 
 // MessageProfilePreviewFormat defines model for MessageProfilePreview.Format.
@@ -13473,6 +13486,22 @@ type TextBlock struct {
 
 // Theme The theme of the web UI a User chose in the profile. `system` follows the browser's `prefers-color-scheme`; `light` and `dark` ignore it.
 type Theme string
+
+// ThreadPresentation A Thread reply without a Root heading. The notice carries the mandatory event text.
+// The complete rendered body is in output. Optional rows and links use the corresponding
+// sections. Buttons are inert. No private event input or internal identifier is returned.
+type ThreadPresentation struct {
+	// Buttons Inert preview of the effective buttons for the current status. Contains no action IDs.
+	Buttons *ButtonBlock `json:"buttons,omitempty"`
+
+	// Degraded Original Alert details were unavailable or could not be attributed safely.
+	Degraded bool   `json:"degraded"`
+	EventSeq *int64 `json:"event_seq,omitempty"`
+
+	// Kind The event name or republication for a pointer.
+	Kind   string `json:"kind"`
+	Notice string `json:"notice"`
+}
 
 // TimelineActor Who caused the entry. `system` entries carry the reason in `reason`.
 type TimelineActor struct {

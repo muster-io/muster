@@ -1140,11 +1140,13 @@ func (q *Queries) ClearDestinationTemplateError(ctx context.Context, arg ClearDe
 
 const collectAlerts = `-- name: CollectAlerts :one
 INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs, loudness,
-                            mentions, fingerprints, state, next_attempt_at, created_at)
+                            mentions, fingerprints, state, next_attempt_at, created_at, event_data)
 VALUES ($1, $2, $3, $4, 'alerts_added', $5::bigint[], $6,
-        $7::text[], $8::text[], 'collecting', $9, $10)
+        $7::text[], $8::text[], 'collecting', $9, $10, $11::jsonb)
 ON CONFLICT (delivery_id) WHERE state = 'collecting'
 DO UPDATE SET event_seqs   = thread_replies.event_seqs || excluded.event_seqs,
+              event_data   = CASE WHEN excluded.event_data IS NULL THEN thread_replies.event_data
+                                  ELSE coalesce(thread_replies.event_data, '{}'::jsonb) || excluded.event_data END,
               fingerprints = ARRAY(SELECT u.f
                                    FROM unnest(thread_replies.fingerprints || excluded.fingerprints)
                                         WITH ORDINALITY AS u(f, n)
@@ -1171,6 +1173,7 @@ type CollectAlertsParams struct {
 	Fingerprints  []string
 	Due           time.Time
 	Now           time.Time
+	EventData     []byte
 }
 
 // CollectAlerts adds new Alerts to the open batch of a delivery, due when its Thread batching window closes, creating
@@ -1188,6 +1191,7 @@ func (q *Queries) CollectAlerts(ctx context.Context, arg CollectAlertsParams) (b
 		arg.Fingerprints,
 		arg.Due,
 		arg.Now,
+		arg.EventData,
 	)
 	var inserted bool
 	err := row.Scan(&inserted)
@@ -2589,6 +2593,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 
 const getLeasedReply = `-- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
+       r.event_data, o.retention_alert_details_days,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
@@ -2598,6 +2603,7 @@ SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness,
        (g.attached_to_id IS NOT NULL)::boolean AS attached
 FROM thread_replies r
 JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
+JOIN organizations o ON o.id = r.org_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
 JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 JOIN routes rt ON rt.org_id = r.org_id AND rt.id = g.route_id
@@ -2612,42 +2618,44 @@ type GetLeasedReplyParams struct {
 }
 
 type GetLeasedReplyRow struct {
-	ID                       int64
-	DeliveryID               int64
-	AlertGroupID             int64
-	Event                    string
-	EventSeqs                []int64
-	Loudness                 string
-	Mentions                 []string
-	Fingerprints             []string
-	Attempts                 int64
-	MessageID                pgtype.Text
-	ThreadState              string
-	ThreadAnchorID           pgtype.Text
-	ThreadChainLastID        pgtype.Text
-	RepublishedAfterDelete   bool
-	PublicationStartedAt     pgtype.Timestamptz
-	PublishedAt              pgtype.Timestamptz
-	DesiredPayload           []byte
-	ResponseValues           []byte
-	ThreadOpened             bool
-	DestinationID            int64
-	DestinationPublicID      string
-	DestinationName          string
-	DestinationType          string
-	ConnectionID             pgtype.Int8
-	TelegramChannelChatID    pgtype.Int8
-	TelegramDiscussionChatID pgtype.Int8
-	AlertGroupPublicID       string
-	Number                   int64
-	Title                    string
-	Status                   string
-	Urgent                   bool
-	Language                 string
-	PageID                   pgtype.Int8
-	PagedUserIds             []int64
-	PageSource               pgtype.Text
-	Attached                 bool
+	ID                        int64
+	DeliveryID                int64
+	AlertGroupID              int64
+	Event                     string
+	EventSeqs                 []int64
+	Loudness                  string
+	Mentions                  []string
+	Fingerprints              []string
+	EventData                 []byte
+	RetentionAlertDetailsDays int64
+	Attempts                  int64
+	MessageID                 pgtype.Text
+	ThreadState               string
+	ThreadAnchorID            pgtype.Text
+	ThreadChainLastID         pgtype.Text
+	RepublishedAfterDelete    bool
+	PublicationStartedAt      pgtype.Timestamptz
+	PublishedAt               pgtype.Timestamptz
+	DesiredPayload            []byte
+	ResponseValues            []byte
+	ThreadOpened              bool
+	DestinationID             int64
+	DestinationPublicID       string
+	DestinationName           string
+	DestinationType           string
+	ConnectionID              pgtype.Int8
+	TelegramChannelChatID     pgtype.Int8
+	TelegramDiscussionChatID  pgtype.Int8
+	AlertGroupPublicID        string
+	Number                    int64
+	Title                     string
+	Status                    string
+	Urgent                    bool
+	Language                  string
+	PageID                    pgtype.Int8
+	PagedUserIds              []int64
+	PageSource                pgtype.Text
+	Attached                  bool
 }
 
 // GetLeasedReply reads without locking a Thread reply whose lease this replica still holds at the real time now, with its
@@ -2672,6 +2680,8 @@ func (q *Queries) GetLeasedReply(ctx context.Context, arg GetLeasedReplyParams) 
 		&i.Loudness,
 		&i.Mentions,
 		&i.Fingerprints,
+		&i.EventData,
+		&i.RetentionAlertDetailsDays,
 		&i.Attempts,
 		&i.MessageID,
 		&i.ThreadState,
@@ -3722,10 +3732,10 @@ func (q *Queries) InsertPostCopy(ctx context.Context, arg InsertPostCopyParams) 
 const insertThreadReply = `-- name: InsertThreadReply :exec
 INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs, loudness,
                             mentions, fingerprints, state, next_attempt_at, created_at, page_id, paged_user_ids,
-                            page_source)
+                            page_source, event_data)
 VALUES ($1, $2, $3, $4, $5, $6::bigint[], $7,
         $8::text[], $9::text[], $10::text, $11, $12, $13,
-        $14::bigint[], $15)
+        $14::bigint[], $15, $16::jsonb)
 `
 
 type InsertThreadReplyParams struct {
@@ -3744,6 +3754,7 @@ type InsertThreadReplyParams struct {
 	PageID        pgtype.Int8
 	PagedUserIds  []int64
 	PageSource    pgtype.Text
+	EventData     []byte
 }
 
 // InsertThreadReply queues a Thread reply, due at @due: pending, or dropped while its Destination is Broken.
@@ -3764,6 +3775,7 @@ func (q *Queries) InsertThreadReply(ctx context.Context, arg InsertThreadReplyPa
 		arg.PageID,
 		arg.PagedUserIds,
 		arg.PageSource,
+		arg.EventData,
 	)
 	return err
 }

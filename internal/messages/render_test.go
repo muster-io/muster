@@ -39,12 +39,16 @@ var errBoom = errors.New("boom")
 // fakeQueries keep one Alert Group, its Route, the Route's Stored Snapshots and its template error in memory, and
 // record the synthetic Stored Snapshots of Internal alerts.
 type fakeQueries struct {
-	group       *Source
-	profileData *dbgen.GetProfileAlertsRow
-	profileRead dbgen.GetProfileAlertsParams
-	ownerReads  []dbgen.ListProfileLinkOwnersParams
-	exclusions  []string
-	styles      []byte
+	thread                   dbgen.GetThreadPreviewRow
+	legacy                   []dbgen.ListLegacyThreadAlertsRow
+	notice                   []byte
+	noticeReads, legacyReads int
+	group                    *Source
+	profileData              *dbgen.GetProfileAlertsRow
+	profileRead              dbgen.GetProfileAlertsParams
+	ownerReads               []dbgen.ListProfileLinkOwnersParams
+	exclusions               []string
+	styles                   []byte
 	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
 	layout    []byte
 	snapshots [][]byte
@@ -235,6 +239,17 @@ func (f *fakeQueries) ListAlertsByFingerprint(_ context.Context, arg dbgen.ListA
 	return out, f.err("ListAlertsByFingerprint")
 }
 
+func (f *fakeQueries) GetThreadPreview(context.Context, dbgen.GetThreadPreviewParams) (dbgen.GetThreadPreviewRow, error) {
+	return f.thread, f.err("GetThreadPreview")
+}
+func (f *fakeQueries) GetThreadNotice(context.Context, dbgen.GetThreadNoticeParams) ([]byte, error) {
+	f.noticeReads++
+	return f.notice, f.err("GetThreadNotice")
+}
+func (f *fakeQueries) ListLegacyThreadAlerts(context.Context, dbgen.ListLegacyThreadAlertsParams) ([]dbgen.ListLegacyThreadAlertsRow, error) {
+	f.legacyReads++
+	return f.legacy, f.err("ListLegacyThreadAlerts")
+}
 func (f *fakeQueries) GetReplyEntry(context.Context, dbgen.GetReplyEntryParams) (dbgen.GetReplyEntryRow, error) {
 	return f.entry, f.err("GetReplyEntry")
 }

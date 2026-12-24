@@ -7,30 +7,46 @@ layer: L2
 depends_on: [S-266, S-267, S-168]
 covers: [C-44.FR-14, C-44.FR-32, C-44.FR-33, C-44.AC-14]
 files_touched:
+  - api/openapi.yaml
+  - api/README.md
   - design/db/schema.md
+  - internal/api/messageprofiles.go
+  - internal/api/messageprofiles_test.go
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/db/migrations/0093_thread_presentation_data.up.sql
   - internal/db/migrations/0093_thread_presentation_data.down.sql
-  - internal/messages/profilethread.go
-  - internal/messages/profilethread_test.go
-  - internal/messages/replies.go
-  - internal/messages/replies_test.go
-  - internal/messages/profilepreview.go
-  - internal/messages/query.sql
-  - internal/groups/events.go
-  - internal/groups/query.sql
-  - internal/delivery/threads.go
+  - internal/delivery/editwindow.go
   - internal/delivery/enqueue.go
   - internal/delivery/query.sql
   - internal/delivery/render.go
-  - internal/runtime/runtime.go
-  - internal/api/server.go
-  - api/openapi.yaml
-  - api/README.md
-  - internal/api/problem.go
-  - internal/api/server_test.go
+  - internal/delivery/threads.go
+  - internal/delivery/threads_test.go
+  - internal/delivery/worker.go
+  - internal/delivery/worker_test.go
+  - internal/groups/commands_test.go
+  - internal/groups/dispatcher.go
+  - internal/groups/dispatcher_test.go
+  - internal/groups/events.go
+  - internal/groups/grouping.go
+  - internal/groups/query.sql
+  - internal/groups/snooze.go
+  - internal/groups/transitions.go
+  - internal/messageprofiles/validate.go
+  - internal/messages/profilepreview.go
+  - internal/messages/profiletemplates.go
+  - internal/messages/profiletemplates_test.go
+  - internal/messages/profilethread.go
+  - internal/messages/profilethread_test.go
+  - internal/messages/query.sql
+  - internal/messages/render.go
+  - internal/messages/render_test.go
+  - internal/messages/replies.go
+  - internal/messages/texts/en.json
+  - internal/messages/texts/ru.json
   - test/e2e/thread_presentation_test.go
   - test/e2e/profile_thread_events_test.go
+  - test/upgrade/migrations_test.go
 acceptance:
   - "[C-44.FR-14, C-44.AC-14] Two Integrations with one fingerprint keep their distinct reply values after a refire. Ack Timeout, Reminder, Attach and Detach retain their notices and original action semantics."
   - "[C-44.FR-32, C-44.FR-33, C-44.AC-14] An old queued body remains usable. If only an ambiguous fingerprint survives and there is no body, deliver the safe event text without guessing a source or dropping the reply."
@@ -69,6 +85,34 @@ Use `muster dev` with the [development fixtures](README.md#5-verification). Use 
 
 In dev queue two replies, stop their consumer and refire one Alert. Inspect the stored episode references with psql. Preview both captured events and restore a legacy ambiguous fixture. Expect two distinct values and one generic legacy body.
 
+On PostgreSQL 14 and 17 run 0092 → 0093 → 0092 → 0093 with a pending 0.2.5 row, an existing Timeline
+partition and a newly created one. Confirm the former columns remain readable. A real 0.2.5 reply has
+event numbers and fingerprints without a stored body. Separately exercise a document that does supply
+a body. Keep that text ahead of legacy recovery. A missing or expired entry and an ambiguous fingerprint
+retain a safe notice. Check mixed collecting batches in both write orders, rollback and retry on another
+replica, including all original event numbers and the notification and Mention decisions.
+
+Use two Integrations with one fingerprint, distinct labels, annotations and Source URLs. Change a Static
+label, continue and resolve an Alert and refire it while a reply waits. Inspect exact identities and
+values on the queued events and compare delivery and preview by event number through the real handler.
+Exercise replacement, Reopen, Snooze end, common and separate Thread settings including link placement,
+the limit and exclusions. Check Alert links after the display order changes. Verify English and Russian
+bodies and semantic blocks for all supported replies, including Page by Mention, the separate pointer
+after republication, Ack Timeout, Reminder, Attach and Detach. Keep Unclaimed's original trigger.
+Check Reminder actions, no new actions on other replies, and unchanged notification behaviour.
+Compare pointer replies after an edit window on a Compact Root without blocks with the previous
+reader and the pinned reader. Verify that the Line template in a collected reply sees the group
+values of each event, even when its display order differs from the queue order.
+
+Refuse conflicting samples and insufficient permissions. Preview must send nothing and leave the
+queue, Timeline, diagnostics, counters and logs unchanged. For a configured Ack Timeout notice use
+1000 Alerts with 8 KiB annotations and multiple recipients. Compare the number and size of stored
+contexts and reads to one recipient and to the built-in notice. Check expiration and the absence of
+the private data from ordinary Timeline reads, exports, webhook bodies and API responses.
+For a built-in Ack Timeout change the Alerts' Source, Runbook and Dashboard URLs before sending.
+Only the original addresses may appear. Check the pinned rule selection against live Lookup data,
+including missing prior details, without retaining a second template context.
+
 **Failure check.** An old queued body remains usable. If only an ambiguous fingerprint survives and there is no body, deliver the safe event text without guessing a source or dropping the reply.
 
 ## Open questions
@@ -78,6 +122,17 @@ None.
 ## Notes
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
+- Considered splitting event capture and rendering. Keep two separately verified steps in one story
+  because queued identity, the reader and the consumer must agree on one version and retention boundary.
+  The actual producers are the grouping transitions and the dispatcher. The existing profile handler
+  owns preview, and republication supplies its own pointer outside the lifecycle event table.
+- Preserve the old queue columns. Add versioned data by event sequence in the same transaction.
+  A configured Ack Timeout notice with a queued recipient reuses the existing bounded template input.
+  Keep the large part only once on the corresponding Timeline entry, through groups and under its
+  existing retention. Keep it out of general reads. Use the same isolation as the profile reader.
+- Pass the optional Thread settings `placement` and `links_enabled` to S-279 and S-282. They inherit
+  the Links block when absent and cannot add a Link rule ID. The public preview exposes only visible
+  data and uses the usual permissions for a sample and all referenced resources.
 - Suggested commit — `feat(messages): render Thread replies from the correct Alert episode`.
 
 ## Coverage

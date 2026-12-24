@@ -88,6 +88,9 @@ func (s *Service) roots(ctx context.Context, db messages.DBTX, q queries, g Grou
 // the symbolic Mentions it carries, with the markup of its Destination. A Route template that fails for it is reported
 // to Fallback, and what to run once the transaction of the render committed is handed to After.
 type ReplyView struct {
+	EventSeqs    []int64
+	EventData    []byte
+	DetailsSince time.Time
 	Event        groups.Event
 	Seq          int64
 	Fingerprints []string
@@ -107,6 +110,7 @@ type ReplyView struct {
 // received, Language the language of its Route and SnoozeSeconds its Route's Snooze durations, which the button set of
 // each Destination names (C-28.FR-8).
 type Roots struct {
+	capture       func(*messages.ThreadEventData, messages.Markup) ([]byte, error)
 	Messages      map[messages.Markup]messages.Rendered
 	Failures      []messages.Failure
 	After         func(ctx context.Context)
@@ -180,6 +184,9 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 	if err != nil {
 		return Roots{}, err
 	}
+	out.capture = func(e *messages.ThreadEventData, mk messages.Markup) ([]byte, error) {
+		return r.CaptureThread(ctx, db, src, e, mk)
+	}
 	data := r.Data(src)
 	out.Data, out.Language, out.SnoozeSeconds = &data, src.Route.Language, src.Route.SnoozeDurations
 	return out, nil
@@ -188,14 +195,18 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 // Reply renders a Thread reply of g, the reply of a Page from its PageInput.
 func (r MessageRenderer) Reply(ctx context.Context, db messages.DBTX, rv ReplyView, g GroupView) (Message, error) {
 	if rv.Page != nil {
-		return r.Page(ctx, db, g.ID, *rv.Page)
+		m, err := r.Page(ctx, db, g.ID, *rv.Page)
+		if r.UsesPinnedPresentations() {
+			messages.StructureThread(&m, string(rv.Event))
+		}
+		return m, err
 	}
 	ms := make([]string, len(rv.Mentions))
 	for i, m := range rv.Mentions {
 		ms[i] = string(m)
 	}
 	return r.Renderer.Reply(ctx, db, g.ID, messages.ReplyInput{Event: string(rv.Event), Seq: rv.Seq,
-		Fingerprints: rv.Fingerprints, Listed: rv.Listed, Mentions: ms, Markup: rv.Markup, After: rv.After,
+		EventSeqs: rv.EventSeqs, EventData: rv.EventData, DetailsSince: rv.DetailsSince, Fingerprints: rv.Fingerprints, Listed: rv.Listed, Mentions: ms, Markup: rv.Markup, After: rv.After,
 		Fallback: rv.Fallback})
 }
 

@@ -258,21 +258,23 @@ WHERE org_id = @org_id AND id = @id;
 -- name: InsertThreadReply :exec
 INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs, loudness,
                             mentions, fingerprints, state, next_attempt_at, created_at, page_id, paged_user_ids,
-                            page_source)
+                            page_source, event_data)
 VALUES (@org_id, @delivery_id, @alert_group_id, @destination_id, @event, @event_seqs::bigint[], @loudness,
         @mentions::text[], @fingerprints::text[], @state::text, @due, @now, sqlc.narg('page_id'),
-        sqlc.narg('paged_user_ids')::bigint[], sqlc.narg('page_source'));
+        sqlc.narg('paged_user_ids')::bigint[], sqlc.narg('page_source'), sqlc.narg('event_data')::jsonb);
 
 -- CollectAlerts adds new Alerts to the open batch of a delivery, due when its Thread batching window closes, creating
 -- the batch when there is none; inserted tells a new batch. A batch takes the loudness and Mentions of the loudest
 -- event it carries, and keeps its due time.
 -- name: CollectAlerts :one
 INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs, loudness,
-                            mentions, fingerprints, state, next_attempt_at, created_at)
+                            mentions, fingerprints, state, next_attempt_at, created_at, event_data)
 VALUES (@org_id, @delivery_id, @alert_group_id, @destination_id, 'alerts_added', @event_seqs::bigint[], @loudness,
-        @mentions::text[], @fingerprints::text[], 'collecting', @due, @now)
+        @mentions::text[], @fingerprints::text[], 'collecting', @due, @now, sqlc.narg('event_data')::jsonb)
 ON CONFLICT (delivery_id) WHERE state = 'collecting'
 DO UPDATE SET event_seqs   = thread_replies.event_seqs || excluded.event_seqs,
+              event_data   = CASE WHEN excluded.event_data IS NULL THEN thread_replies.event_data
+                                  ELSE coalesce(thread_replies.event_data, '{}'::jsonb) || excluded.event_data END,
               fingerprints = ARRAY(SELECT u.f
                                    FROM unnest(thread_replies.fingerprints || excluded.fingerprints)
                                         WITH ORDINALITY AS u(f, n)
@@ -1264,6 +1266,7 @@ FOR NO KEY UPDATE OF d;
 -- Thread replies but those of Attach and Detach are dropped (C-37.FR-7, FR-10), and the language of its Route.
 -- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
+       r.event_data, o.retention_alert_details_days,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
@@ -1273,6 +1276,7 @@ SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness,
        (g.attached_to_id IS NOT NULL)::boolean AS attached
 FROM thread_replies r
 JOIN deliveries d ON d.org_id = r.org_id AND d.id = r.delivery_id
+JOIN organizations o ON o.id = r.org_id
 JOIN destinations ds ON ds.org_id = r.org_id AND ds.id = r.destination_id
 JOIN alert_groups g ON g.org_id = r.org_id AND g.id = r.alert_group_id
 JOIN routes rt ON rt.org_id = r.org_id AND rt.id = g.route_id

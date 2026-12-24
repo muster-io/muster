@@ -245,7 +245,11 @@
   [`0090_group_presentations`](../../internal/db/migrations/0090_group_presentations.up.sql)
   (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32), and
   [`0091_presentation_changes`](../../internal/db/migrations/0091_presentation_changes.up.sql)
-  (legacy edits for the open Alert Groups at commit, C-44.FR-8), in
+  (legacy edits for the open Alert Groups at commit, C-44.FR-8),
+  [`0092_profile_template_failures`](../../internal/db/migrations/0092_profile_template_failures.up.sql)
+  (template outcomes, C-44.FR-12) and
+  [`0093_thread_presentation_data`](../../internal/db/migrations/0093_thread_presentation_data.up.sql)
+  (Thread event values, C-44.FR-14), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -2104,6 +2108,24 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   is still in use, after an outcome replaced it, looks them up through the partial GIN index
   `deliveries_superseded_keys_idx ... WHERE superseded_button_key_ids <> '{}'` and so repeats
   `superseded_button_key_ids <> '{}'` beside `@>`, as for `superseded_message_ids`.
+- **`thread_replies.event_data`** (0093) — nullable private JSON object keyed by the decimal event number.
+  Each versioned value belongs to this Organization and Alert Group. The dispatcher binds an Alert by
+  `alert_id` and `episode` with the Integration identity, original labels, annotations, times and source
+  needed to render it. The queue combines these values atomically with `event_seqs`. That array remains
+  authoritative across mixed writers. The preceding reader still sees its own fingerprint list.
+  Version 0.2.5 stores no reply body. Prefer a saved body when present in a document. Recover details
+  of a previous event only with unique, unchanged evidence at its time and within
+  `retention.alert_details`. Missing, expired or ambiguous details leave a safe notice.
+  A built-in Ack Timeout keeps its title and, for links, the group inputs and original URL references
+  by Alert and episode. It does not copy the template's Alert list or annotation maps.
+  The same limit applies to captured details while a pending reply outlives normal retention.
+  Dropping the columns preserves the queue, its leases, delivery order and previous columns.
+- **`timeline_entries.thread_notice`** (0093) — nullable private JSON on the partitioned parent.
+  Only an Ack Timeout event with a configured template and a queued messenger recipient needs
+  its bounded input of up to 1000 Alerts. The dispatcher stores it once in this transaction.
+  Its replies reference it by Organization, Alert Group and event number. Only the specific notice
+  read fetches it. Ordinary Timeline reads, exports, logs and webhook bodies omit it. Existing and
+  future partitions follow Timeline retention. There is no extra retention task.
 - **`thread_replies`** — follow-ups under a Root message. A `collecting` row is the open batch of new Alerts (at most
   one per delivery), due at the end of the Thread batching window; other replies (notices, Reminders, Takeovers,
   Reopens, Snooze ended, resolution by the system, the release of a disabled or deleted Owner) are `pending` at once. `event_seqs` lists the lifecycle events a

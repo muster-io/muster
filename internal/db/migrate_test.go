@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (92)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (93)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":92`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":93`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":92`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":93`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (92)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (93)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":92`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":93`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8062,6 +8062,64 @@ func TestIntegrationProfileTemplateFailuresMigration(t *testing.T) {
                     AND tgfoid='forget_profile_template_projection()'::regprocedure`) != 1 ||
 				e.count(t, `SELECT count(*) FROM routes WHERE template_error='old' AND template_error_template='line' AND template_error_generation IS NULL`) != 1 {
 				t.Fatal("lost a pre-existing Route warning or invented a cause")
+			}
+			if pass == 0 {
+				e.step(t, -1)
+			}
+		}
+	})
+}
+
+// The 0.2.5 queue stores event numbers and fingerprints, without a body.
+func TestIntegrationThreadPresentationMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 93))
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at, message_labels)
+			SELECT id, 'RT0000000000GP', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, created_at, updated_at, '{}' FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels,
+       group_key_values, group_key_sha256, title, common_labels, common_annotations, integration_ids, status,
+       severity_level, urgent, created_at, last_changed_at)
+       SELECT org_id,'AG0000000000AT',1,id,'{alertname}','{}',sha256('1'),'t','{}','{}','{}','firing','warning',false,created_at,updated_at
+       FROM routes`)
+		e.exec(t, `INSERT INTO destinations (org_id, public_id, type, name, webhook_mode, webhook_events_config,
+			signing_secret_ciphertext, signing_secret_key_id, signing_secret_updated_at, mentions, limiter_limit,
+			limiter_per_seconds, health, created_at, updated_at)
+			SELECT id, 'DS0000000000AT', 'webhook', 'hook', 'events', '{}', '\x00', 'k1', '2026-12-09', '{}', 1, 1,
+				'healthy', '2026-12-09', '2026-12-09'
+			FROM organizations`)
+		e.exec(t, `INSERT INTO deliveries (org_id, destination_id, alert_group_id, state, urgent, next_attempt_at,
+			created_at, updated_at)
+			SELECT g.org_id, d.id, g.id, 'pending', false, '2026-12-09', '2026-12-09', '2026-12-09'
+			FROM alert_groups g, destinations d WHERE g.number = 1`)
+		e.exec(t, `CREATE TABLE timeline_entries_p202612 PARTITION OF timeline_entries
+			FOR VALUES FROM ('2026-12-01 00:00:00+00') TO ('2027-01-01 00:00:00+00')`)
+		e.exec(t, `INSERT INTO thread_replies (org_id, delivery_id, alert_group_id, destination_id, event, event_seqs,
+       loudness, mentions, fingerprints, state, next_attempt_at, created_at)
+       SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{2,3}','quiet','{}','{same}','pending',
+        '2026-12-09','2026-12-09' FROM deliveries`)
+		const pending = `SELECT count(*) FROM thread_replies WHERE event_seqs='{2,3}' AND state='pending' AND fingerprints='{same}'`
+		const partitions = `SELECT count(*) FROM pg_attribute WHERE attrelid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent='timeline_entries'::regclass)
+   AND attname='thread_notice' AND atttypid='jsonb'::regtype AND NOT attisdropped`
+		for pass := range 2 {
+			if e.count(t, pending) != 1 || e.count(t, partitions) != 0 || e.count(t, `SELECT count(*) FROM information_schema.columns WHERE table_name='thread_replies' AND column_name IN ('body','event_data')`) != 0 {
+				t.Fatal("changed old reply or schema")
+			}
+			e.step(t, 1)
+			if pass == 0 {
+				e.exec(t, `CREATE TABLE timeline_entries_p202701 PARTITION OF timeline_entries
+       FOR VALUES FROM ('2027-01-01 00:00:00+00') TO ('2027-02-01 00:00:00+00')`)
+			}
+			if e.count(t, pending+" AND event_data IS NULL") != 1 || e.count(t, partitions) != 2 {
+				t.Fatal("lost a partition or invented reply details")
+			}
+			e.exec(t, `UPDATE thread_replies SET event_data='{"2":{"version":1}}'`)
+			e.exec(t, `BEGIN; UPDATE thread_replies SET event_data='{}'; ROLLBACK;`)
+			if e.count(t, pending+" AND event_data ? '2'") != 1 {
+				t.Fatal("lost queued event on rollback")
 			}
 			if pass == 0 {
 				e.step(t, -1)

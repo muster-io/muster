@@ -399,3 +399,53 @@ func TestMessageProfileLinksPreviewAPI(t *testing.T) {
 		t.Fatalf("Source acquired rule ID: %s", a.body)
 	}
 }
+
+type threadPreviewRenderer struct{ fakeTemplates }
+
+func (f *threadPreviewRenderer) PreviewProfile(_ context.Context, req messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, req)
+	return messages.ProfilePreview{Sample: messages.SampleAlertGroup, Output: "safe", ThreadEvent: &messages.ThreadPresentation{
+		Kind: req.Event, Notice: "safe", EventSeq: req.EventSeq, Degraded: true, Buttons: &messages.ButtonBlock{Items: []messages.ProfileButton{{Command: "still_on_it", Label: "Still on it"}}}},
+		Sections: []messages.ProfileSection{{ID: req.Blocks[0].ID, Status: "hidden"}}}, nil
+}
+
+func TestMessageProfileThreadPreviewAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	token := tokens.idents[fullToken]
+	token.Permissions = []auth.Permission{"templates:preview"}
+	f := &threadPreviewRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	const group = `"alert_group_id":"AG0000000000AA",`
+	const sample = group + `"event":"reminder","event_seq":11,`
+	post := func(options, thread string) answer {
+		return x.as(t, fullToken, http.MethodPost, draftPreviewURL, `{"channel":"telegram",`+options+`"document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"alerts","settings":{"limit":4}}],"thread":`+thread+`}}`)
+	}
+	for _, p := range []auth.Permission{"alert-groups:read", "alerts:read"} {
+		if a := post(sample, "{}"); a.status != http.StatusForbidden || len(f.profiles) > 0 || !strings.Contains(string(a.body), string(p)) {
+			t.Fatalf("without %s: %d %s", p, a.status, a.body)
+		}
+		token.Permissions = append(token.Permissions, p)
+	}
+	for _, bad := range []string{group + `"event_seq":11,`, `"event":"reminder","event_seq":11,`, sample + `"republication":true,`, `"event":"alerts_added","republication":true,`} {
+		if a := post(bad, "{}"); a.status != http.StatusUnprocessableEntity || len(f.profiles) > 0 {
+			t.Fatalf("accepted %s: %d %s", bad, a.status, a.body)
+		}
+	}
+	for _, bad := range []string{`{"links_enabled":"yes"}`, `{"placement":"other"}`, `{"rules":"all"}`} {
+		if a := post(sample, bad); a.status != http.StatusUnprocessableEntity || len(f.profiles) > 0 {
+			t.Fatalf("accepted %s: %d %s", bad, a.status, a.body)
+		}
+	}
+	a := post(sample, `{"placement":"shared","links_enabled":false}`)
+	if a.status != 200 || len(f.profiles) != 1 || f.profiles[0].EventSeq != 11 || f.profiles[0].Event != "reminder" || f.profiles[0].Thread["links_enabled"] != false || f.profiles[0].Thread["placement"] != "shared" || f.profiles[0].Thread["limit"] != float64(4) {
+		t.Fatalf("request %d %s %+v", a.status, a.body, f.profiles)
+	}
+	for _, key := range []string{`"thread_event"`, `"event_seq":11`, `"degraded":true`, `"notice":"safe"`, `"label":"Still on it"`} {
+		if !strings.Contains(string(a.body), key) || strings.Contains(string(a.body), "action_id") {
+			t.Fatalf("preview %s", a.body)
+		}
+	}
+	if a := post(`"republication":true,`, "{}"); a.status != 200 || len(f.profiles) != 2 || f.profiles[1].Event != messages.Republication {
+		t.Fatalf("pointer %d %s", a.status, a.body)
+	}
+}

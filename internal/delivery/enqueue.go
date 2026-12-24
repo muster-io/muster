@@ -19,6 +19,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
 )
 
@@ -307,7 +308,11 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		statusChanged = statusChanged || e.Event == groups.EventAcknowledged || e.Event == groups.EventSnoozed ||
 			e.Event == groups.EventResolved || e.Event == groups.EventAttached || e.Event == groups.EventStatusFollowed
 		if row.Form.replies() && (e.Event != groups.EventMaintenanceEnded || releaseReplies(r)) {
-			replies = append(replies, reply{event: e})
+			rp := reply{event: e}
+			if e.Thread != nil {
+				rp.capture = &replyCapture{}
+			}
+			replies = append(replies, rp)
 		}
 	}
 	route, err := q.GetRouteDelivery(ctx, dbgen.GetRouteDeliveryParams{OrgID: s.orgID, ID: g.RouteID})
@@ -882,7 +887,47 @@ func (s *Service) wake(ctx context.Context, q queries, changed bool) error {
 
 // reply is a lifecycle event of a rendering whose form queues a Thread reply.
 type reply struct {
-	event groups.Recorded
+	capture *replyCapture
+	data    []byte
+	event   groups.Recorded
+}
+
+// All actual messenger recipients share an immutable encoded document.
+// A built-in Ack Timeout on one channel need not preclude a configured
+// notice on another. Only the latter saves the large template input.
+type replyCapture struct {
+	data []byte
+}
+
+func (rp *reply) prepare(ctx context.Context, how enqueueing, d Destination) error {
+	if rp.capture == nil || sendsRequests(d.Type) {
+		return nil
+	}
+	if rp.capture.data != nil {
+		rp.data = rp.capture.data
+		return nil
+	}
+	e := rp.event.Thread
+	if how.roots.capture != nil {
+		notice, err := how.roots.capture(e, markupOf(d.Type))
+		if err != nil {
+			return err
+		}
+		if len(notice) > 0 {
+			if err := groups.SaveThreadNotice(ctx, how.tx, e, notice); err != nil {
+				return err
+			}
+		}
+	}
+	raw, err := json.Marshal(map[int64]*messages.ThreadEventData{e.Seq: e})
+	if err != nil {
+		return fmt.Errorf("encode Thread event: %w", err)
+	}
+	rp.data = raw
+	if rp.event.Event != groups.EventAckTimeout || e.Notice {
+		rp.capture.data = raw
+	}
+	return nil
 }
 
 // enqueueing is how a rendering reaches each Destination: its Root messages by markup, whether the Alert Group was
@@ -1067,6 +1112,9 @@ func (s *Service) enqueue(ctx context.Context, q queries, r groups.Rendering, d 
 			}
 			continue
 		}
+		if err := rp.prepare(ctx, how, d); err != nil {
+			return err
+		}
 		var err error
 		if until, err = s.queueReply(ctx, q, row.ID, g.ID, d, rp, until, now, how.window); err != nil {
 			return fmt.Errorf("queue the %s reply of alert group #%d in %s: %w", rp.event.Event, g.Number, d.PublicID,
@@ -1186,7 +1234,7 @@ func (s *Service) replyParams(deliveryID, groupID int64, d Destination, rp reply
 	p := dbgen.InsertThreadReplyParams{OrgID: s.orgID, DeliveryID: deliveryID, AlertGroupID: groupID,
 		DestinationID: d.ID, Event: string(rp.event.Event), EventSeqs: []int64{rp.event.Seq},
 		Loudness: string(rp.event.Loudness), Mentions: mentionsOf(rp.event), Fingerprints: fingerprints,
-		State: state, Due: now, Now: now}
+		State: state, Due: now, Now: now, EventData: rp.data}
 	if t, ok := pageOf(rp.event, d.ID); ok && rp.event.Event == groups.EventPaged {
 		p = pageParams(p, rp.event, t)
 	}
@@ -1216,7 +1264,7 @@ func (s *Service) queueReply(ctx context.Context, q queries, deliveryID, groupID
 	}
 	inserted, err := q.CollectAlerts(ctx, dbgen.CollectAlertsParams{OrgID: s.orgID, DeliveryID: deliveryID,
 		AlertGroupID: groupID, DestinationID: d.ID, EventSeqs: p.EventSeqs, Loudness: p.Loudness,
-		Mentions: p.Mentions, Fingerprints: p.Fingerprints, Due: *until, Now: now})
+		Mentions: p.Mentions, Fingerprints: p.Fingerprints, EventData: p.EventData, Due: *until, Now: now})
 	if err != nil || !inserted {
 		return until, err
 	}
