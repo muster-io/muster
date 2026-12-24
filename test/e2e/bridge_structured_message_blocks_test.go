@@ -330,7 +330,10 @@ func TestBridgeProfileFinalReply(t *testing.T) {
 				t.Fatalf("missing initial Thread reply %+v", updated)
 			}
 			advance(t, r, 660)
-			savedProfileRoute(rt, func(o profileJSON) { o["destination_ids"] = []string{} })
+			removed := savedProfileRoute(rt, func(o profileJSON) { o["destination_entries"] = []profileJSON{} })
+			if entries, ok := removed["destination_entries"].([]any); !ok || len(entries) != 0 {
+				t.Fatalf("expected no Destinations after removing %s, got %v", dest, removed["destination_entries"])
+			}
 			eventually(t, "Bridge delivery retired", func() bool {
 				return h.count(t, fmt.Sprintf("SELECT count(*) FROM deliveries WHERE id=%d AND state='retired'", id)) == 1
 			})
