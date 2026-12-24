@@ -58,7 +58,7 @@ interface Frame {
   nodes: ReactNode[];
 }
 
-export function profileText(format: Format, text: string): ReactNode[] {
+export function profileText(format: Format, kind: string, text: string): ReactNode[] {
   const input = textOnly(text, format);
   const tokens =
     format === "html" ? htmlTokens : format === "mrkdwn" ? slackTokens : markdownTokens;
@@ -87,7 +87,9 @@ export function profileText(format: Format, text: string): ReactNode[] {
     literal(input.slice(start, match.index));
     start = match.index + token.length;
     if (token === "\n" || token === "\r") {
-      flushUnpaired();
+      // Alert lines are independent. Summary and Description wrap a whole
+      // value in bold, including its line breaks.
+      if (kind === "alerts") flushUnpaired();
       literal(token);
       continue;
     }

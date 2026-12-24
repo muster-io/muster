@@ -98,6 +98,53 @@ test("diagnostics select the exact occurrence and untrusted output never becomes
   await expect.element(page.getByTestId("profile-preview")).toMatchTextContent("&lt;img src=x&gt;");
 });
 
+test.each(["markdown", "commonmark", "mrkdwn"] as const)(
+  "%s keeps multiline Summary and Description values bold and strikes each resolved line",
+  async (format) => {
+    const bold = format === "mrkdwn" ? "*" : "**";
+    const strike = format === "mrkdwn" ? "~" : "~~";
+    const firing = bold + "Disk full\nCheck volume" + bold;
+    const resolved = strike + "Space freed" + strike + "\n" + strike + "Volume OK" + strike;
+    const settings = { bold: true, differences: "per_alert" };
+    const summary = "MB000000000021";
+    const description = "MB000000000022";
+    const result = profilePreview("Storage", [
+      { id: summary, kind: "summary", settings },
+      { id: description, kind: "description", settings },
+      { id: alerts, kind: "alerts", settings: { format: "b" } },
+    ]);
+    result.format = format;
+    result.sections = [
+      { id: summary, status: "rendered", output: firing + "\n" + resolved },
+      { id: description, status: "rendered", output: resolved + "\n" + firing },
+      { id: alerts, status: "rendered", output: firing, firing_count: 2 },
+    ];
+    await render(
+      <I18nextProvider i18n={i18n}>
+        <MessageProfilePreview result={result} selected={summary} onSelect={vi.fn()} />
+      </I18nextProvider>,
+    );
+    for (const name of ["Summary", "Description"]) {
+      const content = page.getByRole("button", { name }).element();
+      expect(content.textContent).toBe(
+        name === "Summary"
+          ? "Disk full\nCheck volume\nSpace freed\nVolume OK"
+          : "Space freed\nVolume OK\nDisk full\nCheck volume",
+      );
+      expect(content.querySelectorAll("strong")).toHaveLength(1);
+      expect(content.querySelector("strong")?.textContent).toBe("Disk full\nCheck volume");
+      expect(Array.from(content.querySelectorAll("s"), (line) => line.textContent)).toEqual([
+        "Space freed",
+        "Volume OK",
+      ]);
+    }
+    // The same text in two independent Alert lines has two unpaired markers.
+    const lines = page.getByRole("button", { name: "Alerts" }).element();
+    expect(lines.textContent).toBe(firing);
+    expect(lines.querySelector("strong")).toBeNull();
+  },
+);
+
 async function alertRows(format: ReturnType<typeof profilePreview>["format"], output: string) {
   const result = profilePreview();
   result.format = format;

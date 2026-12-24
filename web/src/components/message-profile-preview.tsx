@@ -110,7 +110,7 @@ export function MessageProfilePreview({
           const block = result.blocks.find((b) => b.id === section.id);
           if (!block) return null;
           const active = selected === section.id;
-          const text = profileText(result.format, section.output);
+          const text = profileText(result.format, block.kind, section.output);
           return (
             <Fragment key={section.id}>
               {block.kind === "buttons" && notices}
