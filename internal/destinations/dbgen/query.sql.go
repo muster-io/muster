@@ -1728,13 +1728,15 @@ func (q *Queries) LockTelegramConnection(ctx context.Context, arg LockTelegramCo
 const lockTestBinding = `-- name: LockTestBinding :one
 WITH tested AS (
     SELECT x.id FROM connections x
-    WHERE x.org_id = $1 AND x.id = $5 AND x.version = $6 AND x.deleted_at IS NULL
+    WHERE x.org_id = $1 AND x.id = $7 AND x.version = $8 AND x.deleted_at IS NULL
     FOR SHARE
 )
 SELECT d.id FROM destinations d
 JOIN tested c ON c.id = d.connection_id
 WHERE d.org_id = $1 AND d.id = $2 AND d.version = $3
-  AND d.deleted_at IS NULL AND d.mattermost_channel_id = $4::text
+  AND d.deleted_at IS NULL AND d.type = $4 AND ((d.type = 'mattermost' AND d.mattermost_channel_id = $5::text)
+           OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = $5
+               AND d.telegram_discussion_chat_id::text = $6::text))
 FOR NO KEY UPDATE OF d
 `
 
@@ -1742,7 +1744,9 @@ type LockTestBindingParams struct {
 	OrgID              int64
 	DestinationID      int64
 	DestinationVersion int64
+	Channel            string
 	Chat               string
+	Discussion         string
 	ConnectionID       int64
 	ConnectionVersion  int64
 }
@@ -1754,7 +1758,9 @@ func (q *Queries) LockTestBinding(ctx context.Context, arg LockTestBindingParams
 		arg.OrgID,
 		arg.DestinationID,
 		arg.DestinationVersion,
+		arg.Channel,
 		arg.Chat,
+		arg.Discussion,
 		arg.ConnectionID,
 		arg.ConnectionVersion,
 	)
@@ -2057,6 +2063,19 @@ func (q *Queries) UpdateSlackDestination(ctx context.Context, arg UpdateSlackDes
 }
 
 const updateTelegramDestination = `-- name: UpdateTelegramDestination :exec
+WITH moved AS (
+    SELECT d.id FROM destinations d
+    WHERE d.org_id = $13 AND d.id = $14 AND d.type = 'telegram'
+      AND (d.telegram_channel_chat_id IS DISTINCT FROM $4
+           OR d.telegram_discussion_chat_id IS DISTINCT FROM $5)
+), reset_threads AS (
+    UPDATE deliveries r
+    SET thread_state = CASE WHEN r.message_id IS NULL THEN 'none' ELSE 'waiting_for_copy' END,
+        thread_anchor_id = NULL, thread_chain_last_id = NULL, updated_at = $12::timestamptz
+    WHERE r.org_id = $13 AND r.destination_id IN (SELECT id FROM moved)
+      AND r.alert_group_id IS NOT NULL AND r.state NOT IN ('retired', 'withheld')
+      AND (r.message_id IS NOT NULL OR r.publication_started_at IS NOT NULL)
+)
 UPDATE destinations
 SET name = $1, connection_id = $2, telegram_channel_id = $3,
     telegram_channel_chat_id = $4, telegram_discussion_chat_id = $5,
@@ -2064,7 +2083,7 @@ SET name = $1, connection_id = $2, telegram_channel_id = $3,
     limiter_limit = $8, limiter_per_seconds = $9,
     buttons = $10::jsonb, managed_by = $11::text,
     updated_at = $12::timestamptz, version = version + 1
-WHERE org_id = $13 AND id = $14 AND type = 'telegram'
+WHERE destinations.org_id = $13 AND destinations.id = $14 AND destinations.type = 'telegram'
 `
 
 type UpdateTelegramDestinationParams struct {
@@ -2086,6 +2105,9 @@ type UpdateTelegramDestinationParams struct {
 
 // UpdateTelegramDestination replaces the configured fields of a Telegram Destination and what its Destination check
 // found; its health is left alone.
+// A Telegram message ID is local to one chat. Changing the checked pair
+// invalidates every current anchor and chain link there, without changing
+// the published post, event history or the policy for moving a Destination.
 func (q *Queries) UpdateTelegramDestination(ctx context.Context, arg UpdateTelegramDestinationParams) error {
 	_, err := q.db.Exec(ctx, updateTelegramDestination,
 		arg.Name,

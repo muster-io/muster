@@ -215,3 +215,75 @@ func TestTelegramTestHeldPlainRetry(t *testing.T) {
 	fault(t, e.fake, "sendMessage", 400, rejectedHTML, 1)
 	e.checkRejectedHTML(t, 0, e.run(t))
 }
+
+func TestTelegramProfileTest(t *testing.T) {
+	e := newTesterEnv(t)
+	ctx := t.Context()
+	m := storedTelegram(t, false)
+	m.Buttons = e.tester.Renderer.TestRoot(e.src, messages.MarkupHTML, testDest.PublicID).Message.Buttons
+	checks := 0
+	binding := delivery.ProfileTest{Message: m, ConnectionID: 5, Chat: fmt.Sprint(faketelegram.ChannelID), Discussion: fmt.Sprint(faketelegram.GroupID), Check: func(context.Context) error { checks++; return nil }}
+	run := func(p delivery.ProfileTest) ([]delivery.TestStep, error) {
+		return e.tester.Test(ctx, delivery.TestInput{Destination: testDest, Profile: &p})
+	}
+	for _, change := range []func(*delivery.ProfileTest){
+		func(p *delivery.ProfileTest) { p.ConnectionID++ },
+		func(p *delivery.ProfileTest) { p.Discussion = "-422" },
+		func(p *delivery.ProfileTest) { p.Chat = "-511" },
+		func(p *delivery.ProfileTest) {
+			p.Check = func(context.Context) error { return errors.New("permission revoked") }
+		},
+		func(p *delivery.ProfileTest) {
+			p.Message.Buttons = []messages.Button{{Label: "Ack", ActionID: strings.Repeat("x", 65)}}
+		},
+	} {
+		stale := binding
+		change(&stale)
+		if _, err := run(stale); err == nil || len(e.fake.Messages(faketelegram.ChannelID)) != 0 {
+			t.Fatalf("stale draft %v", err)
+		}
+	}
+	path := e.tester.Path
+	e.tester.Path = limitedPath{}
+	if steps, err := run(binding); err != nil || steps[0].ErrorClass != delivery.ClassLimited || checks != 0 {
+		t.Fatalf("limited %+v %v", steps, err)
+	}
+	e.tester.Path = path
+	steps, err := run(binding)
+	if err != nil || len(steps) != 1 || !steps[0].OK() || checks != 1 {
+		t.Fatalf("test %+v %v checks %d", steps, err, checks)
+	}
+	got := only(t, e.fake)
+	preview := ProfilePayload(binding.Chat, false)(messages.ProfilePreview{Message: m})
+	if got.Text != messages.TestMark("en")+"\n"+preview.Body || !got.DisableNotification || got.ReplyParameters != nil || len(e.fake.Messages(faketelegram.GroupID)) != 1 {
+		t.Fatalf("draft %+v", got)
+	}
+	var kb inlineKeyboard
+	if err := json.Unmarshal(got.ReplyMarkup, &kb); err != nil || len(kb.InlineKeyboard) == 0 {
+		t.Fatal(err)
+	}
+	a, err := buttons.Verify(e.keys, kb.InlineKeyboard[0][0].CallbackData, "")
+	if err != nil || a.Subject != buttons.SubjectTest || a.PublicID != testDest.PublicID {
+		t.Fatalf("button %+v %v", a, err)
+	}
+	fault(t, e.fake, "sendMessage", 400, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unsupported start tag"}`, 1)
+	stale := binding
+	stale.Check = func(context.Context) error {
+		checks++
+		if checks == 3 {
+			return errors.New("replaced before retry")
+		}
+		return nil
+	}
+	if _, err := run(stale); err == nil || checks != 3 || len(e.fake.Messages(faketelegram.ChannelID)) != 1 {
+		t.Fatalf("late refusal %v checks %d", err, checks)
+	}
+	fault(t, e.fake, "sendMessage", 400, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unsupported start tag"}`, 1)
+	if steps, err := run(binding); err != nil || checks != 5 || !steps[0].OK() {
+		t.Fatalf("retry %+v %v checks %d", steps, err, checks)
+	}
+	plain := e.fake.Messages(faketelegram.ChannelID)[1]
+	if plain.ParseMode != "" || plain.Text != messages.TestMark("en")+"\n🔥 #7 Fire\nfirst & second" {
+		t.Fatalf("plain %q", plain.Text)
+	}
+}

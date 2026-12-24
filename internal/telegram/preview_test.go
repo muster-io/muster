@@ -79,3 +79,15 @@ func TestPreviewFit(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramProfileParsedBudget(t *testing.T) {
+	const text = `<s><b><a href="https://example.org/?a=1&amp;b=2">🧑‍🚒é&amp;&lt;</a></b></s>`
+	for _, size := range []int{4095, 4096, 4097} {
+		m := messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "custom_text", Format: "html", Text: text + strings.Repeat("x", size-9)}}}
+		p := ProfilePayload("-100", false)(messages.ProfilePreview{Message: m})
+		b := messages.MeasureProfile(messages.MarkupHTML, 0, p)
+		if b.Used != size || b.Fits != (size <= LengthLimit) || b.Unit != "utf16_after_html" || !strings.Contains(string(p.Request), `"chat_id":-100`) {
+			t.Fatalf("size %d budget %+v %.150s", size, b, p.Request)
+		}
+	}
+}

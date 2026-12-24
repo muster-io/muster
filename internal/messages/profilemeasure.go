@@ -46,6 +46,9 @@ func MeasureProfile(format Markup, bridgeLimit int, p ProfilePayload) ProfileRen
 	case MarkupHTML:
 		b.Unit, b.Limit = "utf16_after_html", 4096
 		b.Used, b.Fits = telegramUnits(p.Body)
+		for _, value := range p.ButtonValues {
+			b.Fits = b.Fits && len(value) > 0 && len(value) <= 64 && utf8.ValidString(value)
+		}
 	case MarkupMrkdwn:
 		b.Unit, b.Limit, b.Blocks = "longest_section", 3000, p.Blocks
 		b.Fits = b.Blocks <= 50 && p.StoredTextBytes < 4000

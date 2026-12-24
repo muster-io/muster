@@ -26,3 +26,34 @@ func PreviewFit(m messages.Message) messages.Fit {
 	fit.Length = length(text)
 	return fit
 }
+
+// ProfilePayload measures the same Quiet channel post as the Destination
+// test. A preview omits the mark and has no signed callback data.
+func ProfilePayload(chat string, test bool) func(messages.ProfilePreview) messages.ProfilePayload {
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		out := profileMessage(p.Message, writer{}, "", test, false)
+		out.ChatID = chatRef(chat)
+		return measuredMessage(quiet(out), p.Message, test)
+	}
+}
+
+// DeliveryProfilePayload measures the Quiet edit including the native
+// Account links, without the transient address and message id.
+func DeliveryProfilePayload(p messages.ProfilePreview) messages.ProfilePayload {
+	return measuredMessage(profileMessage(p.Message, writer{}, "", false, true), p.Message, true)
+}
+
+func measuredMessage(out outgoing, m messages.Message, signed bool) messages.ProfilePayload {
+	data, _ := json.Marshal(out)
+	payload := messages.ProfilePayload{Body: out.Text, Request: data}
+	if out.ParseMode == "" {
+		payload.Body = messages.EscapeHTML(out.Text)
+	}
+	for _, b := range m.Buttons {
+		payload.ButtonLabels = append(payload.ButtonLabels, b.Label)
+		if signed || b.ActionID != "" {
+			payload.ButtonValues = append(payload.ButtonValues, b.ActionID)
+		}
+	}
+	return payload
+}

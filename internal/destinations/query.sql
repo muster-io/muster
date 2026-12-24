@@ -187,7 +187,23 @@ RETURNING id;
 
 -- UpdateTelegramDestination replaces the configured fields of a Telegram Destination and what its Destination check
 -- found; its health is left alone.
+-- A Telegram message ID is local to one chat. Changing the checked pair
+-- invalidates every current anchor and chain link there, without changing
+-- the published post, event history or the policy for moving a Destination.
 -- name: UpdateTelegramDestination :exec
+WITH moved AS (
+    SELECT d.id FROM destinations d
+    WHERE d.org_id = @org_id AND d.id = @id AND d.type = 'telegram'
+      AND (d.telegram_channel_chat_id IS DISTINCT FROM @channel_chat_id
+           OR d.telegram_discussion_chat_id IS DISTINCT FROM @discussion_chat_id)
+), reset_threads AS (
+    UPDATE deliveries r
+    SET thread_state = CASE WHEN r.message_id IS NULL THEN 'none' ELSE 'waiting_for_copy' END,
+        thread_anchor_id = NULL, thread_chain_last_id = NULL, updated_at = @now::timestamptz
+    WHERE r.org_id = @org_id AND r.destination_id IN (SELECT id FROM moved)
+      AND r.alert_group_id IS NOT NULL AND r.state NOT IN ('retired', 'withheld')
+      AND (r.message_id IS NOT NULL OR r.publication_started_at IS NOT NULL)
+)
 UPDATE destinations
 SET name = @name, connection_id = @connection_id, telegram_channel_id = @channel_id,
     telegram_channel_chat_id = @channel_chat_id, telegram_discussion_chat_id = @discussion_chat_id,
@@ -195,7 +211,7 @@ SET name = @name, connection_id = @connection_id, telegram_channel_id = @channel
     limiter_limit = @limiter_limit, limiter_per_seconds = @limiter_per_seconds,
     buttons = sqlc.narg('buttons')::jsonb, managed_by = sqlc.narg('managed_by')::text,
     updated_at = @now::timestamptz, version = version + 1
-WHERE org_id = @org_id AND id = @id AND type = 'telegram';
+WHERE destinations.org_id = @org_id AND destinations.id = @id AND destinations.type = 'telegram';
 
 -- ListTelegramGroupPeople lists the active Users who are not Viewers — whom a Schedule never makes On-call — in a
 -- Team that is not deleted and names the Destination (C-26.FR-1), with a Telegram Account link — the Identity space
@@ -613,5 +629,7 @@ WITH tested AS (
 SELECT d.id FROM destinations d
 JOIN tested c ON c.id = d.connection_id
 WHERE d.org_id = @org_id AND d.id = @destination_id AND d.version = @destination_version
-  AND d.deleted_at IS NULL AND d.mattermost_channel_id = @chat::text
+  AND d.deleted_at IS NULL AND d.type = @channel AND ((d.type = 'mattermost' AND d.mattermost_channel_id = @chat::text)
+           OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = @chat
+               AND d.telegram_discussion_chat_id::text = @discussion::text))
 FOR NO KEY UPDATE OF d;

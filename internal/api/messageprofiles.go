@@ -20,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/telegram"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -356,7 +357,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		if b.DestinationId != nil && publicid.Normalize(*b.DestinationId) != publicid.Normalize(sendTo) {
 			return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select the Destination in the request path.")
 		}
-		if b.Channel != "mattermost" {
+		if b.Channel != "mattermost" && b.Channel != "telegram" {
 			return nil, errNoTester
 		}
 	}
@@ -425,7 +426,8 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	}
 	d := target.destination
 	if send {
-		if d.Type != access.Channel || d.Connection == nil || d.MattermostChannelID == nil {
+		access.Chat, access.Discussion = d.ProfileAddress()
+		if d.Type != access.Channel || d.Connection == nil || access.Chat == "" {
 			return nil, fieldProblem(http.StatusUnprocessableEntity, "/channel", fieldInvalidFormat, "Select a matching messenger Destination.")
 		}
 		if access.Route != "" && !slices.ContainsFunc(d.Routes, func(r destinations.RouteRef) bool { return r.PublicID == access.Route }) {
@@ -436,10 +438,13 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 			return nil, err
 		}
 		access.ConnectionID, access.ConnectionVersion = connection.ID, connection.Version
-		access.DestinationID, access.DestinationVersion, access.Chat = d.ID, d.Version, *d.MattermostChannelID
+		access.DestinationID, access.DestinationVersion = d.ID, d.Version
 	}
 	if b.Channel == "mattermost" && event == "" {
 		input.NativePayload = mattermost.ProfilePayload(buildinfo.Version, s.publicURL, deref(d.MattermostChannelID), send)
+	}
+	if b.Channel == "telegram" {
+		input.NativePayload = telegram.ProfilePayload(deref(d.TelegramChannelChatID), send)
 	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
 	if errors.Is(err, messages.ErrThreadDestination) {
@@ -463,6 +468,9 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 
+	if b.Channel == "telegram" && !send {
+		preview.Output = input.NativePayload(preview).Body
+	}
 	return &renderedDraft{out, resolved, preview, format, access}, nil
 }
 

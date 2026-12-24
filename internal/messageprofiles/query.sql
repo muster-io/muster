@@ -227,7 +227,9 @@ SELECT EXISTS (
       AND d.type = @channel AND d.version = @destination_version
       AND c.id = @connection_id AND c.version = @connection_version AND c.deleted_at IS NULL
       AND o.version = @organization_version
-      AND d.mattermost_channel_id = @chat::text
+      AND ((d.type = 'mattermost' AND d.mattermost_channel_id = @chat::text)
+           OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = @chat
+               AND d.telegram_discussion_chat_id::text = @discussion::text))
       AND (@profile::text = '' OR EXISTS (
           SELECT 1 FROM message_profiles p WHERE p.org_id = @org_id
             AND p.public_id = @profile AND p.version = @profile_version))

@@ -77,18 +77,20 @@ type copyQueries interface {
 	PrunePostCopies(ctx context.Context, arg dbgen.PrunePostCopiesParams) (int64, error)
 }
 
-// LearnCopy buffers the copy of a channel post, the first one learned winning, and attaches to it, in the same
+// LearnCopy buffers the copy of a channel post, the first copy of the checked pair winning, and attaches to it, in the same
 // transaction, the Threads of the Alert Groups whose Root message is that post in a Telegram Destination of the
 // Connection with that channel and discussion group, unless that Thread lost this very copy. Then the Thread replies
 // that wait for the copy come due at once. Learning the same copy again changes nothing.
 func (s *Service) LearnCopy(ctx context.Context, c Copy) error {
-	if c.ConnectionID <= 0 || c.ChannelChatID == 0 || c.PostID <= 0 || c.DiscussionChatID == 0 || c.CopyID <= 0 ||
+	if c.ConnectionID <= 0 || c.ChannelChatID == 0 || c.PostID <= 0 || c.DiscussionChatID == 0 || c.DiscussionChatID == c.ChannelChatID || c.CopyID <= 0 ||
 		(c.LearnedFrom != LearnedFromAutomaticForward && c.LearnedFrom != LearnedFromComment) {
 		return ErrBadCopy
 	}
 	now := s.clock.Now().UTC()
 	p := post{connection: c.ConnectionID, channel: c.ChannelChatID, id: c.PostID}
+	var matched bool
 	err := s.store.inTx(ctx, func(q queries) error {
+		matched = false
 		if err := lockPost(ctx, q, p); err != nil {
 			return err
 		}
@@ -100,9 +102,16 @@ func (s *Service) LearnCopy(ctx context.Context, c Copy) error {
 		}
 		stored, err := q.GetPostCopy(ctx, dbgen.GetPostCopyParams{OrgID: s.orgID, ConnectionID: c.ConnectionID,
 			ChannelChatID: c.ChannelChatID, ChannelMessageID: c.PostID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		} // The update names no configured pair.
 		if err != nil {
 			return fmt.Errorf("read the copy of post %d: %w", c.PostID, err)
 		}
+		if stored.DiscussionChatID != c.DiscussionChatID {
+			return nil
+		}
+		matched = true
 		groups, err := q.AttachCopy(ctx, dbgen.AttachCopyParams{CopyMessageID: idText(stored.CopyMessageID),
 			Now: now, OrgID: s.orgID, ConnectionID: c.ConnectionID, ChannelChatID: c.ChannelChatID,
 			DiscussionChatID: stored.DiscussionChatID, MessageID: idText(c.PostID)})
@@ -116,12 +125,12 @@ func (s *Service) LearnCopy(ctx context.Context, c Copy) error {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !matched {
 		return err
 	}
 	q := s.store.q()
 	n, err := q.WakeCopyReplies(ctx, dbgen.WakeCopyRepliesParams{Now: now, OrgID: s.orgID,
-		ConnectionID: c.ConnectionID, ChannelChatID: c.ChannelChatID, MessageID: idText(c.PostID)})
+		ConnectionID: c.ConnectionID, ChannelChatID: c.ChannelChatID, DiscussionChatID: c.DiscussionChatID, MessageID: idText(c.PostID)})
 	if err != nil {
 		return fmt.Errorf("wake the thread replies of post %d: %w", c.PostID, err)
 	}
@@ -203,6 +212,16 @@ func publicationPost(a attempt, messageID string) (post, bool) {
 // publishedThread attaches the Thread of a delivery whose Publication created the post p to its copy when the copy is
 // known, and makes it wait for the copy otherwise; the lock of the post is held.
 func publishedThread(ctx context.Context, q queries, org, id int64, p post, now time.Time) error {
+	// RecordDelivered holds the delivery lock. A save can have committed
+	// since the send, so read the current pair before accepting an anchor.
+	th, err := q.LockDeliveryThread(ctx, dbgen.LockDeliveryThreadParams{OrgID: org, ID: id})
+	if err != nil {
+		return fmt.Errorf("read the published Telegram address: %w", err)
+	}
+	if th.ConnectionID.Int64 != p.connection || th.TelegramChannelChatID.Int64 != p.channel {
+		return errors.New("the Telegram publication address changed")
+	}
+	p.discussion = th.TelegramDiscussionChatID.Int64
 	anchor, err := knownCopy(ctx, q, org, p)
 	if err != nil {
 		return err

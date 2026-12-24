@@ -135,7 +135,7 @@ func (s *Service) testHealthy(ctx context.Context, d Destination, p *delivery.Pr
 		after = nil
 		id, err := q.LockTestBinding(ctx, dbgen.LockTestBindingParams{
 			OrgID: s.orgID, DestinationID: d.ID, DestinationVersion: p.DestinationVersion,
-			ConnectionID: p.ConnectionID, ConnectionVersion: p.ConnectionVersion, Chat: p.Chat,
+			ConnectionID: p.ConnectionID, ConnectionVersion: p.ConnectionVersion, Chat: p.Chat, Discussion: p.Discussion, Channel: d.Type,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -187,8 +187,9 @@ func (s *Service) input(ctx context.Context, d Destination, src Source) (deliver
 	in := delivery.TestInput{Destination: delivery.Destination{ID: d.ID, PublicID: d.PublicID, Name: d.Name,
 		Type: d.Type, Buttons: &set}}
 	if p := src.Profile; p != nil {
-		if d.Type != TypeMattermost || d.ID != p.DestinationID || d.Version != p.DestinationVersion ||
-			d.MattermostChannelID == nil || *d.MattermostChannelID != p.Chat || p.Check == nil {
+		chat, discussion := d.ProfileAddress()
+		if d.ID != p.DestinationID || d.Version != p.DestinationVersion ||
+			chat == "" || chat != p.Chat || discussion != p.Discussion || p.Check == nil {
 			return delivery.TestInput{}, ErrVersionMismatch
 		}
 		in.Profile = p
@@ -303,4 +304,19 @@ func (s *Service) recordTest(ctx context.Context, r Requester, d Destination, sr
 			logging.F("steps", strings.Join(names, ",")))
 	}
 	return nil
+}
+
+// ProfileAddress is the checked address used by a draft. For Telegram both
+// numeric IDs must be known. A channel username alone can change hands.
+func (d Destination) ProfileAddress() (string, string) {
+	switch d.Type {
+	case TypeMattermost:
+		return deref(d.MattermostChannelID), ""
+	case TypeTelegram:
+		channel, discussion := deref(d.TelegramChannelChatID), deref(d.TelegramDiscussionGroupID)
+		if channel != "" && channel != "0" && discussion != "" && discussion != "0" && channel != discussion {
+			return channel, discussion
+		}
+	}
+	return "", ""
 }

@@ -404,7 +404,7 @@ var buttonStyles = map[buttons.Style]string{
 func keyboard(bs []messages.Button) *inlineKeyboard {
 	var first, snooze, presets []inlineButton
 	for _, b := range bs {
-		if b.ActionID == "" || len(b.ActionID) > buttons.MaxLen || !utf8.ValidString(b.Label) {
+		if b.ActionID == "" || len(b.ActionID) > buttons.MaxLen || !utf8.ValidString(b.ActionID) || !utf8.ValidString(b.Label) {
 			continue
 		}
 		ib := inlineButton{Text: b.Label, CallbackData: b.ActionID, Style: buttonStyles[b.Style()]}
@@ -424,4 +424,31 @@ func keyboard(bs []messages.Button) *inlineKeyboard {
 		}
 	}
 	return k
+}
+
+// profileMessage lays out the already ordered blocks. The service text
+// may link real people only on delivery. Keep all HTML processing before
+// plain fallback, so entities are decoded just once.
+func profileMessage(m messages.Message, w writer, mentioned string, test, live bool) outgoing {
+	if live {
+		m = writer{}.withFooter(m)
+	}
+	var lines []string
+	if test {
+		lines = append(lines, w.esc(messages.TestMark(m.Language)))
+	}
+	if len(m.Blocks) > 0 && m.Blocks[0].Header != nil {
+		lines = append(lines, w.output(m.ProfileText(m.Blocks[0], messages.MarkupHTML), messages.MarkupHTML))
+	}
+	if mentioned != "" {
+		lines = append(lines, m.MentionLine([]string{mentioned}, " ", w.esc))
+	}
+	if body := w.output(m.ProfileBody(messages.MarkupHTML), messages.MarkupHTML); body != "" {
+		lines = append(lines, body)
+	}
+	out := outgoing{Text: strings.Join(lines, "\n"), ReplyMarkup: keyboard(m.Buttons), LinkPreview: linkPreview{IsDisabled: true}}
+	if !w.plain {
+		out.ParseMode = "HTML"
+	}
+	return out
 }

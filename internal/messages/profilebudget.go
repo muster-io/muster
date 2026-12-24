@@ -179,6 +179,9 @@ func (f *profileFit) optional() bool {
 			// The last rendered index may precede empty input rows.
 			// Never decrease either category in the exact comparison set.
 			last := list.Rows[len(list.Rows)-1].RowIndex
+			if f.shortenTelegramRow(i, last) {
+				return true
+			}
 			f.in.rowLimit = &last
 			reason = "alert_removed"
 		} else {

@@ -47,8 +47,18 @@ func (f *fakeDB) InsertPostCopy(_ context.Context, arg dbgen.InsertPostCopyParam
 	if err := f.call("InsertPostCopy"); err != nil {
 		return err
 	}
+	var matched bool
+	for _, ds := range f.dests {
+		if ds.typ == delivery.TypeTelegram && ds.connection != nil && *ds.connection == arg.ConnectionID && ds.tgChannel != nil && *ds.tgChannel == arg.ChannelChatID && ds.tgGroup != nil && *ds.tgGroup == arg.DiscussionChatID {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil
+	}
 	k := copyKey{arg.ConnectionID, arg.ChannelChatID, arg.ChannelMessageID}
-	if f.copies[k] == nil {
+	if old := f.copies[k]; old == nil || old.org == arg.OrgID && old.discussion != arg.DiscussionChatID {
 		f.copies[k] = &fakeCopy{org: arg.OrgID, discussion: arg.DiscussionChatID, copyID: arg.CopyMessageID,
 			learnedFrom: arg.LearnedFrom, received: arg.Now}
 	}
@@ -104,7 +114,7 @@ func (f *fakeDB) WakeCopyReplies(_ context.Context, arg dbgen.WakeCopyRepliesPar
 	var n int64
 	for _, r := range f.replies {
 		d := f.delivery(r.delivery)
-		if _, ok := f.telegramPostOf(d, arg.ConnectionID, arg.ChannelChatID, arg.MessageID); !ok ||
+		if ds, ok := f.telegramPostOf(d, arg.ConnectionID, arg.ChannelChatID, arg.MessageID); !ok || ds.tgGroup == nil || *ds.tgGroup != arg.DiscussionChatID ||
 			d.threadState != "attached" || r.state != "pending" || !r.next.After(arg.Now) || r.errorClass != nil {
 			continue
 		}
@@ -125,7 +135,8 @@ func (f *fakeDB) LockDeliveryThread(_ context.Context, arg dbgen.LockDeliveryThr
 	if d == nil {
 		return dbgen.LockDeliveryThreadRow{}, pgx.ErrNoRows
 	}
-	return dbgen.LockDeliveryThreadRow{ThreadState: d.threadState, ThreadAnchorID: txt(d.anchorID),
+	ds := f.dests[d.dest]
+	return dbgen.LockDeliveryThreadRow{ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup), ThreadState: d.threadState, ThreadAnchorID: txt(d.anchorID),
 		ThreadChainLastID: txt(d.chainLastID), MessageID: txt(d.messageID)}, nil
 }
 
@@ -435,5 +446,56 @@ func TestCopyFailures(t *testing.T) {
 			!strings.Contains(e.log.String(), "boom") {
 			t.Errorf("%s: thread %s\n%s", name, d.threadState, e.log)
 		}
+	}
+}
+
+func TestTelegramMatchingCopyAfterForeign(t *testing.T) {
+	for _, before := range []bool{true, false} {
+		e := telegramEnv(t)
+		var d *fakeDelivery
+		if !before {
+			d = e.publish(t)
+		}
+		foreign := delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, PostID: 501, DiscussionChatID: -42, CopyID: 501, LearnedFrom: delivery.LearnedFromAutomaticForward}
+		if err := e.svc.LearnCopy(t.Context(), foreign); err != nil {
+			t.Fatal(err)
+		}
+		e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+		if before {
+			d = e.publish(t)
+		}
+		e.learn(t, tgCopy+1, delivery.LearnedFromComment)
+		if d.threadState != "attached" || str(d.anchorID) != "9001" {
+			t.Errorf("before publication %v: %s anchor %s, want first matching copy 9001", before, d.threadState, str(d.anchorID))
+		}
+	}
+}
+
+func TestTelegramChangedDiscussion(t *testing.T) {
+	e := telegramEnv(t)
+	d := e.publish(t)
+	e.learn(t, tgCopy, delivery.LearnedFromAutomaticForward)
+	// Mirror a save that invalidated the anchors, with the old automatic
+	// forward still buffered. A reply starts a chain in the new chat.
+	change := func(id int64) {
+		e.db.mu.Lock()
+		defer e.db.mu.Unlock()
+		e.db.dests[destTG].tgGroup = &id
+		d.threadState, d.anchorID, d.chainLastID = "waiting_for_copy", nil, nil
+	}
+	change(-42)
+	e.business.Set(business0.Add(delivery.CopyWait))
+	e.newAlerts(t, 2, "fp2")
+	e.rec.Script(deliverytest.MethodReply, deliverytest.Answer{Outcome: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "72"}, Then: func() { change(-43) }})
+	e.round(t)
+	if r := e.replies(); len(r) != 1 || r[0].Destination.TelegramDiscussion != -42 || r[0].Root != (delivery.Root{MessageID: tgPost}) || d.chainLastID != nil || d.threadState != "waiting_for_copy" {
+		t.Fatalf("late reply %+v thread %+v", r, d)
+	}
+	e.learn(t, tgCopy, delivery.LearnedFromComment)
+	if d.anchorID != nil {
+		t.Fatal("stale reply attached")
+	}
+	if err := e.svc.LearnCopy(t.Context(), delivery.Copy{ConnectionID: connID, ChannelChatID: tgChannel, PostID: 501, DiscussionChatID: -43, CopyID: 72, LearnedFrom: delivery.LearnedFromComment}); err != nil || str(d.anchorID) != "72" {
+		t.Fatalf("late association %v %+v", err, d)
 	}
 }

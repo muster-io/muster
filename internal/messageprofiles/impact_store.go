@@ -399,7 +399,7 @@ type DraftAccess struct {
 	OrganizationVersion                  int64
 	DestinationID, DestinationVersion    int64
 	ConnectionID, ConnectionVersion      int64
-	Channel, Chat                        string
+	Channel, Chat, Discussion            string
 	Profile, Route, AlertGroup, Snapshot string
 	ProfileVersion, RouteVersion         int64
 	Rules                                map[string]int64
@@ -427,7 +427,7 @@ func (s *Service) CheckDraft(ctx context.Context, a DraftAccess) error {
 		current, err := q.CheckDraftReferences(ctx, dbgen.CheckDraftReferencesParams{
 			OrgID: s.orgID, Now: now, OrganizationVersion: a.OrganizationVersion,
 			DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
-			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Channel: a.Channel, Chat: a.Chat,
+			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Channel: a.Channel, Chat: a.Chat, Discussion: a.Discussion,
 			Profile: a.Profile, ProfileVersion: a.ProfileVersion, Route: a.Route, RouteVersion: a.RouteVersion,
 			AlertGroup: a.AlertGroup, Snapshot: a.Snapshot, Rules: rules,
 		})

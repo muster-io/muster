@@ -86,7 +86,7 @@ func TestMattermostProfile(t *testing.T) {
 		value  any
 		status int
 	}{
-		{"channel", "telegram", 501}, {"destination_id", dests[1], 422}, {"event", "ack_timeout", 422},
+		{"channel", "telegram", 422}, {"channel", "slack", 501}, {"destination_id", dests[1], 422}, {"event", "ack_timeout", 422},
 		{"republication", true, 422}, {"route_etag", `"22222"`, 412}, {"route_id", other, 422},
 	} {
 		bad := maps.Clone(draft)

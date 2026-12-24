@@ -631,6 +631,11 @@ func (w *Worker) recordRefusals(ctx context.Context, org int64, a replyAttempt, 
 	}
 	return w.Store.inTx(ctx, func(q queries) error {
 		if lost != nil {
+			// As in recordReply, read the current Telegram pair in a new
+			// statement after waiting for a concurrent Destination save.
+			if err := lockReplyDelivery(ctx, q, org, a.row.ID); err != nil {
+				return err
+			}
 			th, err := lockThread(ctx, q, org, a)
 			if err != nil {
 				return err

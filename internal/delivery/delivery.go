@@ -118,6 +118,8 @@ type Destination struct {
 	Type       string
 	Connection *int64
 	Buttons    *buttons.Set
+	// A Thread anchor is only valid for the pair seen when the worker prepared the call.
+	TelegramChannel, TelegramDiscussion int64
 }
 
 // OutcomeKind classifies what an adapter call ended with (C-11.FR-8).

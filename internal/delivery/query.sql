@@ -3017,14 +3017,25 @@ WHERE ds.org_id = @org_id AND ds.connection_id = @connection_id AND ds.type = 's
 SELECT pg_advisory_xact_lock(@lock_class::int, hashtext(format('%s/%s/%s', @connection_id::bigint,
                                                                 @channel_chat_id::bigint, @channel_message_id::bigint)));
 
--- InsertPostCopy buffers the copy of a channel post as learned at @now, the business time; the first copy learned of a
--- post wins.
+-- Buffer only a checked pair. The first matching copy wins. A copy from
+-- another discussion left by an older worker or a prior binding cannot
+-- prevent the first matching copy from attaching.
 -- name: InsertPostCopy :exec
 INSERT INTO telegram_post_copies (connection_id, channel_chat_id, channel_message_id, org_id, discussion_chat_id,
                                   copy_message_id, learned_from, received_at)
-VALUES (@connection_id, @channel_chat_id, @channel_message_id, @org_id, @discussion_chat_id, @copy_message_id,
-        @learned_from, @now::timestamptz)
-ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO NOTHING;
+SELECT @connection_id::bigint, @channel_chat_id::bigint, @channel_message_id::bigint, @org_id::bigint,
+       @discussion_chat_id::bigint, @copy_message_id::bigint, @learned_from::text, @now::timestamptz
+WHERE EXISTS (
+    SELECT 1 FROM destinations ds
+    WHERE ds.org_id = @org_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
+      AND ds.connection_id = @connection_id AND ds.telegram_channel_chat_id = @channel_chat_id
+      AND ds.telegram_discussion_chat_id = @discussion_chat_id
+    FOR SHARE OF ds)
+ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO UPDATE
+SET discussion_chat_id = excluded.discussion_chat_id, copy_message_id = excluded.copy_message_id,
+    learned_from = excluded.learned_from, received_at = excluded.received_at
+WHERE telegram_post_copies.org_id = @org_id
+  AND telegram_post_copies.discussion_chat_id <> excluded.discussion_chat_id;
 
 -- GetPostCopy reads the buffered copy of a channel post: its discussion group and its message id there.
 -- name: GetPostCopy :one
@@ -3040,10 +3051,12 @@ WHERE org_id = @org_id AND connection_id = @connection_id AND channel_chat_id = 
 UPDATE deliveries d
 SET thread_state = 'attached', thread_anchor_id = @copy_message_id::text, thread_chain_last_id = NULL,
     updated_at = @now::timestamptz
-FROM destinations ds
-WHERE d.org_id = @org_id AND ds.org_id = @org_id AND ds.id = d.destination_id AND ds.type = 'telegram'
-  AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
-  AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint AND d.message_id = @message_id::text
+FROM (SELECT ds.id FROM destinations ds
+      WHERE ds.org_id = @org_id AND ds.type = 'telegram' AND ds.deleted_at IS NULL
+        AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
+        AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint
+      FOR SHARE OF ds) checked
+WHERE d.org_id = @org_id AND checked.id = d.destination_id AND d.message_id = @message_id::text
   AND d.alert_group_id IS NOT NULL AND d.thread_state <> 'attached'
   AND d.thread_anchor_id IS DISTINCT FROM @copy_message_id::text
 RETURNING coalesce((SELECT g.public_id
@@ -3059,15 +3072,18 @@ FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 WHERE r.org_id = @org_id AND d.org_id = @org_id AND d.id = r.delivery_id AND ds.type = 'telegram'
   AND ds.connection_id = @connection_id::bigint AND ds.telegram_channel_chat_id = @channel_chat_id::bigint
+  AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = @discussion_chat_id::bigint
   AND d.message_id = @message_id::text AND d.thread_state = 'attached' AND r.state = 'pending'
   AND r.next_attempt_at > @now::timestamptz AND r.last_error_class IS NULL;
 
 -- LockDeliveryThread reads, and locks, the Thread of a delivery with the Root message it belongs to.
 -- name: LockDeliveryThread :one
-SELECT thread_state, thread_anchor_id, thread_chain_last_id, message_id
-FROM deliveries
-WHERE org_id = @org_id AND id = @id
-FOR NO KEY UPDATE;
+SELECT d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.message_id,
+       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id
+FROM deliveries d
+JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
+WHERE d.org_id = @org_id AND d.id = @id
+FOR NO KEY UPDATE OF d;
 
 -- SetThread sets the Thread of a delivery: its state, the copy it is attached to, or lost, and the last reply of its
 -- unattached chain.

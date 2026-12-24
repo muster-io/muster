@@ -258,3 +258,52 @@ func TestProfileProjectionPeople(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramResolvedNestedLine(t *testing.T) {
+	const open = `<b><a href="https://example.org/?q=1&amp;b=2">`
+	const endTags = "</a></b>"
+	text := profileResolved(open+"é &amp; 🧑‍🚒\nsecond"+endTags, "strike", "✅", MarkupHTML)
+	expected := "<s>" + open + "é &amp; 🧑‍🚒" + endTags + "</s>\n<s>" + open + "second" + endTags + "</s>"
+	if text != expected {
+		t.Fatalf("nested resolution got %s, want %s", text, expected)
+	}
+}
+
+func TestTelegramProfileResolvedRestart(t *testing.T) {
+	const open = `<b><a href="https://example.org/?q=1&amp;b=2">`
+	const endTags = "</a></b>"
+	const cluster = "é🧑‍🚒"
+	for _, size := range []int{584, 660} {
+		g := source(ColourResolved, 1)
+		g.Alerts[0].Firing = false
+		r := withFake(t, &fakeQueries{group: g})
+		blocks := []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			{ID: "a", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "template": open + strings.Repeat(cluster, size) + "\nsecond" + endTags}},
+		}
+		g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"telegram": {Blocks: blocks}}})
+		a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+		rd, err := r.ProfileRoot(t.Context(), nil, a, MarkupHTML)
+		if err != nil || !rd.Message.HasProfile() {
+			t.Fatalf("prepare %v %+v", err, rd.Failure)
+		}
+		m := rd.Message
+		for j := range 2 {
+			if j > 0 {
+				m = LateNote(restoreProfile(t, m), t0, t0)
+			}
+			var budget ProfileRenderBudget
+			m, budget, err = m.ProjectProfile(ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+				return ProfilePayload{Body: p.Message.ProfileText(p.Message.Blocks[0], MarkupHTML) + "\n" + p.Message.ProfileBody(MarkupHTML)}
+			}})
+			if err != nil || !budget.Fits || budget.Used < 4088 {
+				t.Fatalf("%d attempt %d budget %+v err %v body %.240v", size, j, budget, err, m.Body)
+			}
+			first, rest, ok := strings.Cut(m.Body.Text, "\n")
+			cut := strings.TrimSuffix(strings.TrimPrefix(first, "<s>"+open), "…"+endTags+"</s>")
+			if !ok || cut == "" || strings.TrimSuffix(cut, "é") != strings.Repeat(cluster, strings.Count(cut, cluster)) || !strings.HasPrefix(rest, "<s>"+open+"second"+endTags+"</s>") {
+				t.Fatalf("broken strike, link or grapheme %.200q %.200q", first, rest)
+			}
+		}
+	}
+}

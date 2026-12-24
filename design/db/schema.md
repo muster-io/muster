@@ -2269,7 +2269,10 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 - **`telegram_post_copies`** — the Telegram Thread mapping buffer: the automatic copy of a channel post in the
   discussion group, keyed by `(connection_id, channel_chat_id, channel_message_id)`, written by whichever replica sees
   the update (the Leader's poller or the webhook) — before or after the send call returns — and learned from the copy or
-  from the first comment under the post. Pruned after a day.
+  from the first comment under the post. Accept the first copy in the configured discussion group.
+  A matching copy replaces a buffered entry for a different group. Saving a different numeric channel
+  or discussion group clears the old anchors and reply-chain links of active deliveries in that same
+  transaction. Keep the channel post and delivery history. Pruned after a day.
 - **`bridge_events_seen`** (migration 0011, C-22.FR-11) — the ids of the Bridge events a Connection handled, keyed by
   `(org_id, connection_id, event_id)` (`event_id` checked as 1 to 200 printable ASCII characters), with `seen_at` on
   the business clock. An event is claimed in a transaction that takes the claim's advisory lock (section 5) and looks

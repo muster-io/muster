@@ -757,3 +757,61 @@ func TestDeliveryErrorsAreRedacted(t *testing.T) {
 		t.Fatalf("log = %s", buf.String())
 	}
 }
+
+// Two stored profiles before the application restarts. Neither preview
+// nor delivery has the Source or template that made these blocks.
+func storedTelegram(t *testing.T, reply bool) messages.Message {
+	t.Helper()
+	data := `{"kind":"root","language":"en","blocks":[{"id":"h","kind":"heading","heading":{"text":"#7 Fire","url":"https://example.org/7","emoji":"🔥"}},{"id":"s","kind":"custom_text","text":"first & second"}],"_profile":{"Version":1,"Format":"html","Number":7,"Checksum":2383672140}}`
+	if reply {
+		data = `{"kind":"reply","language":"en","blocks":[{"id":"thread_event","kind":"thread_event","source":"ack_timeout","text":"reply"},{"id":"s","kind":"custom_text","text":"first & second"}],"_profile":{"Version":1,"Format":"html","Number":7,"Checksum":229556005}}`
+	}
+	m, err := messages.ReadStoredMessage([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestTelegramProfileDelivery(t *testing.T) {
+	e := newAdapter(t)
+	ctx := t.Context()
+	m := storedTelegram(t, false)
+	m.Buttons = root(messages.ColourFiring).Buttons
+	m.Lead = &messages.Lead{Before: "<team> ", After: "!"}
+	ann := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Ann", ExternalID: "42"}}
+	out := e.adapter.Publish(ctx, loud(ann), m)
+	const heading = `🔥 <a href="https://example.org/7">#7 Fire</a>`
+	const body = "first &amp; second"
+	post := only(t, e.fake)
+	if out.Kind != delivery.OutcomeOK || post.Text != heading+"\n"+`&lt;team&gt; <a href="tg://user?id=42">Ann</a>!`+"\n"+body || post.DisableNotification || !bytes.Contains(post.ReplyMarkup, []byte("Ack")) {
+		t.Fatalf("published %+v %+v", out, post)
+	}
+	m.Buttons = nil
+	m.Notices = []string{"late & changed"}
+	edit := e.adapter.Update(ctx, loud(ann), out.MessageID, m)
+	post = only(t, e.fake)
+	if edit.Kind != delivery.OutcomeOK || post.Text != heading+"\n"+body+"\nlate &amp; changed" || string(post.ReplyMarkup) != `{"inline_keyboard":[]}` {
+		t.Fatalf("edit %+v %+v keyboard %s", edit, post, post.ReplyMarkup)
+	}
+	copyMsg := e.fake.Messages(faketelegram.GroupID)[0]
+	rootID := delivery.Root{MessageID: out.MessageID, ThreadAnchorID: fmt.Sprint(copyMsg.ID)}
+	reply := storedTelegram(t, true)
+	sent := e.adapter.Reply(ctx, call(1), rootID, reply)
+	group := e.fake.Messages(faketelegram.GroupID)
+	if sent.Kind != delivery.OutcomeOK || len(group) != 2 || !group[1].DisableNotification || group[1].MessageThreadID != copyMsg.ID || string(group[1].ReplyParameters) != `{"message_id":1}` || !strings.HasPrefix(group[1].Text, "reply") || len(e.fake.Messages(faketelegram.ChannelID)) != 1 {
+		t.Fatalf("reply %+v %+v", sent, group)
+	}
+	for _, id := range []int64{4, 5} {
+		c := call(1)
+		c.Destination.Connection = &id
+		c.Destination.TelegramChannel = faketelegram.ChannelID
+		c.Destination.TelegramDiscussion = faketelegram.GroupID
+		if id == 5 {
+			c.Destination.TelegramDiscussion--
+		}
+		if refused := e.adapter.Reply(ctx, c, rootID, reply); !refused.NotSent || refused.Kind != delivery.OutcomeTransient || len(e.fake.Messages(faketelegram.GroupID)) != 2 {
+			t.Fatalf("sent to changed chat %+v", refused)
+		}
+	}
+}

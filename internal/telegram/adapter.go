@@ -88,15 +88,9 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 	if fail != nil {
 		return *fail
 	}
-	w := writer{plain: c.Plain}
-	mentioned := ""
-	if c.Loudness == groups.Loud {
-		mentioned = mentionText(c.Targets, w)
-	}
-	out := a.message(c, w, m, mentioned)
-	out.ChatID, out.DisableNotification = chatRef(t.channel()), c.Loudness != groups.Loud
-	if len(out.ReplyMarkup.InlineKeyboard) == 0 {
-		out.ReplyMarkup = nil
+	out, fail := a.prepared(c, m, chatRef(t.channel()), 0, nil)
+	if fail != nil {
+		return *fail
 	}
 	chat := fmt.Sprint(out.ChatID)
 	if held := a.held(ctx, t, chat); held != nil {
@@ -120,8 +114,10 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown,
 			Error: outbound.Untrusted("the root message id " + strconv.Quote(messageID) + " is not a Telegram message id")}
 	}
-	out := a.message(c, writer{plain: c.Plain}, m, "")
-	out.ChatID, out.MessageID = chatRef(t.channel()), id
+	out, fail := a.prepared(c, m, chatRef(t.channel()), id, nil)
+	if fail != nil {
+		return *fail
+	}
 	if held := a.held(ctx, t, t.channel()); held != nil {
 		return *held
 	}
@@ -145,7 +141,7 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 	if fail != nil {
 		return *fail
 	}
-	if t.GroupID == 0 {
+	if t.GroupID == 0 || t.GroupID == t.ChannelID {
 		return delivery.Outcome{Kind: delivery.OutcomeFatal, Error: errNoGroup}
 	}
 	to := root.ThreadAnchorID
@@ -161,15 +157,9 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 		}
 		reply = &replyParameters{MessageID: id}
 	}
-	w := writer{plain: c.Plain}
-	mentioned := ""
-	if c.Loudness == groups.Loud {
-		mentioned = mentionText(c.Targets, w)
-	}
-	out := a.message(c, w, m, mentioned)
-	out.ChatID, out.DisableNotification, out.ReplyParameters = t.GroupID, c.Loudness != groups.Loud, reply
-	if len(out.ReplyMarkup.InlineKeyboard) == 0 {
-		out.ReplyMarkup = nil
+	out, fail := a.prepared(c, m, t.GroupID, 0, reply)
+	if fail != nil {
+		return *fail
 	}
 	chat := fmt.Sprint(out.ChatID)
 	if held := a.held(ctx, t, chat); held != nil {
@@ -277,6 +267,11 @@ func (a *Adapter) target(ctx context.Context, c delivery.Call) (Target, *deliver
 		return Target{}, &delivery.Outcome{Kind: delivery.OutcomeTransient,
 			Error: "the connection of the destination could not be read"}
 	}
+	if d := c.Destination; d.TelegramChannel != 0 || d.TelegramDiscussion != 0 {
+		if d.Connection == nil || *d.Connection != t.ConnectionID || t.ChannelID != d.TelegramChannel || t.GroupID != d.TelegramDiscussion {
+			return Target{}, &delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true, Error: MessageMoved}
+		}
+	}
 	return t, nil
 }
 
@@ -290,4 +285,36 @@ func permalink(chat Chat, id int64) string {
 		return "https://t.me/c/" + inner + "/" + strconv.FormatInt(id, 10)
 	}
 	return ""
+}
+
+// Project at the last possible point. The visible content of a Loud
+// post, an edit and a reply can differ even for the same stored input.
+func (a *Adapter) prepared(c delivery.Call, m delivery.Message, chat any, edit int64, reply *replyParameters) (outgoing, *delivery.Outcome) {
+	w := writer{plain: c.Plain}
+	mentioned := ""
+	if edit == 0 && c.Loudness == groups.Loud {
+		mentioned = mentionText(c.Targets, w)
+	}
+	address := func(out outgoing) outgoing {
+		out.ChatID, out.MessageID, out.ReplyParameters = chat, edit, reply
+		if edit == 0 {
+			out.DisableNotification = c.Loudness != groups.Loud
+			if len(out.ReplyMarkup.InlineKeyboard) == 0 {
+				out.ReplyMarkup = nil
+			}
+		}
+		return out
+	}
+	if !m.HasProfile() {
+		return address(a.message(c, w, m, mentioned)), nil
+	}
+	var wire outgoing
+	_, _, err := m.ProjectProfile(messages.ProfileRequest{Format: messages.MarkupHTML, NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
+		wire = address(profileMessage(p.Message, w, mentioned, false, true))
+		return measuredMessage(wire, p.Message, true)
+	}})
+	if err != nil {
+		return outgoing{}, &delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true, Error: "the Message profile cannot fit this Telegram message"}
+	}
+	return wire, nil
 }

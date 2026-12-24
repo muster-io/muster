@@ -333,7 +333,7 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 		a := draft.access
 		source = destinations.Source{Kind: "profile_draft", Profile: &delivery.ProfileTest{
 			Message: draft.preview.Message, DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
-			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Chat: a.Chat,
+			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Chat: a.Chat, Discussion: a.Discussion,
 			Check: func(ctx context.Context) error { return s.messageProfiles.CheckDraft(ctx, a) },
 		}}
 	} else {

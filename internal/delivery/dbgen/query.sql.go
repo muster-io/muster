@@ -156,10 +156,12 @@ const attachCopy = `-- name: AttachCopy :many
 UPDATE deliveries d
 SET thread_state = 'attached', thread_anchor_id = $1::text, thread_chain_last_id = NULL,
     updated_at = $2::timestamptz
-FROM destinations ds
-WHERE d.org_id = $3 AND ds.org_id = $3 AND ds.id = d.destination_id AND ds.type = 'telegram'
-  AND ds.connection_id = $4::bigint AND ds.telegram_channel_chat_id = $5::bigint
-  AND ds.telegram_discussion_chat_id = $6::bigint AND d.message_id = $7::text
+FROM (SELECT ds.id FROM destinations ds
+      WHERE ds.org_id = $3 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
+        AND ds.connection_id = $5::bigint AND ds.telegram_channel_chat_id = $6::bigint
+        AND ds.telegram_discussion_chat_id = $7::bigint
+      FOR SHARE OF ds) checked
+WHERE d.org_id = $3 AND checked.id = d.destination_id AND d.message_id = $4::text
   AND d.alert_group_id IS NOT NULL AND d.thread_state <> 'attached'
   AND d.thread_anchor_id IS DISTINCT FROM $1::text
 RETURNING coalesce((SELECT g.public_id
@@ -171,10 +173,10 @@ type AttachCopyParams struct {
 	CopyMessageID    string
 	Now              time.Time
 	OrgID            int64
+	MessageID        string
 	ConnectionID     int64
 	ChannelChatID    int64
 	DiscussionChatID int64
-	MessageID        string
 }
 
 // AttachCopy attaches to the copy @copy_message_id the Threads of the Alert Group deliveries, to the Telegram
@@ -185,10 +187,10 @@ func (q *Queries) AttachCopy(ctx context.Context, arg AttachCopyParams) ([]strin
 		arg.CopyMessageID,
 		arg.Now,
 		arg.OrgID,
+		arg.MessageID,
 		arg.ConnectionID,
 		arg.ChannelChatID,
 		arg.DiscussionChatID,
-		arg.MessageID,
 	)
 	if err != nil {
 		return nil, err
@@ -3701,9 +3703,19 @@ func (q *Queries) InsertDirectMessage(ctx context.Context, arg InsertDirectMessa
 const insertPostCopy = `-- name: InsertPostCopy :exec
 INSERT INTO telegram_post_copies (connection_id, channel_chat_id, channel_message_id, org_id, discussion_chat_id,
                                   copy_message_id, learned_from, received_at)
-VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8::timestamptz)
-ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO NOTHING
+SELECT $1::bigint, $2::bigint, $3::bigint, $4::bigint,
+       $5::bigint, $6::bigint, $7::text, $8::timestamptz
+WHERE EXISTS (
+    SELECT 1 FROM destinations ds
+    WHERE ds.org_id = $4 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
+      AND ds.connection_id = $1 AND ds.telegram_channel_chat_id = $2
+      AND ds.telegram_discussion_chat_id = $5
+    FOR SHARE OF ds)
+ON CONFLICT (connection_id, channel_chat_id, channel_message_id) DO UPDATE
+SET discussion_chat_id = excluded.discussion_chat_id, copy_message_id = excluded.copy_message_id,
+    learned_from = excluded.learned_from, received_at = excluded.received_at
+WHERE telegram_post_copies.org_id = $4
+  AND telegram_post_copies.discussion_chat_id <> excluded.discussion_chat_id
 `
 
 type InsertPostCopyParams struct {
@@ -3717,8 +3729,9 @@ type InsertPostCopyParams struct {
 	Now              time.Time
 }
 
-// InsertPostCopy buffers the copy of a channel post as learned at @now, the business time; the first copy learned of a
-// post wins.
+// Buffer only a checked pair. The first matching copy wins. A copy from
+// another discussion left by an older worker or a prior binding cannot
+// prevent the first matching copy from attaching.
 func (q *Queries) InsertPostCopy(ctx context.Context, arg InsertPostCopyParams) error {
 	_, err := q.db.Exec(ctx, insertPostCopy,
 		arg.ConnectionID,
@@ -5480,10 +5493,12 @@ func (q *Queries) LockButtonKey(ctx context.Context, arg LockButtonKeyParams) er
 }
 
 const lockDeliveryThread = `-- name: LockDeliveryThread :one
-SELECT thread_state, thread_anchor_id, thread_chain_last_id, message_id
-FROM deliveries
-WHERE org_id = $1 AND id = $2
-FOR NO KEY UPDATE
+SELECT d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.message_id,
+       ds.connection_id, ds.telegram_channel_chat_id, ds.telegram_discussion_chat_id
+FROM deliveries d
+JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
+WHERE d.org_id = $1 AND d.id = $2
+FOR NO KEY UPDATE OF d
 `
 
 type LockDeliveryThreadParams struct {
@@ -5492,10 +5507,13 @@ type LockDeliveryThreadParams struct {
 }
 
 type LockDeliveryThreadRow struct {
-	ThreadState       string
-	ThreadAnchorID    pgtype.Text
-	ThreadChainLastID pgtype.Text
-	MessageID         pgtype.Text
+	ThreadState              string
+	ThreadAnchorID           pgtype.Text
+	ThreadChainLastID        pgtype.Text
+	MessageID                pgtype.Text
+	ConnectionID             pgtype.Int8
+	TelegramChannelChatID    pgtype.Int8
+	TelegramDiscussionChatID pgtype.Int8
 }
 
 // LockDeliveryThread reads, and locks, the Thread of a delivery with the Root message it belongs to.
@@ -5507,6 +5525,9 @@ func (q *Queries) LockDeliveryThread(ctx context.Context, arg LockDeliveryThread
 		&i.ThreadAnchorID,
 		&i.ThreadChainLastID,
 		&i.MessageID,
+		&i.ConnectionID,
+		&i.TelegramChannelChatID,
+		&i.TelegramDiscussionChatID,
 	)
 	return i, err
 }
@@ -9495,16 +9516,18 @@ FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 WHERE r.org_id = $2 AND d.org_id = $2 AND d.id = r.delivery_id AND ds.type = 'telegram'
   AND ds.connection_id = $3::bigint AND ds.telegram_channel_chat_id = $4::bigint
-  AND d.message_id = $5::text AND d.thread_state = 'attached' AND r.state = 'pending'
+  AND ds.deleted_at IS NULL AND ds.telegram_discussion_chat_id = $5::bigint
+  AND d.message_id = $6::text AND d.thread_state = 'attached' AND r.state = 'pending'
   AND r.next_attempt_at > $1::timestamptz AND r.last_error_class IS NULL
 `
 
 type WakeCopyRepliesParams struct {
-	Now           time.Time
-	OrgID         int64
-	ConnectionID  int64
-	ChannelChatID int64
-	MessageID     string
+	Now              time.Time
+	OrgID            int64
+	ConnectionID     int64
+	ChannelChatID    int64
+	DiscussionChatID int64
+	MessageID        string
 }
 
 // WakeCopyReplies makes due at @now the Thread replies that wait, without an error, under the post @message_id of the
@@ -9515,6 +9538,7 @@ func (q *Queries) WakeCopyReplies(ctx context.Context, arg WakeCopyRepliesParams
 		arg.OrgID,
 		arg.ConnectionID,
 		arg.ChannelChatID,
+		arg.DiscussionChatID,
 		arg.MessageID,
 	)
 	if err != nil {

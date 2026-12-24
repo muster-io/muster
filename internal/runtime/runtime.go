@@ -1085,6 +1085,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			var in messages.ProfileRequest
 			if p.opts.Development && d.Type == delivery.TypeMattermost {
 				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
+			} else if p.opts.Development && d.Type == delivery.TypeTelegram {
+				in.NativePayload = telegram.DeliveryProfilePayload
 			}
 			return in
 		},

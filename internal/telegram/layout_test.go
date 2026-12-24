@@ -482,3 +482,15 @@ func TestAttachedTitleLimit(t *testing.T) {
 		t.Errorf("attached link: length %d, %.140s", length(got), got)
 	}
 }
+
+func TestTelegramProfileCallbackBytes(t *testing.T) {
+	for _, size := range []int{63, 64, 65} {
+		data := strings.Repeat("ё", 31) + strings.Repeat("x", size-62)
+		m := messages.Message{Language: "en", Blocks: []messages.ProfileBlock{{Kind: "summary", Text: "Test"}}, Buttons: []messages.Button{{Label: "Ack", ActionID: data}}}
+		p := ProfilePayload("-100", true)(messages.ProfilePreview{Message: m})
+		b := messages.MeasureProfile(messages.MarkupHTML, 0, p)
+		if ok := size <= 64; b.Fits != ok || strings.Contains(string(p.Request), data) != ok {
+			t.Fatalf("%d bytes budget %+v, request %s", size, b, p.Request)
+		}
+	}
+}

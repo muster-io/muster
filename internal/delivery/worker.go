@@ -1141,7 +1141,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			return nil
 		}
 		d := Destination{ID: row.DestinationID, PublicID: row.DestinationPublicID, Name: row.DestinationName,
-			Type: row.DestinationType, Connection: int8Of(row.ConnectionID)}
+			Type: row.DestinationType, Connection: int8Of(row.ConnectionID), TelegramChannel: row.TelegramChannelChatID.Int64, TelegramDiscussion: row.TelegramDiscussionChatID.Int64}
 		msg, err := decode(row.DesiredPayload)
 		if err != nil {
 			return err

@@ -2333,7 +2333,8 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 		{"{}", 400}, {legacy[:len(legacy)-1] + "," + request[1:], 400}, {`{"message_layout":null,` + request[1:], 400},
 		{strings.Replace(request, `"channel"`, `"event":"ack_timeout","channel"`, 1), 422},
 		{strings.Replace(request, `"channel"`, `"destination_id":"`+telegramID+`","channel"`, 1), 422},
-		{strings.Replace(request, "mattermost", "telegram", 1), 501},
+		{strings.Replace(request, "mattermost", "telegram", 1), 422},
+		{strings.Replace(request, "mattermost", "slack", 1), 501},
 	} {
 		if a := post(c.body); a.status != c.status {
 			t.Errorf("%s returned %d %s", c.body, a.status, a.body)
@@ -2365,6 +2366,33 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 	}
 	if err := p.Check(t.Context()); err != nil || profiles.access == nil || len(profiles.access.Required) != 3 || len(profiles.created)+len(profiles.updated) > 0 {
 		t.Fatalf("access %+v %v", profiles.access, err)
+	}
+}
+func TestTelegramDestinationProfileDraft(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	fd.test.Health.State = "healthy"
+	tokens := x.srv.tokens.(*fakeTokens)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	endpoint := "/api/v1/destinations/" + telegramID + "/tests"
+	const request = `{"profile_draft":{"channel":"telegram","document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"buttons","settings":{}}]}}}`
+	render := &budgetProfileRenderer{}
+	profiles := &fakeProfiles{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = render, profiles, newFakeOrganization()
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 8, Version: 3, PublicID: "CNAAAAAAAAAAA2", Type: connections.TypeTelegram}}}
+	if a := x.as(t, fullToken, http.MethodPost, endpoint, request); a.status != 422 || len(fd.sources) != 0 {
+		t.Fatalf("unchecked channel %d %s", a.status, a.body)
+	}
+	fd.list[1].TelegramChannelChatID = ptr("-100100")
+	if a := x.as(t, fullToken, http.MethodPost, endpoint, request); a.status != 200 || len(fd.sources) != 1 || len(render.profiles) != 1 {
+		t.Fatalf("telegram draft %d %s", a.status, a.body)
+	}
+	p := fd.sources[0].Profile
+	in := render.profiles[0]
+	if p == nil || p.ConnectionID != 8 || p.ConnectionVersion != 3 || p.Chat != "-100100" || p.Discussion != "-100200" || !in.Test || in.NativePayload == nil || in.DestinationID != telegramID {
+		t.Fatalf("binding %+v %+v", p, in)
+	}
+	if err := p.Check(t.Context()); err != nil || profiles.access == nil || profiles.access.Chat != p.Chat || profiles.access.Discussion != p.Discussion {
+		t.Fatalf("check %+v %v", profiles.access, err)
 	}
 }
 func TestDestinationTestSchema(t *testing.T) {

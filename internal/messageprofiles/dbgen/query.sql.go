@@ -126,25 +126,27 @@ SELECT EXISTS (
       AND d.type = $3 AND d.version = $4
       AND c.id = $5 AND c.version = $6 AND c.deleted_at IS NULL
       AND o.version = $7
-      AND d.mattermost_channel_id = $8::text
-      AND ($9::text = '' OR EXISTS (
+      AND ((d.type = 'mattermost' AND d.mattermost_channel_id = $8::text)
+           OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = $8
+               AND d.telegram_discussion_chat_id::text = $9::text))
+      AND ($10::text = '' OR EXISTS (
           SELECT 1 FROM message_profiles p WHERE p.org_id = $1
-            AND p.public_id = $9 AND p.version = $10))
-      AND ($11::text = '' OR EXISTS (
+            AND p.public_id = $10 AND p.version = $11))
+      AND ($12::text = '' OR EXISTS (
           SELECT 1 FROM routes r
           JOIN route_destinations rd ON rd.org_id = $1 AND rd.route_id = r.id
-          WHERE r.org_id = $1 AND r.public_id = $11 AND r.version = $12
+          WHERE r.org_id = $1 AND r.public_id = $12 AND r.version = $13
             AND r.deleted_at IS NULL AND rd.destination_id = d.id))
-      AND ($13::text = '' OR EXISTS (
-          SELECT 1 FROM alert_groups g WHERE g.org_id = $1 AND g.public_id = $13
-            AND (g.resolved_at IS NULL OR g.resolved_at >= $14::timestamptz - o.retention_alert_details_days * interval '24 hours')))
-      AND ($15::text = '' OR EXISTS (
+      AND ($14::text = '' OR EXISTS (
+          SELECT 1 FROM alert_groups g WHERE g.org_id = $1 AND g.public_id = $14
+            AND (g.resolved_at IS NULL OR g.resolved_at >= $15::timestamptz - o.retention_alert_details_days * interval '24 hours')))
+      AND ($16::text = '' OR EXISTS (
           SELECT 1 FROM stored_snapshots s
           JOIN snapshot_bodies b ON b.org_id = $1 AND b.body_sha256 = s.body_sha256 AND b.body_day = s.body_day
-          WHERE s.org_id = $1 AND s.public_id = $15
-            AND s.received_at >= $14::timestamptz - o.retention_stored_snapshots_days * interval '24 hours'))
+          WHERE s.org_id = $1 AND s.public_id = $16
+            AND s.received_at >= $15::timestamptz - o.retention_stored_snapshots_days * interval '24 hours'))
       AND NOT EXISTS (
-          SELECT 1 FROM jsonb_each_text($16::jsonb) AS expected
+          SELECT 1 FROM jsonb_each_text($17::jsonb) AS expected
           WHERE NOT EXISTS (
               SELECT 1 FROM link_rules k WHERE k.org_id = $1
                 AND k.public_id = expected.key AND k.version = expected.value::bigint))
@@ -160,6 +162,7 @@ type CheckDraftReferencesParams struct {
 	ConnectionVersion   int64
 	OrganizationVersion int64
 	Chat                string
+	Discussion          string
 	Profile             string
 	ProfileVersion      int64
 	Route               string
@@ -182,6 +185,7 @@ func (q *Queries) CheckDraftReferences(ctx context.Context, arg CheckDraftRefere
 		arg.ConnectionVersion,
 		arg.OrganizationVersion,
 		arg.Chat,
+		arg.Discussion,
 		arg.Profile,
 		arg.ProfileVersion,
 		arg.Route,

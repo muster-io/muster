@@ -7,27 +7,49 @@ layer: L2
 depends_on: [S-270, S-232, S-248]
 covers: [C-44.FR-17, C-44.FR-30, C-44.FR-34, C-44.AC-17, C-16.FR-1]
 files_touched:
+  - api/README.md
+  - design/db/schema.md
   - internal/telegram/layout.go
   - internal/telegram/layout_test.go
   - internal/telegram/preview.go
   - internal/telegram/preview_test.go
   - internal/telegram/adapter.go
   - internal/telegram/adapter_test.go
+  - internal/telegram/testmsg.go
+  - internal/telegram/testmsg_test.go
+  - internal/telegram/copies.go
+  - internal/telegram/copies_test.go
   - internal/delivery/destinationtest.go
-  - internal/delivery/destinationtest_test.go
-  - internal/destinations/preview.go
+  - internal/delivery/delivery.go
+  - internal/delivery/threads.go
+  - internal/delivery/worker.go
+  - internal/delivery/outcomes.go
+  - internal/delivery/copies.go
+  - internal/delivery/copies_test.go
+  - internal/delivery/copies_integration_test.go
+  - internal/delivery/query.sql
+  - internal/destinations/test.go
+  - internal/destinations/test_test.go
+  - internal/destinations/query.sql
   - internal/api/destinations.go
   - internal/api/destinations_test.go
-  - internal/telegram/copies.go
-  - internal/delivery/telegram.go
-  - internal/fakes/faketelegram/faketelegram.go
-  - internal/fakes/faketelegram/faketelegram_test.go
-  - internal/fakes/faketelegram/chats.go
+  - internal/api/messageprofiles.go
+  - internal/messageprofiles/impact_store.go
+  - internal/messageprofiles/query.sql
+  - internal/messages/profilealerts.go
+  - internal/messages/profilehtml.go
+  - internal/messages/profilebudget.go
+  - internal/messages/profileprojection.go
+  - internal/messages/profileprojection_test.go
+  - internal/messages/profiletemplates.go
+  - internal/messages/profilemeasure.go
+  - internal/runtime/runtime.go
   - test/e2e/telegram_message_profiles_test.go
+  - test/e2e/mattermost_profile_test.go
 acceptance:
   - "[C-44.FR-17, C-44.AC-17] The C-38 test and preview preserve nested formatting, visible text, emoji and links up to the 4096-character channel limit after markup processing."
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-17] A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced."
-verify: "make ci e2e-go"
+verify: "make ci test-integration e2e-go"
 operator_attention: false
 issue: 1000
 ---
@@ -54,13 +76,29 @@ issue: 1000
 
 1. Capture a failing fixture for the acceptance case and a control on the existing path. Confirm only the intended assertion fails.
 2. Encode text and links independently. Account for parsed length, combining characters and keyboard rules. Verify the published channel address and the mapping to the discussion copy with synthetic updates.
-3. Prove the successful and refused or degraded cases in `test/e2e/telegram_message_profiles_test.go`. Compare observed side effects with the acceptance statements. Finish with `make ci e2e-go`.
+3. Prove the successful and refused or degraded cases in `test/e2e/telegram_message_profiles_test.go`. Compare observed side effects with the acceptance statements. Finish with `make ci test-integration e2e-go`.
 
 ## Verification
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-Send the same draft to the dev Telegram chat and channel via the C-38 test operation. Read port 18081 /_fake/requests and /_fake/messages. Count one post per test and compare HTML, keyboard, destination chat and shortened text with preview.
+Use the shared `DestinationTestRequest` with only `profile_draft` on a checked Telegram Destination.
+C-14.FR-2 supports a channel with a linked discussion group. A test sends one Quiet Root message
+to the channel. There is no separate group or forum test. Read port 18081 `/_fake/requests` and
+`/_fake/messages`. Compare the linked heading, status, HTML, escaped values, ordered blocks,
+keyboard and parsed text with preview, allowing the test marker and signed identifiers. Press a
+test control and check the private answer and absence of changes to the Alert Group. Omit permissions
+and change the Connection or either chat during the limiter wait. A refusal sends nothing. A late
+success cannot recover a different binding. Retain the old source test and C-42 and C-43 controls.
+
+Check 4,095, 4,096 and 4,097 UTF-16 units after parsing, with astral emoji, combining marks,
+entities, nested tags, multiline strike, named links and callback data of 63, 64 and 65 bytes.
+Check Publication, edit with the full replacement keyboard, retry, plain fallback and actual
+Thread replies to the discussion copy. The same numeric message ID in two chats is not sufficient
+to match a copy. Before and after the Publication response, accept a correct copy after an unrelated
+one and keep the first matching copy on duplicates. On PostgreSQL 14 and 17 exercise a changed
+discussion, a stale buffered copy, loss, late association and a reply chain. Check late refusals as well
+as success when a Destination save has taken the delivery lock. Verify real comments in S-276.
 
 **Failure check.** A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced.
 
@@ -70,6 +108,12 @@ None.
 
 ## Notes
 
+- The actual adapter, test sender, shared draft checks, post-template projection and runtime wiring
+  own this path. The copy buffer lives in delivery. Correct its scoped queries and the saved-address
+  checks together. The refusal path for a dropped Thread reply must also read the binding after
+  obtaining the delivery lock. The existing Telegram fake already records both chats, delivers synthetic updates
+  and enforces parsed HTML length and keyboard limits. Keep the existing test for an unready channel
+  by naming one that has not been enabled.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): render Telegram profiles and address channel comments`.
 
