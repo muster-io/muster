@@ -3364,6 +3364,8 @@
     "layer": "Settings layer",
     "maintenance": "Maintenance ended",
     "missed": "Notices missed",
+    "missingAlerts": "Add an Alerts block to show Alert rows in the Thread. You can hide it in the Root message.",
+    "missingLinks": "Add a Links block to show links in the Thread. You can hide it in the Root message.",
     "noticeHint": "Only the common Message profile stores this template. An active Route template takes precedence.",
     "paged": "Page by Mention",
     "pointer": "Link to a new Publication",

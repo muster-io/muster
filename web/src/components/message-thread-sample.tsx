@@ -32,9 +32,18 @@ export function useThreadEntries(value: Sample, enabled: boolean, canReadDestina
     gcTime: 0,
   });
   const entries = allowed
-    ? (profileReadData(read)?.items ?? []).filter(
-        (item) => "event" in item && item.event === value.event && item.id.startsWith("TE"),
-      )
+    ? (profileReadData(read)?.items ?? []).filter((item) => {
+        if (!("event" in item) || item.event !== value.event || !item.id.startsWith("TE"))
+          return false;
+        // Only a Page by Mention has a Thread reply in the selected messenger.
+        return (
+          item.event !== "paged" ||
+          (item.kind === "escalation" &&
+            item.page_kind !== "direct_message" &&
+            !item.gateway &&
+            item.destination_types?.includes(value.channel))
+        );
+      })
     : [];
   return {
     entries,

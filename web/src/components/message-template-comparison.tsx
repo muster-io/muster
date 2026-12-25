@@ -3,12 +3,13 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { useTranslation } from "react-i18next";
 
 import { previewMessageProfile } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { previewTemplate } from "../api/gen/endpoints/templates/templates";
 import type { MessageProfile, Route } from "../api/gen/model";
+import { DestinationChanged, draftResponse } from "../lib/message-profile-requests";
 import type { EditorDraft, Sample } from "../lib/message-profile-state";
 import { comparisonRequests, type Slot } from "../lib/message-template-transfer";
 import { profileText } from "./message-profile-markup";
@@ -20,6 +21,7 @@ interface Props {
   slot: Slot;
   sample: Sample;
   draft: EditorDraft;
+  onDestinationChanged: () => void;
   children: ReactNode;
 }
 
@@ -29,6 +31,7 @@ export function MessageTemplateComparison({
   slot,
   sample,
   draft,
+  onDestinationChanged,
   children,
 }: Props) {
   const { t } = useTranslation();
@@ -37,15 +40,23 @@ export function MessageTemplateComparison({
   const result = useQuery({
     queryKey: ["template-transfer", id, pair],
     queryFn: ({ signal }) =>
-      Promise.all([
-        previewTemplate(pair.old, { signal }),
-        previewMessageProfile(pair.next, { signal }),
-      ]),
+      draftResponse(
+        pair.next,
+        signal,
+        Promise.all([
+          previewTemplate(pair.old, { signal }),
+          previewMessageProfile(pair.next, { signal }),
+        ]),
+      ),
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  useEffect(() => {
+    if (result.error instanceof DestinationChanged) onDestinationChanged();
+  }, [result.error, onDestinationChanged]);
+  if (result.error instanceof DestinationChanged) return null;
   if (result.isError) return <ProfileIssues error={result.error} />;
   if (!result.isSuccess) return <p role="status">{t("common.loading")}</p>;
   const [old, next] = result.data;

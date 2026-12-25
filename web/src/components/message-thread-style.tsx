@@ -98,9 +98,19 @@ export function MessageThreadStyle({
           change: editable ? change : undefined,
         }}
       >
-        <Flag name="enabled" fallback={true} label={t("profileLayers.showRows")} />
-        <ThreadLinkOptions links={links} />
-        {(thread.settings.enabled !== false || issue?.thread) && <MessageAlertOptions />}
+        {alerts ? (
+          <Flag name="enabled" fallback={true} label={t("profileLayers.showRows")} />
+        ) : (
+          <p className="text-xs text-muted-foreground">{t("profileLayers.missingAlerts")}</p>
+        )}
+        {links ? (
+          <ThreadLinkOptions links={links} />
+        ) : (
+          <p className="text-xs text-muted-foreground">{t("profileLayers.missingLinks")}</p>
+        )}
+        {((alerts && thread.settings.enabled !== false) || issue?.thread) && (
+          <MessageAlertOptions />
+        )}
       </Controls.Provider>
     </fieldset>
   );

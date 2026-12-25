@@ -103,6 +103,7 @@ async function show(
         observed={{ profile, route, defaultId: defaults.default_message_profile_id }}
         sample={sample}
         disabled={false}
+        onDestinationChanged={vi.fn()}
         onChanged={vi.fn()}
       />
     </QueryClientProvider>,

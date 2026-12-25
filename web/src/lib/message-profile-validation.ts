@@ -26,6 +26,8 @@ import {
 export interface BlockIssue {
   id: string;
   field: string;
+  // A missing sort key belongs to the layer that selected label ordering.
+  controlledBy?: "order" | "resolved_order";
   code: string;
   channel?: Channel;
   source?: ProfileLayer;
@@ -174,9 +176,9 @@ function blockIssue(block: MessageBlock): BlockIssue | undefined {
 
 function styleIssue(id: string, settings: Settings): BlockIssue | undefined {
   if (settings.enabled === false) return undefined;
-  for (const key of ["order", "resolved_order"]) {
+  for (const key of ["order", "resolved_order"] as const) {
     if (settings[key] === "label" && settings[key + "_label"] === undefined)
-      return { id, field: key + "_label", code: "name" };
+      return { id, field: key + "_label", controlledBy: key, code: "name" };
   }
   // A forbids source line breaks. For B (also the default), check literal
   // text only. The sandbox checks the rendered result of a Go template.
@@ -294,12 +296,14 @@ function scopeIssue(
     }
     const correction =
       root.code === "line" ? alertCorrection(root.field, source, owner) : root.field;
-    return channel || correction !== root.field
+    return channel || root.controlledBy || correction !== root.field
       ? {
           ...root,
           field: correction,
           channel,
-          source: sources.find((entry) => entry.id === root.id)?.settings[root.field],
+          source: sources.find((entry) => entry.id === root.id)?.settings[
+            root.controlledBy ?? root.field
+          ],
         }
       : root;
   }
@@ -321,7 +325,9 @@ function scopeIssue(
           : issue.field,
       thread: true,
       channel,
-      source: thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field],
+      source: issue.controlledBy
+        ? (thread.sources[issue.controlledBy] ?? source?.settings[issue.controlledBy])
+        : (thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field]),
     };
   if (settings.enabled === false || settings.format !== "a") return undefined;
   const field = compactConflict(settings);

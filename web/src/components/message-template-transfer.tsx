@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 import { hashKey, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useController, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
@@ -64,6 +64,8 @@ interface TransferProps {
   route: Route;
   observed: { route?: Route; profile: MessageProfile; defaultId: string };
   sample: Sample;
+  destinationPicker?: ReactNode;
+  onDestinationChanged: () => void;
   disabled: boolean;
   onChanged: (route: Route) => void;
 }
@@ -120,6 +122,8 @@ function Transfer({
   route,
   observed,
   sample,
+  destinationPicker,
+  onDestinationChanged,
   first,
   disabled,
   close,
@@ -409,7 +413,9 @@ function Transfer({
             </p>
           )}
           {error && !conflict && !held && <ProfileIssues error={error} />}
-          {!allowed ? (
+          {destinationPicker ? (
+            destinationPicker
+          ) : !allowed ? (
             <p role="alert">{t("blockOptions.rulesDenied")}</p>
           ) : !matches ? (
             (mode !== "existing" || !!saved) && <p role="alert">{t("templateTransfer.mismatch")}</p>
@@ -420,6 +426,7 @@ function Transfer({
               sample={sample}
               draft={draft}
               slot={slot}
+              onDestinationChanged={onDestinationChanged}
             >
               {action === "disable" && (
                 <p className="text-xs text-muted-foreground">

@@ -62,7 +62,8 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
   const groups = groupsAllowed
     ? (profileReadData(recent)?.items ?? []).filter((g) => keepsDetails(g, undefined))
     : [];
-  const choices = profileReadData(targets)?.items;
+  const refreshing = sample.destinationId === null && targets.isFetching;
+  const choices = refreshing ? undefined : profileReadData(targets)?.items;
   const destinations = targetsAllowed
     ? (choices ?? []).filter((target) => target.type === sample.channel && target.etag)
     : [];
@@ -86,15 +87,50 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
   };
 }
 
-export function MessageProfileSample({
-  value,
-  onChange,
-  choices,
-}: {
+interface SampleProps {
   value: Sample;
   onChange: (sample: Sample) => void;
   choices: ReturnType<typeof useProfileSample>;
-}) {
+}
+
+export function ProfileDestination({ id, value, onChange, choices }: SampleProps & { id: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="grid min-w-0 gap-1">
+      <Label htmlFor={id}>{t("profileEditor.destination")}</Label>
+      <NativeSelect
+        id={id}
+        className="w-full min-w-0"
+        value={value.destinationId ?? "changed"}
+        aria-invalid={choices.targetMissing}
+        onChange={(event) => {
+          const destinationId = event.target.value;
+          const target = choices.destinations.find((item) => item.id === destinationId);
+          onChange({ ...value, destinationId, destinationEtag: target?.etag });
+        }}
+      >
+        <NativeSelectOption value="">{t("profileEditor.noDestination")}</NativeSelectOption>
+        {choices.targetMissing && (
+          <NativeSelectOption disabled value="changed">
+            {t("profileEditor.unavailable")}
+          </NativeSelectOption>
+        )}
+        {choices.destinations.map((target) => (
+          <NativeSelectOption key={target.id} value={target.id}>
+            {target.name}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {choices.targetMissing && (
+        <p role="alert" className="text-sm text-destructive">
+          {t("profileEditor.destinationChanged")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function MessageProfileSample({ value, onChange, choices }: SampleProps) {
   const { t } = useTranslation();
   return (
     <>
@@ -161,37 +197,12 @@ export function MessageProfileSample({
           </div>
         )}
         {(choices.targetsAllowed || choices.targetMissing) && (
-          <div className="grid min-w-0 gap-1">
-            <Label htmlFor="profile-target">{t("profileEditor.destination")}</Label>
-            <NativeSelect
-              id="profile-target"
-              className="w-full min-w-0"
-              value={value.destinationId ?? "changed"}
-              aria-invalid={choices.targetMissing}
-              onChange={(event) => {
-                const destinationId = event.target.value;
-                const target = choices.destinations.find((item) => item.id === destinationId);
-                onChange({ ...value, destinationId, destinationEtag: target?.etag });
-              }}
-            >
-              <NativeSelectOption value="">{t("profileEditor.noDestination")}</NativeSelectOption>
-              {choices.targetMissing && (
-                <NativeSelectOption disabled value="changed">
-                  {t("profileEditor.unavailable")}
-                </NativeSelectOption>
-              )}
-              {choices.destinations.map((target) => (
-                <NativeSelectOption key={target.id} value={target.id}>
-                  {target.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
-            {choices.targetMissing && (
-              <p role="alert" className="text-sm text-destructive">
-                {t("profileEditor.destinationChanged")}
-              </p>
-            )}
-          </div>
+          <ProfileDestination
+            id="profile-target"
+            value={value}
+            onChange={onChange}
+            choices={choices}
+          />
         )}
         {value.event && (
           <MessageThreadSample timeline={choices.timeline} value={value} onChange={onChange} />

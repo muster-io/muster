@@ -26,8 +26,8 @@ const initial = {
     thread: { show_resolved: false },
   },
 };
-function Editor({ editable }: { editable: boolean }) {
-  const [draft, setDraft] = useState<EditorDraft>(() => editorDraft(initial));
+function Editor({ editable, start }: { editable: boolean; start?: EditorDraft }) {
+  const [draft, setDraft] = useState<EditorDraft>(() => start ?? editorDraft(initial));
   const target = editLayer(draft, "profile_channel", "telegram");
   const preview = profilePreview();
   preview.thread_sources = { limit: "profile", show_resolved: "profile" };
@@ -47,6 +47,41 @@ function Editor({ editable }: { editable: boolean }) {
 }
 
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+test.each(["en", "ru"])("Heading alone explains missing Thread blocks in %s", async (language) => {
+  await i18n.changeLanguage(language);
+  const heading = { id: "MB000000000011", kind: "heading", settings: {} };
+  await render(<Editor editable start={{ document: { blocks: [heading] } }} />);
+  const panel = page.getByTestId("thread-settings");
+  await expect
+    .element(panel)
+    .toMatchTextContent(language === "ru" ? "добавьте блок «Алерты»" : "Add an Alerts block");
+  await expect
+    .element(panel)
+    .toMatchTextContent(language === "ru" ? "добавьте блок «Ссылки»" : "Add a Links block");
+  await expect.element(panel.getByRole("combobox")).not.toBeInTheDocument();
+});
+
+test("a Thread can independently show both blocks hidden in the Root message", async () => {
+  await i18n.changeLanguage("en");
+  const blocks = initial.document.blocks.map((block) => ({
+    ...block,
+    settings: { ...block.settings, enabled: false },
+  }));
+  await render(<Editor editable start={{ document: { blocks } }} />);
+  const rows = page.getByLabelText("Show Alert rows in replies");
+  const links = page.getByLabelText("Show links in the Thread");
+  await expect.element(rows).toHaveValue("yes");
+  await expect.element(links).toHaveValue("no");
+  await rows.selectOptions("no");
+  await links.selectOptions("yes");
+  await expect
+    .element(page.getByRole("status"))
+    .toHaveTextContent(JSON.stringify({ thread: { enabled: false, links_enabled: true } }));
+  await rows.selectOptions("yes");
+  await expect.element(page.getByLabelText("Alert limit")).toHaveValue(7);
+  await expect.element(links).toHaveValue("yes");
+});
 
 test("Thread pins remain separate from Alerts and Links, and drop only on reset", async () => {
   await i18n.changeLanguage("en");

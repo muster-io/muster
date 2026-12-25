@@ -50,7 +50,12 @@ import { MessageBlockTree } from "./message-block-tree";
 import { MessageProfileOverrides } from "./message-profile-overrides";
 import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
 import { MessageProfileReadError } from "./message-profile-read-error";
-import { MessageProfileSample, formats, useProfileSample } from "./message-profile-sample";
+import {
+  MessageProfileSample,
+  ProfileDestination,
+  formats,
+  useProfileSample,
+} from "./message-profile-sample";
 import { MessageProfileTest } from "./message-profile-test";
 import { MessageTemplateTransfer } from "./message-template-transfer";
 import { MessageThreadStyle } from "./message-thread-style";
@@ -217,6 +222,7 @@ function Editor({
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
   const previewAllowed = canPreview && permitted;
   const choices = useProfileSample(previewAllowed, sample, view);
+  const transferAllowed = previewAllowed && !choices.groupMissing && !choices.timeline.missing;
   const root = rootDraft(base.profile, active, sample, view);
   const request = previewDraft(root, sample);
   const layer = route
@@ -263,9 +269,21 @@ function Editor({
     issue &&
     (effective.blocks.find((item) => item.id === issue.id) ??
       structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
-  const threadOrigin =
-    issue?.thread && threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field];
-  const reviewThread = issue?.thread && (!!sample.event || !!threadOrigin || !invalidBlock);
+  const threadSources = issue?.thread
+    ? threadStyle(active, invalidBlock, view, issue.channel).sources
+    : undefined;
+  const threadOrigin = issue && threadSources?.[issue.controlledBy ?? issue.field];
+  const reviewThread =
+    issue?.thread && ((!issue.controlledBy && !!sample.event) || !!threadOrigin || !invalidBlock);
+  // A missing key must not open an extra input on an unrelated layer.
+  const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  const fieldIssue =
+    issue?.controlledBy &&
+    (orderChannel !== channelOnly ||
+      (orderChannel && issue.channel !== sample.channel) ||
+      !!sample.event !== !!reviewThread)
+      ? undefined
+      : issue;
   const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
   const source = effective.sources.find((s) => s.id === block?.id);
   const selected = block?.id ?? "";
@@ -308,7 +326,9 @@ function Editor({
     if (!issue) return;
     const involved = structure(active, view, issue.channel);
     const origin = involved.sources.find((item) => item.id === issue.id);
-    const owner = threadOrigin || origin?.settings[issue.field] || origin?.presence;
+    const owner = issue.controlledBy
+      ? issue.source
+      : threadOrigin || origin?.settings[issue.field] || origin?.presence;
     const changeChannel =
       issue.channel && (owner === "profile_channel" || owner === "route_channel");
     setChannelOnly(!!changeChannel);
@@ -385,12 +405,23 @@ function Editor({
             </Link>
           )}
           {dirty && <span className="text-sm">{t("profileEditor.unsaved")}</span>}
-          {base.route && canEditProfile && editable && previewAllowed && choices.available && (
+          {base.route && canEditProfile && editable && transferAllowed && (
             <MessageTemplateTransfer
               profile={base.profile}
               route={base.route}
               observed={{ route, profile, defaultId }}
               sample={sample}
+              onDestinationChanged={clearDestination}
+              destinationPicker={
+                choices.targetMissing && (
+                  <ProfileDestination
+                    id="transfer-destination"
+                    value={sample}
+                    onChange={setSample}
+                    choices={choices}
+                  />
+                )
+              }
               disabled={disabled || dirty}
               onChanged={() => {
                 if (routeKey) void client.invalidateQueries({ queryKey: routeKey }).then(restart);
@@ -600,7 +631,7 @@ function Editor({
               onChange={update}
               editable={editable}
               disabled={disabled}
-              issue={issue}
+              issue={fieldIssue}
               preview={preview.result}
               notice={draft.document.ack_timeout_notice}
               setNotice={
@@ -624,7 +655,7 @@ function Editor({
                 previewSource={source}
                 layer={layer}
                 disabled={disabled}
-                issue={issue?.id === selected ? issue : undefined}
+                issue={fieldIssue?.id === selected ? fieldIssue : undefined}
                 canReadRules={canReadRules}
                 change={
                   editable && edited ? (patch) => update(target.change(selected, patch)) : undefined

@@ -48,6 +48,42 @@ function list(settings: Settings) {
   return { id, kind: "alerts", settings };
 }
 
+test.each(["order", "resolved_order"])(
+  "a missing %s label follows its selector across common and inherited Thread settings",
+  (key) => {
+    const sort = { [key]: "label" };
+    const document = { blocks: [list({})] };
+    const expected = { id, field: key + "_label", controlledBy: key };
+    expect(draftIssue({ document: { blocks: [list(sort)] } })).toMatchObject({
+      ...expected,
+      source: "profile",
+    });
+    const changes = [{ id, settings: sort }];
+    expect(draftIssue({ document, local: { changes } }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "route",
+    });
+    expect(draftIssue({ document: { ...document, thread: sort } })).toMatchObject({
+      ...expected,
+      source: "profile",
+      thread: true,
+    });
+    const local = { thread: sort };
+    expect(draftIssue({ document, local }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "route",
+      thread: true,
+    });
+    const hidden = { blocks: [list({ enabled: false, ...sort })] };
+    const format = { thread: { format: "d" } };
+    expect(draftIssue({ document: hidden, local: format }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "profile",
+      thread: true,
+    });
+  },
+);
+
 test.each([
   { labels: "all" },
   { labels: "all_differences" },
