@@ -75,7 +75,8 @@ type fakeStore struct {
 	version  int64
 	locked   int
 	// schedules are the Schedules of each Team, by its id.
-	schedules map[int64][]dbgen.ListTeamSchedulesRow
+	profileOwner int64
+	schedules    map[int64][]dbgen.ListTeamSchedulesRow
 	// evaluations are the open_group_updates rows team_evaluation the saves wrote and wakes the notifications on their
 	// channel; label is the Team label, and values the values without a Team the query answers, with its arguments.
 	evaluations []dbgen.InsertTeamUpdateParams
@@ -276,6 +277,10 @@ func (s *fakeStore) DeleteTeam(_ context.Context, arg dbgen.DeleteTeamParams) er
 	t := s.byID(arg.ID)
 	t.deleted, t.Version = true, t.Version+1
 	return nil
+}
+
+func (s *fakeStore) HasTeamMessageProfiles(_ context.Context, arg dbgen.HasTeamMessageProfilesParams) (bool, error) {
+	return arg.OrgID == orgID && arg.TeamID == s.profileOwner, s.fail["HasTeamMessageProfiles"]
 }
 
 func (s *fakeStore) ListTeamSchedules(_ context.Context, arg dbgen.ListTeamSchedulesParams) (
@@ -1373,6 +1378,17 @@ func TestDeleteInUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store.profileOwner = team.ID
+	count := len(store.audit)
+	if err := svc.Delete(ctx, by, team.PublicID, nil); !errors.Is(err, ErrOwnsProfiles) || len(store.audit) != count || store.teams[0].deleted {
+		t.Fatalf("deleted a Team with an unused Message profile: %v", err)
+	}
+	store.fail["HasTeamMessageProfiles"] = errBoom
+	if err := svc.Delete(ctx, by, team.PublicID, nil); !errors.Is(err, errBoom) {
+		t.Fatal(err)
+	}
+	delete(store.fail, "HasTeamMessageProfiles")
+	store.profileOwner = 0
 	store.schedules = map[int64][]dbgen.ListTeamSchedulesRow{team.ID: {
 		{PublicID: "SC0000000000AA", Name: "Main"}, {PublicID: "SC0000000000BB", Name: "Nights"}}}
 	audits := len(store.audit)

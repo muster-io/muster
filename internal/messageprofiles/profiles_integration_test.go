@@ -6,12 +6,14 @@
 package messageprofiles
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +242,111 @@ func TestIntegrationMessageProfileWrites(t *testing.T) {
 				count(*) FILTER (WHERE action='message_profile.updated')
 			FROM audit_log WHERE org_id=$1 AND resource_public_id=$2`, orgID, duplicate.PublicID).Scan(&created, &updated); err != nil || created != 1 || updated != 2 {
 			t.Fatalf("created %d, updated %d: %v", created, updated, err)
+		}
+	})
+}
+
+// TestIntegrationMessageProfileImpact exercises the actual lock, credential
+// and assignment queries. A trigger can see the first pin in this transaction
+// and deliberately rejects the second.
+func TestIntegrationMessageProfileImpact(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		pool, orgID := profileDB(t, server)
+		store := NewStore(pool)
+		if err := Ensure(ctx, store, orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := pool.Exec(ctx, sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`CREATE TABLE audit_log_p202610 PARTITION OF audit_log
+            FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')`)
+		var actorID, tokenID int64
+		if err := pool.QueryRow(ctx, `INSERT INTO service_accounts(org_id,public_id,name,role,status,created_at,updated_at)
+            VALUES ($1,'SA0000000000AA','profiles','admin','active',$2,$2) RETURNING id`, orgID, t0).Scan(&actorID); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `INSERT INTO api_tokens(org_id,public_id,kind,service_account_id,name,token_hash,created_at)
+            VALUES ($1,'ST0000000000AA','service_account',$2,'test',$3,$4) RETURNING id`, orgID, actorID, make([]byte, 32), t0).Scan(&tokenID); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{firstRoute, secondRoute} {
+			exec(`INSERT INTO routes(org_id,public_id,name,position,urgent,group_key,reopen_window_seconds,
+                grace_period_seconds,urgent_rise_removes_ack,snooze_durations_seconds,thread_batching_window_seconds,
+                storm_threshold,language,ack_timeout_enabled,ack_timeout_first_interval_seconds,reminders_enabled,
+                reminders_first_interval_seconds,reminders_cap_seconds,auto_unacknowledge,created_at,updated_at,message_labels)
+                VALUES ($1,$2,$2,1,false,'{alertname}',0,0,true,'{}',0,10,'en',false,60,false,60,60,false,$3,$3,'{}')`, orgID, id, t0)
+		}
+		svc := profileWriter(orgID, store).WithImpact(profileKeys(t, "a"))
+		var events bytes.Buffer
+		svc.audit = audit.NewWriter(logging.New(&events, logging.LevelInfo), svc.business)
+		list, err := svc.List(ctx, 0, 10)
+		if err != nil || len(list.Items) != 2 {
+			t.Fatal(err)
+		}
+		in := ImpactRequest{Requester: Requester{Actor: audit.ServiceAccount(actorID, "SA0000000000AA").Via(tokenID, "test"), Transport: audit.TransportAPI},
+			Permissions: []string{profileRead, routeRead, routeWrite, orgWrite},
+			Proposal:    Proposal{Action: changeDefault, DefaultProfileID: list.Items[1].PublicID}}
+		p, confirmation := previewImpact(t, svc, in)
+		if len(p.Routes) != 2 || p.Routes[0].Effect != "pin" || p.Routes[1].Effect != "pin" {
+			t.Fatal(p.Routes)
+		}
+		check := func(pins, audits int, defaultID string) {
+			t.Helper()
+			var n, m int
+			var id string
+			if err := pool.QueryRow(ctx, `SELECT
+                (SELECT count(*) FROM routes WHERE org_id=$1 AND message_profile_id IS NOT NULL AND version=2 AND message_labels='{}'),
+                (SELECT count(*) FROM audit_log WHERE org_id=$1 AND action IN ('route.updated','organization.updated')),
+                p.public_id FROM organizations o JOIN message_profiles p ON p.org_id=o.id AND p.id=o.default_message_profile_id
+                WHERE o.id=$1`, orgID).Scan(&n, &m, &id); err != nil || n != pins || m != audits || id != defaultID {
+				t.Fatalf("pins=%d audits=%d default=%s err=%v", n, m, id, err)
+			}
+		}
+		check(0, 0, list.DefaultID)
+		exec(`UPDATE service_accounts SET role='viewer' WHERE org_id=$1 AND id=$2`, orgID, actorID)
+		if _, err := svc.ChangeProfile(ctx, confirmation); !errors.Is(err, Denied(orgWrite)) {
+			t.Fatalf("stale request permissions: %v", err)
+		}
+		exec(`UPDATE service_accounts SET role='admin' WHERE org_id=$1 AND id=$2`, orgID, actorID)
+		exec(`CREATE FUNCTION reject_second_pin() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF NEW.public_id='RT0000000000BB' AND EXISTS(
+                    SELECT 1 FROM routes WHERE org_id=NEW.org_id AND public_id='RT0000000000AA' AND message_profile_id IS NOT NULL
+                ) THEN RAISE EXCEPTION 'after the first Route'; END IF;
+                RETURN NEW;
+            END; $$;
+            CREATE TRIGGER reject_pin BEFORE UPDATE ON routes FOR EACH ROW EXECUTE FUNCTION reject_second_pin()`)
+		if _, err := svc.ChangeProfile(ctx, confirmation); err == nil || !strings.Contains(err.Error(), "after the first Route") {
+			t.Fatalf("second pin: %v", err)
+		}
+		check(0, 0, list.DefaultID)
+		// Fail during COMMIT after both Route updates and all Audit log
+		// inserts succeeded. The external copies must wait for commit too.
+		exec(`DROP TRIGGER reject_pin ON routes;
+            CREATE CONSTRAINT TRIGGER reject_pin AFTER UPDATE ON routes DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION reject_second_pin()`)
+		if _, err := svc.ChangeProfile(ctx, confirmation); err == nil || !strings.Contains(err.Error(), "after the first Route") {
+			t.Fatalf("deferred failure: %v", err)
+		}
+		check(0, 0, list.DefaultID)
+		if events.Len() != 0 {
+			t.Fatal("logged a successful change before commit")
+		}
+		exec(`DROP TRIGGER reject_pin ON routes`)
+		replica := profileWriter(orgID, store).WithImpact(profileKeys(t, "ba"))
+		replica.audit = svc.audit
+		commitImpact(t, replica, confirmation)
+		check(2, 3, list.Items[1].PublicID)
+		if strings.Count(events.String(), `"event":"audit_entry"`) != 3 || strings.Contains(events.String(), confirmation.Confirmation) {
+			t.Fatal("each committed Audit log entry must be logged once without the confirmation")
+		}
+		if _, err := svc.ChangeProfile(ctx, confirmation); !errors.Is(err, organization.ErrProfileImpactRequired) {
+			t.Fatalf("replay: %v", err)
 		}
 	})
 }

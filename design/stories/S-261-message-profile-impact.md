@@ -9,10 +9,14 @@ covers: [C-44.FR-5, C-44.FR-30, C-44.FR-35, C-44.AC-5]
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - internal/audit/audit.go
+  - internal/audit/audit_test.go
   - internal/api/problem.go
   - internal/api/server_test.go
   - internal/api/routes.go
   - internal/api/routes_test.go
+  - internal/routing/messageprofiles.go
+  - internal/routing/messageprofiles_test.go
   - internal/routing/routes.go
   - internal/routing/query.sql
   - internal/routing/routes_integration_test.go
@@ -23,11 +27,18 @@ files_touched:
   - internal/messageprofiles/query.sql
   - sqlc.yaml
   - internal/messageprofiles/profiles_integration_test.go
+  - internal/keyring/keyring.go
+  - internal/keyring/keyring_test.go
+  - internal/managedby/queries_test.go
+  - internal/messageprofiles/projection.go
   - internal/messageprofiles/impact.go
+  - internal/messageprofiles/impact_store.go
   - internal/messageprofiles/impact_test.go
   - internal/teams/teams.go
+  - internal/teams/teams_test.go
   - internal/teams/query.sql
   - internal/api/teams.go
+  - internal/api/teams_test.go
   - internal/organization/query.sql
   - internal/api/organization.go
   - internal/runtime/runtime.go
@@ -78,6 +89,18 @@ POST /message-profile-changes/preview for a Team transfer, edit an affected Rout
 None.
 
 ## Notes
+
+- Defer the logging copy of an impact batch until its transaction has committed. Reuse the same Audit
+  log checks and redaction for these entries. Existing single-entry writers keep immediate logging.
+- Propose adding `message-profile-change` to the purposes in ADR-0011 for maintainer review.
+  Confirmation uses a separate Keyring sub-key on every replica. The key isolation test covers that purpose.
+- Check the old assignment in the Route compatibility writer when one PUT changes both owner and
+  profile. Otherwise a replacement in that same request could bypass confirmation.
+- Restore saved order inputs by ID on reset after an approved block deletion. The old layout
+  writer can no longer find all five positions in that case. New ambiguous edits still fail.
+- Keep the graph calculation separate from the locked reads and audited writes in `impact_store.go`.
+  Register the new queries that handle management marks and cover the Team deletion guard in its store fixture.
+  Include the top-level management mark of the analysis in the API validation inventory.
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): confirm profile changes and bulk replacements atomically`.

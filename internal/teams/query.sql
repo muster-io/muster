@@ -550,3 +550,9 @@ INSERT INTO team_escalation_chains (org_id, team_id, chain_id, severity_conditio
 SELECT @org_id, @team_id, x.id, x.condition, @now
 FROM (SELECT unnest(@chain_ids::bigint[]) AS id, unnest(@conditions::text[]) AS condition) AS x
 ON CONFLICT (team_id, chain_id) DO UPDATE SET severity_condition = excluded.severity_condition;
+
+-- name: HasTeamMessageProfiles :one
+SELECT EXISTS (
+    SELECT 1 FROM message_profiles
+    WHERE org_id = @org_id AND owning_team_id = @team_id::bigint
+)::boolean;

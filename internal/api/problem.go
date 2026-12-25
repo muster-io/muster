@@ -398,6 +398,9 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		p.RetryAfter = l.Seconds()
 		return p
 	}
+	if right, ok := errors.AsType[messageprofiles.Denied](err); ok {
+		return forbidden(right)
+	}
 	if f, ok := errors.AsType[*messageprofiles.FieldError](err); ok {
 		p := fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
 		p.Errors[0].Line, p.Errors[0].Column = positive(f.Line), positive(f.Column)
@@ -522,6 +525,8 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 			"The built-in Muster Integration cannot be changed, deleted or given a token.")
 	case errors.Is(err, integrations.ErrVersionMismatch):
 		return errPreconditionFailed
+	case errors.Is(err, teams.ErrOwnsProfiles):
+		return problem(http.StatusConflict, typeConflict, codeTeamInUse, "Move or delete this Team's Message profiles first.")
 	case errors.Is(err, messageprofiles.ErrVersionMismatch):
 		return errPreconditionFailed
 	case errors.Is(err, messageprofiles.ErrBuiltinImmutable):

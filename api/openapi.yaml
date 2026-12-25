@@ -3598,7 +3598,8 @@ paths:
       description: Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an
         owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once.
         A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in
-        `in_use_by`; its `chain_entries` are removed with it.
+        `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile
+        owned by this Team returns 409 team_in_use. Move or delete those profiles first.
       x-permission: teams:write
       x-listener: app
       security:
@@ -7838,6 +7839,123 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /message-profile-changes/preview:
+    post:
+      operationId: analyzeMessageProfileChange
+      tags:
+      - Message profiles
+      summary: Analyze a Message profile change
+      description: |
+        Available in development mode until activation. Requires message-profiles:read, the initiating
+        write permission and the write permission of each affected resource that would change. Reading
+        Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
+        default changes organization:write, profile transfers and deletions message-profiles:write.
+        Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+        rewritten profile or Route differences. A deletion that would make a stored order impossible
+        to restore cannot be confirmed.
+        Nothing is stored, queued or sent. Cancel by discarding the response. The ETag identifies
+        the target before the proposed change. An incomplete impact lists required replacements and
+        has no confirmation. Analyze the completed proposal again before applying it. A supplied
+        If-Match is checked against the target, with 412 on mismatch.
+      x-permission: message-profiles:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/IfMatchOptional'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileChange'
+      responses:
+        '200':
+          description: The analyzed effects and resource revisions before the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileImpact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+  /message-profile-changes:
+    post:
+      operationId: applyMessageProfileChange
+      tags:
+      - Message profiles
+      summary: Confirm a Message profile change
+      description: |
+        Available in development mode until activation. Requires message-profiles:read, the initiating
+        write permission and the write permission of each affected resource that would change. Reading
+        Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
+        default changes organization:write, profile transfers and deletions message-profiles:write.
+        Deleting a block also requires link-rules:read for explicit Link rules that remain in the
+        rewritten profile or Route differences. A deletion that would make a stored order impossible
+        to restore cannot be confirmed.
+        Repeat the exact change and the opaque confirmation from the analysis. Supply If-Match for
+        its target. The server locks and rechecks current rights, dependencies and revisions before
+        applying all assignments and Audit log entries together. A stale target ETag returns 412.
+        Missing, altered, incomplete or outdated confirmation returns 409 profile_impact_required.
+        Analyze again after any conflict. No-op writes keep resource revisions and management marks.
+      x-permission: message-profiles:read
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConfirmedProfileChange'
+      responses:
+        '200':
+          description: The analyzed effects and resource revisions before the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileImpact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /message-profile-previews:
     post:
       operationId: previewMessageProfile
@@ -11161,8 +11279,9 @@ components:
             $ref: '#/components/schemas/EntityRef'
         in_use_by:
           type: array
-          description: Set on `team_in_use`, `schedule_in_use` and `chain_in_use`; the objects that hold the resource, each with its kind,
-            `public_id` and name.
+          description: Lists the objects that hold a resource on `team_in_use`, `schedule_in_use` and
+            `chain_in_use`, each with its kind, `public_id` and name. Omitted when a Message profile
+            prevents Team deletion to avoid exposing that profile.
           items:
             $ref: '#/components/schemas/InUseRef'
         retry_after_seconds:
@@ -11423,7 +11542,8 @@ components:
           description: Another Team that is not deleted has this slug.
         - code: team_in_use
           description: The Team has Schedules or owns Escalation chains, which must be deleted or given another Team
-            before the Team is deleted; `in_use_by` names them.
+            before the Team is deleted; `in_use_by` names them. A Team owning Message profiles must transfer
+            or delete them first, including unused ones. This refusal does not reveal profile contents.
         - code: not_in_team
           description: An Override by someone who is neither in the Schedule's Team nor an Admin.
         - code: schedule_in_use
@@ -15845,6 +15965,8 @@ components:
         of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
         update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
         profile with local differences requires confirmation (409 profile_impact_required).
+        A change of owner that makes the old choice incompatible requires the same confirmation,
+        even if a replacement is supplied in this PUT.
         Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
         value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
         identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
@@ -23096,6 +23218,194 @@ components:
       description: Overrides keyed by mattermost, slack, telegram or bridge.
       additionalProperties:
         $ref: '#/components/schemas/ProfileOverride'
+    ProfileChange:
+      type: object
+      additionalProperties: false
+      required: [action]
+      description: |
+        Choose exactly one action. change_default takes default_profile_id. assign_route takes route_id
+        and profile_id (null restores inheritance). change_route_owner takes route_id and owning_team_id
+        (null clears the owner). transfer_profile takes profile_id and owning_team_id (null returns the
+        profile to the Organization). delete_profile takes profile_id. delete_block takes profile_id
+        and block_id. The last three actions require a custom profile. Heading cannot be deleted.
+        For a transfer or deletion affecting the Organization default, also choose a replacement
+        default_profile_id. Resolve each incompatible Route with replacements. A clean inheritor follows
+        the new default. A customized inheritor pins the old default when compatible unless its ID
+        is in reset_route_ids. Explicit compatible choices and unrelated settings stay unchanged.
+        A changed assignment clears local presentation differences, including legacy overrides. A block
+        deletion only removes references to that block in the applicable layers, including saved positions.
+      properties:
+        action:
+          type: string
+          enum: [change_default, assign_route, change_route_owner, transfer_profile, delete_profile, delete_block]
+        profile_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        default_profile_id:
+          $ref: '#/components/schemas/PublicId'
+        block_id:
+          $ref: '#/components/schemas/PublicId'
+        replacements:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileReplacement'
+        reset_route_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicId'
+        managed_by:
+          type: [string, 'null']
+          maxLength: 32
+          pattern: '^[a-z0-9][a-z0-9._-]{0,31}$'
+          x-unprocessable: true
+          description: Mark on the initiating resource only. Omit to preserve it. Null clears it. Omit on delete_profile.
+    ProfileReplacement:
+      type: object
+      additionalProperties: false
+      required: [route_id, profile_id]
+      properties:
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        profile_id:
+          $ref: '#/components/schemas/NullablePublicId'
+          description: An available profile, or null for inheritance of the final Organization default.
+    ConfirmedProfileChange:
+      type: object
+      additionalProperties: false
+      required: [change]
+      properties:
+        change:
+          $ref: '#/components/schemas/ProfileChange'
+        confirmation:
+          type: string
+          description: Opaque proof of analysis for this Organization, actor, credential, change and dependencies.
+    ProfileImpact:
+      type: object
+      required: [action, target_id, etag, organization_id, organization_etag, default_profile_id,
+        new_default_profile_id, default_required, complete, applied, profiles, teams, routes]
+      properties:
+        action:
+          type: string
+        target_id:
+          $ref: '#/components/schemas/PublicId'
+        etag:
+          type: string
+          description: Quoted target ETag before application. Supply as If-Match to confirm.
+        organization_id:
+          $ref: '#/components/schemas/PublicId'
+        organization_etag:
+          type: string
+        default_profile_id:
+          $ref: '#/components/schemas/PublicId'
+        new_default_profile_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        default_required:
+          type: boolean
+        complete:
+          type: boolean
+          description: All required assignments have been supplied and validated.
+        applied:
+          type: boolean
+        confirmation:
+          type: string
+          description: Present only on a completed analysis. Discard when cancelling.
+        profiles:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImpactedProfile'
+        teams:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImpactRevision'
+        routes:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImpactedRoute'
+    ImpactRevision:
+      type: object
+      required: [id, etag]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        etag:
+          type: string
+    ImpactedProfile:
+      type: object
+      required: [id, etag, content_revision, owning_team_id, new_owning_team_id, deleted]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        etag:
+          type: string
+        content_revision:
+          type: integer
+          format: int64
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        new_owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        deleted:
+          type: boolean
+        before:
+          $ref: '#/components/schemas/MessageProfileDocument'
+        after:
+          $ref: '#/components/schemas/MessageProfileDocument'
+    ImpactedRoute:
+      type: object
+      required: [id, etag, effect, before]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        etag:
+          type: string
+        effect:
+          type: string
+          enum: [unchanged, follow, pin, reset, replace, owner, remove_block, needs_replacement]
+        before:
+          $ref: '#/components/schemas/ImpactRouteState'
+        after:
+          $ref: '#/components/schemas/ImpactRouteState'
+          description: Omitted until the required replacement or default has been chosen.
+        lost_block_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicId'
+    ImpactRouteState:
+      type: object
+      required: [profile_id, effective_profile_id, owning_team_id]
+      description: |
+        Local Route choices and their effective parent. Absent message_labels or message_layout
+        means inheritance. The legacy map identifies the fields owned by the earlier writer.
+        The legacy_positions map holds order and anchors restored on reset, keyed by channel
+        or the empty key for the common layer. Other Route settings are never included.
+      properties:
+        profile_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        effective_profile_id:
+          $ref: '#/components/schemas/PublicId'
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        route_override:
+          $ref: '#/components/schemas/ProfileOverride'
+        route_channels:
+          $ref: '#/components/schemas/ProfileChannels'
+        legacy:
+          type: object
+          additionalProperties:
+            type: boolean
+        legacy_positions:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/ProfileOverride'
+        message_labels:
+          type: array
+          items:
+            type: string
+        message_layout:
+          $ref: '#/components/schemas/RouteMessageLayout'
     MessageProfileDraft:
       type: object
       additionalProperties: false

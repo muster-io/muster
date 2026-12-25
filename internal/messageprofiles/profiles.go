@@ -16,6 +16,8 @@ import (
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
@@ -90,6 +92,7 @@ type Page struct {
 
 // Queries are the scoped reads and the writes of a single transaction.
 type Queries interface {
+	impactQueries
 	audit.Store
 	DependentRouteOverrides(context.Context, dbgen.DependentRouteOverridesParams) ([][]byte, error)
 	LockProfileTeam(context.Context, dbgen.LockProfileTeamParams) (int64, error)
@@ -110,12 +113,17 @@ type Store interface {
 }
 
 type pgQueries struct {
+	exec dbgen.DBTX
 	*dbgen.Queries
 	audit.Store
 }
 
 func queriesFor(db dbgen.DBTX) pgQueries {
-	return pgQueries{dbgen.New(db), audit.NewStore(db)}
+	return pgQueries{db, dbgen.New(db), audit.NewStore(db)}
+}
+
+func (q pgQueries) Notify(ctx context.Context, h db.Hint) error {
+	return db.NotifyHint(ctx, q.exec, h)
 }
 
 type pgStore struct {
@@ -206,6 +214,7 @@ type Service struct {
 	audit    *audit.Writer
 	business clock.Clock
 	sandbox  *templates.Sandbox
+	keys     *keyring.Keyring
 }
 
 // New returns the Message profile service for orgID.

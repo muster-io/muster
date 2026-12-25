@@ -82,3 +82,105 @@ JOIN organizations o ON o.id = r.org_id
 JOIN message_profiles p ON p.org_id = r.org_id AND p.id = coalesce(r.message_profile_id, o.default_message_profile_id)
 WHERE r.org_id = @org_id AND p.public_id = @public_id AND r.deleted_at IS NULL AND r.message_overrides IS NOT NULL
 ORDER BY r.id;
+
+-- Authentication precedes acquiring the Organization lock. Recheck the active
+-- credential, principal and current Role under share locks inside the transaction.
+-- name: ImpactPermissions :many
+WITH session_user_role AS (
+    SELECT u.role
+    FROM users u
+    JOIN sessions s ON s.org_id = @org_id AND s.user_id = u.id
+    WHERE u.org_id = @org_id AND u.id = @actor_id AND u.public_id = @actor_public_id AND u.status = 'active'
+      AND s.id = @session_id AND s.state = 'active' AND s.ended_at IS NULL
+      AND s.idle_expires_at > @now AND s.expires_at > @now
+    FOR SHARE OF u, s
+), token_owner AS (
+    SELECT t.id, t.user_id, t.service_account_id
+    FROM api_tokens t
+    WHERE t.org_id = @org_id AND t.id = @token_id AND t.revoked_at IS NULL
+      AND (t.expires_at IS NULL OR t.expires_at > @now)
+    FOR SHARE
+), personal AS (
+    SELECT u.role FROM users u
+    JOIN token_owner t ON u.id = t.user_id
+    JOIN organizations o ON o.id = u.org_id
+    WHERE u.org_id = @org_id AND u.id = @actor_id AND u.public_id = @actor_public_id AND u.status = 'active'
+      AND (u.oidc_subject IS NULL OR
+           (u.oidc_refused_at IS NULL AND (u.oidc_offline_token_ciphertext IS NOT NULL OR
+            u.oidc_last_contact_at + o.oidc_token_grace_seconds * interval '1 second' >= @now::timestamptz)))
+    FOR SHARE OF u
+), account AS (
+    SELECT a.role FROM service_accounts a
+    JOIN token_owner t ON a.id = t.service_account_id
+    WHERE a.org_id = @org_id AND a.id = @actor_id AND a.public_id = @actor_public_id AND a.status = 'active'
+    FOR SHARE OF a
+), scopes AS (
+    SELECT permission FROM api_token_permissions
+    WHERE org_id = @org_id AND api_token_id = @token_id
+    FOR SHARE
+)
+SELECT rp.permission FROM role_permissions rp
+WHERE rp.role IN (SELECT role FROM session_user_role UNION ALL SELECT role FROM account)
+   OR (rp.role IN (SELECT role FROM personal) AND rp.permission IN (SELECT permission FROM scopes))
+ORDER BY rp.permission
+FOR SHARE OF rp;
+
+-- LockOrganization is taken first, as in ordinary Route, Team and profile writes.
+-- name: ImpactOrganization :one
+SELECT o.public_id, o.name, o.version, o.managed_by, p.public_id AS default_profile
+FROM organizations o
+JOIN message_profiles p ON p.org_id = @org_id AND p.id = o.default_message_profile_id
+WHERE o.id = @org_id;
+
+-- name: ImpactTeams :many
+SELECT id, public_id, version FROM teams
+WHERE org_id = @org_id AND deleted_at IS NULL
+ORDER BY id FOR SHARE;
+
+-- name: ImpactProfiles :many
+SELECT p.id, p.public_id, p.system_key, p.version, p.content_revision, t.public_id AS team_id
+FROM message_profiles p
+LEFT JOIN teams t ON t.org_id = @org_id AND t.id = p.owning_team_id
+WHERE p.org_id = @org_id
+ORDER BY p.id FOR NO KEY UPDATE OF p;
+
+-- name: ImpactRoutes :many
+SELECT r.public_id, r.name, r.version, r.managed_by, r.message_labels, r.message_layout, r.message_overrides,
+       t.public_id AS team_id, p.public_id AS profile_id
+FROM routes r
+LEFT JOIN teams t ON t.org_id = @org_id AND t.id = r.owning_team_id
+LEFT JOIN message_profiles p ON p.org_id = @org_id AND p.id = r.message_profile_id
+WHERE r.org_id = @org_id AND r.deleted_at IS NULL
+  AND (@all_routes::boolean OR r.public_id = @route_id::text
+       OR (@profile_id::text <> '' AND coalesce(p.public_id, @inherited::text) = @profile_id::text))
+ORDER BY r.id FOR NO KEY UPDATE OF r;
+
+-- name: ApplyRouteChoice :execrows
+UPDATE routes
+SET owning_team_id = sqlc.narg('owning_team_id')::bigint, message_profile_id = sqlc.narg('message_profile_id')::bigint,
+    message_labels = sqlc.narg('message_labels')::text[], message_layout = sqlc.narg('message_layout')::jsonb,
+    message_overrides = sqlc.narg('message_overrides')::jsonb, managed_by = sqlc.narg('managed_by')::text,
+    version = version + 1, updated_at = @now
+WHERE org_id = @org_id AND public_id = @public_id AND version = @expected AND deleted_at IS NULL;
+
+-- name: ApplyProfileDefault :execrows
+UPDATE organizations
+SET default_message_profile_id = @profile_id::bigint, managed_by = sqlc.narg('managed_by')::text,
+    version = version + 1, updated_at = @now
+WHERE id = @org_id AND version = @expected;
+
+-- name: ApplyProfileChange :execrows
+UPDATE message_profiles
+SET owning_team_id = sqlc.narg('owning_team_id')::bigint, managed_by = sqlc.narg('managed_by')::text,
+    content_revision = content_revision + CASE WHEN document IS DISTINCT FROM @document::jsonb THEN 1 ELSE 0 END,
+    document = @document::jsonb, version = version + 1, updated_at = @now
+WHERE org_id = @org_id AND public_id = @public_id AND version = @expected AND system_key IS NULL;
+
+-- A soft-deleted Route cannot be selected, but still holds its foreign key.
+-- name: ReleaseDeletedRoutes :exec
+UPDATE routes SET message_profile_id = NULL
+WHERE org_id = @org_id AND message_profile_id = @profile_id::bigint AND deleted_at IS NOT NULL;
+
+-- name: RemoveProfile :execrows
+DELETE FROM message_profiles
+WHERE org_id = @org_id AND id = @id AND version = @expected AND system_key IS NULL;

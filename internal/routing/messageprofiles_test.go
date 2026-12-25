@@ -163,6 +163,14 @@ func TestRouteProfileSelectionAndOwner(t *testing.T) {
 	if err := save(before); !errors.Is(err, organization.ErrProfileImpactRequired) {
 		t.Fatalf("left Team: %v", err)
 	}
+	clean := before
+	clean.MessageProfile = &MessageProfile{ProfileID: profileID}
+	clean.presentation.raw = nil
+	in = Input{MessageProfile: &MessageProfileInput{ProfileID: new("")}}
+	if err := save(clean); !errors.Is(err, organization.ErrProfileImpactRequired) {
+		t.Fatalf("replacement bypassed confirmation: %v", err)
+	}
+	in = Input{}
 	q.err = pgx.ErrNoRows
 	if err := save(before); err == nil || !strings.HasPrefix(err.Error(), "/message_profile/profile_id") {
 		t.Fatalf("unknown: %v", err)

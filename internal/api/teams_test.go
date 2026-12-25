@@ -538,7 +538,7 @@ func TestManagedByAPI(t *testing.T) {
 	}
 }
 
-// TestManagedByOperations: exactly the creates and updates of the twelve kinds of C-33.FR-11 carry managed_by marked
+// TestManagedByOperations: the profile analysis and writes of C-44 and the twelve kinds of C-33.FR-11 carry managed_by marked
 // x-unprocessable — those of S-179, the Connections and Destinations of every type through the variants of their
 // bodies, and the updates of the Organization's settings, the Outbound address policy and the OIDC settings — so that
 // a value outside its format answers the domain's 422 on each of them.
@@ -554,7 +554,7 @@ func TestManagedByOperations(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"createConnection", "createDestination", "createEscalationChain", "createIntegration",
+	want := []string{"analyzeMessageProfileChange", "createConnection", "createDestination", "createEscalationChain", "createIntegration",
 		"createLinkRule", "createLookupTable", "createMessageProfile", "createRoute", "createSchedule", "createTeam", "updateConnection",
 		"updateDestination", "updateEscalationChain", "updateIntegration", "updateLinkRule", "updateLookupTable",
 		"updateMessageProfile", "updateOidcSettings", "updateOrganization", "updateOutboundPolicy", "updateRoute", "updateSchedule",
