@@ -368,3 +368,39 @@ func TestSlackProfileResolvedMarkup(t *testing.T) {
 		t.Fatalf("explicit emoji %q", got)
 	}
 }
+
+func TestSlackProfileMultilineLink(t *testing.T) {
+	const url = "https://example.org/log"
+	for _, br := range []string{"\n", "\r\n"} {
+		g := source(ColourResolved, 1)
+		g.Alerts[0].Firing = false
+		g.Alerts[0].Annotations["description"] = "first" + br + "second"
+		settings := map[string]any{"format": "d", "show_resolved": true, "resolved_style": "strike",
+			"template": "<" + url + "|{{ .Annotations.description }}>"}
+		part := previewAlertList(t, g, settings, "en", MarkupMrkdwn)
+		if want := "~<" + url + "|first>~\n~<" + url + "|second>~"; part.Output != want {
+			t.Errorf("break %q: %q, want %q", br, part.Output, want)
+		}
+	}
+	const links = "<https://a|one\n\ntwo> and <https://b|three\nfour>"
+	const want = "~<https://a|one>~\n\n~<https://a|two> and <https://b|three>~\n~<https://b|four>~"
+	if got := profileResolved(links, "strike", "✅", MarkupMrkdwn); got != want {
+		t.Errorf("adjacent links %q", got)
+	}
+	// Repeating a long destination must remain bounded and visibly over
+	// budget so that the fit drops the entire row.
+	long := "<" + url + strings.Repeat("x", 1000) + "|" + strings.Repeat("line\n", 1000) + "end>"
+	got := profileResolved(long, "strike", "✅", MarkupMrkdwn)
+	if len(got) > 20000 || MeasureProfile(MarkupMrkdwn, 0, ProfilePayload{Sections: []string{got}}).Fits {
+		t.Errorf("oversized link expanded to %d bytes", len(got))
+	}
+}
+
+func TestSlackProfileURLCaptions(t *testing.T) {
+	const url = "https://prom.example/graph?owner=@ops&amp;g0.tab=1"
+	const text = "@start <" + url + "|@ops> <" + url + "> <@U1> <broken@ops"
+	const want = "@\u200bstart <" + url + "|@\u200bops> <" + url + "> <@\u200bU1> <broken@\u200bops"
+	if got := neutralizeProfileTemplate(text, MarkupMrkdwn); got != want {
+		t.Fatalf("Slack links %q", got)
+	}
+}

@@ -388,6 +388,79 @@ func TestTelegramProfileDraftRetryBudget(t *testing.T) {
 
 // The two fields together exceed one section's text limit, yet each field
 // and the accessible notification fit. Preserve both across a restart.
+func TestSlackProfileTemplateLinks(t *testing.T) {
+	const raw = "https://prom.example/graph?owner=@ops&g0.tab=1"
+	const link = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|"
+	const sourceLink = link + "Source @\u200bops>"
+	const custom = "<{{ (index .Alerts 0).GeneratorURL }}|Details @ops>"
+	const details = link + "Details @\u200bops>"
+	for _, tc := range []struct {
+		name, line, description, want string
+	}{
+		{"line", "<{{ .GeneratorURL }}|Source @ops>", "", "~" + sourceLink + "~"},
+		{"lf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
+		{"crlf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\r\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
+		{"mention", `{{ mention "group" "ops__prod" }}`, "", "~@\u200bops_\u200b_\u200bprod~"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := source(ColourResolved, 1)
+			g.Alerts[0].Firing = false
+			g.Alerts[0].GeneratorURL = raw
+			g.Alerts[0].Annotations["description"] = tc.description
+			blocks := []messageprofiles.Block{
+				{ID: "heading", Kind: "heading"},
+				{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "template": tc.line}},
+			}
+			if tc.name == "line" {
+				blocks = append(blocks, messageprofiles.Block{ID: "info", Kind: "custom_text", Settings: map[string]any{"format": "mrkdwn", "template": custom}})
+			}
+			g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"slack": {Blocks: blocks}}})
+			r := withFake(t, &fakeQueries{group: g})
+			in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn, AlertGroupID: g.PublicID}, Blocks: blocks}
+			check := func(text string) {
+				t.Helper()
+				mustKeep(t, text, tc.want)
+				if tc.name == "line" {
+					mustKeep(t, text, details)
+				}
+			}
+			preview := mustLinkPreview(t, r, in)
+			check(preview.Output)
+			in.Test, in.DestinationID = true, "DS0000000000T1"
+			in.NativePayload = func(p ProfilePreview) ProfilePayload {
+				return ProfilePayload{Sections: []string{p.Message.ProfileBody(MarkupMrkdwn)}}
+			}
+			draft := mustLinkPreview(t, r, in)
+			check(draft.Message.ProfileBody(MarkupMrkdwn))
+			a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+			root, err := r.ProfileRoot(t.Context(), nil, a, MarkupMrkdwn)
+			if err != nil || root.Message.Body == nil {
+				t.Fatalf("Root %v %+v", err, root)
+			}
+			m := restoreProfile(t, root.Message)
+			for _, body := range []string{root.Message.Body.Text, m.ProfileBody(MarkupMrkdwn)} {
+				if tc.name == "mention" && !slices.Equal(templates.Tokens(body), []templates.Token{{Name: templates.MentionGroup, Group: "ops__prod"}}) {
+					t.Fatalf("changed group in stored Line %q", body)
+				}
+				check(profilePreviewTokens(body, MarkupMrkdwn, true))
+			}
+		})
+	}
+	t.Run("ack_timeout", func(t *testing.T) {
+		g := source(ColourFiring, 1)
+		g.Alerts[0].GeneratorURL = raw
+		r := withFake(t, &fakeQueries{group: g})
+		in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn}, AckTimeoutNotice: new(custom)}
+		for range 2 {
+			s := r.profileNotice(g, in, "thread_event")
+			if s.Output != details || s.Block.Text != details {
+				t.Fatalf("Ack Timeout %+v", s)
+			}
+			in.attempt = &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+		}
+	})
+}
+
 func TestSlackProfileFieldProjection(t *testing.T) {
 	g := source(ColourFiring, 1)
 	g.Teams = []string{strings.Repeat("t", 1580)}

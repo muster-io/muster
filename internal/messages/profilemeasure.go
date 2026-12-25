@@ -33,6 +33,7 @@ type ProfilePayload struct {
 }
 
 const (
+	slackSectionLimit = 3000
 	// SlackOptionLimit is the size of one static_select menu (F-076).
 	SlackOptionLimit = 100
 	// SlackPlainLimit is the byte limit on text alone after invalid_blocks (C-24.FR-8).
@@ -106,7 +107,7 @@ func MeasureProfile(format Markup, bridgeLimit int, p ProfilePayload) ProfileRen
 			b.Fits = b.Fits && len(value) > 0 && len(value) <= 64 && utf8.ValidString(value)
 		}
 	case MarkupMrkdwn:
-		b.Unit, b.Limit, b.Blocks = "longest_section", 3000, p.Blocks
+		b.Unit, b.Limit, b.Blocks = "longest_section", slackSectionLimit, p.Blocks
 		b.Fits = b.Blocks <= 50 && p.StoredTextBytes <= 4000 && p.Slack.fits() &&
 			slackStrings(p.Fields, 2000, false) && slackStrings(p.ButtonLabels, 75, false) &&
 			slackStrings(p.ButtonValues, 2000, false)

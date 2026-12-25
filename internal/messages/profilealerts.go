@@ -8,6 +8,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/muster-io/muster/internal/templates"
 )
 
 // AlertListBlock maps a rendered list back to the bounded sample in the
@@ -167,8 +170,14 @@ func profileResolved(text, style, emoji string, format Markup) string {
 	if style == "emoji" || format == MarkupPlain {
 		return Escaper(format)(emoji) + " " + text
 	}
-	if format == MarkupHTML && strings.Contains(text, "\n") && strings.Contains(text, "<") {
-		text = telegramLine(text, 0)
+	if strings.Contains(text, "\n") && strings.Contains(text, "<") {
+		switch format {
+		case MarkupHTML:
+			text = telegramLine(text, 0)
+		case MarkupMrkdwn:
+			text = slackResolvedLinks(text)
+		case MarkupMarkdown, MarkupCommonMark, MarkupPlain:
+		}
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
@@ -182,17 +191,76 @@ func profileResolved(text, style, emoji string, format Markup) string {
 	return strings.Join(lines, "\n")
 }
 
+// A Slack link cannot span two separate strikes. Repeat only its original
+// destination on each nonempty line of the caption.
+func slackResolvedLinks(text string) string {
+	var out strings.Builder
+	start, linkBytes := 0, 0
+	for _, match := range slackProfileLink.FindAllStringSubmatchIndex(text, -1) {
+		if text[match[3]] != '|' {
+			continue
+		}
+		caption := text[match[3]+1 : match[1]-1]
+		if !strings.Contains(caption, "\n") {
+			continue
+		}
+		out.WriteString(text[start:match[0]])
+		prefix := text[match[0] : match[3]+1]
+		for i, line := range strings.Split(caption, "\n") {
+			if i > 0 {
+				out.WriteByte('\n')
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			out.WriteString(prefix)
+			out.WriteString(line)
+			out.WriteByte('>')
+			// Once the destinations alone exceed the section limit the
+			// fit will drop this row. Bound the cost of repeating a URL.
+			linkBytes += len(prefix)
+			if linkBytes > utf8.UTFMax*slackSectionLimit {
+				return out.String()
+			}
+		}
+		start = match[1]
+	}
+	if start == 0 {
+		return text
+	}
+	out.WriteString(text[start:])
+	return out.String()
+}
+
+const slackEmphasis = "*_~`"
+
 // In a resolved Line, the outer strike owns the line boundaries. Remove
 // template emphasis there, preserving the complete link token, punctuation
 // inside a word and characters escaped by EscapeMrkdwn in Alert data.
 func slackStrikeContent(line string) string {
-	const emphasis = "*_~`"
-	if !strings.ContainsAny(line, emphasis) {
+	if !strings.ContainsAny(line, slackEmphasis) {
 		return line
 	}
 	var plain strings.Builder
+	// Keep the original group name for the adapter. Its underscores
+	// have no formatting meaning inside a trusted Mention token.
+	for _, tk := range templates.Tokens(line) {
+		token := templates.MentionToken(tk)
+		before, after, ok := strings.Cut(line, token)
+		if !ok {
+			break
+		}
+		slackStripEmphasis(&plain, before)
+		plain.WriteString(token)
+		line = after
+	}
+	slackStripEmphasis(&plain, line)
+	return plain.String()
+}
+
+func slackStripEmphasis(plain *strings.Builder, line string) {
 	boundary := func(i int) bool {
-		return i < 0 || i >= len(line) || strings.IndexByte(" \t.,!?;:()[]"+emphasis, line[i]) >= 0
+		return i < 0 || i >= len(line) || strings.IndexByte(" \t.,!?;:()[]"+slackEmphasis, line[i]) >= 0
 	}
 	for i := 0; i < len(line); i++ {
 		if line[i] == '<' {
@@ -204,13 +272,12 @@ func slackStrikeContent(line string) string {
 			plain.WriteString(line[i:])
 			break
 		}
-		if strings.IndexByte(emphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
+		if strings.IndexByte(slackEmphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
 			(boundary(i-1) || boundary(i+1)) {
 			continue
 		}
 		plain.WriteByte(line[i])
 	}
-	return plain.String()
 }
 
 // profileAlertText derives the one remainder from the rows that still

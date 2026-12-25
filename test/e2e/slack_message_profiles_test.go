@@ -168,6 +168,30 @@ func TestSlackMessageProfiles(t *testing.T) {
 		t.Fatalf("plain fallback %+v", plain)
 	}
 
+	linked := maps.Clone(draft)
+	const url = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|"
+	const caption = url + "Details @\u200bops>"
+	const lines = "~" + url + "finished>~\n~" + url + "second>~\n~@\u200bops_\u200b_\u200bprod~"
+	linked["document"] = profileJSON{"blocks": []profileJSON{blocks[0],
+		block(23, "custom_text", profileJSON{"format": "mrkdwn", "template": url + "Details @ops>"}),
+		block(24, "alerts", profileJSON{"format": "d", "show_resolved": true, "resolved_style": "strike",
+			"template": url + "{{ .Labels.pod }}\nsecond>\n" + `{{ mention "group" "ops__prod" }}`}), blocks[5]}}
+	for _, retry := range []bool{false, true} {
+		m, _ := send(linked, retry)
+		if !strings.Contains(m.Text, caption) || !strings.Contains(m.Text, lines) {
+			t.Fatalf("linked notification %q", m.Text)
+		}
+		if !retry {
+			if len(m.Attachments) != 1 || len(m.Attachments[0].Blocks) < 2 {
+				t.Fatalf("missing linked sections %+v", m.Attachments)
+			}
+			bs := m.Attachments[0].Blocks
+			if bs[0].Text == nil || bs[0].Text.Text != caption || bs[1].Text == nil || !strings.Contains(bs[1].Text.Text, lines) {
+				t.Fatalf("linked sections %+v", bs)
+			}
+		}
+	}
+
 	// A valid 3,000-character section fits with the marker in Block Kit.
 	// Text alone must drop it while preserving both resolved lines.
 	long := maps.Clone(draft)
@@ -193,7 +217,7 @@ func TestSlackMessageProfiles(t *testing.T) {
 
 	boundary := maps.Clone(draft)
 	for _, size := range []int{2999, 3000, 3001} {
-		middle := block(20, "custom_text", profileJSON{"text": "👩‍💻" + strings.Repeat("x", size-3)})
+		middle := block(20, "custom_text", profileJSON{"text": "👩‍💻" + strings.Repeat("x", size-28) + strings.Repeat("±", 25)})
 		boundary["document"] = profileJSON{"blocks": []profileJSON{blocks[0], middle, blocks[5]}}
 		m, out := send(boundary, false)
 		diagnostics := out["diagnostics"].([]any)

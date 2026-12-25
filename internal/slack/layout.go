@@ -898,6 +898,11 @@ func storedTextBytes(s string, profile bool) int {
 			n += len(":red_circle:")
 		case profile && r == '🧪':
 			n += len(":test_tube:")
+		case profile && strings.ContainsRune("©®‼⁉™ℹ↔↕", r):
+			// Some emoji are punctuation or mathematical symbols.
+			n += shortcodeBytes
+		case profile && unicode.Is(unicode.Sm, r):
+			n += w
 		case r < utf8.RuneSelf || s[i:i+w] == zeroWidthSpace:
 			n += w
 		case unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.Z):

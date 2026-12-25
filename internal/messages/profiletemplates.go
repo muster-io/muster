@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,37 @@ func (in ProfileRequest) result(section *ProfileSection, block, slot, source str
 		section.Diagnostic = "template_execution_failed"
 	}
 	in.attempt.record(templatePart{channelName(in.Format), block, slot}, source, failed)
+}
+
+// Match a complete Slack link, with only the destination in the capture.
+// A caption may contain line breaks. Alert data have already been escaped.
+var slackProfileLink = regexp.MustCompile(`<((?i:https?)://[^<>|\s]+)(?:\|[^<>]*)?>`)
+
+func neutralizeProfileTemplate(text string, format Markup) string {
+	if format == MarkupHTML {
+		return neutralizeTelegramTemplate(text)
+	}
+	if format != MarkupMrkdwn || !strings.Contains(text, "@") || !strings.Contains(text, "<") {
+		return Neutralize(text)
+	}
+	// A literal @ in a URL is data, including in a query parameter.
+	// Neutralize the caption and surrounding text, never the destination.
+	var out strings.Builder
+	start := 0
+	for _, match := range slackProfileLink.FindAllStringSubmatchIndex(text, -1) {
+		url := text[match[2]:match[3]]
+		if !strings.Contains(url, "@") || SafeURL(url) == "" {
+			continue
+		}
+		out.WriteString(Neutralize(text[start:match[2]]))
+		out.WriteString(url)
+		start = match[3]
+	}
+	if start == 0 {
+		return Neutralize(text)
+	}
+	out.WriteString(Neutralize(text[start:]))
+	return out.String()
 }
 
 // Render a single occurrence. Escape plain values only at composition time.

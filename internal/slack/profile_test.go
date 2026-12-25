@@ -16,6 +16,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakeslack"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 // F-076 counts raw section code points. F-078 counts stored bytes on an edit,
@@ -161,6 +162,7 @@ func TestSlackProfileStoredNotification(t *testing.T) {
 	}{
 		{"&", 5}, {"&amp;", 5}, {"<", 4}, {"🔥", len(":fire:")}, {"✅", len(":white_check_mark:")},
 		{"🧪", len(":test_tube:")}, {"🔴", len(":red_circle:")}, {"水", 3},
+		{"±", 2}, {"×", 2}, {"÷", 2}, {"≤", 3},
 	} {
 		for _, n := range []int{3999, 4000, 4001} {
 			edit := outgoing{Channel: target.ChannelID, TS: post.TS, Blocks: []block{section("body", "body")},
@@ -172,6 +174,130 @@ func TestSlackProfileStoredNotification(t *testing.T) {
 				t.Fatalf("%s at %d: budget %+v, stored=%d, chat.update error=%q", tc.data, n, b, p.StoredTextBytes, r.ErrorCode)
 			}
 		}
+	}
+}
+
+func TestSlackProfileMathSection(t *testing.T) {
+	for _, r := range "©®‼⁉™ℹ↔↕🦉" {
+		if n := storedTextBytes(string(r), true); n != shortcodeBytes {
+			t.Errorf("emoji %c needs shortcode space, got %d bytes", r, n)
+		}
+	}
+	for _, size := range []int{3000, 3001} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			e := newTesterEnv(t)
+			text := strings.Repeat("x", size-25) + strings.Repeat("±", 25)
+			m := slackProfile()
+			m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "math", Kind: "custom_text", Text: text},
+				{ID: "keep", Kind: "custom_text", Text: "end"}}
+			m = storedSlack(t, m, "math")
+			payload := ProfilePayload(e.adapter.Version, fakeslack.ChannelAlerts, false)
+			shown, budget, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: payload})
+			p := payload(messages.ProfilePreview{Message: shown})
+			keep := size == 3000
+			if err != nil || !budget.Fits || budget.Minimum || slices.Contains(p.Sections, text) != keep ||
+				strings.Contains(p.Body, text) != keep || !strings.Contains(p.Body, "end") {
+				t.Fatalf("preview %v %+v, stored bytes %d", err, budget, p.StoredTextBytes)
+			}
+			draft, budget, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: ProfilePayload(e.adapter.Version, fakeslack.ChannelAlerts, true)})
+			if err != nil || !budget.Fits || budget.Minimum {
+				t.Fatalf("draft projection %v %+v", err, budget)
+			}
+			steps, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: testerDest, Profile: &delivery.ProfileTest{
+				Message: draft, ConnectionID: adapterConnection, Chat: fakeslack.ChannelAlerts, Check: func(context.Context) error { return nil },
+			}})
+			if err != nil || len(steps) != 1 || !steps[0].OK() || len(e.messages()) != 1 ||
+				e.messages()[0].Text != messages.TestMark("en")+"\n"+p.Body {
+				t.Fatalf("draft %v %+v", err, steps)
+			}
+			c := slackCall(destAlerts)
+			post := e.adapter.Publish(t.Context(), c, m)
+			if post.Kind != delivery.OutcomeOK || len(e.messages()) != 2 || e.messages()[1].Text != p.Body {
+				t.Fatalf("post %+v", post)
+			}
+			edit := e.adapter.Update(t.Context(), c, post.MessageID, m)
+			ms := e.messages()
+			if edit.Kind != delivery.OutcomeOK || edit.MessageID != post.MessageID || len(ms) != 2 ||
+				len(ms[1].Edits) != 1 || ms[1].Text != p.Body {
+				t.Fatalf("edit %+v", edit)
+			}
+			for _, entry := range ms {
+				if strings.Contains(string(entry.Attachments), text) != keep {
+					t.Fatalf("wrong math section at %d in %s", size, entry.TS)
+				}
+			}
+		})
+	}
+}
+
+func TestSlackProfileResolvedLinks(t *testing.T) {
+	const link = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|"
+	const label = "Source @\u200bops>"
+	const struck = "~" + link + "first>~\n~" + link + "second>~"
+	const group = "~@\u200bops_\u200b_\u200bprod~"
+	for _, br := range []string{"\n", "\r\n"} {
+		t.Run(strconv.Quote(br), func(t *testing.T) {
+			e := newTesterEnv(t)
+			m := slackProfile()
+			m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "info", Kind: "custom_text", Format: "mrkdwn", Text: link + label}, m.Blocks[3]}
+			token := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops__prod"})
+			m.Blocks[2].Rows[0].Line = link + "first" + br + "second>" + br + token
+			m = storedSlack(t, m)
+			check := func(got string) {
+				t.Helper()
+				if !strings.Contains(got, link+label+"\n"+struck+"\n"+group) || strings.Contains(got, "<!") || strings.Contains(got, "<@") {
+					t.Fatalf("wrong links or Mention %q", got)
+				}
+			}
+			p := ProfilePayload(e.adapter.Version, fakeslack.ChannelAlerts, false)(messages.ProfilePreview{Message: m})
+			check(p.Body)
+			check(strings.Join(p.Sections, "\n"))
+			c := slackCall(destAlerts)
+			if post := e.adapter.Publish(t.Context(), c, m); post.Kind != delivery.OutcomeOK {
+				t.Fatalf("Quiet post %+v", post)
+			}
+			check(e.messages()[0].Text)
+			e.fault(t, "chat.postMessage", http.StatusOK, 0, `{"ok":false,"error":"invalid_blocks"}`)
+			steps, err := e.tester.Test(t.Context(), delivery.TestInput{Destination: testerDest, Profile: &delivery.ProfileTest{
+				Message: m, ConnectionID: adapterConnection, Chat: fakeslack.ChannelAlerts, Check: func(context.Context) error { return nil },
+			}})
+			ms := e.messages()
+			if err != nil || len(steps) != 1 || !steps[0].OK() || len(ms) != 2 || string(ms[1].Attachments) != "[]" || string(ms[1].Blocks) != "[]" {
+				t.Fatalf("text retry %v %+v", err, steps)
+			}
+			check(ms[1].Text)
+		})
+	}
+}
+
+func TestSlackProfileAckLinkRetry(t *testing.T) {
+	const link = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|Details @\u200bops>"
+	m := storedSlack(t, messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{
+		{ID: "thread_event", Kind: "thread_event", Source: messages.EventAckTimeout, Format: "mrkdwn", Text: link,
+			Links: []messages.ProfileLink{{Name: "Open", Href: "https://example.org/7"}}},
+	}})
+	e := newAdapterEnv(t)
+	c := slackCall(destAlerts)
+	post := e.adapter.Publish(t.Context(), c, storedSlack(t, slackProfile()))
+	if post.Kind != delivery.OutcomeOK {
+		t.Fatalf("post %+v", post)
+	}
+	p := ProfilePayload("", fakeslack.ChannelAlerts, false)(messages.ProfilePreview{Message: m})
+	if p.Body != link+"\n<https://example.org/7|Open>" || !slices.Contains(p.Sections, p.Body) {
+		t.Fatalf("preview %q %v", p.Body, p.Sections)
+	}
+	e.fault(t, "chat.postMessage", http.StatusOK, 0, `{"ok":false,"error":"invalid_blocks"}`)
+	send := func() delivery.Outcome {
+		return e.adapter.Reply(t.Context(), c, delivery.Root{MessageID: post.MessageID}, m)
+	}
+	if first := send(); first.Kind != delivery.OutcomeMarkupRejected {
+		t.Fatalf("first attempt %+v", first)
+	}
+	c.Plain = true
+	retry := send()
+	replies := e.messages()[0].Replies
+	if retry.Kind != delivery.OutcomeOK || len(replies) != 1 || replies[0].Text != p.Body {
+		t.Fatalf("retry %+v, replies %+v", retry, replies)
 	}
 }
 

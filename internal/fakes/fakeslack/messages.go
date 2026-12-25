@@ -27,7 +27,8 @@ import (
 // of (F-098). Not kept, since Muster relies on none of them: splitting a long `text` into several messages (F-077),
 // emoji answered as shortcodes (F-079), an attachment's text cut at 8,000 characters (F-080) and a `markdown` block
 // turned into `rich_text` (F-081). The stored form of F-078 is an approximation: an entity as it is, a bare `&`, `<` or
-// `>` as its entity, the common status emoji as their shortcodes and other symbols from U+2190 as 12 bytes.
+// `>` as its entity, the common status emoji as their shortcodes, mathematical operators in UTF-8
+// and other symbols from U+2190 as 12 bytes.
 
 // chatScope is the scope the chat methods need (F-070).
 const chatScope = "chat:write"
@@ -563,6 +564,8 @@ func storedSize(s string) int {
 			n += len(":white_check_mark:")
 		case r == '🧪':
 			n += len(":test_tube:")
+		case unicode.Is(unicode.Sm, r) && r != '↔' && r != '↕':
+			n += w
 		case r >= '←' && !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.Z):
 			n += shortcodeBytes
 		default:

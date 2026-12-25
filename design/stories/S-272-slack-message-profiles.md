@@ -20,6 +20,7 @@ files_touched:
   - internal/messages/profilebudget.go
   - internal/messages/profileservice.go
   - internal/messages/profiletemplates.go
+  - internal/messages/profilehtml.go
   - internal/messages/profilemeasure.go
   - internal/messages/profilemeasure_test.go
   - internal/messages/profilealerts.go
@@ -79,12 +80,18 @@ Use `muster dev` with the [development fixtures](README.md#5-verification). Use 
    `TestSlackProfileWireLimits`. Post once, edit the same message and compare the measured budget with Slack's
    answer around 3,000 section code points, 50 blocks and 4,000 stored bytes of notification text. The current
    measurement alone rejects the valid edit at exactly 4,000 bytes. Capture that failure and repeat after the fix.
+   Compare a section of 2,975 ASCII letters and 25 `±` signs with one more letter in preview, draft test,
+   post and update. Count mathematical symbols in UTF-8 and reserve space for emoji shortcodes.
 2. Check the final blocks and attachments together on post and update, including escaped entities, emoji, links
    and grapheme boundaries. Cover 10 fields per section of 2,000 code points each, 25 actions, unique block and
    action IDs, 255-character action IDs, 75-character labels and button and option values of 2,000 and 150
    characters respectively (F-076, F-078, F-149). Check the accessible text follows the same semantic order.
    Exercise missing `usergroups:read`, a rejected markup retry and a multiline resolved Alert. Each resolved line
    keeps its strike in mrkdwn, including links and literal formatting characters from Alert data. Neither shortening nor the text retry restores hidden buttons or creates a Mention.
+   Compare Line, Custom text and Ack Timeout links in preview, blocks, notification and text retry.
+   Preserve `@ops` in the generator URL and neutralize it in the caption. For LF and CRLF, give each
+   nonempty line of a resolved caption its own complete link inside a strike. Check that the inert group
+   name `ops__prod` survives preview, draft test and Quiet delivery after reading a stored message.
    With 98, 99 and 120 Snooze durations, compare the preview, draft test, post and edit. Keep both presets
    and the first 98 visible durations with their original signed arguments. The notification names the same options.
    On `invalid_blocks` exercise text alone at 2,999, 3,000 and 3,001 bytes including multibyte text in a post,
