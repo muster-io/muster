@@ -202,10 +202,13 @@ func TestMentionKinds(t *testing.T) {
 			reply = root.Replies[len(root.Replies)-1]
 			return true
 		})
-		if topText(reply.Blocks) != slackLine || !strings.HasPrefix(reply.Text, slackLine+"\nNew alerts (1):\n") ||
+		var blocks []slackBlock
+		if err := json.Unmarshal(reply.Blocks, &blocks); err != nil || len(blocks) == 0 || blocks[0].Type != "section" ||
+			blocks[0].Text == nil || blocks[0].Text.Type != "mrkdwn" || blocks[0].Text.Text != slackLine ||
+			!strings.HasPrefix(reply.Text, slackLine+"\nNew alerts (1):\n") ||
 			!strings.Contains(reply.Text, "handler: b") || !strings.Contains(string(reply.Blocks), "handler: b") ||
 			strings.Count(reply.Text, "<!") != 3 || strings.Contains(reply.Text, "<@") || slackMentionCount(t, reply.Blocks) != 3 {
-			t.Errorf("slack reply = %q, section %q", reply.Text, topText(reply.Blocks))
+			t.Errorf("slack reply = %q, blocks %s", reply.Text, reply.Blocks)
 		}
 		var input map[string]any
 		eventually(t, "the bridge thread reply", func() bool {
