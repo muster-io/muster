@@ -470,6 +470,13 @@ func (r *Renderer) previewGroup(ctx context.Context, db DBTX, publicID string) (
 // business clock's now is ErrDetailsRemoved, as the reads of Alert Groups hide its details from then on whether or not
 // the Leader deleted them yet (C-38.FR-11, C-09.FR-16).
 func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offered bool) (*Source, error) {
+	return r.readGroupWith(ctx, db, publicID, offered, r.Load)
+}
+
+// readGroupWith shares scope, retention and maintenance checks between the full
+// C-38 source and the group fields used by the basic Message profile preview.
+func (r *Renderer) readGroupWith(ctx context.Context, db DBTX, publicID string, offered bool,
+	load func(context.Context, DBTX, int64) (*Source, error)) (*Source, error) {
 	id, err := publicid.Parse(publicid.AlertGroup, publicID)
 	if err != nil {
 		return nil, ErrNotFound
@@ -486,7 +493,7 @@ func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offe
 	if offered && g.ResolvedAt.Valid && g.ResolvedAt.Time.Before(removedBefore) {
 		return nil, ErrDetailsRemoved
 	}
-	src, err := r.Load(ctx, db, g.ID)
+	src, err := load(ctx, db, g.ID)
 	if err != nil {
 		return nil, err
 	}

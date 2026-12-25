@@ -28,6 +28,7 @@ import (
 // Templates previews templates (C-12.FR-5); *messages.Renderer implements it.
 type Templates interface {
 	Preview(ctx context.Context, req messages.PreviewRequest) (messages.PreviewResult, error)
+	PreviewProfile(ctx context.Context, req messages.ProfileRequest) (messages.ProfilePreview, error)
 }
 
 // PreviewTemplate is previewTemplate: a template rendered in the sandbox against its sample. A template that fails
@@ -55,28 +56,15 @@ func (s *Server) PreviewTemplate(ctx context.Context, req gen.PreviewTemplateReq
 			in.Layout = &unsaved
 		}
 		var err error
-		if target, err = s.previewTarget(ctx, value(b.DestinationId)); err != nil {
+		if target, err = s.previewTarget(ctx, value(b.DestinationId), true); err != nil {
 			return nil, err
 		}
 		in.Buttons, in.BridgeLimit = &target.buttons, bridge.PreviewBodyLimit(target.info)
 		in.Fit, in.BridgeFit = previewFit(in.Format, target.info), bridge.PreviewFitter(target.info)
 	}
 	res, err := s.templates.Preview(ctx, in)
-	switch {
-	case errors.Is(err, messages.ErrUnsupportedKind):
-		return nil, fieldProblem(http.StatusBadRequest, "/kind", fieldUnsupported,
-			"Previews of this kind of template arrive with their capability.")
-	case errors.Is(err, messages.ErrRouteNotFound):
-		return nil, problem(http.StatusNotFound, typeNotFound, "", "No such Route.")
-	case errors.Is(err, messages.ErrNotFound):
-		return nil, problem(http.StatusNotFound, typeNotFound, "", "No such Alert Group.")
-	case errors.Is(err, messages.ErrDetailsRemoved):
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/alert_group_id", fieldUnknownID,
-			"The details of this Alert Group are past retention; the preview offers it no more.")
-	case errors.Is(err, messages.ErrSnapshotNotFound):
-		return nil, problem(http.StatusNotFound, typeNotFound, "", "No such Stored Snapshot, or it is past retention.")
-	case err != nil:
-		return nil, err
+	if err != nil {
+		return nil, previewError(err)
 	}
 	out := gen.TemplatePreviewResult{Valid: res.Valid, Errors: make([]gen.ProblemError, 0, len(res.Errors)),
 		Source: nullable.NewNullableWithValue(res.Source),
@@ -134,7 +122,7 @@ type previewTarget struct {
 // previewTarget reads the target of a preview for the Destination publicID, empty for none: any Destination of the
 // Organization, whether or not it delivers for the Route, as the editor offers the Route's; one the Organization does
 // not have is 422 unknown_id at /destination_id. A Connection gone since gives no info.
-func (s *Server) previewTarget(ctx context.Context, publicID string) (previewTarget, error) {
+func (s *Server) previewTarget(ctx context.Context, publicID string, withBridgeInfo bool) (previewTarget, error) {
 	if publicID == "" {
 		o, err := s.organization.Get(ctx)
 		if err != nil {
@@ -151,7 +139,7 @@ func (s *Server) previewTarget(ctx context.Context, publicID string) (previewTar
 		return previewTarget{}, err
 	}
 	t := previewTarget{buttons: d.EffectiveButtons()}
-	if d.Type != destinations.TypeBridge || d.Connection == nil {
+	if !withBridgeInfo || d.Type != destinations.TypeBridge || d.Connection == nil {
 		return t, nil
 	}
 	c, err := s.connections.Get(ctx, *d.Connection)
@@ -305,4 +293,24 @@ func value[T any](v nullable.Nullable[T]) T {
 		return zero
 	}
 	return v.MustGet()
+}
+
+// previewError maps the shared C-38 sample failures for both preview operations.
+func previewError(err error) error {
+	switch {
+	case errors.Is(err, messages.ErrUnsupportedKind):
+		return fieldProblem(http.StatusBadRequest, "/kind", fieldUnsupported,
+			"Previews of this kind of template arrive with their capability.")
+	case errors.Is(err, messages.ErrRouteNotFound):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such Route.")
+	case errors.Is(err, messages.ErrNotFound):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such Alert Group.")
+	case errors.Is(err, messages.ErrDetailsRemoved):
+		return fieldProblem(http.StatusUnprocessableEntity, "/alert_group_id", fieldUnknownID,
+			"The details of this Alert Group are past retention; the preview offers it no more.")
+	case errors.Is(err, messages.ErrSnapshotNotFound):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such Stored Snapshot, or it is past retention.")
+	default:
+		return err
+	}
 }

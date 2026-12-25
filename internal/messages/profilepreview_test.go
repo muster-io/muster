@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package messages
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/muster-io/muster/internal/links"
+	linkdb "github.com/muster-io/muster/internal/links/dbgen"
+	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/metrics"
+	"github.com/muster-io/muster/internal/templates"
+)
+
+func TestProfilePreviewExample(t *testing.T) {
+	f := &fakeQueries{group: source("firing", 2), snapshots: [][]byte{webhook("private")}, fail: map[string]error{"ListRouteSnapshots": errBoom}}
+	r := withFake(t, f)
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, Language: "ru", RouteID: "RTAAAAAAAAAAA1"},
+		Blocks: []messageprofiles.Block{
+			{ID: "a", Kind: "heading"}, {ID: "b", Kind: "summary", Settings: map[string]any{"bold": true}},
+			{ID: "c", Kind: "custom_text", Settings: map[string]any{"text": "<b>@everyone</b>"}},
+			{ID: "d", Kind: "labels"}, {ID: "e", Kind: "annotations", Settings: map[string]any{"enabled": false}},
+			{ID: "f", Kind: "description"}, {ID: "g", Kind: "buttons"},
+		}}
+	for _, format := range []Markup{MarkupHTML, MarkupMarkdown, MarkupMrkdwn, MarkupCommonMark} {
+		in.Format = format
+		p, err := r.PreviewProfile(t.Context(), in)
+		if err != nil || p.Sample != SampleExample || len(p.Sections) != len(in.Blocks) || !strings.Contains(p.Output, "HighErrorRate") ||
+			!strings.Contains(p.Output, "Error rate above 5%") || strings.Contains(p.Output, "private") ||
+			strings.Contains(p.Output, "@everyone") || strings.Contains(p.Output, "preview:") || strings.Count(p.Output, "🔴") != 1 {
+			t.Fatalf("%s preview %+v, %v", format, p, err)
+		}
+		for i, b := range in.Blocks {
+			if p.Sections[i].ID != b.ID {
+				t.Errorf("wrong occurrence %d", i)
+			}
+		}
+		if p.Sections[3].Diagnostic != "block_renderer_unavailable" || p.Sections[4].Status != "hidden" ||
+			p.Sections[5].Output == "" || p.Sections[6].Output == "" {
+			t.Errorf("%s sections %+v", format, p.Sections)
+		}
+		if format == MarkupHTML && (!strings.Contains(p.Output, "<b>Error rate above 5%</b>") || !strings.Contains(p.Output, "&lt;b&gt;")) {
+			t.Errorf("unsafe HTML: %s", p.Output)
+		}
+	}
+}
+
+func TestProfilePreviewSamples(t *testing.T) {
+	f := &fakeQueries{group: source("acknowledged", 2), snapshots: [][]byte{webhook("checkout")}}
+	f.group.Summary = "<unsafe> @channel"
+	r := withFake(t, f)
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: f.group.PublicID, RouteID: "RTAAAAAAAAAAA1"},
+		Blocks: []messageprofiles.Block{{ID: "a", Kind: "heading"}, {ID: "b", Kind: "summary"}}}
+	p, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || p.Sample != SampleAlertGroup || !strings.Contains(p.Output, "&lt;unsafe&gt; @\u200bchannel") || !strings.Contains(p.Output, "🟠") {
+		t.Fatalf("group %+v, %v", p, err)
+	}
+	resolved := t0.AddDate(0, 0, -91)
+	f.resolvedAt, f.details = &resolved, 90
+	if _, err := r.PreviewProfile(t.Context(), in); !errors.Is(err, ErrDetailsRemoved) {
+		t.Errorf("expired sample: %v", err)
+	}
+	in.AlertGroupID, in.SnapshotID = "", "SS000000000000"
+	p, err = r.PreviewProfile(t.Context(), in)
+	if err != nil || p.Sample != SampleStoredSnapshot {
+		t.Errorf("snapshot %+v, %v", p, err)
+	}
+	f.snapshots = [][]byte{[]byte("bad")}
+	if _, err := r.PreviewProfile(t.Context(), in); !errors.Is(err, templates.ErrNotWebhook) {
+		t.Errorf("invalid snapshot: %v", err)
+	}
+	in.RouteID = "RT0000000000ZZ"
+	if _, err := r.PreviewProfile(t.Context(), in); !errors.Is(err, ErrRouteNotFound) {
+		t.Errorf("foreign Route: %v", err)
+	}
+}
+
+func TestProfilePreviewDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		kind, event, reason string
+		fields              map[string]any
+	}{
+		{"heading", "acknowledged", "thread_renderer_unavailable", nil},
+		{"custom_text", "", "template_renderer_unavailable", map[string]any{"template": "{{ env }}"}},
+		{"custom_text", "", "text_format_unavailable", map[string]any{"format": "html"}},
+		{"description", "", "annotation_renderer_unavailable", map[string]any{"differences": "per_alert"}},
+	} {
+		got := profileSection(messageprofiles.Block{Kind: tc.kind, Settings: tc.fields}, Message{}, MarkupHTML, tc.event)
+		if got.Status != "unavailable" || got.Diagnostic != tc.reason || got.Output != "" {
+			t.Errorf("section %+v", got)
+		}
+	}
+	if got := profileSection(messageprofiles.Block{Kind: "summary"}, Message{}, MarkupHTML, ""); got.Status != "empty" {
+		t.Errorf("section %+v", got)
+	}
+}
+
+// draftRuleStore supplies one applicable rule that always fails at execution.
+type draftRuleStore struct {
+	links.Store
+	reads int
+}
+
+func (s *draftRuleStore) ListLinkRules(context.Context, linkdb.ListLinkRulesParams) ([]linkdb.ListLinkRulesRow, error) {
+	s.reads++
+	return []linkdb.ListLinkRulesRow{{ID: 1, PublicID: "KR0000000000AA", Name: "Broken",
+		ScopeType: links.ScopeAlertGroup, UrlTemplate: `https://example.org/{{ (index .Alerts 5).Labels.pod }}`}}, nil
+}
+
+func (*draftRuleStore) ListLinkRuleMatchers(context.Context, linkdb.ListLinkRuleMatchersParams) ([]linkdb.ListLinkRuleMatchersRow, error) {
+	return nil, nil
+}
+
+func TestProfilePreviewDoesNotReportLinkFailures(t *testing.T) {
+	ctx := t.Context()
+	group := source("firing", 2)
+	r := withFake(t, &fakeQueries{group: group})
+	var log bytes.Buffer
+	rules := &draftRuleStore{}
+	r.links = links.New(links.Config{OrgID: r.orgID, Store: rules, Business: r.business, Real: r.real, Log: logging.New(&log, logging.LevelInfo)})
+	counter := metrics.TemplateErrors.With(group.Route.PublicID, "", "link_rule")
+	before := counter.Get()
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: group.PublicID},
+		Blocks: []messageprofiles.Block{{ID: "MB0000000000AA", Kind: "heading"}}}
+	for range 2 {
+		p, err := r.PreviewProfile(ctx, in)
+		if err != nil || !strings.Contains(p.Output, group.Title) {
+			t.Fatalf("preview %+v: %v", p, err)
+		}
+		if rules.reads != 0 || counter.Get() != before || strings.Contains(log.String(), "link_rule_failed") {
+			t.Fatalf("preview evaluated %d rules, counter rose by %d: %s", rules.reads, counter.Get()-before, log.String())
+		}
+		in.Blocks = append(in.Blocks, messageprofiles.Block{ID: "MB0000000000AB", Kind: "links"})
+	}
+	// Ordinary rendering must still report the first failure and suppress only
+	// the repeated log for the same rule and Alert Group.
+	for n := uint64(1); n <= 2; n++ {
+		src, err := r.Load(ctx, nil, group.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := r.Root(src, MarkupHTML); out.Failure != nil {
+			t.Fatalf("root: %+v", out.Failure)
+		}
+		if counter.Get()-before != n || strings.Count(log.String(), `"event":"link_rule_failed"`) != 1 ||
+			!strings.Contains(log.String(), group.PublicID) {
+			t.Fatalf("render %d: counter +%d, %s", n, counter.Get()-before, log.String())
+		}
+	}
+}

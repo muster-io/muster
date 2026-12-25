@@ -346,7 +346,7 @@ var implemented = map[string]bool{
 	"RetirePreviousSigningSecret": true, "TestDestination": true, "PreviewDestination": true,
 	"CreateDestinationTestRun": true, "GetDestinationTestRun": true, "DeleteDestinationTestRun": true,
 	"CreateDestinationTestRunStep": true, "ListDestinationChainPlayOffers": true, "CreateDestinationChainPlay": true,
-	"ListMessageProfiles": true, "GetMessageProfile": true,
+	"ListMessageProfiles": true, "GetMessageProfile": true, "PreviewMessageProfile": true,
 	"ListMyAccountLinks": true, "ListLinkableConnections": true,
 	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,
 	"StartBridgeLink": true, "StartBridgeCodeLink": true, "ConfirmBridgeLink": true,

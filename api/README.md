@@ -130,6 +130,46 @@ Use the stable `system_key` (`compact` or `detailed`) to identify a built-in, th
 kinds such as the two Labels blocks in Detailed. The profile ETag covers the profile independently of the
 Organization's defaults. Profile writes require `message-profiles:write` and cannot change a built-in.
 
+### Preview a draft
+
+In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every
+referenced Message profile, Route, Destination or explicit Link rule. For an Alert Group or Stored Snapshot also
+include `alert-groups:read` and `alerts:read`. A Stored Snapshot additionally needs `stored-snapshots:read`.
+Omitting both sample IDs always selects the built-in example. The independent `POST /template-previews` request
+keeps its existing sample selection, permissions and `message_layout`.
+
+Use a saved `profile_id`, an unsaved `document` or both. Send the saved `profile_etag` when replacing its
+common blocks. Pass `route_etag` with `route_id` to check the Route revision. Stale validators return 412.
+For example, this draft changes the Telegram limit twice without changing a Route.
+
+```json
+{
+  "channel": "telegram",
+  "document": {
+    "blocks": [
+      {"id": "MB0000000000AA", "kind": "heading", "settings": {}},
+      {"id": "MB0000000000AB", "kind": "alerts", "settings": {"limit": 10}}
+    ]
+  },
+  "profile_channels": {"telegram": {"changes": [{"id": "MB0000000000AB", "settings": {"limit": 5}}]}},
+  "route_override": {"changes": [{"id": "MB0000000000AB", "settings": {"limit": 20}}]},
+  "route_channels": {"telegram": {"changes": [{"id": "MB0000000000AB", "settings": {"limit": 7}}]}}
+}
+```
+
+The resulting limit is 7 from `route_channel`. Replace the last change with
+`{"id":"MB0000000000AB","reset":["limit"]}` to get 20 from `route`. Reset that layer to get 5 from
+`profile_channel`. An explicit equal value stays pinned. `enabled: false` hides an occurrence and an empty
+list clears a selection. `thread` overrides individual Alert settings, with `reset_thread` for individual resets.
+
+Add local occurrences in `blocks`. Keep the Heading first and Service information and Buttons at the end.
+Use `order` for the local order of middle IDs. New parent blocks follow their nearest surviving predecessor,
+then fall back to the closest successor or the end. An individual move uses `after` and optionally `before`
+as its fallback. Invalid edits return 422 with a pointer into the input, including errors in other channels.
+Match `blocks`, `sources` and `sections` by ID. The initial renderer supports Heading, basic Summary and
+Description, plain Custom text and button labels. An unavailable section names its diagnostic and contributes
+no text. The preview saves nothing and sends nothing.
+
 ## Security
 
 - `sessionCookie` plus `csrf` (`X-CSRF-Token`, value from the session) for the UI; both are needed on mutating requests.

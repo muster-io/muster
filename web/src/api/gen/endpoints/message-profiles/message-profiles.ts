@@ -3,16 +3,20 @@
  * Do not edit manually.
  */
 import {
+  useMutation,
   useQuery
 } from '@tanstack/react-query';
 import type {
   DataTag,
   DefinedInitialDataOptions,
   DefinedUseQueryResult,
+  MutationFunction,
   QueryClient,
   QueryFunction,
   QueryKey,
   UndefinedInitialDataOptions,
+  UseMutationOptions,
+  UseMutationResult,
   UseQueryOptions,
   UseQueryResult
 } from '@tanstack/react-query';
@@ -22,11 +26,15 @@ import type {
   ForbiddenResponse,
   ListMessageProfilesParams,
   MessageProfile,
+  MessageProfileDraft,
   MessageProfileList,
+  MessageProfilePreview,
   NotFoundResponse,
   NotImplementedResponse,
+  PreconditionFailedResponse,
   TooManyRequestsResponse,
-  UnauthorizedResponse
+  UnauthorizedResponse,
+  UnprocessableResponse
 } from '../../model';
 
 import { apiFetch } from '../../../../lib/api';
@@ -260,3 +268,98 @@ export function useGetMessageProfile<TData = Awaited<ReturnType<typeof getMessag
 
 
 
+export const getPreviewMessageProfileUrl = () => {
+
+
+
+
+  return `/api/v1/message-profile-previews`
+}
+
+/**
+ * Available in development mode during the transition. Nothing is saved, queued or sent.
+ * Requires templates:preview and the read permission of each referenced Message profile, Route,
+ * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+ * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+ * Without either sample ID the input is the built-in example, even if the Route has recent data.
+ * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+ * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+ * and its RouteMessageLayout remain independent.
+ * @summary Resolve and preview a Message profile draft
+ */
+export const previewMessageProfile = async (messageProfileDraft: MessageProfileDraft, options?: Parameters<typeof apiFetch>[1]): Promise<MessageProfilePreview> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageProfilePreview>(getPreviewMessageProfileUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(messageProfileDraft)
+  }
+);}
+
+
+
+
+
+export const getPreviewMessageProfileMutationKey = () => ['previewMessageProfile'] as const;
+
+export const getPreviewMessageProfileMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext> => {
+
+const mutationKey = getPreviewMessageProfileMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof previewMessageProfile>>, PreviewMessageProfileMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  previewMessageProfile(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PreviewMessageProfileMutationResult = NonNullable<Awaited<ReturnType<typeof previewMessageProfile>>>
+    export type PreviewMessageProfileMutationBody = MessageProfileDraft
+    export type PreviewMessageProfileMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type PreviewMessageProfileMutationVariables = {data: MessageProfileDraft}
+
+    /**
+ * @summary Resolve and preview a Message profile draft
+ */
+export const usePreviewMessageProfile = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof previewMessageProfile>>,
+        TError,
+        PreviewMessageProfileMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPreviewMessageProfileMutationOptions(options), queryClient);
+    }

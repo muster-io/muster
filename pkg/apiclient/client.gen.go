@@ -2644,6 +2644,75 @@ func (e MessageLayoutStatusKey) Valid() bool {
 	}
 }
 
+// Defines values for MessageProfileDraftChannel.
+const (
+	MessageProfileDraftChannelBridge     MessageProfileDraftChannel = "bridge"
+	MessageProfileDraftChannelMattermost MessageProfileDraftChannel = "mattermost"
+	MessageProfileDraftChannelSlack      MessageProfileDraftChannel = "slack"
+	MessageProfileDraftChannelTelegram   MessageProfileDraftChannel = "telegram"
+)
+
+// Valid indicates whether the value is a known member of the MessageProfileDraftChannel enum.
+func (e MessageProfileDraftChannel) Valid() bool {
+	switch e {
+	case MessageProfileDraftChannelBridge:
+		return true
+	case MessageProfileDraftChannelMattermost:
+		return true
+	case MessageProfileDraftChannelSlack:
+		return true
+	case MessageProfileDraftChannelTelegram:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageProfilePreviewFormat.
+const (
+	MessageProfilePreviewFormatCommonmark MessageProfilePreviewFormat = "commonmark"
+	MessageProfilePreviewFormatHtml       MessageProfilePreviewFormat = "html"
+	MessageProfilePreviewFormatMarkdown   MessageProfilePreviewFormat = "markdown"
+	MessageProfilePreviewFormatMrkdwn     MessageProfilePreviewFormat = "mrkdwn"
+)
+
+// Valid indicates whether the value is a known member of the MessageProfilePreviewFormat enum.
+func (e MessageProfilePreviewFormat) Valid() bool {
+	switch e {
+	case MessageProfilePreviewFormatCommonmark:
+		return true
+	case MessageProfilePreviewFormatHtml:
+		return true
+	case MessageProfilePreviewFormatMarkdown:
+		return true
+	case MessageProfilePreviewFormatMrkdwn:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessageProfilePreviewSample.
+const (
+	MessageProfilePreviewSampleAlertGroup     MessageProfilePreviewSample = "alert_group"
+	MessageProfilePreviewSampleExample        MessageProfilePreviewSample = "example"
+	MessageProfilePreviewSampleStoredSnapshot MessageProfilePreviewSample = "stored_snapshot"
+)
+
+// Valid indicates whether the value is a known member of the MessageProfilePreviewSample enum.
+func (e MessageProfilePreviewSample) Valid() bool {
+	switch e {
+	case MessageProfilePreviewSampleAlertGroup:
+		return true
+	case MessageProfilePreviewSampleExample:
+		return true
+	case MessageProfilePreviewSampleStoredSnapshot:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Messenger.
 const (
 	MessengerBridge     Messenger = "bridge"
@@ -3691,6 +3760,54 @@ func (e ProblemGatewayClass) Valid() bool {
 	case ProblemGatewayClassRateLimited:
 		return true
 	case ProblemGatewayClassTransient:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProfileLayer.
+const (
+	ProfileLayerProfile        ProfileLayer = "profile"
+	ProfileLayerProfileChannel ProfileLayer = "profile_channel"
+	ProfileLayerRoute          ProfileLayer = "route"
+	ProfileLayerRouteChannel   ProfileLayer = "route_channel"
+)
+
+// Valid indicates whether the value is a known member of the ProfileLayer enum.
+func (e ProfileLayer) Valid() bool {
+	switch e {
+	case ProfileLayerProfile:
+		return true
+	case ProfileLayerProfileChannel:
+		return true
+	case ProfileLayerRoute:
+		return true
+	case ProfileLayerRouteChannel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProfilePreviewSectionStatus.
+const (
+	ProfilePreviewSectionStatusEmpty       ProfilePreviewSectionStatus = "empty"
+	ProfilePreviewSectionStatusHidden      ProfilePreviewSectionStatus = "hidden"
+	ProfilePreviewSectionStatusRendered    ProfilePreviewSectionStatus = "rendered"
+	ProfilePreviewSectionStatusUnavailable ProfilePreviewSectionStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the ProfilePreviewSectionStatus enum.
+func (e ProfilePreviewSectionStatus) Valid() bool {
+	switch e {
+	case ProfilePreviewSectionStatusEmpty:
+		return true
+	case ProfilePreviewSectionStatusHidden:
+		return true
+	case ProfilePreviewSectionStatusRendered:
+		return true
+	case ProfilePreviewSectionStatusUnavailable:
 		return true
 	default:
 		return false
@@ -6356,6 +6473,15 @@ type AuditEntry struct {
 type AuditEntryList struct {
 	Items      []AuditEntry              `json:"items"`
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
+}
+
+// BlockSource defines model for BlockSource.
+type BlockSource struct {
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id       PublicId       `json:"id"`
+	Position ProfileLayer   `json:"position"`
+	Presence ProfileLayer   `json:"presence"`
+	Settings ProfileSources `json:"settings"`
 }
 
 // BridgeAccountLinkEvent defines model for BridgeAccountLinkEvent.
@@ -9132,6 +9258,23 @@ type MessageBlock struct {
 	Settings map[string]interface{} `json:"settings"`
 }
 
+// MessageBlockChange A sparse edit by block ID. A present setting pins even an equal value, false, or an empty list.
+// Set enabled to false to hide this occurrence. Reset removes a local setting and takes precedence
+// over a value in this edit. Omit a position to inherit it. For a move, try after first, then before,
+// then the end of the middle area if neither neighbour survives. A move cannot depend on itself.
+type MessageBlockChange struct {
+	// After Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	After *PublicId `json:"after,omitempty"`
+
+	// Before Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Before *PublicId `json:"before,omitempty"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id       PublicId                `json:"id"`
+	Reset    *[]string               `json:"reset,omitempty"`
+	Settings *map[string]interface{} `json:"settings,omitempty"`
+}
+
 // MessageLayout The content of a Root message as structured, plain-text data (C-29.FR-1, FR-8), the same that the Bridge protocol carries next to `body`. Its values are never escaped for any markup.
 type MessageLayout struct {
 	// Alerts The Alerts by their distinguishing label (C-29.FR-3); null for an Alert Group of one Alert.
@@ -9266,6 +9409,53 @@ type MessageProfileDocument struct {
 	Blocks []MessageBlock `json:"blocks"`
 }
 
+// MessageProfileDraft Supply document, profile_id or both. A document replaces the common blocks for this preview only.
+// A draft based on a saved profile with changed common blocks must include its profile_etag.
+// A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
+// values returned by the individual reads. Omit event to preview the Root message.
+type MessageProfileDraft struct {
+	// AlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	AlertGroupId *PublicId                  `json:"alert_group_id,omitempty"`
+	Channel      MessageProfileDraftChannel `json:"channel"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId *PublicId               `json:"destination_id,omitempty"`
+	Document      *MessageProfileDocument `json:"document,omitempty"`
+
+	// Event Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row's kind, loudness and Mentions).
+	// The Timeline kind of each event is given in `x-event-kinds`.
+	Event    *LifecycleEvent `json:"event,omitempty"`
+	Language *Language       `json:"language,omitempty"`
+
+	// ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	ProfileChannels *ProfileChannels `json:"profile_channels,omitempty"`
+	ProfileEtag     *string          `json:"profile_etag,omitempty"`
+
+	// ProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	ProfileId *PublicId `json:"profile_id,omitempty"`
+
+	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	RouteChannels *ProfileChannels `json:"route_channels,omitempty"`
+	RouteEtag     *string          `json:"route_etag,omitempty"`
+
+	// RouteId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	RouteId *PublicId `json:"route_id,omitempty"`
+
+	// RouteOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+	// local order. An inherited block absent from this list follows its nearest surviving predecessor
+	// in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+	// follow this merge. Omit order to keep the parent order. Heading stays first and service and
+	// buttons stay last. Thread settings use the same sparse precedence.
+	RouteOverride *ProfileOverride `json:"route_override,omitempty"`
+
+	// StoredSnapshotId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	StoredSnapshotId *PublicId               `json:"stored_snapshot_id,omitempty"`
+	Thread           *map[string]interface{} `json:"thread,omitempty"`
+}
+
+// MessageProfileDraftChannel defines model for MessageProfileDraft.Channel.
+type MessageProfileDraftChannel string
+
 // MessageProfileList defines model for MessageProfileList.
 type MessageProfileList struct {
 	// DefaultMessageProfileId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
@@ -9275,6 +9465,28 @@ type MessageProfileList struct {
 	MessageStatusStyles     MessageStatusStyles       `json:"message_status_styles"`
 	NextCursor              nullable.Nullable[string] `json:"next_cursor"`
 }
+
+// MessageProfilePreview defines model for MessageProfilePreview.
+type MessageProfilePreview struct {
+	Blocks []MessageBlock              `json:"blocks"`
+	Format MessageProfilePreviewFormat `json:"format"`
+
+	// Output The available parts in effective order, escaped for this messenger.
+	Output        string                      `json:"output"`
+	ProfileEtag   *string                     `json:"profile_etag,omitempty"`
+	RouteEtag     *string                     `json:"route_etag,omitempty"`
+	Sample        MessageProfilePreviewSample `json:"sample"`
+	Sections      []ProfilePreviewSection     `json:"sections"`
+	Sources       []BlockSource               `json:"sources"`
+	Thread        map[string]interface{}      `json:"thread"`
+	ThreadSources ProfileSources              `json:"thread_sources"`
+}
+
+// MessageProfilePreviewFormat defines model for MessageProfilePreview.Format.
+type MessageProfilePreviewFormat string
+
+// MessageProfilePreviewSample defines model for MessageProfilePreview.Sample.
+type MessageProfilePreviewSample string
 
 // MessageProfileSummary defines model for MessageProfileSummary.
 type MessageProfileSummary struct {
@@ -10221,6 +10433,41 @@ type ProblemError struct {
 	// Reason Set on `not_pageable`; why the person may not be Paged.
 	Reason *NotPageableReason `json:"reason,omitempty"`
 }
+
+// ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
+type ProfileChannels map[string]ProfileOverride
+
+// ProfileLayer defines model for ProfileLayer.
+type ProfileLayer string
+
+// ProfileOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+// local order. An inherited block absent from this list follows its nearest surviving predecessor
+// in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+// follow this merge. Omit order to keep the parent order. Heading stays first and service and
+// buttons stay last. Thread settings use the same sparse precedence.
+type ProfileOverride struct {
+	Blocks      *[]MessageBlock         `json:"blocks,omitempty"`
+	Changes     *[]MessageBlockChange   `json:"changes,omitempty"`
+	Order       *[]PublicId             `json:"order,omitempty"`
+	ResetThread *[]string               `json:"reset_thread,omitempty"`
+	Thread      *map[string]interface{} `json:"thread,omitempty"`
+}
+
+// ProfilePreviewSection One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
+type ProfilePreviewSection struct {
+	Diagnostic *string `json:"diagnostic,omitempty"`
+
+	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	Id     PublicId                    `json:"id"`
+	Output string                      `json:"output"`
+	Status ProfilePreviewSectionStatus `json:"status"`
+}
+
+// ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
+type ProfilePreviewSectionStatus string
+
+// ProfileSources defines model for ProfileSources.
+type ProfileSources map[string]ProfileLayer
 
 // ProxyConfig Per-client proxy as read. The password is a Secret.
 type ProxyConfig struct {
@@ -14686,6 +14933,9 @@ type RegenerateTotpRecoveryCodesJSONRequestBody = TotpCode
 // RemoveTotpJSONRequestBody defines body for RemoveTotp for application/json ContentType.
 type RemoveTotpJSONRequestBody = TotpRemoval
 
+// PreviewMessageProfileJSONRequestBody defines body for PreviewMessageProfile for application/json ContentType.
+type PreviewMessageProfileJSONRequestBody = MessageProfileDraft
+
 // UpdateOidcSettingsJSONRequestBody defines body for UpdateOidcSettings for application/json ContentType.
 type UpdateOidcSettingsJSONRequestBody = OidcSettingsInput
 
@@ -18391,6 +18641,38 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /me/totp/removal (the `RemoveTotp` operationId).
 	RemoveTotp(ctx context.Context, body RemoveTotpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewMessageProfileWithBody Resolve and preview a Message profile draft
+	//
+	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Requires templates:preview and the read permission of each referenced Message profile, Route,
+	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+	// and its RouteMessageLayout remain independent.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+	PreviewMessageProfileWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// PreviewMessageProfile Resolve and preview a Message profile draft
+	//
+	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Requires templates:preview and the read permission of each referenced Message profile, Route,
+	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+	// and its RouteMessageLayout remain independent.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+	PreviewMessageProfile(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ListMessageProfiles List Message profiles
 	//
@@ -22529,6 +22811,58 @@ func (c *Client) RemoveTotpWithBody(ctx context.Context, contentType string, bod
 // Corresponds with POST /me/totp/removal (the `RemoveTotp` operationId).
 func (c *Client) RemoveTotp(ctx context.Context, body RemoveTotpJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewRemoveTotpRequest(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewMessageProfileWithBody Resolve and preview a Message profile draft
+//
+// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Requires templates:preview and the read permission of each referenced Message profile, Route,
+// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+// Without either sample ID the input is the built-in example, even if the Route has recent data.
+// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+// and its RouteMessageLayout remain independent.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+func (c *Client) PreviewMessageProfileWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewMessageProfileRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// PreviewMessageProfile Resolve and preview a Message profile draft
+//
+// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Requires templates:preview and the read permission of each referenced Message profile, Route,
+// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+// Without either sample ID the input is the built-in example, even if the Route has recent data.
+// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+// and its RouteMessageLayout remain independent.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+func (c *Client) PreviewMessageProfile(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewPreviewMessageProfileRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -31700,6 +32034,46 @@ func NewRemoveTotpRequestWithBody(server string, contentType string, body io.Rea
 	return req, nil
 }
 
+// NewPreviewMessageProfileRequest calls the generic PreviewMessageProfile builder with application/json body
+func NewPreviewMessageProfileRequest(server string, body PreviewMessageProfileJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewPreviewMessageProfileRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewPreviewMessageProfileRequestWithBody constructs an http.Request for the PreviewMessageProfile method, with any body, and a specified content type
+func NewPreviewMessageProfileRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-profile-previews")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewListMessageProfilesRequest constructs an http.Request for the ListMessageProfiles method
 func NewListMessageProfilesRequest(server string, params *ListMessageProfilesParams) (*http.Request, error) {
 	var err error
@@ -37670,6 +38044,38 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /me/totp/removal (the `RemoveTotp` operationId).
 	RemoveTotpWithResponse(ctx context.Context, body RemoveTotpJSONRequestBody, reqEditors ...RequestEditorFn) (*RemoveTotpResponse, error)
+
+	// PreviewMessageProfileWithBodyWithResponse Resolve and preview a Message profile draft
+	//
+	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Requires templates:preview and the read permission of each referenced Message profile, Route,
+	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+	// and its RouteMessageLayout remain independent.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+	PreviewMessageProfileWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewMessageProfileResponse, error)
+
+	// PreviewMessageProfileWithResponse Resolve and preview a Message profile draft
+	//
+	// Available in development mode during the transition. Nothing is saved, queued or sent.
+	// Requires templates:preview and the read permission of each referenced Message profile, Route,
+	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+	// and its RouteMessageLayout remain independent.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+	PreviewMessageProfileWithResponse(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewMessageProfileResponse, error)
 
 	// ListMessageProfilesWithResponse List Message profiles
 	//
@@ -49857,6 +50263,110 @@ func (r RemoveTotpResponse) ContentType() string {
 	return ""
 }
 
+// PreviewMessageProfileResponse429Headers the declared response headers of an HTTP 429 response for PreviewMessageProfile
+type PreviewMessageProfileResponse429Headers struct {
+	RetryAfter *int
+}
+
+type PreviewMessageProfileResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageProfilePreview
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *PreviewMessageProfileResponse429Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r PreviewMessageProfileResponse) GetJSON200() *MessageProfilePreview {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r PreviewMessageProfileResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetBody returns the raw response body bytes
+func (r PreviewMessageProfileResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r PreviewMessageProfileResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r PreviewMessageProfileResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r PreviewMessageProfileResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // ListMessageProfilesResponse429Headers the declared response headers of an HTTP 429 response for ListMessageProfiles
 type ListMessageProfilesResponse429Headers struct {
 	RetryAfter *int
@@ -60102,6 +60612,50 @@ func (c *ClientWithResponses) RemoveTotpWithResponse(ctx context.Context, body R
 		return nil, err
 	}
 	return ParseRemoveTotpResponse(rsp)
+}
+
+// PreviewMessageProfileWithBodyWithResponse Resolve and preview a Message profile draft
+//
+// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Requires templates:preview and the read permission of each referenced Message profile, Route,
+// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+// Without either sample ID the input is the built-in example, even if the Route has recent data.
+// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+// and its RouteMessageLayout remain independent.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+func (c *ClientWithResponses) PreviewMessageProfileWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PreviewMessageProfileResponse, error) {
+	rsp, err := c.PreviewMessageProfileWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewMessageProfileResponse(rsp)
+}
+
+// PreviewMessageProfileWithResponse Resolve and preview a Message profile draft
+//
+// Available in development mode during the transition. Nothing is saved, queued or sent.
+// Requires templates:preview and the read permission of each referenced Message profile, Route,
+// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+// Without either sample ID the input is the built-in example, even if the Route has recent data.
+// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+// and its RouteMessageLayout remain independent.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-profile-previews (the `PreviewMessageProfile` operationId).
+func (c *ClientWithResponses) PreviewMessageProfileWithResponse(ctx context.Context, body PreviewMessageProfileJSONRequestBody, reqEditors ...RequestEditorFn) (*PreviewMessageProfileResponse, error) {
+	rsp, err := c.PreviewMessageProfile(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParsePreviewMessageProfileResponse(rsp)
 }
 
 // ListMessageProfilesWithResponse List Message profiles
@@ -71973,6 +72527,101 @@ func ParseRemoveTotpResponse(rsp *http.Response) (*RemoveTotpResponse, error) {
 	switch {
 	case rsp.StatusCode == 429:
 		var headers RemoveTotpResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	}
+
+	return response, nil
+}
+
+// ParsePreviewMessageProfileResponse parses an HTTP response from a PreviewMessageProfileWithResponse call
+func ParsePreviewMessageProfileResponse(rsp *http.Response) (*PreviewMessageProfileResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &PreviewMessageProfileResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageProfilePreview
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers PreviewMessageProfileResponse429Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {

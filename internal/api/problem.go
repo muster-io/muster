@@ -397,6 +397,9 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		p.RetryAfter = l.Seconds()
 		return p
 	}
+	if f, ok := errors.AsType[*messageprofiles.FieldError](err); ok {
+		return fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
+	}
 	if f, ok := errors.AsType[*tokens.FieldError](err); ok {
 		return fieldProblem(http.StatusUnprocessableEntity, f.Pointer, f.Code, f.Detail)
 	}
