@@ -1087,10 +1087,13 @@ func TestMattermostMessages(t *testing.T) {
 		e.group("t1", "Templated")
 		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`, "")
 		e.notify("t1", "first notification")
-		root := e.root(e.number(e.groupOf("tpl")))
-		if text := root.attachment(t).Text; !strings.Contains(text, "Muster could not render the configured message") || strings.Contains(text, "every label") ||
-			strings.Contains(text, "must-not-leak") || strings.Contains(text, "private_detail") || !strings.Contains(text, "Open in Muster") {
-			t.Errorf("fallback post %q", text)
+		g := e.groupOf("tpl")
+		att := e.root(e.number(g)).attachment(t)
+		if strings.Count(att.Text, "Muster could not render the configured message") != 1 || strings.Contains(att.Text, "every label") ||
+			strings.Contains(att.Text, "must-not-leak") || strings.Contains(att.Text, "private_detail") ||
+			att.TitleLink != devmode.PublicURL+"/alert-groups/"+g || strings.Contains(att.Text, "Open in Muster") ||
+			!strings.Contains(att.Text, "cluster: tpl · team: tpl") {
+			t.Errorf("profile fallback post %+v", att)
 		}
 		eventually(t, "MusterTemplateError", func() bool { return slices.Contains(e.internalAlerts(), "MusterTemplateError") })
 		if te := e.api.json(http.MethodGet, "/api/v1/routes/"+route, "", http.StatusOK)["template_error"]; te == nil {

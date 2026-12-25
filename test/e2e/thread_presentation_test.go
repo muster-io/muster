@@ -227,21 +227,44 @@ func TestLegacyThreadEvidence(t *testing.T) {
 		t.Helper()
 		filter := ` WHERE event='` + event + `' AND fingerprints=ARRAY['` + fingerprint + `']::text[]`
 		eventually(t, "original "+event, func() bool {
-			return h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent' AND event_data IS NOT NULL`) == 1
+			return h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent'
+				AND cardinality(event_seqs)=1 AND event_data ? event_seqs[1]::text`) == 1
 		})
 		ids := threadEntries(t, c.mm, group, event)
 		if len(ids) == 0 {
 			t.Fatal("missing Timeline entry")
 		}
+		entry := ids[len(ids)-1]
+		filter += ` AND EXISTS (SELECT FROM timeline_entries e WHERE e.org_id=thread_replies.org_id
+			AND e.alert_group_id=thread_replies.alert_group_id AND e.event=thread_replies.event
+			AND e.public_id='` + entry + `' AND e.event_seq=thread_replies.event_seqs[1] AND e.thread_notice IS NULL)`
 		before := len(c.replies(root.ID))
-		h.exec(t, `UPDATE thread_replies SET event_data=NULL,state='pending',sent_at=NULL,attempts=0,next_attempt_at=created_at`+filter+
-			` AND state='sent' AND lease_owner IS NULL`+wakeThreadDelivery)
+		// Check the input in the same statement that wakes delivery. A
+		// worker can already have cached the rendered reply by the next read.
+		if h.count(t, `WITH replay AS (UPDATE thread_replies SET event_data=NULL,state='pending',
+			sent_at=NULL,attempts=0,next_attempt_at=created_at`+filter+
+			` AND state='sent' AND lease_owner IS NULL`+wakeThreadDelivery+`, event_data)
+			SELECT count(*) FROM replay WHERE event_data IS NULL`) != 1 {
+			t.Fatalf("did not enqueue exactly one old %s for %s", event, entry)
+		}
 		eventually(t, "old "+event, func() bool {
-			return h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent' AND event_data IS NULL`) == 1
+			return h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent' AND sent_at IS NOT NULL`) == 1
 		})
-		draft := profileJSON{"document": doc, "alert_group_id": group, "channel": "mattermost", "event": event, "timeline_entry_id": ids[len(ids)-1]}
+		// No event key can have been restored. The only permitted addition
+		// is the worker's private retry data for this exact reply.
+		if h.count(t, `SELECT count(*) FROM thread_replies`+filter+` AND state='sent' AND
+			(event_data IS NULL OR (event_data - '_profile' = '{}'::jsonb
+				AND event_data->'_profile' @> jsonb_build_object('Version',1,'Org',org_id,'Group',alert_group_id,
+					'Destination',destination_id,'Event',event,'Channel','mattermost')
+				AND event_data#>'{_profile,Seqs}' = to_jsonb(event_seqs)
+				AND event_data#>>'{_profile,Message,kind}' = 'reply'))`) != 1 {
+			t.Fatalf("unexpected event data after replaying %s for %s", event, entry)
+		}
+		draft := profileJSON{"document": doc, "alert_group_id": group, "channel": "mattermost", "event": event, "timeline_entry_id": entry}
 		got := api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
-		if got["thread_event"].(profileJSON)["degraded"] != missing {
+		presentation := got["thread_event"].(profileJSON)
+		if presentation["degraded"] != missing || presentation["kind"] != event || presentation["timeline_entry_id"] != entry ||
+			presentation["event_seq"] != nil || strings.Contains(draftJSON(t, got), `"_profile"`) {
 			t.Fatalf("bad legacy attribution %v", got)
 		}
 		replies := c.replies(root.ID)
@@ -249,7 +272,8 @@ func TestLegacyThreadEvidence(t *testing.T) {
 			t.Fatalf("lost old reply %d -> %d", before, len(replies))
 		}
 		for _, body := range []string{got["output"].(string), replies[before].Message} {
-			if !strings.Contains(body, want) || strings.Contains(body, "previous") || strings.Contains(body, "changed") || missing && strings.Contains(body, "https://prom.example.org/") {
+			if !strings.Contains(body, want) || strings.Contains(body, "previous") || strings.Contains(body, "changed") ||
+				missing && (strings.Contains(body, "https://prom.example.org/") || strings.Contains(body, "during") || strings.Contains(body, "initial")) {
 				t.Fatalf("recovered different data for %s: %s", event, body)
 			}
 		}

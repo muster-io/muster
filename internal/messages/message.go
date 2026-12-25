@@ -1052,7 +1052,7 @@ func T(lang, key string, args Args) string {
 		}
 	}
 	// One pass, so that a value that holds a placeholder is never filled in turn.
-	pairs := make([]string, 0, 2*len(args))
+	pairs := make([]string, 0, len(args))
 	for name, v := range args {
 		pairs = append(pairs, "{"+name+"}", v)
 	}

@@ -48,6 +48,7 @@ files_touched:
   - internal/runtime/runtime.go
   - test/e2e/mattermost_profile_test.go
   - test/e2e/mattermost_test.go
+  - test/e2e/thread_presentation_test.go
   - web/orval.config.ts
   - web/src/components/message-layout-test-message.test.tsx
 acceptance:
@@ -107,6 +108,13 @@ For a Loud Publication, send 250 distinct group Mentions of 64-character names t
 and repeat after reading the stored Message profile. Also check the exact limit and one character over
 with the required text included. Apply the profile reductions first, then drop whole Mentions from the
 end (C-13.FR-3). Expect one successful create per case, with the linked heading, notice and buttons.
+
+In `TestMattermostMessages`, check that the fallback links the heading to the Alert Group without
+repeating “Open in Muster” in the body. Show the warning once, keep the selected labels and omit
+the excluded key and value. In `TestLegacyThreadEvidence`, verify NULL event data when requeuing an
+old reply. After delivery only the private `_profile` for that reply may have been added. Compare the
+post with the public Timeline entry's preview for Snooze end and for changed and unchanged Alerts.
+Run `TestStormAndNotes` to check that a placeholder inside a replacement value stays literal.
 
 ## Open questions
 
