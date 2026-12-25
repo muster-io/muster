@@ -145,9 +145,11 @@ Refuse an incomplete, incompatible or combined proposal before any write. Comple
 the resulting analysis. Save the exact change, opaque confirmation and target ETag with the plan. Set
 `managed_by=terraform` on the initiating create or update only. Omit `managed_by` on `delete_profile`.
 
-With each CLI save a plan with `plan -out=...` and apply that file in a fresh process. Send the reviewed change
-and confirmation once with the original `If-Match`. Verify one atomic bulk replacement and reread committed
-objects and ETags for state. The impact response describes the earlier revisions. Check the next plan.
+With each CLI save a plan with `plan -out=...` and apply that file in a fresh process. Submit one logical
+operation with the reviewed change, confirmation and original `If-Match`. Only the shared transport may
+repeat a write after 429, respecting `Retry-After` (C-33.FR-17). Count requests and verify identical bodies
+and preconditions on each attempt. Verify one atomic bulk replacement and reread committed objects and
+ETags for state. The impact response describes the earlier revisions. Check the next plan.
 
 **Failure check.** Change the Organization default after saving a Route assignment plan, leaving the Route
 ETag unchanged. Check both safeguards independently.
@@ -161,7 +163,7 @@ ETag unchanged. Check both safeguards independently.
 
 Repeat with a stale target (412), a new dependent Route before destroy (409) and withdrawn rights (403).
 Use both an API change with `If-Match` and the assignment UI. In `ApplyResourceChange`, including destroy,
-never analyze again, refresh the precondition or retry the change. Explain in the plan warning and guide when
+never analyze again, refresh the precondition or start another operation. Explain in the plan warning and guide when
 to discard a saved plan and review a new one. Check that no partial state, reassignment, successful Audit log
 entry or queued work resulted from a refusal. Share the UI drift case and its expected results with S-283.
 
