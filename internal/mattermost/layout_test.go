@@ -740,3 +740,22 @@ func TestMattermostProfileLongHandle(t *testing.T) {
 		t.Fatal("a long handle displaced the display name")
 	}
 }
+
+func TestMattermostProfileMinimumReply(t *testing.T) {
+	m := messages.Message{Kind: messages.KindReply, Lead: &messages.Lead{Before: "Step *1*: ", After: ", go"},
+		Blocks: []messages.ProfileBlock{{ID: "thread_event", Kind: "thread_event", Text: "Service down"}}}
+	names := []string{"@alice", "Bob Smith", "@zoe"}
+	l := testLook()
+	const line = `Step \*1\*: @alice, go`
+	want := line + "\nService down"
+	l.limit = utf8.RuneCountInString(want)
+	if p := minimumProfilePost(m, l, names); p.Message != want || p.Props != nil {
+		t.Fatalf("Page with Lead: %+v", p)
+	}
+	m.Buttons = []messages.Button{{Command: buttons.CommandStillOnIt, Label: "Still on it"}}
+	p := minimumProfilePost(m, l, names)
+	a := p.Props.Attachments[0]
+	if p.Message != `Step \*1\*: @alice Bob Smith, go` || a.Text != "Service down" || len(a.Actions) != 1 {
+		t.Fatalf("separate attachment: %q %+v", p.Message, a)
+	}
+}

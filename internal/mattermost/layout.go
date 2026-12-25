@@ -378,3 +378,23 @@ func profilePost(m messages.Message, l look, mentions []string) post {
 	a.Footer, a.FooterIcon = l.footer, l.icon
 	return post{Props: &props{Attachments: []attachment{a}}}
 }
+
+// At the protected minimum reserve the actual text, the separating newline
+// and the escaped Lead. A reply with buttons has its own limit for the line
+// because its text goes in a separate attachment.
+func minimumProfilePost(m messages.Message, l look, names []string) post {
+	p := profilePost(m, l, nil)
+	body := &p.Message
+	if m.Kind != messages.KindReply {
+		body = &p.Props.Attachments[0].Text
+	}
+	escape := messages.Escaper(l.markup)
+	room := l.limit - utf8.RuneCountInString(m.MentionLine([]string{""}, " ", escape))
+	if *body != "" {
+		room -= utf8.RuneCountInString(*body) + 1
+	}
+	if kept := fitMentions(names, room); kept != "" {
+		*body = joinLines(m.MentionLine([]string{kept}, " ", escape), *body)
+	}
+	return p
+}

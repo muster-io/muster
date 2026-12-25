@@ -134,15 +134,28 @@ func (a *Adapter) messagePost(m delivery.Message, c delivery.Call, l look, chat,
 		return rootPost(m, l, mentions), nil
 	}
 	var wire post
-	_, _, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
-		wire = profilePost(p.Message, l, a.mentions(c, l, templateTokens(p.Message)))
+	var last messages.Message
+	var names []string
+	_, budget, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: func(p messages.ProfilePreview) messages.ProfilePayload {
+		last = p.Message
+		names = a.mentions(c, l, templateTokens(last))
+		wire = profilePost(last, l, names)
 		wire.ChannelID, wire.RootID = chat, root
 		return measuredPost(wire)
 	}})
-	if err != nil {
-		return post{}, &delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true, Error: "the Message profile cannot fit this post"}
+	if err == nil {
+		return wire, nil
 	}
-	return wire, nil
+	// Only the protected minimum can give up Mentions (C-13.FR-3).
+	// Keep the last candidate, including any reductions of template tokens.
+	if budget.Minimum && len(names) != 0 {
+		wire = minimumProfilePost(last, l, names)
+		wire.ChannelID, wire.RootID = chat, root
+		if messages.MeasureProfile(l.markup, 0, measuredPost(wire)).Fits {
+			return wire, nil
+		}
+	}
+	return post{}, &delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true, Error: "the Message profile cannot fit this post"}
 }
 
 // Check runs the Destination check of C-13.FR-10 at once, in the client class of c: the Broken probe calls it in the

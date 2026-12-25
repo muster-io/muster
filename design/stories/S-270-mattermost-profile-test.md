@@ -103,6 +103,11 @@ a Quiet edit, restart and a change of just one handle. A test must still use dis
 group token fitting exactly in 16,383 code points after native replacement. Retry an old message carrying
 blocks but no private extension, with the Unclaimed notice and a late note, within the same limit.
 
+For a Loud Publication, send 250 distinct group Mentions of 64-character names to fake Mattermost
+and repeat after reading the stored Message profile. Also check the exact limit and one character over
+with the required text included. Apply the profile reductions first, then drop whole Mentions from the
+end (C-13.FR-3). Expect one successful create per case, with the linked heading, notice and buttons.
+
 ## Open questions
 
 None.
