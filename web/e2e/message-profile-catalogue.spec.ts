@@ -4,7 +4,7 @@
 // Real users and saved configuration in the Playwright run's disposable Organization.
 // Only the readiness and unavailable-operation cases emulate a different server revision.
 
-import { expect, test, type Page, type Response } from "@playwright/test";
+import { expect, type Page, type Response } from "@playwright/test";
 
 import type {
   MessageProfile,
@@ -14,10 +14,12 @@ import type {
   Route,
   RouteList,
 } from "../src/api/gen/model";
+import { test } from "./admin-language";
 import {
   type Api,
   TEAM_SPEC_PASSWORD,
   adminApi,
+  chooseLanguage,
   createRoute,
   ensureLocalUser,
   ensureTeam,
@@ -26,7 +28,6 @@ import {
   removeTeamsBySlug,
   shot,
   signIn,
-  signInAdmin,
   watchCsp,
 } from "./support";
 
@@ -154,16 +155,23 @@ for (const language of ["en", "ru"] as const) {
   const rename = ru ? "Переименовать" : "Rename";
   const select = ru ? "Профиль сообщений по умолчанию" : "Default Message profile";
   for (const role of ["viewer", "responder", "admin"] as const) {
-    test(`${role} inspects Detailed at 1280 and 360 px in ${language}`, async ({ page }) => {
-      const login = `mp-${role}-${language}`;
-      await ensureLocalUser(admin, login, role);
+    test(`${role} inspects Detailed at 1280 and 360 px in ${language}`, async ({
+      page,
+      signInAdmin,
+    }) => {
       const csp = watchCsp(page);
-      await signIn(page, login, TEAM_SPEC_PASSWORD);
-      if (ru) {
-        await page.goto("/profile");
-        await page.getByLabel("Language").selectOption("ru");
-        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      if (role === "admin") {
+        await signInAdmin(admin, language);
+      } else {
+        const login = `mp-${role}-${language}`;
+        await ensureLocalUser(admin, login, role);
+        await signIn(page, login, TEAM_SPEC_PASSWORD);
+        if (ru) {
+          await page.goto("/profile");
+          await chooseLanguage(page, "ru");
+        }
       }
+      if (ru) await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
       await page
         .getByRole("navigation", { name: ru ? "Основная" : "Main" })
         .getByRole("link", { name: org, exact: true })
@@ -297,9 +305,10 @@ async function renameCopy(
 
 test("a blank Heading, independent copy and persisted defaults keep explicit Routes unchanged", async ({
   page,
+  signInAdmin,
 }) => {
   const csp = watchCsp(page);
-  await signInAdmin(page);
+  await signInAdmin(admin);
   await page.goto(catalogue);
   await button(page, "Create profile").click();
   const blank = await createFromDialog(page, "Minimal");
@@ -455,8 +464,9 @@ test("a blank Heading, independent copy and persisted defaults keep explicit Rou
 
 test("a concurrent Organization update keeps the unsaved palette and requires reload", async ({
   page,
+  signInAdmin,
 }) => {
-  await signInAdmin(page);
+  await signInAdmin(admin);
   await page.goto(settings);
   const storm = page.getByLabel("Emoji for Storm", { exact: true });
   await storm.fill("🌊");
@@ -478,7 +488,10 @@ test("a concurrent Organization update keeps the unsaved palette and requires re
 });
 
 for (const state of ["absent", "false", "501"] as const) {
-  test(`${state} readiness leaves the previous controls available`, async ({ page }) => {
+  test(`${state} readiness leaves the previous controls available`, async ({
+    page,
+    signInAdmin,
+  }) => {
     if (state !== "501") {
       await page.route("**/api/v1/me", async (route) => {
         const response = await route.fetch();
@@ -502,7 +515,7 @@ for (const state of ["absent", "false", "501"] as const) {
       if (path.startsWith("/api/v1/message-profile") || path.endsWith("/tests"))
         requests.push(path);
     });
-    await signInAdmin(page);
+    await signInAdmin(admin);
     await page.goto(catalogue);
     await expect(page.getByText(/Message profiles are unavailable/)).toBeVisible();
     if (state !== "501")

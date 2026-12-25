@@ -28,6 +28,7 @@ files_touched:
   - web/src/components/app-shell.test.tsx
   - web/src/locales/en.json
   - web/src/locales/ru.json
+  - web/e2e/admin-language.ts
   - web/e2e/message-profile-catalogue.spec.ts
   - web/e2e/navigation.spec.ts
   - web/e2e/organization-settings.spec.ts
@@ -58,6 +59,7 @@ issue: 1006
 - `getMe`, `listMessageProfiles`, `getMessageProfile`, `createMessageProfile`, `updateMessageProfile`, `listRoutes`, `listTeams`, `getOrganization`, `updateOrganization`, `/message-profiles`, `/admin/organization/alert-handling`.
 - Follow the [activation and access rules](../../api/README.md#message-profiles). Require `Me.message_profiles_ready` and check Permissions separately. Keep the existing Route layout entry available.
 - Playwright creates Route fixtures with the existing Route operations. Only fixture cleanup uses `analyzeMessageProfileChange` and `applyMessageProfileChange` to remove the temporary profiles.
+- The shared Playwright fixture in `web/e2e/admin-language.ts` signs in as the bootstrap Admin. Extra active Admins would prevent the OIDC test from exercising its last active Admin check. Use `getMe` and `updateMe` to change only the language and restore its original value after each test, including on failure.
 - Use the generated API client, translated text in both locales, accessible controls and the existing query and form conventions.
 
 ## Steps
