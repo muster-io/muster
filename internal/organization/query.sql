@@ -77,9 +77,22 @@ SELECT id, public_id, name, time_zone, workday_start, week_start, severity_label
        outgoing_heartbeat_url_updated_at, outgoing_heartbeat_proxy,
        (outgoing_heartbeat_proxy_password_ciphertext IS NOT NULL)::boolean AS outgoing_heartbeat_proxy_password_set,
        outgoing_heartbeat_proxy_password_updated_at, version, working_days, workday_end, buttons, team_label,
-       notification_rules, direct_messages, managed_by
+       notification_rules, direct_messages, managed_by, message_status_styles, message_label_exclusions,
+       coalesce((SELECT p.public_id FROM message_profiles p
+                 WHERE p.org_id = @org_id AND p.id = organizations.default_message_profile_id), '')::text AS default_profile
 FROM organizations
 WHERE id = @org_id;
+
+-- name: LockDefaultProfile :one
+SELECT id FROM message_profiles
+WHERE org_id = @org_id AND public_id = @public_id AND owning_team_id IS NULL
+FOR SHARE;
+
+-- Until explicit assignments exist every Route inherits. Even an empty
+-- explicit label list is a difference that cannot be discarded here.
+-- name: HasPresentationOverrides :one
+SELECT EXISTS (SELECT 1 FROM routes WHERE org_id = @org_id AND deleted_at IS NULL
+               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL))::boolean;
 
 -- LockSettings locks the organization row until the transaction ends and returns its version.
 -- name: LockSettings :one
@@ -127,6 +140,9 @@ SET name                                         = @name,
     outgoing_heartbeat_proxy_password_updated_at = @proxy_password_updated_at,
     buttons                                      = coalesce(sqlc.narg('buttons')::jsonb, buttons),
     team_label                                   = coalesce(sqlc.narg('team_label')::text, team_label),
+    default_message_profile_id = coalesce(sqlc.narg('default_message_profile_id')::bigint, default_message_profile_id),
+    message_status_styles = coalesce(sqlc.narg('message_status_styles')::jsonb, message_status_styles),
+    message_label_exclusions = coalesce(sqlc.narg('message_label_exclusions')::text[], message_label_exclusions),
     direct_messages = @direct_messages,
     notification_rules = coalesce(sqlc.narg('notification_rules')::jsonb, notification_rules),
     managed_by = sqlc.narg('managed_by')::text,

@@ -58,7 +58,25 @@ const AUDITED: Record<string, readonly string[]> = {
     "/proxy/username",
     "/proxy/password",
   ],
-  organization: ["/totp_required", "/buttons", "/direct_messages"],
+  message_profile: ["/name", "/owning_team_id", "/managed_by", "/document"],
+  organization: [
+    "/totp_required",
+    "/buttons",
+    "/direct_messages",
+    "/default_message_profile_id",
+    "/message_label_exclusions",
+    "/managed_by",
+    "/message_status_styles/firing/emoji",
+    "/message_status_styles/firing/color",
+    "/message_status_styles/acknowledged/emoji",
+    "/message_status_styles/acknowledged/color",
+    "/message_status_styles/snoozed/emoji",
+    "/message_status_styles/snoozed/color",
+    "/message_status_styles/resolved/emoji",
+    "/message_status_styles/resolved/color",
+    "/message_status_styles/storm/emoji",
+    "/message_status_styles/storm/color",
+  ],
   route: [
     "/name",
     "/description",
@@ -154,6 +172,18 @@ describe("fieldLabel", () => {
         expect(label, `${resourceType} ${pointer}`).not.toMatch(/^[a-z]+(\.[a-zA-Z]+)+$/);
       }
     }
+  });
+
+  test("distinguishes profile contents and the Organization default", async () => {
+    expect(fieldLabel(i18n.t, "message_profile", "/document")).toBe("Message profile content");
+    expect(fieldLabel(i18n.t, "organization", "/default_message_profile_id")).toBe(
+      "Default Message profile",
+    );
+    await i18n.changeLanguage("ru");
+    expect(fieldLabel(i18n.t, "message_profile", "/document")).toBe("Содержимое профиля сообщений");
+    expect(fieldLabel(i18n.t, "organization", "/default_message_profile_id")).toBe(
+      "Профиль сообщений по умолчанию",
+    );
   });
 
   test("names the Role of a Service account", async () => {

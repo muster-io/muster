@@ -9,12 +9,20 @@ covers: [C-44.FR-3, C-44.FR-30, C-44.FR-35, C-44.AC-3]
 files_touched:
   - api/openapi.yaml
   - api/README.md
+  - internal/api/auditlog.go
+  - internal/api/auditlog_test.go
   - internal/api/problem.go
   - internal/api/server_test.go
+  - internal/api/teams_test.go
   - internal/api/messageprofiles.go
   - internal/api/messageprofiles_test.go
   - internal/messageprofiles/profiles.go
   - internal/messageprofiles/profiles_test.go
+  - internal/messageprofiles/resolve.go
+  - internal/messageprofiles/validate.go
+  - internal/messageprofiles/validate_test.go
+  - internal/managedby/queries_test.go
+  - internal/archlint/secretleak.go
   - internal/messageprofiles/query.sql
   - sqlc.yaml
   - internal/messageprofiles/profiles_integration_test.go
@@ -24,8 +32,12 @@ files_touched:
   - internal/messageprofiles/templates_test.go
   - internal/templates/sandbox.go
   - internal/api/organization.go
+  - internal/api/organization_test.go
+  - Makefile
+  - internal/tools/emoji.mjs
   - internal/organization/settings.go
   - internal/organization/organization.go
+  - internal/organization/organization_test.go
   - internal/organization/query.sql
   - design/prd/l1/defaults.md
   - internal/runtime/runtime.go

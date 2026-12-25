@@ -14,10 +14,16 @@ import (
 )
 
 // FieldError refers to the original draft, before inheritance and reordering.
-type FieldError struct{ Pointer, Code, Detail string }
+type FieldError struct {
+	Pointer, Code, Detail string
+	Line, Column          int
+}
 
-func (e *FieldError) Error() string           { return e.Pointer + ": " + e.Detail }
-func invalid(path, detail string) *FieldError { return &FieldError{path, "invalid_format", detail} }
+func (e *FieldError) Error() string { return e.Pointer + ": " + e.Detail }
+func fieldError(path, code, detail string) *FieldError {
+	return &FieldError{Pointer: path, Code: code, Detail: detail}
+}
+func invalid(path, detail string) *FieldError { return fieldError(path, "invalid_format", detail) }
 func pointerKey(k string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
 }
@@ -37,7 +43,7 @@ func (d Draft) validateIDs() error {
 				return invalid(fmt.Sprintf("%s/blocks/%d/id", path, i), "Expected a Message block ID.")
 			}
 			if seen[id] {
-				return &FieldError{fmt.Sprintf("%s/blocks/%d/id", path, i), "duplicate", "This Message block ID is already in use."}
+				return fieldError(fmt.Sprintf("%s/blocks/%d/id", path, i), "duplicate", "This Message block ID is already in use.")
 			}
 			seen[id] = true
 		}
@@ -47,7 +53,7 @@ func (d Draft) validateIDs() error {
 		return err
 	}
 	for _, ch := range channels {
-		if err := check("/profile_channels/"+ch, d.ProfileChannels[ch].Blocks); err != nil {
+		if err := check(d.channelsPath+"/profile_channels/"+ch, d.ProfileChannels[ch].Blocks); err != nil {
 			return err
 		}
 	}
@@ -66,7 +72,7 @@ func validateKind(kind string, kinds map[string]bool, i int, layer Layer, path s
 	switch kind {
 	case "heading", "summary", "description", "alerts", "links", "service", "buttons":
 		if kinds[kind] {
-			return &FieldError{path + "/kind", "duplicate", "This block may occur only once."}
+			return fieldError(path+"/kind", "duplicate", "This block may occur only once.")
 		}
 	case "information", "labels", "annotations", "custom_text":
 	default:
@@ -180,6 +186,18 @@ func canonicalRules(v any, path string) (any, error) {
 
 func validateValue(kind, key string, v any, path string) error {
 	s, isString := v.(string)
+	// PostgreSQL jsonb cannot store U+0000. Even disabled values are persisted.
+	if strings.ContainsRune(s, 0) {
+		return invalid(path, "Remove the NUL character.")
+	}
+	values, isList := stringList(v)
+	if isList {
+		for i, item := range values {
+			if strings.ContainsRune(item, 0) {
+				return invalid(fmt.Sprintf("%s/%d", path, i), "Remove the NUL character.")
+			}
+		}
+	}
 	var valid bool
 	switch key {
 	case "enabled", "show_number", "show_title", "show_resolved", "bold", "bold_names":
@@ -196,13 +214,13 @@ func validateValue(kind, key string, v any, path string) error {
 			return invalid(path, "Expected a positive integer.")
 		}
 		if (kind == "alerts" || kind == "thread") && (n < 1 || n > 20) {
-			return &FieldError{path, "out_of_range", "The Alert limit must be between 1 and 20."}
+			return fieldError(path, "out_of_range", "The Alert limit must be between 1 and 20.")
 		}
 		valid = n >= 1
 	case "fields", "annotations", "exclude", "allow":
-		_, valid = stringList(v)
+		valid = isList
 	case "labels":
-		_, valid = stringList(v)
+		valid = isList
 		if kind != "labels" && isString {
 			valid = slices.Contains([]string{"distinguishing", "all_differences", "all", "selected"}, s)
 		}
@@ -214,6 +232,24 @@ func validateValue(kind, key string, v any, path string) error {
 			valid = slices.Contains([]string{"inline", "lines", "values"}, s)
 		default:
 			valid = isString && s != ""
+		}
+	case "single":
+		valid = slices.Contains([]string{"hidden", "instance", "all"}, s)
+	case "order":
+		valid = slices.Contains([]string{"identifier", "label", "newest", "oldest"}, s)
+	case "resolved_order":
+		valid = slices.Contains([]string{"latest", "identifier", "label"}, s)
+	case "resolved_style":
+		valid = slices.Contains([]string{"strike", "emoji"}, s)
+	case "distinct_values":
+		valid = slices.Contains([]string{"count", "unique", "hidden"}, s)
+	case "placement":
+		valid = slices.Contains([]string{"shared", "beside_alert", "label"}, s)
+	case "source":
+		// Summary and Description may select an annotation by name.
+		valid = isString && strings.TrimSpace(s) != ""
+		if kind == "labels" {
+			valid = slices.Contains([]string{"route", "group", "common", "aggregate", "all"}, s)
 		}
 	case "differences":
 		valid = slices.Contains([]string{"first", "per_alert", "unique", "hide"}, s)
@@ -283,26 +319,28 @@ func validateAlertStyle(values map[string]any, src, perAlert *BlockSource) error
 	if values["format"] != "a" || values["enabled"] == false {
 		return nil
 	}
-	conflict := func(field settingField) error {
-		fields := []settingField{src.field("format"), src.field("enabled")}
-		if perAlert != nil {
-			fields = append(fields, perAlert.field("enabled"))
-		}
-		path := latestField(field, fields...)
-		return invalid(path, "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
-	}
 	if perAlert != nil {
-		return conflict(perAlert.field("differences"))
+		return src.inlineConflict(perAlert.field("differences"), perAlert)
 	}
 	labels := values["labels"]
 	if names, ok := stringList(labels); ok && len(names) != 1 || !ok && labels != nil && labels != "distinguishing" {
-		return conflict(src.field("labels"))
+		return src.inlineConflict(src.field("labels"), nil)
 	}
 	if rows, _ := stringList(values["annotations"]); len(rows) > 0 {
-		return conflict(src.field("annotations"))
+		return src.inlineConflict(src.field("annotations"), nil)
 	}
 	if template, _ := values["template"].(string); strings.ContainsAny(template, "\r\n") {
-		return conflict(src.field("template"))
+		return src.inlineConflict(src.field("template"), nil)
 	}
 	return nil
+}
+
+// Both literal and rendered line breaks point at the most specific cause,
+// including an edit that switched an inherited template to inline format.
+func (s *BlockSource) inlineConflict(field settingField, perAlert *BlockSource) error {
+	fields := []settingField{s.field("format"), s.field("enabled")}
+	if perAlert != nil {
+		fields = append(fields, perAlert.field("enabled"))
+	}
+	return invalid(latestField(field, fields...), "Inline format A needs one label and no per-Alert text. Use D for detailed rows.")
 }

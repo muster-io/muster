@@ -106,6 +106,38 @@ func (q *Queries) GetProfile(ctx context.Context, arg GetProfileParams) (GetProf
 	return i, err
 }
 
+const insertProfile = `-- name: InsertProfile :exec
+INSERT INTO message_profiles
+    (org_id, public_id, name, owning_team_id, managed_by, format_version, document, created_at, updated_at)
+VALUES ($1, $2, $3, $4::bigint, $5::text,
+        $6, $7, $8, $8)
+`
+
+type InsertProfileParams struct {
+	OrgID         int64
+	PublicID      string
+	Name          string
+	OwningTeamID  pgtype.Int8
+	ManagedBy     pgtype.Text
+	FormatVersion int64
+	Document      []byte
+	Now           time.Time
+}
+
+func (q *Queries) InsertProfile(ctx context.Context, arg InsertProfileParams) error {
+	_, err := q.db.Exec(ctx, insertProfile,
+		arg.OrgID,
+		arg.PublicID,
+		arg.Name,
+		arg.OwningTeamID,
+		arg.ManagedBy,
+		arg.FormatVersion,
+		arg.Document,
+		arg.Now,
+	)
+	return err
+}
+
 const listProfiles = `-- name: ListProfiles :many
 SELECT chosen.public_id AS default_public_id, o.message_status_styles, o.message_label_exclusions,
        p.id, p.public_id, p.system_key, p.name, p.created_at, p.version, p.managed_by, t.public_id AS team_public_id
@@ -185,4 +217,90 @@ func (q *Queries) LockOrganization(ctx context.Context, orgID int64) (int64, err
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const lockProfileRules = `-- name: LockProfileRules :many
+SELECT public_id FROM link_rules
+WHERE org_id = $1 AND public_id = ANY($2::text[])
+ORDER BY id
+FOR SHARE
+`
+
+type LockProfileRulesParams struct {
+	OrgID int64
+	Ids   []string
+}
+
+func (q *Queries) LockProfileRules(ctx context.Context, arg LockProfileRulesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockProfileRules, arg.OrgID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var public_id string
+		if err := rows.Scan(&public_id); err != nil {
+			return nil, err
+		}
+		items = append(items, public_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockProfileTeam = `-- name: LockProfileTeam :one
+SELECT id FROM teams
+WHERE org_id = $1 AND public_id = $2 AND deleted_at IS NULL
+FOR SHARE
+`
+
+type LockProfileTeamParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+// The Organization row serializes writes, copies and default selection. Take
+// share locks on referenced objects until the document and its audit commit.
+func (q *Queries) LockProfileTeam(ctx context.Context, arg LockProfileTeamParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockProfileTeam, arg.OrgID, arg.PublicID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const updateProfile = `-- name: UpdateProfile :execrows
+UPDATE message_profiles
+SET name = $1, managed_by = $2::text,
+    content_revision = content_revision + CASE WHEN document IS DISTINCT FROM $3::jsonb THEN 1 ELSE 0 END,
+    document = $3::jsonb, version = version + 1, updated_at = $4
+WHERE org_id = $5 AND public_id = $6 AND version = $7 AND system_key IS NULL
+`
+
+type UpdateProfileParams struct {
+	Name      string
+	ManagedBy pgtype.Text
+	Document  []byte
+	Now       time.Time
+	OrgID     int64
+	PublicID  string
+	Expected  int64
+}
+
+func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateProfile,
+		arg.Name,
+		arg.ManagedBy,
+		arg.Document,
+		arg.Now,
+		arg.OrgID,
+		arg.PublicID,
+		arg.Expected,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

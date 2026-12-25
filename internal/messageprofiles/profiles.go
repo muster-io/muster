@@ -14,8 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/messageprofiles/dbgen"
+	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 const (
@@ -30,28 +34,17 @@ const (
 // ErrNotFound covers a wrong resource type and a profile outside this Organization alike.
 var ErrNotFound = errors.New("no such Message profile")
 
-// StatusStyle is one entry of the Organization's palette.
-type StatusStyle struct {
-	Emoji string `json:"emoji"`
-	Color string `json:"color"`
-}
-
-// Styles includes Storm, whose summary is separate from Alert Group messages.
-type Styles struct {
-	Firing       StatusStyle `json:"firing"`
-	Acknowledged StatusStyle `json:"acknowledged"`
-	Snoozed      StatusStyle `json:"snoozed"`
-	Resolved     StatusStyle `json:"resolved"`
-	Storm        StatusStyle `json:"storm"`
-}
+// StatusStyle and Styles are the same settings returned by the Organization.
+type StatusStyle = organization.StatusStyle
+type Styles = organization.MessageStatusStyles
 
 func defaultStyles() Styles {
 	return Styles{
-		Firing:       StatusStyle{"🔴", "#d32f2f"},
-		Acknowledged: StatusStyle{"🟠", "#f57c00"},
-		Snoozed:      StatusStyle{"⚪", "#9e9e9e"},
-		Resolved:     StatusStyle{"🟢", "#388e3c"},
-		Storm:        StatusStyle{"⛈", "#6a1b9a"},
+		Firing:       StatusStyle{Emoji: "🔴", Color: "#d32f2f"},
+		Acknowledged: StatusStyle{Emoji: "🟠", Color: "#f57c00"},
+		Snoozed:      StatusStyle{Emoji: "⚪", Color: "#9e9e9e"},
+		Resolved:     StatusStyle{Emoji: "🟢", Color: "#388e3c"},
+		Storm:        StatusStyle{Emoji: "⛈", Color: "#6a1b9a"},
 	}
 }
 
@@ -65,7 +58,10 @@ type Block struct {
 // Document is the ordered presentation. With no channel or Thread overrides all
 // channels use these blocks and Thread replies inherit the root Alert style.
 type Document struct {
-	Blocks []Block `json:"blocks"`
+	Blocks           []Block             `json:"blocks"`
+	Thread           map[string]any      `json:"thread,omitempty"`
+	ProfileChannels  map[string]Override `json:"profile_channels,omitempty"`
+	AckTimeoutNotice *string             `json:"ack_timeout_notice,omitempty"`
 }
 
 // Summary is the catalogue entry. A nonempty SystemKey identifies a built-in.
@@ -92,8 +88,13 @@ type Page struct {
 	LabelExclusions []string
 }
 
-// Queries are the scoped reads and the startup writes.
+// Queries are the scoped reads and the writes of a single transaction.
 type Queries interface {
+	audit.Store
+	LockProfileTeam(context.Context, dbgen.LockProfileTeamParams) (int64, error)
+	LockProfileRules(context.Context, dbgen.LockProfileRulesParams) ([]string, error)
+	InsertProfile(context.Context, dbgen.InsertProfileParams) error
+	UpdateProfile(context.Context, dbgen.UpdateProfileParams) (int64, error)
 	LockOrganization(context.Context, int64) (int64, error)
 	EnsureBuiltin(context.Context, dbgen.EnsureBuiltinParams) error
 	EnsureSettings(context.Context, dbgen.EnsureSettingsParams) error
@@ -101,24 +102,33 @@ type Queries interface {
 	GetProfile(context.Context, dbgen.GetProfileParams) (dbgen.GetProfileRow, error)
 }
 
-// Store runs startup in a single transaction for each Organization.
+// Store runs startup or a profile write in a single transaction for its Organization.
 type Store interface {
 	Queries
 	InTx(context.Context, func(Queries) error) error
 }
 
-type pgStore struct {
+type pgQueries struct {
 	*dbgen.Queries
+	audit.Store
+}
+
+func queriesFor(db dbgen.DBTX) pgQueries {
+	return pgQueries{dbgen.New(db), audit.NewStore(db)}
+}
+
+type pgStore struct {
+	pgQueries
 	pool *pgxpool.Pool
 }
 
 // NewStore serves a catalogue over the main pool.
 func NewStore(pool *pgxpool.Pool) Store {
-	return pgStore{dbgen.New(pool), pool}
+	return pgStore{queriesFor(pool), pool}
 }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(s.WithTx(tx)) })
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesFor(tx)) })
 }
 
 // Ensure creates only missing built-ins and settings. Locking the Organization first
@@ -190,13 +200,22 @@ func builtin(key string) Document {
 
 // Service is bound to the Organization of the authenticated API.
 type Service struct {
-	orgID int64
-	store Store
+	orgID    int64
+	store    Store
+	audit    *audit.Writer
+	business clock.Clock
+	sandbox  *templates.Sandbox
 }
 
 // New returns the Message profile service for orgID.
 func New(orgID int64, store Store) *Service {
 	return &Service{orgID: orgID, store: store}
+}
+
+// WithWrites supplies the transaction's Audit log, business clock and ADR-0012 sandbox.
+func (s *Service) WithWrites(w *audit.Writer, business clock.Clock, sandbox *templates.Sandbox) *Service {
+	s.audit, s.business, s.sandbox = w, business, sandbox
+	return s
 }
 
 // List reads a page after the internal ID in the cursor, in creation order.
@@ -235,11 +254,15 @@ func (s *Service) List(ctx context.Context, after int64, limit int) (Page, error
 
 // Get reads the saved document without resolving any references outside it.
 func (s *Service) Get(ctx context.Context, id string) (Profile, error) {
+	return s.get(ctx, s.store, id)
+}
+
+func (s *Service) get(ctx context.Context, q Queries, id string) (Profile, error) {
 	id, err := publicid.Parse(publicid.MessageProfile, id)
 	if err != nil {
 		return Profile{}, ErrNotFound
 	}
-	row, err := s.store.GetProfile(ctx, dbgen.GetProfileParams{OrgID: s.orgID, PublicID: id})
+	row, err := q.GetProfile(ctx, dbgen.GetProfileParams{OrgID: s.orgID, PublicID: id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Profile{}, ErrNotFound
 	}

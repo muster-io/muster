@@ -6,7 +6,7 @@ import * as zod from 'zod';
 
 
 /**
- * Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+ * Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`. Presentation settings appear in development mode with `message-profiles:read`.
  * @summary Read the Organization
  */
 
@@ -38,6 +38,22 @@ export const getOrganizationResponseOneManagedByMax = 32;
 
 
 export const getOrganizationResponseOneManagedByRegExp = new RegExp('^[a-z0-9][a-z0-9._-]{0,31}$');
+export const getOrganizationResponseTwoDefaultMessageProfileIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const getOrganizationResponseTwoMessageStatusStylesFiringEmojiMax = 8;
+
+export const getOrganizationResponseTwoMessageStatusStylesFiringColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const getOrganizationResponseTwoMessageStatusStylesAcknowledgedEmojiMax = 8;
+
+export const getOrganizationResponseTwoMessageStatusStylesAcknowledgedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const getOrganizationResponseTwoMessageStatusStylesSnoozedEmojiMax = 8;
+
+export const getOrganizationResponseTwoMessageStatusStylesSnoozedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const getOrganizationResponseTwoMessageStatusStylesResolvedEmojiMax = 8;
+
+export const getOrganizationResponseTwoMessageStatusStylesResolvedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const getOrganizationResponseTwoMessageStatusStylesStormEmojiMax = 8;
+
+export const getOrganizationResponseTwoMessageStatusStylesStormColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
 export const getOrganizationResponseTwoIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 
 export const getOrganizationResponseTwoWorkingHoursStartRegExp = new RegExp('^([01][0-9]|2[0-3]):[0-5][0-9]$');
@@ -137,6 +153,30 @@ export const GetOrganizationResponse = zod.object({
 }).describe('The Organization\'s default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.'),
   "managed_by": zod.string().max(getOrganizationResponseOneManagedByMax).regex(getOrganizationResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization\'s settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.')
 }).and(zod.object({
+  "default_message_profile_id": zod.string().regex(getOrganizationResponseTwoDefaultMessageProfileIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "message_status_styles": zod.object({
+  "firing": zod.object({
+  "emoji": zod.string().min(1).max(getOrganizationResponseTwoMessageStatusStylesFiringEmojiMax),
+  "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesFiringColorRegExp)
+}),
+  "acknowledged": zod.object({
+  "emoji": zod.string().min(1).max(getOrganizationResponseTwoMessageStatusStylesAcknowledgedEmojiMax),
+  "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesAcknowledgedColorRegExp)
+}),
+  "snoozed": zod.object({
+  "emoji": zod.string().min(1).max(getOrganizationResponseTwoMessageStatusStylesSnoozedEmojiMax),
+  "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesSnoozedColorRegExp)
+}),
+  "resolved": zod.object({
+  "emoji": zod.string().min(1).max(getOrganizationResponseTwoMessageStatusStylesResolvedEmojiMax),
+  "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesResolvedColorRegExp)
+}),
+  "storm": zod.object({
+  "emoji": zod.string().min(1).max(getOrganizationResponseTwoMessageStatusStylesStormEmojiMax),
+  "color": zod.string().regex(getOrganizationResponseTwoMessageStatusStylesStormColorRegExp)
+})
+}).optional(),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "id": zod.string().regex(getOrganizationResponseTwoIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "working_hours": zod.object({
   "days": zod.array(zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']).describe('A day of the week. As the Organization\'s `week_start` it is `organization.week_start` (default `monday`), the first day of the week, on which the Snooze preset `week_start` ends at the start of the working day; omit it on an update to keep it.')).min(1),
@@ -164,7 +204,7 @@ export const GetOrganizationResponse = zod.object({
 }))
 
 /**
- * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+ * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on `outgoing_heartbeat.url` or a proxy `password` clears it. Every field is validated; an invalid one gets `422` at the full JSON pointer of the field, such as `/severity_styles/1/color` or `/retention/alert_details_days`, with `invalid_format`, `duplicate`, `required`, `too_short`, `too_long`, `out_of_range` or `retention_order`. A retention period or `oidc_token_grace_seconds` beyond its `maximum`, a `workday_start` that is not `HH:MM` on the 24-hour clock and a `week_start` that is not a day of the week are refused with `400` by request validation, `invalid_format` at `/workday_start` or `/week_start`; `out_of_range` and `invalid_format` are the second, defensive check of the same rules. A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with the `organization` hint; Severity levels and Instance labels apply to later evaluations only. During the transition new presentation fields are available in development mode only (501 otherwise). Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile cannot be the default. Changing the default when local differences need a decision returns 409 `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
  * @summary Update the Organization
  */
 export const UpdateOrganizationHeader = zod.object({
@@ -200,6 +240,7 @@ export const updateOrganizationBodyOneManagedByMax = 32;
 
 
 export const updateOrganizationBodyOneManagedByRegExp = new RegExp('^[a-z0-9][a-z0-9._-]{0,31}$');
+export const updateOrganizationBodyTwoDefaultMessageProfileIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 
 
 export const UpdateOrganizationBody = zod.object({
@@ -295,6 +336,30 @@ export const UpdateOrganizationBody = zod.object({
 }).optional().describe('The Organization\'s default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.'),
   "managed_by": zod.string().max(updateOrganizationBodyOneManagedByMax).regex(updateOrganizationBodyOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization\'s settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.')
 }).and(zod.object({
+  "default_message_profile_id": zod.string().regex(updateOrganizationBodyTwoDefaultMessageProfileIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "message_status_styles": zod.object({
+  "firing": zod.object({
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
+  "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
+}),
+  "acknowledged": zod.object({
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
+  "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
+}),
+  "snoozed": zod.object({
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
+  "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
+}),
+  "resolved": zod.object({
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
+  "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
+}),
+  "storm": zod.object({
+  "emoji": zod.string().describe('One status emoji, including its optional modifiers, of at most eight Unicode code points.'),
+  "color": zod.string().describe('A number sign followed by six hexadecimal digits.')
+})
+}).optional(),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "outgoing_heartbeat": zod.object({
   "url": zod.url().nullish().describe('Write-only Secret; such URLs carry tokens. Omit to keep the stored one; `null` clears it.'),
   "proxy": zod.object({
@@ -336,6 +401,22 @@ export const updateOrganizationResponseOneManagedByMax = 32;
 
 
 export const updateOrganizationResponseOneManagedByRegExp = new RegExp('^[a-z0-9][a-z0-9._-]{0,31}$');
+export const updateOrganizationResponseTwoDefaultMessageProfileIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const updateOrganizationResponseTwoMessageStatusStylesFiringEmojiMax = 8;
+
+export const updateOrganizationResponseTwoMessageStatusStylesFiringColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const updateOrganizationResponseTwoMessageStatusStylesAcknowledgedEmojiMax = 8;
+
+export const updateOrganizationResponseTwoMessageStatusStylesAcknowledgedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const updateOrganizationResponseTwoMessageStatusStylesSnoozedEmojiMax = 8;
+
+export const updateOrganizationResponseTwoMessageStatusStylesSnoozedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const updateOrganizationResponseTwoMessageStatusStylesResolvedEmojiMax = 8;
+
+export const updateOrganizationResponseTwoMessageStatusStylesResolvedColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
+export const updateOrganizationResponseTwoMessageStatusStylesStormEmojiMax = 8;
+
+export const updateOrganizationResponseTwoMessageStatusStylesStormColorRegExp = new RegExp('^#[0-9a-fA-F]{6}$');
 export const updateOrganizationResponseTwoIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 
 export const updateOrganizationResponseTwoWorkingHoursStartRegExp = new RegExp('^([01][0-9]|2[0-3]):[0-5][0-9]$');
@@ -435,6 +516,30 @@ export const UpdateOrganizationResponse = zod.object({
 }).describe('The Organization\'s default Notification rules (`organization.notification_rules`, C-31.FR-2; default: normal a Mention; important a Mention, a wait of 300 seconds and a Mention), which every User in the state `organization` follows at once; Users in `call`, `no_call` or `custom` keep their rules. Omit it on an update to keep it. Validated as `NotificationRuleSet` says, at `/notification_rules/...`; a call needs only an existing Notification gateway, never a contact. A change is recorded in the diff of `organization.updated` at `/notification_rules/normal` and `/notification_rules/important`. They are edited on Organization → Alert handling or through the API, with the same checks.'),
   "managed_by": zod.string().max(updateOrganizationResponseOneManagedByMax).regex(updateOrganizationResponseOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it. The Organization\'s settings are one object with one mark, null until a write sets it, whichever page of the web UI edits them.')
 }).and(zod.object({
+  "default_message_profile_id": zod.string().regex(updateOrganizationResponseTwoDefaultMessageProfileIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "message_status_styles": zod.object({
+  "firing": zod.object({
+  "emoji": zod.string().min(1).max(updateOrganizationResponseTwoMessageStatusStylesFiringEmojiMax),
+  "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesFiringColorRegExp)
+}),
+  "acknowledged": zod.object({
+  "emoji": zod.string().min(1).max(updateOrganizationResponseTwoMessageStatusStylesAcknowledgedEmojiMax),
+  "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesAcknowledgedColorRegExp)
+}),
+  "snoozed": zod.object({
+  "emoji": zod.string().min(1).max(updateOrganizationResponseTwoMessageStatusStylesSnoozedEmojiMax),
+  "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesSnoozedColorRegExp)
+}),
+  "resolved": zod.object({
+  "emoji": zod.string().min(1).max(updateOrganizationResponseTwoMessageStatusStylesResolvedEmojiMax),
+  "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesResolvedColorRegExp)
+}),
+  "storm": zod.object({
+  "emoji": zod.string().min(1).max(updateOrganizationResponseTwoMessageStatusStylesStormEmojiMax),
+  "color": zod.string().regex(updateOrganizationResponseTwoMessageStatusStylesStormColorRegExp)
+})
+}).optional(),
+  "message_label_exclusions": zod.array(zod.string()).optional().describe('Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.'),
   "id": zod.string().regex(updateOrganizationResponseTwoIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "working_hours": zod.object({
   "days": zod.array(zod.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']).describe('A day of the week. As the Organization\'s `week_start` it is `organization.week_start` (default `monday`), the first day of the week, on which the Snooze preset `week_start` ends at the start of the working day; omit it on an update to keep it.')).min(1),

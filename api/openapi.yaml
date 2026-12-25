@@ -1401,7 +1401,10 @@ paths:
       - Audit log
       summary: List Audit log entries
       description: Newest first. The log is append-only; configuration changes carry a before/after diff in which Secrets
-        only show that they changed.
+        only show that they changed. Without `message-profiles:read`, Message profile entries retain
+        the action and actor but omit resource identifiers, names, details and changes. Hidden IDs
+        cannot match a resource_id filter. Organization entries omit only changes to the default
+        Message profile, message status styles and excluded labels.
       x-permission: audit-log:read
       x-listener: app
       security:
@@ -1876,6 +1879,7 @@ paths:
       summary: Read the Organization
       description: Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets
         (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
+        Presentation settings appear in development mode with `message-profiles:read`.
       x-permission: authenticated
       x-listener: app
       security:
@@ -1913,6 +1917,10 @@ paths:
         defensive check of the same rules.
         A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with
         the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
+        During the transition new presentation fields are available in development mode only (501 otherwise).
+        Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile
+        cannot be the default. Changing the default when local differences need a decision returns 409
+        `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
       x-permission: organization:write
       x-listener: app
       security:
@@ -1943,6 +1951,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '412':
           $ref: '#/components/responses/PreconditionFailed'
         '422':
@@ -1951,6 +1961,8 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /organization/outbound-policy:
     get:
       operationId: getOutboundPolicy
@@ -7667,6 +7679,62 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+    post:
+      operationId: createMessageProfile
+      tags:
+      - Message profiles
+      summary: Create or copy a Message profile
+      description: |
+        Available in development mode during the transition. Requires message-profiles:write.
+        Supply either an independent document or source_id. Copying additionally requires
+        message-profiles:read and rewrites every internal block ID and reference. A copy starts
+        with its own name, owner, management mark and content revision. An optional source_etag
+        checks the source revision. A missing or foreign source returns 404.
+        The complete document and its enabled templates are checked before saving. Explicit Link
+        rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+        422 at the offending field. A name already in use returns 409 name_taken.
+      x-permission: message-profiles:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMessageProfileInput'
+      responses:
+        '201':
+          description: The saved Message profile.
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /message-profiles/{profile_id}:
     get:
       operationId: getMessageProfile
@@ -7699,6 +7767,66 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+    put:
+      operationId: updateMessageProfile
+      tags:
+      - Message profiles
+      summary: Edit a custom Message profile
+      description: |
+        Available in development mode during the transition. Requires both message-profiles:write
+        and message-profiles:read because the response includes the saved document even for a rename.
+        Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+        change increments content_revision. A rename or management mark changes only the ETag.
+        A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+        deletion that would reset dependent overrides returns 409 profile_impact_required.
+        The complete document and its enabled templates are checked before saving. Explicit Link
+        rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+        422 at the offending field. A name already in use returns 409 name_taken.
+      x-permission: message-profiles:write
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      parameters:
+      - $ref: '#/components/parameters/MessageProfileId'
+      - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMessageProfileInput'
+      responses:
+        '200':
+          description: The saved Message profile.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfile'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -11303,7 +11431,9 @@ components:
           description: The Maintenance window has not started, so it is deleted with `deleteMaintenanceWindow` rather
             than closed (`endMaintenanceWindow`).
         - code: builtin_immutable
-          description: The built-in Integration or Link rule cannot be changed this way.
+          description: The built-in Integration, Link rule or Message profile cannot be changed this way.
+        - code: profile_impact_required
+          description: The change requires analysis and confirmation of Message profile dependencies.
         - code: role_locked
           description: The identity provider decides the Role of this OIDC account while OIDC and `oidc.sync_role` are both
             on.
@@ -13218,6 +13348,15 @@ components:
         - direct_messages
         - etag
         properties:
+          default_message_profile_id:
+            $ref: '#/components/schemas/PublicId'
+          message_status_styles:
+            $ref: '#/components/schemas/MessageStatusStyles'
+          message_label_exclusions:
+            type: array
+            description: Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.
+            items:
+              type: string
           id:
             $ref: '#/components/schemas/PublicId'
           working_hours:
@@ -13247,6 +13386,15 @@ components:
         required:
         - outgoing_heartbeat
         properties:
+          default_message_profile_id:
+            $ref: '#/components/schemas/PublicId'
+          message_status_styles:
+            $ref: '#/components/schemas/MessageStatusStylesInput'
+          message_label_exclusions:
+            type: array
+            description: Exact label names such as app.kubernetes.io/name or patterns with * wildcards such as k8s.*. An empty array clears the list.
+            items:
+              type: string
           outgoing_heartbeat:
             type: object
             required:
@@ -22690,6 +22838,32 @@ components:
           $ref: '#/components/schemas/StatusStyle'
         storm:
           $ref: '#/components/schemas/StatusStyle'
+    StatusStyleInput:
+      type: object
+      additionalProperties: false
+      required: [emoji, color]
+      properties:
+        emoji:
+          type: string
+          description: One status emoji, including its optional modifiers, of at most eight Unicode code points.
+        color:
+          type: string
+          description: A number sign followed by six hexadecimal digits.
+    MessageStatusStylesInput:
+      type: object
+      additionalProperties: false
+      required: [firing, acknowledged, snoozed, resolved, storm]
+      properties:
+        firing:
+          $ref: '#/components/schemas/StatusStyleInput'
+        acknowledged:
+          $ref: '#/components/schemas/StatusStyleInput'
+        snoozed:
+          $ref: '#/components/schemas/StatusStyleInput'
+        resolved:
+          $ref: '#/components/schemas/StatusStyleInput'
+        storm:
+          $ref: '#/components/schemas/StatusStyleInput'
     MessageProfileSummary:
       type: object
       required: [id, name, system_key, owning_team_id, managed_by, created_at, etag]
@@ -22746,6 +22920,14 @@ components:
           additionalProperties: true
     MessageProfileDocument:
       type: object
+      additionalProperties: false
+      description: |
+        Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+        Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+        body text, and on Alerts for a Line template. The Line data contains a single Alert and
+        AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+        Line template output in every effective channel and Thread. Use D for multiple lines.
+        Stored strings cannot contain U+0000, including in disabled blocks.
       required: [blocks]
       properties:
         blocks:
@@ -22753,6 +22935,15 @@ components:
           description: Common Message blocks in display order.
           items:
             $ref: '#/components/schemas/MessageBlock'
+        thread:
+          type: object
+          description: Common Thread overrides for the Alert style, including an optional Line template.
+          additionalProperties: true
+        profile_channels:
+          $ref: '#/components/schemas/ProfileChannels'
+        ack_timeout_notice:
+          type: string
+          description: Optional Ack timeout notice template with the Root message data.
     MessageProfile:
       allOf:
       - $ref: '#/components/schemas/MessageProfileSummary'
@@ -22771,6 +22962,46 @@ components:
             description: Revision of the saved content, independent of the name and owner.
           document:
             $ref: '#/components/schemas/MessageProfileDocument'
+    CreateMessageProfileInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        source_id:
+          $ref: '#/components/schemas/PublicId'
+        source_etag:
+          type: string
+          description: Optional quoted ETag of the source. A mismatch returns 412.
+        name:
+          type: string
+          description: Nonempty name, unique within the Organization without regard to case.
+        document:
+          $ref: '#/components/schemas/MessageProfileDocument'
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        managed_by:
+          type: [string, 'null']
+          maxLength: 32
+          pattern: '^[a-z0-9][a-z0-9._-]{0,31}$'
+          x-unprocessable: true
+          description: Tool managing this profile. Omit on update to preserve the mark or send null to clear it.
+    UpdateMessageProfileInput:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Nonempty name, unique within the Organization without regard to case.
+        document:
+          $ref: '#/components/schemas/MessageProfileDocument'
+        owning_team_id:
+          $ref: '#/components/schemas/NullablePublicId'
+        managed_by:
+          type: [string, 'null']
+          maxLength: 32
+          pattern: '^[a-z0-9][a-z0-9._-]{0,31}$'
+          x-unprocessable: true
+          description: Tool managing this profile. Omit on update to preserve the mark or send null to clear it.
     MessageBlockChange:
       type: object
       additionalProperties: false
@@ -22833,7 +23064,8 @@ components:
       additionalProperties: false
       required: [channel]
       description: |
-        Supply document, profile_id or both. A document replaces the common blocks for this preview only.
+        Supply document, profile_id or both. A document replaces the saved presentation for this preview only.
+        Explicit draft thread and profile_channels replace the corresponding document fields.
         A draft based on a saved profile with changed common blocks must include its profile_etag.
         A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
         values returned by the individual reads. Omit event to preview the Root message.

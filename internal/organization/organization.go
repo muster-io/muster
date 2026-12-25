@@ -33,6 +33,7 @@ import (
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/organization/dbgen"
 	"github.com/muster-io/muster/internal/proxyconf"
+	"github.com/muster-io/muster/internal/publicid"
 )
 
 // The Audit log action and resource type of the organization resource.
@@ -70,6 +71,9 @@ const maxHeartbeatURL = 2000
 // ErrVersionMismatch is an If-Match that names another version of the organization resource.
 var ErrVersionMismatch = errors.New("the organization changed since it was read")
 
+// ErrProfileImpactRequired protects assignments and dependent overrides on direct writes.
+var ErrProfileImpactRequired = errors.New("the Message profile change needs impact confirmation")
+
 // errNoKeyring is an update of a Secret by a Service without the Keyring that encrypts it.
 var errNoKeyring = errors.New("the organization service has no keyring to encrypt a secret with")
 
@@ -96,9 +100,12 @@ type OutgoingHeartbeat struct {
 
 // Organization is the organization resource (C-03.FR-20).
 type Organization struct {
-	PublicID string
-	Name     string
-	TimeZone string
+	DefaultMessageProfileID string
+	MessageStatusStyles     MessageStatusStyles
+	MessageLabelExclusions  []string
+	PublicID                string
+	Name                    string
+	TimeZone                string
 	// WorkdayStart and WeekStart are organization.workday_start and organization.week_start (C-20.FR-9).
 	WorkdayStart string
 	WeekStart    string
@@ -141,8 +148,11 @@ type ProxyInput = proxyconf.Input
 
 // Input is an update of the organization resource.
 type Input struct {
-	Name     string
-	TimeZone string
+	DefaultMessageProfileID *string
+	MessageStatusStyles     *MessageStatusStyles
+	MessageLabelExclusions  *[]string
+	Name                    string
+	TimeZone                string
 	// WorkdayStart and WeekStart are organization.workday_start and organization.week_start; nil keeps the stored one.
 	WorkdayStart *string
 	WeekStart    *string
@@ -190,6 +200,8 @@ func (e *FieldError) Error() string { return e.Pointer + ": " + e.Detail }
 
 // SettingsQueries are the queries of the organization resource, with the insert of the Audit log and the hint.
 type SettingsQueries interface {
+	LockDefaultProfile(context.Context, dbgen.LockDefaultProfileParams) (int64, error)
+	HasPresentationOverrides(context.Context, int64) (bool, error)
 	GetSettings(ctx context.Context, orgID int64) (dbgen.GetSettingsRow, error)
 	LockSettings(ctx context.Context, orgID int64) (int64, error)
 	GetOutgoingHeartbeatSecrets(ctx context.Context, orgID int64) (dbgen.GetOutgoingHeartbeatSecretsRow, error)
@@ -341,8 +353,15 @@ func (s *Service) get(ctx context.Context, q SettingsQueries) (Organization, err
 			URL:           SecretState{Set: row.OutgoingHeartbeatUrlSet, UpdatedAt: timePtr(row.OutgoingHeartbeatUrlUpdatedAt)},
 			ProxyPassword: SecretState{Set: row.OutgoingHeartbeatProxyPasswordSet, UpdatedAt: timePtr(row.OutgoingHeartbeatProxyPasswordUpdatedAt)},
 		},
-		Version:   row.Version,
-		ManagedBy: managedby.Of(row.ManagedBy),
+		DefaultMessageProfileID: row.DefaultProfile,
+		MessageLabelExclusions:  row.MessageLabelExclusions,
+		Version:                 row.Version,
+		ManagedBy:               managedby.Of(row.ManagedBy),
+	}
+	if row.MessageStatusStyles != nil {
+		if err := json.Unmarshal(row.MessageStatusStyles, &o.MessageStatusStyles); err != nil {
+			return Organization{}, fmt.Errorf("read the message status styles: %w", err)
+		}
 	}
 	if o.InstanceLabels == nil {
 		o.InstanceLabels = []string{}
@@ -406,6 +425,24 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 		if err != nil {
 			return err
 		}
+		var profileID pgtype.Int8
+		if after.DefaultMessageProfileID != before.DefaultMessageProfileID {
+			profileID.Int64, err = q.LockDefaultProfile(ctx, dbgen.LockDefaultProfileParams{OrgID: s.orgID, PublicID: after.DefaultMessageProfileID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return &FieldError{"/default_message_profile_id", "unknown_id", "Select an Organization or built-in Message profile."}
+			}
+			if err != nil {
+				return fmt.Errorf("lock the selected Message profile: %w", err)
+			}
+			profileID.Valid = true
+			overrides, err := q.HasPresentationOverrides(ctx, s.orgID)
+			if err != nil {
+				return fmt.Errorf("check dependent Route overrides: %w", err)
+			}
+			if overrides {
+				return ErrProfileImpactRequired
+			}
+		}
 		if in.NotificationRules != nil {
 			gws, err := s.ruleGateways(ctx, q)
 			if err != nil {
@@ -461,7 +498,16 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 		if err != nil {
 			return err
 		}
+		var palette []byte
+		if in.MessageStatusStyles != nil {
+			palette, _ = json.Marshal(after.MessageStatusStyles) // strings only
+		}
+		var exclusions []string
+		if in.MessageLabelExclusions != nil {
+			exclusions = after.MessageLabelExclusions
+		}
 		if _, err := q.UpdateSettings(ctx, dbgen.UpdateSettingsParams{
+			DefaultMessageProfileID: profileID, MessageStatusStyles: palette, MessageLabelExclusions: exclusions,
 			OrgID:                            s.orgID,
 			Name:                             after.Name,
 			TimeZone:                         after.TimeZone,
@@ -582,6 +628,33 @@ func applyInput(before Organization, in Input) (Organization, error) {
 		return Organization{}, fe
 	}
 	after := before
+	if in.DefaultMessageProfileID != nil {
+		id, err := publicid.Parse(publicid.MessageProfile, *in.DefaultMessageProfileID)
+		if err != nil {
+			return Organization{}, &FieldError{"/default_message_profile_id", "unknown_id", "Select an Organization or built-in Message profile."}
+		}
+		after.DefaultMessageProfileID = id
+	}
+	if in.MessageStatusStyles != nil {
+		if fe := validateMessageStyles(*in.MessageStatusStyles); fe != nil {
+			return Organization{}, fe
+		}
+		after.MessageStatusStyles = *in.MessageStatusStyles
+	}
+	if in.MessageLabelExclusions != nil {
+		seen := map[string]bool{}
+		for i, mask := range *in.MessageLabelExclusions {
+			path := fmt.Sprintf("/message_label_exclusions/%d", i)
+			if !validLabelMask(mask) {
+				return Organization{}, &FieldError{path, CodeInvalidFormat, "Use a label name or a pattern with * wildcards."}
+			}
+			if seen[mask] {
+				return Organization{}, &FieldError{path, CodeDuplicate, "This exclusion already appears in the list."}
+			}
+			seen[mask] = true
+		}
+		after.MessageLabelExclusions = append([]string{}, (*in.MessageLabelExclusions)...)
+	}
 	after.Name, after.TimeZone = strings.TrimSpace(in.Name), in.TimeZone
 	if in.WorkdayStart != nil {
 		after.WorkdayStart = *in.WorkdayStart
@@ -709,22 +782,25 @@ func optTime(t *time.Time) pgtype.Timestamptz {
 
 // view is what the Audit log diff of the organization resource shows.
 type view struct {
-	Name                  string            `json:"name"`
-	TimeZone              string            `json:"time_zone"`
-	WorkdayStart          string            `json:"workday_start"`
-	WeekStart             string            `json:"week_start"`
-	WorkingDays           []string          `json:"working_days"`
-	WorkdayEnd            string            `json:"workday_end"`
-	Buttons               json.RawMessage   `json:"buttons"`
-	TeamLabel             string            `json:"team_label"`
-	SeverityLabel         string            `json:"severity_label"`
-	SeverityMapping       []SeverityMapping `json:"severity_mapping"`
-	SeverityStyles        []SeverityStyle   `json:"severity_styles"`
-	InstanceLabels        []string          `json:"instance_labels"`
-	Retention             retentionView     `json:"retention"`
-	TOTPRequired          string            `json:"totp_required"`
-	OIDCTokenGraceSeconds int64             `json:"oidc_token_grace_seconds"`
-	OutgoingHeartbeat     heartbeatView     `json:"outgoing_heartbeat"`
+	DefaultMessageProfileID string              `json:"default_message_profile_id"`
+	MessageStatusStyles     MessageStatusStyles `json:"message_status_styles"`
+	MessageLabelExclusions  []string            `json:"message_label_exclusions"`
+	Name                    string              `json:"name"`
+	TimeZone                string              `json:"time_zone"`
+	WorkdayStart            string              `json:"workday_start"`
+	WeekStart               string              `json:"week_start"`
+	WorkingDays             []string            `json:"working_days"`
+	WorkdayEnd              string              `json:"workday_end"`
+	Buttons                 json.RawMessage     `json:"buttons"`
+	TeamLabel               string              `json:"team_label"`
+	SeverityLabel           string              `json:"severity_label"`
+	SeverityMapping         []SeverityMapping   `json:"severity_mapping"`
+	SeverityStyles          []SeverityStyle     `json:"severity_styles"`
+	InstanceLabels          []string            `json:"instance_labels"`
+	Retention               retentionView       `json:"retention"`
+	TOTPRequired            string              `json:"totp_required"`
+	OIDCTokenGraceSeconds   int64               `json:"oidc_token_grace_seconds"`
+	OutgoingHeartbeat       heartbeatView       `json:"outgoing_heartbeat"`
 	// NotificationRules are diffed rule by rule: /notification_rules/normal and /notification_rules/important.
 	NotificationRules notificationrules.Set `json:"notification_rules"`
 	DirectMessages    bool                  `json:"direct_messages"`
@@ -747,7 +823,9 @@ type heartbeatView struct {
 func viewOf(o Organization) view {
 	set, _ := json.Marshal(o.Buttons) // booleans, strings and numbers only
 	return view{
-		Name: o.Name, TimeZone: o.TimeZone, WorkdayStart: o.WorkdayStart, WeekStart: o.WeekStart,
+		DefaultMessageProfileID: o.DefaultMessageProfileID, MessageStatusStyles: o.MessageStatusStyles,
+		MessageLabelExclusions: o.MessageLabelExclusions,
+		Name:                   o.Name, TimeZone: o.TimeZone, WorkdayStart: o.WorkdayStart, WeekStart: o.WeekStart,
 		WorkingDays: o.WorkingDays, WorkdayEnd: o.WorkdayEnd, SeverityLabel: o.SeverityLabel,
 		SeverityMapping: o.SeverityMapping, SeverityStyles: o.SeverityStyles, InstanceLabels: o.InstanceLabels, Buttons: set,
 		TeamLabel: o.TeamLabel,
@@ -1023,4 +1101,50 @@ func validateTeamLabel(label *string) *FieldError {
 			Detail: "An Internal alert sets the label " + *label + " itself; choose another Team label."}
 	}
 	return nil
+}
+
+// Label exclusions address the keys Alertmanager can supply, including keys
+// with punctuation as in routing.validLabelName. Only * is a wildcard.
+func validLabelMask(mask string) bool {
+	if mask == "" || !utf8.ValidString(mask) {
+		return false
+	}
+	for _, r := range mask {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || strings.ContainsRune("{}!=~,\\\"'`[]?", r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateMessageStyles(styles MessageStatusStyles) *FieldError {
+	for _, entry := range []struct {
+		name  string
+		style StatusStyle
+	}{
+		{"firing", styles.Firing}, {"acknowledged", styles.Acknowledged}, {"snoozed", styles.Snoozed},
+		{"resolved", styles.Resolved}, {"storm", styles.Storm},
+	} {
+		pointer := "/message_status_styles/" + entry.name
+		if !validStatusEmoji(entry.style.Emoji) {
+			return &FieldError{pointer + "/emoji", CodeInvalidFormat, "Use a single status emoji of at most eight Unicode code points."}
+		}
+		if !hexColour.MatchString(entry.style.Color) {
+			return &FieldError{pointer + "/color", CodeInvalidFormat, "Use a CSS hex colour such as #d32f2f."}
+		}
+	}
+	return nil
+}
+
+// Bridge v1 counts code points. A status uses one emoji sequence: a flag,
+// keycap, base with optional presentation or skin tone, or joined components.
+// The generated classes exclude components that cannot stand alone.
+const emojiUnit = "(?:" + emojiBase + "\ufe0f?|" + emojiModifierBase + "[\U0001f3fb-\U0001f3ff])"
+
+var statusEmoji = regexp.MustCompile("^(?:" + emojiFlags + "|[#*0-9]\ufe0f?\u20e3|" +
+	"\U0001f3f4[\U000e0061-\U000e007a]{5}\U000e007f|" +
+	emojiUnit + "(?:\u200d(?:" + emojiUnit + "|[\U0001f9b0-\U0001f9b3]))*)$")
+
+func validStatusEmoji(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= 8 && statusEmoji.MatchString(s)
 }

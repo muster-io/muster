@@ -11,6 +11,7 @@ import (
 	"github.com/oapi-codegen/nullable"
 
 	"github.com/muster-io/muster/internal/api/gen"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
@@ -27,7 +28,7 @@ func (s *Server) GetOrganization(ctx context.Context, _ gen.GetOrganizationReque
 		return nil, err
 	}
 	tag := etag(o.Version)
-	return gen.GetOrganization200JSONResponse{Body: organizationOf(o),
+	return gen.GetOrganization200JSONResponse{Body: s.visibleOrganization(ctx, o),
 		Headers: gen.GetOrganization200ResponseHeaders{ETag: &tag}}, nil
 }
 
@@ -49,12 +50,25 @@ func (s *Server) UpdateOrganization(ctx context.Context, req gen.UpdateOrganizat
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
+	b := req.Body
+	if b.DefaultMessageProfileId != nil || b.MessageStatusStyles != nil || b.MessageLabelExclusions != nil {
+		if s.messageProfiles == nil {
+			return nil, errNotImplemented
+		}
+		id, err := identity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if b.DefaultMessageProfileId != nil && !id.Can(auth.Permission(gen.MessageProfilesRead)) {
+			return nil, forbidden(gen.MessageProfilesRead)
+		}
+	}
 	o, err := s.organization.Update(ctx, r.Actor, r.Transport, r.Address, version, inputOf(*req.Body))
 	if err != nil {
 		return nil, err
 	}
 	tag := etag(o.Version)
-	return gen.UpdateOrganization200JSONResponse{Body: organizationOf(o),
+	return gen.UpdateOrganization200JSONResponse{Body: s.visibleOrganization(ctx, o),
 		Headers: gen.UpdateOrganization200ResponseHeaders{ETag: &tag}}, nil
 }
 
@@ -71,6 +85,27 @@ func (s *Server) GetKeyring(ctx context.Context, _ gen.GetKeyringRequestObject) 
 			MissingOn: k.MissingOn, Needed: k.Needed, Removable: k.Removable, State: gen.KeyringKeyState(k.State)})
 	}
 	return gen.GetKeyring200JSONResponse(out), nil
+}
+
+func messageStylesOf(styles organization.MessageStatusStyles) gen.MessageStatusStyles {
+	style := func(st organization.StatusStyle) gen.StatusStyle {
+		return gen.StatusStyle{Emoji: st.Emoji, Color: st.Color}
+	}
+	return gen.MessageStatusStyles{Firing: style(styles.Firing), Acknowledged: style(styles.Acknowledged),
+		Snoozed: style(styles.Snoozed), Resolved: style(styles.Resolved), Storm: style(styles.Storm)}
+}
+
+// The basic Organization read remains available without catalogue access.
+func (s *Server) visibleOrganization(ctx context.Context, o organization.Organization) gen.Organization {
+	out := organizationOf(o)
+	if s.messageProfiles != nil && o.DefaultMessageProfileID != "" {
+		if id, err := identity(ctx); err == nil && id.Can(auth.Permission(gen.MessageProfilesRead)) {
+			out.DefaultMessageProfileId = &o.DefaultMessageProfileID
+			out.MessageStatusStyles = new(messageStylesOf(o.MessageStatusStyles))
+			out.MessageLabelExclusions = &o.MessageLabelExclusions
+		}
+	}
+	return out
 }
 
 // organizationOf is the API form of the organization resource; critical_is_urgent is always true from 0.2.0
@@ -144,6 +179,7 @@ func secretStatusOf(st organization.SecretState) gen.SecretStatus {
 // ignored from 0.2.0 (C-26.FR-10).
 func inputOf(b gen.UpdateOrganizationJSONRequestBody) organization.Input {
 	in := organization.Input{
+		DefaultMessageProfileID: b.DefaultMessageProfileId, MessageLabelExclusions: b.MessageLabelExclusions,
 		Name: b.Name, TimeZone: b.TimeZone, WorkdayStart: b.WorkdayStart, SeverityLabel: b.SeverityLabel,
 		InstanceLabels:        b.InstanceLabels,
 		TOTPRequired:          organization.TOTPPolicy(b.TotpRequired),
@@ -156,6 +192,13 @@ func inputOf(b gen.UpdateOrganizationJSONRequestBody) organization.Input {
 		HeartbeatURL:      secretInputOf(b.OutgoingHeartbeat.Url),
 		NotificationRules: ruleSetInputOf(b.NotificationRules), DirectMessages: b.DirectMessages,
 		ManagedBy: managedByIn(b.ManagedBy),
+	}
+	if styles := b.MessageStatusStyles; styles != nil {
+		style := func(st gen.StatusStyleInput) organization.StatusStyle {
+			return organization.StatusStyle{Emoji: st.Emoji, Color: st.Color}
+		}
+		in.MessageStatusStyles = &organization.MessageStatusStyles{Firing: style(styles.Firing), Acknowledged: style(styles.Acknowledged),
+			Snoozed: style(styles.Snoozed), Resolved: style(styles.Resolved), Storm: style(styles.Storm)}
 	}
 	if b.WorkingDays != nil {
 		days := make([]string, len(*b.WorkingDays))

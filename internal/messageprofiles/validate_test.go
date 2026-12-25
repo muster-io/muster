@@ -35,6 +35,15 @@ func TestDraftFieldPointers(t *testing.T) {
 		{"/document/blocks/3/settings/limit", func(d *Draft) { d.Document.Blocks[3].Settings["limit"] = 0.5 }},
 		{"/document/blocks/3/settings/limit", func(d *Draft) { d.Document.Blocks[3].Settings["limit"] = 21 }},
 		{"/document/blocks/4/settings/rules/0", func(d *Draft) { d.Document.Blocks[4].Settings = map[string]any{"rules": []string{alertsID}} }},
+		{"/document/blocks/1/settings/source", func(d *Draft) { d.Document.Blocks[1].Settings["source"] = "bogus" }},
+		{"/document/blocks/1/settings/distinct_values", func(d *Draft) { d.Document.Blocks[1].Settings["distinct_values"] = "bogus" }},
+		{"/document/blocks/3/settings/single", func(d *Draft) { d.Document.Blocks[3].Settings["single"] = "bogus" }},
+		{"/document/blocks/3/settings/order", func(d *Draft) { d.Document.Blocks[3].Settings["order"] = "bogus" }},
+		{"/document/blocks/4/settings/placement", func(d *Draft) { d.Document.Blocks[4].Settings = map[string]any{"placement": "bogus"} }},
+		{"/document/thread/resolved_order", func(d *Draft) { d.Document.Thread = map[string]any{"resolved_order": "bogus"} }},
+		{"/document/profile_channels/slack/changes/0/settings/resolved_style", func(d *Draft) {
+			d.Document.ProfileChannels = map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: map[string]any{"resolved_style": "bogus"}}}}}
+		}},
 		{"/route_override/order/0", func(d *Draft) { d.Route.Order = []string{buttonsID} }},
 		{"/route_override/order/1", func(d *Draft) { d.Route.Order = []string{labelsID, labelsID} }},
 		{"/route_override/changes/0/id", func(d *Draft) { d.Route.Changes = []Change{{ID: textID}} }},

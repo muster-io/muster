@@ -5678,6 +5678,14 @@ func (s *probeOrgSettings) GetSettings(context.Context, int64) (orgdb.GetSetting
 		NotificationRules: []byte(`{"normal": [{"kind": "mention"}], "important": [{"kind": "mention"}]}`)}, nil
 }
 
+func (*probeOrgSettings) LockDefaultProfile(context.Context, orgdb.LockDefaultProfileParams) (int64, error) {
+	return 0, pgx.ErrNoRows
+}
+
+func (*probeOrgSettings) HasPresentationOverrides(context.Context, int64) (bool, error) {
+	return false, nil
+}
+
 func (s *probeOrgSettings) LockSettings(context.Context, int64) (int64, error) { return s.version, nil }
 
 func (s *probeOrgSettings) GetOutgoingHeartbeatSecrets(context.Context, int64) (

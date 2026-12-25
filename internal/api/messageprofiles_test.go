@@ -5,12 +5,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/organization"
 )
 
 const (
@@ -19,6 +22,11 @@ const (
 )
 
 type fakeProfiles struct {
+	created      []messageprofiles.Creation
+	updated      []messageprofiles.Input
+	version      *int64
+	by           messageprofiles.Requester
+	writeErr     error
 	page         messageprofiles.Page
 	profile      messageprofiles.Profile
 	after        int64
@@ -120,5 +128,129 @@ func TestMessageProfilePermissionAndActivation(t *testing.T) {
 		if a := x.as(t, fullToken, http.MethodGet, path, ""); a.status != http.StatusForbidden {
 			t.Errorf("profile reader got %d on %s", a.status, path)
 		}
+	}
+}
+
+func (f *fakeProfiles) Create(_ context.Context, r messageprofiles.Requester, in messageprofiles.Creation) (messageprofiles.Profile, error) {
+	f.by = r
+	f.created = append(f.created, in)
+	return f.profile, f.writeErr
+}
+
+func (f *fakeProfiles) Update(_ context.Context, r messageprofiles.Requester, id string, version *int64, in messageprofiles.Input) (messageprofiles.Profile, error) {
+	f.by, f.version = r, version
+	f.updated = append(f.updated, in)
+	if id != f.profile.PublicID {
+		return messageprofiles.Profile{}, messageprofiles.ErrNotFound
+	}
+	return f.profile, f.writeErr
+}
+
+func TestMessageProfileWritePermissions(t *testing.T) {
+	const doc = `{"name":"Test","document":{"blocks":[{"kind":"heading","id":"MB0000000000AA","settings":{}}]}}`
+	const copyBody = `{"name":"Copy","source_id":"MP0000000000AA","source_etag":"\"3\""}`
+	const url = profilesURL + "/" + compactID
+	for _, tok := range []string{fullToken, serviceToken} {
+		x, tokens, _, _ := newTokensAPI(t)
+		token := tokens.idents[tok]
+		f := &fakeProfiles{profile: messageprofiles.Profile{ContentRevision: 1, FormatVersion: 1, Summary: messageprofiles.Summary{PublicID: compactID, Version: 3, Name: "Private"}}}
+		post := func(body string) answer { return x.as(t, tok, http.MethodPost, profilesURL, body) }
+		put := func(body string) answer { return x.as(t, tok, http.MethodPut, url, body, "If-Match", `"3"`) }
+		token.Permissions = []auth.Permission{"message-profiles:write", "message-profiles:read"}
+		if a := post(doc); a.status != 501 || put("{}").status != 501 {
+			t.Fatalf("outside development: %d %s", a.status, a.body)
+		}
+		x.srv.messageProfiles = f
+		for _, permission := range []auth.Permission{"message-profiles:read", "message-profiles:write"} {
+			token.Permissions = []auth.Permission{permission}
+			denied := []answer{put(`{"name":"Renamed"}`), post(copyBody)}
+			if permission == "message-profiles:read" {
+				denied = append(denied, post(doc))
+			}
+			for _, a := range denied {
+				if a.status != 403 || a.header.Get("ETag") != "" || strings.Contains(string(a.body), "Private") {
+					t.Fatalf("only %s: %d %s", permission, a.status, a.body)
+				}
+			}
+		}
+		if len(f.created)+len(f.updated)+f.reads != 0 {
+			t.Fatal("partial permissions reached the service")
+		}
+		if a := post(doc); a.status != 201 || a.header.Get("Location") != url || a.header.Get("ETag") != `"3"` || len(f.created) != 1 || f.created[0].Document == nil {
+			t.Fatalf("from scratch: %d %s", a.status, a.body)
+		}
+		token.Permissions = []auth.Permission{"message-profiles:write", "message-profiles:read", "link-rules:read"}
+		if a := post(copyBody); a.status != 201 || f.created[1].SourceID != compactID || *f.created[1].SourceVersion != 3 || !f.by.CanReadRules {
+			t.Fatalf("copy: %d %s", a.status, a.body)
+		}
+		if a := x.as(t, tok, http.MethodPut, url, "{}"); a.status != 428 {
+			t.Errorf("without If-Match: %d", a.status)
+		}
+		if a := put(`{"name":"Renamed","managed_by":null,"owning_team_id":null}`); a.status != 200 || a.header.Get("ETag") != `"3"` ||
+			len(f.updated) != 1 || !f.updated[0].ManagedBy.Given || f.updated[0].ManagedBy.Value != nil || *f.updated[0].OwningTeamID != "" || *f.version != 3 {
+			t.Fatalf("update: %d %s", a.status, a.body)
+		}
+		if a := put(`{"managed_by":"Bad"}`); a.status != 422 || !strings.Contains(string(a.body), "/managed_by") {
+			t.Fatalf("mark: %d %s", a.status, a.body)
+		}
+		if a := post(strings.Replace(copyBody, `\"3\"`, "stale", 1)); a.status != 412 {
+			t.Fatalf("source ETag: %d %s", a.status, a.body)
+		}
+	}
+}
+
+func TestMessageProfileWriteProblemsAndRoundTrip(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"message-profiles:write", "message-profiles:read"}
+	const path = profilesURL + "/" + compactID
+	f := &fakeProfiles{profile: messageprofiles.Profile{ContentRevision: 1, FormatVersion: 1, Summary: messageprofiles.Summary{PublicID: compactID, Version: 3}}}
+	x.srv.messageProfiles = f
+	put := func(body string) answer { return x.as(t, fullToken, http.MethodPut, path, body, "If-Match", "*") }
+	const body = `{"document":{"blocks":[{"kind":"heading","id":"MB0000000000AA","settings":{}}],
+		"thread":{"limit":3},"ack_timeout_notice":"{{ .AlertGroup.Title }}",
+		"profile_channels":{"slack":{"blocks":[{"id":"MB0000000000AB","kind":"custom_text","settings":{"text":"hi"}}],
+		"thread":{"limit":5},"reset_thread":["order"],"order":["MB0000000000AB"],
+		"changes":[{"id":"MB0000000000AB","after":"MB0000000000AC","before":"MB0000000000AD","settings":{"enabled":false},"reset":["text"]}]}}}}`
+	if a := put(body); a.status != 200 {
+		t.Fatalf("document: %d %s", a.status, a.body)
+	}
+	f.profile.Document = *f.updated[0].Document
+	a := x.as(t, fullToken, http.MethodGet, path, "")
+	var want map[string]any
+	if err := json.Unmarshal([]byte(body), &want); err != nil {
+		t.Fatal(err)
+	}
+	if a.status != 200 || !reflect.DeepEqual(a.json(t)["document"], want["document"]) {
+		t.Fatalf("round trip: %s", a.body)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+		detail string
+	}{
+		{messageprofiles.ErrBuiltinImmutable, 409, "builtin_immutable"},
+		{messageprofiles.ErrNameTaken, 409, "name_taken"},
+		{messageprofiles.ErrVersionMismatch, 412, "precondition-failed"},
+		{messageprofiles.ErrRuleRead, 403, "link-rules:read"},
+		{organization.ErrProfileImpactRequired, 409, "profile_impact_required"},
+		{&messageprofiles.FieldError{Pointer: "/document/ack_timeout_notice", Code: "template_syntax", Line: 2, Column: 9}, 422, `"line":2`},
+	} {
+		f.writeErr = tc.err
+		if a = put("{}"); a.status != tc.status || a.header.Get("ETag") != "" || !strings.Contains(string(a.body), tc.detail) {
+			t.Errorf("want %d %s: %d %s", tc.status, tc.detail, a.status, a.body)
+		}
+	}
+}
+
+func TestMessageProfileSavedChannelPreview(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"message-profiles:read", "templates:preview"}
+	x.srv.messageProfiles = &fakeProfiles{profile: messageprofiles.Profile{Summary: messageprofiles.Summary{PublicID: compactID, Version: 3},
+		Document: messageprofiles.Document{Blocks: []messageprofiles.Block{{ID: "MB0000000000AA", Kind: "heading"}},
+			ProfileChannels: map[string]messageprofiles.Override{"slack": {Blocks: []messageprofiles.Block{{ID: "MB0000000000AB", Kind: "links",
+				Settings: map[string]any{"rules": []any{"KR0000000000AA"}}}}}}}}}
+	a := x.as(t, fullToken, http.MethodPost, "/api/v1/message-profile-previews", `{"channel":"slack","profile_id":"`+compactID+`"}`)
+	if a.status != http.StatusForbidden || !strings.Contains(string(a.body), "link-rules:read") {
+		t.Fatalf("saved channel: %d %s", a.status, a.body)
 	}
 }

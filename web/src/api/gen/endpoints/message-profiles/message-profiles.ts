@@ -23,6 +23,8 @@ import type {
 
 import type {
   BadRequestResponse,
+  ConflictResponse,
+  CreateMessageProfileInput,
   ForbiddenResponse,
   ListMessageProfilesParams,
   MessageProfile,
@@ -32,9 +34,11 @@ import type {
   NotFoundResponse,
   NotImplementedResponse,
   PreconditionFailedResponse,
+  PreconditionRequiredResponse,
   TooManyRequestsResponse,
   UnauthorizedResponse,
-  UnprocessableResponse
+  UnprocessableResponse,
+  UpdateMessageProfileInput
 } from '../../model';
 
 import { apiFetch } from '../../../../lib/api';
@@ -167,7 +171,102 @@ export function useListMessageProfiles<TData = Awaited<ReturnType<typeof listMes
 
 
 
-export const getGetMessageProfileUrl = (profileId: string,) => {
+export const getCreateMessageProfileUrl = () => {
+
+
+
+
+  return `/api/v1/message-profiles`
+}
+
+/**
+ * Available in development mode during the transition. Requires message-profiles:write.
+ * Supply either an independent document or source_id. Copying additionally requires
+ * message-profiles:read and rewrites every internal block ID and reference. A copy starts
+ * with its own name, owner, management mark and content revision. An optional source_etag
+ * checks the source revision. A missing or foreign source returns 404.
+ * The complete document and its enabled templates are checked before saving. Explicit Link
+ * rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+ * 422 at the offending field. A name already in use returns 409 name_taken.
+ * @summary Create or copy a Message profile
+ */
+export const createMessageProfile = async (createMessageProfileInput: CreateMessageProfileInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageProfile> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageProfile>(getCreateMessageProfileUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(createMessageProfileInput)
+  }
+);}
+
+
+
+
+
+export const getCreateMessageProfileMutationKey = () => ['createMessageProfile'] as const;
+
+export const getCreateMessageProfileMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageProfile>>, TError,CreateMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createMessageProfile>>, TError,CreateMessageProfileMutationVariables, TContext> => {
+
+const mutationKey = getCreateMessageProfileMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createMessageProfile>>, CreateMessageProfileMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  createMessageProfile(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateMessageProfileMutationResult = NonNullable<Awaited<ReturnType<typeof createMessageProfile>>>
+    export type CreateMessageProfileMutationBody = CreateMessageProfileInput
+    export type CreateMessageProfileMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type CreateMessageProfileMutationVariables = {data: CreateMessageProfileInput}
+
+    /**
+ * @summary Create or copy a Message profile
+ */
+export const useCreateMessageProfile = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createMessageProfile>>, TError,CreateMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof createMessageProfile>>,
+        TError,
+        CreateMessageProfileMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreateMessageProfileMutationOptions(options), queryClient);
+    }
+    export const getGetMessageProfileUrl = (profileId: string,) => {
 
 
 
@@ -268,7 +367,104 @@ export function useGetMessageProfile<TData = Awaited<ReturnType<typeof getMessag
 
 
 
-export const getPreviewMessageProfileUrl = () => {
+export const getUpdateMessageProfileUrl = (profileId: string,) => {
+
+
+
+
+  return `/api/v1/message-profiles/${profileId}`
+}
+
+/**
+ * Available in development mode during the transition. Requires both message-profiles:write
+ * and message-profiles:read because the response includes the saved document even for a rename.
+ * Omitted fields are unchanged. A document replaces all saved presentation settings. A content
+ * change increments content_revision. A rename or management mark changes only the ETag.
+ * A no-op preserves both. A built-in returns 409 builtin_immutable. An ownership transfer or
+ * deletion that would reset dependent overrides returns 409 profile_impact_required.
+ * The complete document and its enabled templates are checked before saving. Explicit Link
+ * rule IDs require link-rules:read. Invalid settings or an unavailable owning Team return
+ * 422 at the offending field. A name already in use returns 409 name_taken.
+ * @summary Edit a custom Message profile
+ */
+export const updateMessageProfile = async (profileId: string,
+    updateMessageProfileInput: UpdateMessageProfileInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageProfile> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageProfile>(getUpdateMessageProfileUrl(profileId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(updateMessageProfileInput)
+  }
+);}
+
+
+
+
+
+export const getUpdateMessageProfileMutationKey = () => ['updateMessageProfile'] as const;
+
+export const getUpdateMessageProfileMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMessageProfile>>, TError,UpdateMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateMessageProfile>>, TError,UpdateMessageProfileMutationVariables, TContext> => {
+
+const mutationKey = getUpdateMessageProfileMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateMessageProfile>>, UpdateMessageProfileMutationVariables> = (props) => {
+          const {profileId,data} = props ?? {};
+
+          return  updateMessageProfile(profileId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateMessageProfileMutationResult = NonNullable<Awaited<ReturnType<typeof updateMessageProfile>>>
+    export type UpdateMessageProfileMutationBody = UpdateMessageProfileInput
+    export type UpdateMessageProfileMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type UpdateMessageProfileMutationVariables = {profileId: string;data: UpdateMessageProfileInput}
+
+    /**
+ * @summary Edit a custom Message profile
+ */
+export const useUpdateMessageProfile = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | UnprocessableResponse | PreconditionRequiredResponse | TooManyRequestsResponse | NotImplementedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMessageProfile>>, TError,UpdateMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof updateMessageProfile>>,
+        TError,
+        UpdateMessageProfileMutationVariables,
+        TContext
+      > => {
+      return useMutation(getUpdateMessageProfileMutationOptions(options), queryClient);
+    }
+    export const getPreviewMessageProfileUrl = () => {
 
 
 

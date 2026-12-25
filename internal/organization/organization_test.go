@@ -219,16 +219,17 @@ func TestCurrentErrors(t *testing.T) {
 // fakeSettings is the organization resource and the outbound address policy in memory; fail makes the named method
 // fail.
 type fakeSettings struct {
-	row       dbgen.GetSettingsRow
-	secrets   dbgen.GetOutgoingHeartbeatSecretsRow
-	updates   []dbgen.UpdateSettingsParams
-	audit     []auditdb.InsertAuditEntryParams
-	hints     []db.Hint
-	policy    dbgen.GetOutboundPolicySettingsRow
-	policyUps []dbgen.UpdateOutboundPolicyParams
-	notified  []int64
-	values    []dbgen.ListSeverityValuesRow
-	valueArgs []dbgen.ListSeverityValuesParams
+	hasOverrides bool
+	row          dbgen.GetSettingsRow
+	secrets      dbgen.GetOutgoingHeartbeatSecretsRow
+	updates      []dbgen.UpdateSettingsParams
+	audit        []auditdb.InsertAuditEntryParams
+	hints        []db.Hint
+	policy       dbgen.GetOutboundPolicySettingsRow
+	policyUps    []dbgen.UpdateOutboundPolicyParams
+	notified     []int64
+	values       []dbgen.ListSeverityValuesRow
+	valueArgs    []dbgen.ListSeverityValuesParams
 	// buttonUpdates are the open_group_updates rows organization_buttons, and woken the notifications on their channel.
 	buttonUpdates []dbgen.InsertOrganizationUpdateParams
 	woken         []string
@@ -273,6 +274,19 @@ func (s *fakeSettings) GetSettings(_ context.Context, orgID int64) (dbgen.GetSet
 	return s.row, nil
 }
 
+func (s *fakeSettings) LockDefaultProfile(_ context.Context, arg dbgen.LockDefaultProfileParams) (int64, error) {
+	if arg.OrgID != 7 || arg.PublicID != "MP0000000000AB" {
+		return 0, pgx.ErrNoRows
+	}
+	return 42, s.fail["LockDefaultProfile"]
+}
+func (s *fakeSettings) HasPresentationOverrides(_ context.Context, orgID int64) (bool, error) {
+	if orgID != 7 {
+		return false, pgx.ErrNoRows
+	}
+	return s.hasOverrides, s.fail["HasPresentationOverrides"]
+}
+
 func (s *fakeSettings) LockSettings(context.Context, int64) (int64, error) {
 	return s.row.Version, s.fail["LockSettings"]
 }
@@ -291,6 +305,15 @@ func (s *fakeSettings) UpdateSettings(_ context.Context, arg dbgen.UpdateSetting
 	s.row.WorkdayStart, s.row.WeekStart = arg.WorkdayStart, arg.WeekStart
 	s.row.WorkingDays, s.row.WorkdayEnd = arg.WorkingDays, arg.WorkdayEnd
 	s.row.SeverityMapping, s.row.SeverityStyles = arg.SeverityMapping, arg.SeverityStyles
+	if arg.DefaultMessageProfileID.Valid && arg.DefaultMessageProfileID.Int64 == 42 {
+		s.row.DefaultProfile = "MP0000000000AB"
+	}
+	if arg.MessageLabelExclusions != nil {
+		s.row.MessageLabelExclusions = arg.MessageLabelExclusions
+	}
+	if arg.MessageStatusStyles != nil {
+		s.row.MessageStatusStyles = arg.MessageStatusStyles
+	}
 	s.row.InstanceLabels = arg.InstanceLabels
 	s.row.RetentionStoredSnapshotsDays = arg.RetentionStoredSnapshotsDays
 	s.row.RetentionAlertDetailsDays = arg.RetentionAlertDetailsDays
@@ -1588,5 +1611,112 @@ func TestDirectMessages(t *testing.T) {
 	got, err = svc.Update(t.Context(), actor, audit.TransportAPI, netip.Addr{}, &got.Version, in)
 	if err != nil || got.DirectMessages {
 		t.Fatalf("omitted setting = %t, %v", got.DirectMessages, err)
+	}
+}
+
+func TestOrganizationPresentationSettings(t *testing.T) {
+	ctx := t.Context()
+	s := newFakeSettings(t)
+	s.row.DefaultProfile = "MP0000000000AA"
+	s.row.MessageLabelExclusions = []string{}
+	st := StatusStyle{Emoji: "🔴", Color: "#d32f2f"}
+	styles := MessageStatusStyles{Firing: st, Acknowledged: st, Snoozed: st, Resolved: st, Storm: st}
+	s.row.MessageStatusStyles, _ = json.Marshal(styles)
+	c := clock.NewManual(t0)
+	svc := NewService(7, s, audit.NewWriter(logging.New(&bytes.Buffer{}, logging.LevelInfo), c), c)
+	first, err := svc.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := inputOf(first)
+	in.DefaultMessageProfileID = new("mp0000000000ab")
+	in.MessageLabelExclusions = &[]string{"pod_*", "instance", "*secret*", "app-name", "k8s.app", "app.kubernetes.io/name", "k8s.*", "русский.ключ", "*"}
+	styles.Storm = StatusStyle{Emoji: "⛈️", Color: "#ff00aa"}
+	in.MessageStatusStyles = &styles
+	update := func(in Input) (Organization, error) {
+		return svc.Update(ctx, actor, audit.TransportUI, netip.Addr{}, &first.Version, in)
+	}
+	for _, tc := range []struct {
+		pointer string
+		change  func(*Input)
+	}{
+		{"/default_message_profile_id", func(i *Input) { i.DefaultMessageProfileID = new("bad") }},
+		{"/default_message_profile_id", func(i *Input) { i.DefaultMessageProfileID = new("MP0000000000AC") }},
+		{"/message_status_styles/firing/emoji", func(i *Input) { i.MessageStatusStyles.Firing.Emoji = "" }},
+		{"/message_status_styles/acknowledged/emoji", func(i *Input) { i.MessageStatusStyles.Acknowledged.Emoji = "OK" }},
+		{"/message_status_styles/snoozed/emoji", func(i *Input) { i.MessageStatusStyles.Snoozed.Emoji = strings.Repeat("🌩", 9) }},
+		{"/message_status_styles/resolved/emoji", func(i *Input) { i.MessageStatusStyles.Resolved.Emoji = "\ufffd" }},
+		{"/message_status_styles/storm/emoji", func(i *Input) { i.MessageStatusStyles.Storm.Emoji = "❗🔥" }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"a\x00b"} }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{""} }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"a b"} }},
+		{"/message_status_styles/resolved/color", func(i *Input) { i.MessageStatusStyles.Resolved.Color = "#abc" }},
+		{"/message_label_exclusions/0", func(i *Input) { i.MessageLabelExclusions = &[]string{"[pat]"} }},
+		{"/message_label_exclusions/1", func(i *Input) { i.MessageLabelExclusions = &[]string{"pod", "pod"} }},
+	} {
+		bad := in
+		bad.MessageStatusStyles = new(styles)
+		tc.change(&bad)
+		_, err := update(bad)
+		if fe, ok := errors.AsType[*FieldError](err); !ok || fe.Pointer != tc.pointer {
+			t.Errorf("want %s, got %v", tc.pointer, err)
+		}
+	}
+	s.hasOverrides = true
+	if _, err := update(in); !errors.Is(err, ErrProfileImpactRequired) {
+		t.Fatalf("dependent overrides: %v", err)
+	}
+	s.hasOverrides = false
+	for _, method := range []string{"LockDefaultProfile", "HasPresentationOverrides", "InsertAuditEntry"} {
+		failed := errors.New("database failure")
+		s.fail[method] = failed
+		if _, err := update(in); !errors.Is(err, failed) {
+			t.Errorf("%s: %v", method, err)
+		}
+		delete(s.fail, method)
+	}
+	if len(s.audit)+len(s.updates)+len(s.hints) != 0 || s.row.Version != 1 {
+		t.Fatal("a failed save changed the Organization")
+	}
+	got, err := update(in)
+	if err != nil || got.DefaultMessageProfileID != "MP0000000000AB" || got.MessageStatusStyles != styles ||
+		!slices.Equal(got.MessageLabelExclusions, *in.MessageLabelExclusions) || len(s.audit) != 1 || len(s.updates) != 1 {
+		t.Fatalf("saved %+v, %v", got, err)
+	}
+	diff := markDiff(t, s.audit[0])
+	var paths []string
+	for _, d := range diff {
+		paths = append(paths, d.Pointer)
+	}
+	if !slices.Equal(paths, []string{"/default_message_profile_id", "/message_status_styles/storm/emoji", "/message_status_styles/storm/color", "/message_label_exclusions"}) || diff[1].Before != st.Emoji || diff[1].After != styles.Storm.Emoji {
+		t.Errorf("diff %+v", diff)
+	}
+	if _, err := svc.Update(ctx, actor, audit.TransportUI, netip.Addr{}, &got.Version, in); err != nil || len(s.audit) != 1 {
+		t.Errorf("no-op: %v", err)
+	}
+	legacy := inputOf(got)
+	legacy.Name = "Renamed"
+	again, err := svc.Update(ctx, actor, audit.TransportAPI, netip.Addr{}, &got.Version, legacy)
+	if err != nil || again.DefaultMessageProfileID != got.DefaultMessageProfileID || again.MessageStatusStyles != styles ||
+		!slices.Equal(again.MessageLabelExclusions, *in.MessageLabelExclusions) {
+		t.Fatalf("legacy input: %+v, %v", again, err)
+	}
+	legacy.MessageLabelExclusions = &[]string{}
+	cleared, err := svc.Update(ctx, actor, audit.TransportAPI, netip.Addr{}, &again.Version, legacy)
+	if err != nil || cleared.MessageLabelExclusions == nil || len(cleared.MessageLabelExclusions) != 0 || len(s.buttonUpdates) != 0 {
+		t.Errorf("clear exclusions: %+v, %v", cleared, err)
+	}
+}
+
+func TestOneStatusEmoji(t *testing.T) {
+	for _, s := range []string{"🔴", "⛈", "‼️", "☝🏽", "✅", "1️⃣", "🇺🇸", "👩🏿‍💻", "👩‍🦰", "👩‍❤️‍💋‍👩"} {
+		if !validStatusEmoji(s) {
+			t.Errorf("rejected %q", s)
+		}
+	}
+	for _, s := range []string{"", "abc", "1", "\ufffd", "🌩🌩", "‼️❗", "🎉🏿", "🏽", "🔥\u200d", "\u200d🔥", "🦰", "🇦", "🇦🇦", "🇺 ", "\u26c8\ufe0f\ufe0f", "👩🏿‍❤️‍💋‍👩"} {
+		if validStatusEmoji(s) {
+			t.Errorf("accepted %q", s)
+		}
 	}
 }

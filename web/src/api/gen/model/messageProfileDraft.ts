@@ -12,7 +12,8 @@ import type { ProfileOverride } from './profileOverride';
 import type { PublicId } from './publicId';
 
 /**
- * Supply document, profile_id or both. A document replaces the common blocks for this preview only.
+ * Supply document, profile_id or both. A document replaces the saved presentation for this preview only.
+ * Explicit draft thread and profile_channels replace the corresponding document fields.
  * A draft based on a saved profile with changed common blocks must include its profile_etag.
  * A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
  * values returned by the individual reads. Omit event to preview the Root message.

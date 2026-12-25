@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,5 +135,67 @@ func TestListAuditLog(t *testing.T) {
 	fl.err = errors.New("boom")
 	if a = x.call(t, http.MethodGet, "/api/v1/audit-log", "", "Cookie", auditorCookie); a.status != http.StatusInternalServerError {
 		t.Errorf("a failed list = %d", a.status)
+	}
+}
+
+// TestMessageProfileAuditAccess reads the same immutable page with narrowed
+// personal and Service account tokens, then with both rights. A legacy
+// Organization change in the same transaction stays visible throughout.
+func TestMessageProfileAuditAccess(t *testing.T) {
+	const path = "/api/v1/audit-log"
+	for _, token := range []string{fullToken, serviceToken} {
+		x, tokens, _, _ := newTokensAPI(t)
+		reader := &fakeAuditLog{page: audit.Page{Next: &audit.Cursor{At: t0, ID: 45}, Entries: []audit.Listed{
+			{PublicID: "AE0000000000AA", At: t0, Actor: audit.ListedActor{Kind: audit.ActorUser, PublicID: "SRAAAAAAAAAAAA", Name: "Author"}, Transport: audit.TransportAPI, Action: "message_profile.updated",
+				ResourceType: "message_profile", ResourceID: compactID, ResourceName: "Hidden profile",
+				Diff:    []audit.Change{{Pointer: "/document", Before: "old template", After: "new template"}, {Pointer: "/managed_by", After: "terraform"}},
+				Details: map[string]any{"source": "hidden source"}},
+			{PublicID: "AE0000000000AB", At: t0, Actor: audit.ListedActor{Kind: audit.ActorUser, PublicID: "SRAAAAAAAAAAAA", Name: "Author"}, Transport: audit.TransportAPI, Action: "organization.updated",
+				ResourceType: "organization", ResourceID: "RG0000000000AA", ResourceName: "Visible",
+				Diff: []audit.Change{{Pointer: "/name", Before: "Old org", After: "New org"},
+					{Pointer: "/default_message_profile_id", After: compactID}, {Pointer: "/message_status_styles/firing/emoji", After: "👋"},
+					{Pointer: "/message_label_exclusions", After: []string{"private*"}}, {Pointer: "/managed_by", After: "visible-manager"}},
+				Details: map[string]any{"message_status_styles": "hidden palette", "count": 1}},
+		}}}
+		x.srv.auditLog = reader
+		id := tokens.idents[token]
+		id.Permissions = []auth.Permission{"audit-log:read"}
+		get := func(q string) answer { return x.as(t, token, http.MethodGet, path+q, "") }
+		a := get("")
+		if a.status != http.StatusOK || a.json(t)["next_cursor"] == nil {
+			t.Fatalf("narrow token: %d %s", a.status, a.body)
+		}
+		items := a.json(t)["items"].([]any)
+		profile, org := items[0].(map[string]any), items[1].(map[string]any)
+		if profile["resource_id"] != nil || profile["resource_name"] != nil || len(profile["diff"].([]any)) != 0 ||
+			len(profile["details"].(map[string]any)) != 0 || profile["action"] != "message_profile.updated" ||
+			len(org["diff"].([]any)) != 2 || org["resource_name"] != "Visible" || org["details"].(map[string]any)["count"] != float64(1) {
+			t.Fatalf("wrong audit projection: %s", a.body)
+		}
+		for _, s := range []string{compactID, "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette"} {
+			if strings.Contains(string(a.body), s) {
+				t.Fatalf("audit exposed %q", s)
+			}
+		}
+		for _, value := range []string{compactID, strings.ToLower(compactID), "MP0000000000ZZ"} {
+			a = get("?resource_id=" + value)
+			if a.status != http.StatusOK || len(a.json(t)["items"].([]any)) != 0 || a.json(t)["next_cursor"] != nil {
+				t.Fatalf("ID filter: %d %s", a.status, a.body)
+			}
+		}
+		id.Permissions = append(id.Permissions, "message-profiles:read")
+		a = get("?resource_id=" + compactID)
+		if a.status != http.StatusOK || reader.filter.ResourceID != compactID {
+			t.Fatalf("combined token: %d %s", a.status, a.body)
+		}
+		for _, s := range []string{compactID, "Hidden profile", "old template", "new template", "terraform", "hidden source", "👋", "private*", "hidden palette", "visible-manager", "Old org", "New org"} {
+			if !strings.Contains(string(a.body), s) {
+				t.Fatalf("full audit lost %q: %s", s, a.body)
+			}
+		}
+		id.Permissions = []auth.Permission{"message-profiles:read"}
+		if a = get(""); a.status != http.StatusForbidden {
+			t.Fatalf("profile read only: %d", a.status)
+		}
 	}
 }

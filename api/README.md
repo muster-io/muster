@@ -130,6 +130,33 @@ Use the stable `system_key` (`compact` or `detailed`) to identify a built-in, th
 kinds such as the two Labels blocks in Detailed. The profile ETag covers the profile independently of the
 Organization's defaults. Profile writes require `message-profiles:write` and cannot change a built-in.
 
+### Create or edit a profile
+
+In `muster dev`, create a profile with `POST /message-profiles`, a name and either a `document` or a
+`source_id`. Creating from scratch takes `message-profiles:write`. Copying also requires
+`message-profiles:read`. The optional `source_etag` checks the source before copying. Block IDs,
+channel order, changes and anchors are remapped together. The copy keeps no reference to the parent.
+A document holds ordered `blocks`, optional `thread`, `profile_channels` and `ack_timeout_notice`.
+Block templates use `settings.template`. Line templates read one Alert, for example `{{ .Labels.pod }}`.
+Heading, body and Ack timeout templates can use `{{ .AlertGroup.Title }}`.
+
+Use `PUT /message-profiles/{profile_id}` with `If-Match` and both profile permissions, since even a
+rename returns the saved document. Omit the document to preserve it. Omit `managed_by` to keep the
+mark. Changing content advances the content revision and ETag. Only the ETag advances on a rename.
+A no-op writes nothing. Explicit Link rule IDs require `link-rules:read`.
+
+The Organization returns presentation settings to profile readers in development mode. An
+`organization:write` token can still send the old request unchanged. Supplying
+`default_message_profile_id` also requires `message-profiles:read` and a built-in or Organization
+profile. Replace all five entries of `message_status_styles` together and pass an empty
+`message_label_exclusions` array to clear the patterns. A dependent reset or transfer needs the
+impact operation and returns `409 profile_impact_required` on a direct write.
+
+The full Audit log stays in the database. With only `audit-log:read`, a caller can see who
+changed a Message profile and when. The ID, name, details and diff of the profile and changes to
+the three presentation settings of the Organization also need `message-profiles:read`. A hidden
+profile ID does not match the `resource_id` filter.
+
 ### Preview a draft
 
 In `muster dev`, `POST /message-profile-previews` takes `templates:preview` and the read permission for every

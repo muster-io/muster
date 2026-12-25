@@ -3,8 +3,23 @@
  * Do not edit manually.
  */
 import type { MessageBlock } from './messageBlock';
+import type { MessageProfileDocumentThread } from './messageProfileDocumentThread';
+import type { ProfileChannels } from './profileChannels';
 
+/**
+ * Format 1. Supply a distinct Message block ID per occurrence, including channel additions.
+ * Set settings.template on the Heading for a title, on Summary, Description or Custom text for
+ * body text, and on Alerts for a Line template. The Line data contains a single Alert and
+ * AlertGroup. Other templates receive the Root message data. Formats A and B need single-line
+ * Line template output in every effective channel and Thread. Use D for multiple lines.
+ * Stored strings cannot contain U+0000, including in disabled blocks.
+ */
 export interface MessageProfileDocument {
   /** Common Message blocks in display order. */
   blocks: MessageBlock[];
+  /** Common Thread overrides for the Alert style, including an optional Line template. */
+  thread?: MessageProfileDocumentThread;
+  profile_channels?: ProfileChannels;
+  /** Optional Ack timeout notice template with the Root message data. */
+  ack_timeout_notice?: string;
 }

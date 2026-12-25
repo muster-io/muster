@@ -23,28 +23,30 @@ const (
 
 // Draft contains an unsaved presentation. A preview never mutates the inputs.
 type Draft struct {
-	Document        Document
-	Thread          map[string]any
-	ProfileChannels map[string]Override
-	Route           Override
-	RouteChannels   map[string]Override
+	Document                 Document
+	Thread                   map[string]any
+	ProfileChannels          map[string]Override
+	Route                    Override
+	RouteChannels            map[string]Override
+	channelsPath, threadPath string
 }
 
 // Override adds local occurrences and edits inherited or local ones by ID.
 type Override struct {
-	Blocks      []Block
-	Changes     []Change
-	Order       []string
-	Thread      map[string]any
-	ResetThread []string
+	Blocks      []Block        `json:"blocks,omitempty"`
+	Changes     []Change       `json:"changes,omitempty"`
+	Order       []string       `json:"order,omitempty"`
+	Thread      map[string]any `json:"thread,omitempty"`
+	ResetThread []string       `json:"reset_thread,omitempty"`
 }
 
 // Change resets individual properties without interpreting zero values as absence.
 type Change struct {
-	ID            string
-	Settings      map[string]any
-	Reset         []string
-	After, Before string
+	ID       string         `json:"id"`
+	Settings map[string]any `json:"settings,omitempty"`
+	Reset    []string       `json:"reset,omitempty"`
+	After    string         `json:"after,omitempty"`
+	Before   string         `json:"before,omitempty"`
 }
 
 // BlockSource records the provenance of an occurrence, its position and each setting.
@@ -60,6 +62,7 @@ type Resolved struct {
 	Sources       map[string]*BlockSource
 	Thread        map[string]any
 	ThreadSources map[string]Layer
+	threadPaths   map[string]string
 }
 
 var channels = []string{"mattermost", "slack", "telegram", "bridge"}
@@ -69,44 +72,64 @@ func Resolve(d Draft, channel string) (Resolved, error) {
 	if !slices.Contains(channels, channel) {
 		return Resolved{}, invalid("/channel", "Unknown messenger.")
 	}
+	var result Resolved
+	err := d.eachChannel(func(ch string, r Resolved) error {
+		if ch == channel {
+			result = r
+		}
+		return nil
+	})
+	return result, err
+}
+
+// eachChannel validates even an unselected channel and reports paths in the
+// submitted document. Top-level draft fields take priority over saved ones.
+func (d Draft) eachChannel(check func(string, Resolved) error) error {
+	if d.ProfileChannels == nil {
+		d.ProfileChannels = d.Document.ProfileChannels
+		d.channelsPath = "/document"
+	}
+	if d.Thread == nil {
+		d.Thread = d.Document.Thread
+		d.threadPath = "/document"
+	}
 	for _, entry := range []struct {
 		path      string
 		overrides map[string]Override
 	}{
-		{"/profile_channels", d.ProfileChannels}, {"/route_channels", d.RouteChannels},
+		{d.channelsPath + "/profile_channels", d.ProfileChannels}, {"/route_channels", d.RouteChannels},
 	} {
 		for _, ch := range slices.Sorted(maps.Keys(entry.overrides)) {
 			if !slices.Contains(channels, ch) {
-				return Resolved{}, invalid(entry.path+"/"+pointerKey(ch), "Unknown messenger.")
+				return invalid(entry.path+"/"+pointerKey(ch), "Unknown messenger.")
 			}
 		}
 	}
 	if err := d.validateIDs(); err != nil {
-		return Resolved{}, err
+		return err
 	}
-	var result Resolved
 	for _, ch := range channels {
 		r, err := resolveChannel(d, ch)
 		if err != nil {
-			return Resolved{}, err
+			return err
 		}
-		if ch == channel {
-			result = r
+		if err := check(ch, r); err != nil {
+			return err
 		}
 	}
-	return result, nil
+	return nil
 }
 
 func resolveChannel(d Draft, ch string) (Resolved, error) {
 	r := Resolved{Sources: make(map[string]*BlockSource), Thread: make(map[string]any), ThreadSources: make(map[string]Layer)}
-	threadPaths := map[string]string{}
+	r.threadPaths = map[string]string{}
 	for _, l := range []struct {
 		layer    Layer
 		path     string
 		override Override
 	}{
 		{ProfileCommon, "/document", Override{Blocks: d.Document.Blocks}},
-		{ProfileChannel, "/profile_channels/" + ch, d.ProfileChannels[ch]},
+		{ProfileChannel, d.channelsPath + "/profile_channels/" + ch, d.ProfileChannels[ch]},
 		{RouteCommon, "/route_override", d.Route},
 		{RouteChannel, "/route_channels/" + ch, d.RouteChannels[ch]},
 	} {
@@ -115,9 +138,9 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 		}
 		thread, reset, path := l.override.Thread, l.override.ResetThread, l.path
 		if l.layer == ProfileCommon {
-			thread, path = d.Thread, ""
+			thread, path = d.Thread, d.threadPath
 		}
-		if err := applySettings("thread", r.Thread, r.ThreadSources, threadPaths, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
+		if err := applySettings("thread", r.Thread, r.ThreadSources, r.threadPaths, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
 			return Resolved{}, err
 		}
 		if err := r.validateCombination(); err != nil {
@@ -133,11 +156,11 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 		for key, v := range b.Settings {
 			if _, explicit := r.Thread[key]; !explicit && key != "enabled" {
 				r.Thread[key], r.ThreadSources[key] = v, r.Sources[b.ID].Settings[key]
-				threadPaths[key] = r.Sources[b.ID].paths[key]
+				r.threadPaths[key] = r.Sources[b.ID].paths[key]
 			}
 		}
 	}
-	if err := validateAlertStyle(r.Thread, &BlockSource{Settings: r.ThreadSources, paths: threadPaths}, nil); err != nil {
+	if err := validateAlertStyle(r.Thread, &BlockSource{Settings: r.ThreadSources, paths: r.threadPaths}, nil); err != nil {
 		return Resolved{}, err
 	}
 	return r, nil
@@ -210,10 +233,10 @@ func (r *Resolved) apply(o Override, layer Layer, path string) error {
 		id := publicid.Normalize(c.ID)
 		src := r.Sources[id]
 		if seen[id] {
-			return &FieldError{field + "/id", "duplicate", "Use one edit per block in a layer."}
+			return fieldError(field+"/id", "duplicate", "Use one edit per block in a layer.")
 		}
 		if src == nil {
-			return &FieldError{field + "/id", "unknown_id", "No such block in the draft."}
+			return fieldError(field+"/id", "unknown_id", "No such block in the draft.")
 		}
 		seen[id] = true
 		b := byID[id]
@@ -348,6 +371,9 @@ func applyMoves(order []string, moves []move) ([]string, error) {
 // RuleIDs collects explicit references across all layers. Even a reference
 // outside the requested channel must belong to this Organization.
 func (d Draft) RuleIDs() []string {
+	if d.ProfileChannels == nil {
+		d.ProfileChannels = d.Document.ProfileChannels
+	}
 	seen := map[string]bool{}
 	collect := func(values map[string]any) {
 		ids, _ := stringList(values["rules"])

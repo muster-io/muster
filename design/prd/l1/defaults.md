@@ -174,7 +174,7 @@ API and pre-transition presentation. All values below are product settings or bu
 |---|---|---|---|---|
 | `organization.default_message_profile_id` | Built-in Compact at creation and upgrade | Organization | C-44 | decided |
 | `organization.message_status_styles` | firing 🔴 #d32f2f, acknowledged 🟠 #f57c00, snoozed ⚪ #9e9e9e, resolved 🟢 #388e3c, Storm ⛈ #6a1b9a | Organization, each status separately | C-44 | decided |
-| `organization.message_label_exclusions` | No additional exclusions. Exact keys or `*` masks | Organization with per-block changes | C-44 | proposed initial list |
+| `organization.message_label_exclusions` | No additional exclusions. Exact keys or `*` masks. An empty list clears all masks | Organization with per-block changes | C-44 | proposed initial list |
 | `route.message_profile_id` | Inherit the Organization choice | Route, including Default route | C-44 | decided |
 | `route.message_overrides` | Empty unless there were explicit settings at upgrade | Route and channel | C-44 | decided |
 | `message_profile.alert_limit` | Compact 5, Detailed 10, range 1 through 20 | Profile, channel, Route or Thread | C-44 | decided |

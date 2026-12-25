@@ -306,7 +306,9 @@ SELECT id, public_id, name, time_zone, workday_start, week_start, severity_label
        outgoing_heartbeat_url_updated_at, outgoing_heartbeat_proxy,
        (outgoing_heartbeat_proxy_password_ciphertext IS NOT NULL)::boolean AS outgoing_heartbeat_proxy_password_set,
        outgoing_heartbeat_proxy_password_updated_at, version, working_days, workday_end, buttons, team_label,
-       notification_rules, direct_messages, managed_by
+       notification_rules, direct_messages, managed_by, message_status_styles, message_label_exclusions,
+       coalesce((SELECT p.public_id FROM message_profiles p
+                 WHERE p.org_id = $1 AND p.id = organizations.default_message_profile_id), '')::text AS default_profile
 FROM organizations
 WHERE id = $1
 `
@@ -341,6 +343,9 @@ type GetSettingsRow struct {
 	NotificationRules                       []byte
 	DirectMessages                          bool
 	ManagedBy                               pgtype.Text
+	MessageStatusStyles                     []byte
+	MessageLabelExclusions                  []string
+	DefaultProfile                          string
 }
 
 // GetSettings reads the organization resource, with the state of its Secrets but not their values. critical_is_urgent
@@ -378,8 +383,25 @@ func (q *Queries) GetSettings(ctx context.Context, orgID int64) (GetSettingsRow,
 		&i.NotificationRules,
 		&i.DirectMessages,
 		&i.ManagedBy,
+		&i.MessageStatusStyles,
+		&i.MessageLabelExclusions,
+		&i.DefaultProfile,
 	)
 	return i, err
+}
+
+const hasPresentationOverrides = `-- name: HasPresentationOverrides :one
+SELECT EXISTS (SELECT 1 FROM routes WHERE org_id = $1 AND deleted_at IS NULL
+               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL))::boolean
+`
+
+// Until explicit assignments exist every Route inherits. Even an empty
+// explicit label list is a difference that cannot be discarded here.
+func (q *Queries) HasPresentationOverrides(ctx context.Context, orgID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, hasPresentationOverrides, orgID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertOrganizationUpdate = `-- name: InsertOrganizationUpdate :exec
@@ -503,6 +525,24 @@ func (q *Queries) ListSeverityValues(ctx context.Context, arg ListSeverityValues
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDefaultProfile = `-- name: LockDefaultProfile :one
+SELECT id FROM message_profiles
+WHERE org_id = $1 AND public_id = $2 AND owning_team_id IS NULL
+FOR SHARE
+`
+
+type LockDefaultProfileParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+func (q *Queries) LockDefaultProfile(ctx context.Context, arg LockDefaultProfileParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockDefaultProfile, arg.OrgID, arg.PublicID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockOutboundPolicy = `-- name: LockOutboundPolicy :one
@@ -639,19 +679,22 @@ SET name                                         = $1,
     outgoing_heartbeat_proxy_password_updated_at = $23,
     buttons                                      = coalesce($24::jsonb, buttons),
     team_label                                   = coalesce($25::text, team_label),
-    direct_messages = $26,
-    notification_rules = coalesce($27::jsonb, notification_rules),
-    managed_by = $28::text,
+    default_message_profile_id = coalesce($26::bigint, default_message_profile_id),
+    message_status_styles = coalesce($27::jsonb, message_status_styles),
+    message_label_exclusions = coalesce($28::text[], message_label_exclusions),
+    direct_messages = $29,
+    notification_rules = coalesce($30::jsonb, notification_rules),
+    managed_by = $31::text,
     teams_version = teams_version + CASE WHEN team_label <> coalesce($25::text, team_label)
                                          THEN 1 ELSE 0 END,
-    outgoing_heartbeat_last_attempt_at = CASE WHEN $29::boolean THEN NULL
+    outgoing_heartbeat_last_attempt_at = CASE WHEN $32::boolean THEN NULL
                                               ELSE outgoing_heartbeat_last_attempt_at END,
-    outgoing_heartbeat_last_ok         = CASE WHEN $29::boolean THEN NULL ELSE outgoing_heartbeat_last_ok END,
-    outgoing_heartbeat_last_error      = CASE WHEN $29::boolean THEN NULL
+    outgoing_heartbeat_last_ok         = CASE WHEN $32::boolean THEN NULL ELSE outgoing_heartbeat_last_ok END,
+    outgoing_heartbeat_last_error      = CASE WHEN $32::boolean THEN NULL
                                               ELSE outgoing_heartbeat_last_error END,
-    updated_at = $30,
+    updated_at = $33,
     version = version + 1
-WHERE id = $31
+WHERE id = $34
 `
 
 type UpdateSettingsParams struct {
@@ -680,6 +723,9 @@ type UpdateSettingsParams struct {
 	ProxyPasswordUpdatedAt           pgtype.Timestamptz
 	Buttons                          []byte
 	TeamLabel                        pgtype.Text
+	DefaultMessageProfileID          pgtype.Int8
+	MessageStatusStyles              []byte
+	MessageLabelExclusions           []string
 	DirectMessages                   bool
 	NotificationRules                []byte
 	ManagedBy                        pgtype.Text
@@ -719,6 +765,9 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.ProxyPasswordUpdatedAt,
 		arg.Buttons,
 		arg.TeamLabel,
+		arg.DefaultMessageProfileID,
+		arg.MessageStatusStyles,
+		arg.MessageLabelExclusions,
 		arg.DirectMessages,
 		arg.NotificationRules,
 		arg.ManagedBy,
