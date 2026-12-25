@@ -13,6 +13,7 @@ import (
 
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
 )
 
@@ -315,6 +316,38 @@ func TestMessageProfileChangePermissions(t *testing.T) {
 			if a := confirm(); a.status != tc.status || strings.Contains(string(a.body), "test-proof") {
 				t.Fatalf("confirmation error %d %s", a.status, a.body)
 			}
+		}
+	}
+}
+
+type failingProfileRenderer struct{ fakeTemplates }
+
+func (f *failingProfileRenderer) PreviewProfile(_ context.Context, req messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, req)
+	return messages.ProfilePreview{Sample: messages.SampleExample, Sections: []messages.ProfileSection{
+		{ID: req.Blocks[0].ID, Status: "rendered", Output: "Heading"},
+		{ID: req.Blocks[1].ID, Status: "empty", TemplateSlot: "custom_text", Diagnostic: "template_execution_failed"},
+	}}, nil
+}
+
+func TestProfileTemplatePreviewAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	f := &failingProfileRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, `{"channel":"telegram","event":"ack_timeout","document":{
+    "blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"custom_text","settings":{"template":"{{ .Status }}"}}],
+    "ack_timeout_notice":"notice","thread":{"template":"inherited"}},"route_channels":{"telegram":{"thread":{"template":"override"}}}}`)
+	if a.status != http.StatusOK || len(f.profiles) != 1 {
+		t.Fatalf("%d %s", a.status, a.body)
+	}
+	req := f.profiles[0]
+	if req.Event != "ack_timeout" || req.Thread["template"] != "override" || req.AckTimeoutNotice == nil || *req.AckTimeoutNotice != "notice" || req.Buttons == nil || req.Draft == nil {
+		t.Fatalf("missing draft settings %+v", req)
+	}
+	for _, want := range []string{`"id":"MB0000000000AB"`, `"template":{"slot":"custom_text","substituted":true}`, `"diagnostic":"template_execution_failed"`} {
+		if !strings.Contains(string(a.body), want) {
+			t.Fatalf("missing %s: %s", want, a.body)
 		}
 	}
 }

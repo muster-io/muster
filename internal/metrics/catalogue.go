@@ -454,8 +454,8 @@ var TemplateKinds = append(slices.Clone(RouteTemplateKinds), "webhook_request")
 var TemplateErrors = newCounter(Definition{
 	Name: "muster_template_errors_total",
 	Help: "Templates that failed while rendering, by the Route or the Destination that owns the template (the other " +
-		"label empty) and the kind of template; a message falls back to the Fallback template, a Link rule yields no " +
-		"link and is left out of the links, an outgoing webhook request is not sent.",
+		"label empty) and the kind of template. Profile parts count once per failed slot and channel under the " +
+		"corresponding Route kind. A failed Link rule yields no link and a failed outgoing webhook request is not sent.",
 	Labels: []Label{
 		entity("route"),
 		entity("destination"),

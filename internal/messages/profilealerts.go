@@ -155,14 +155,14 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 	var firing, resolved int64
 	prefix := ""
 	for i, row := range b.Rows {
-		if len(row.Labels)+len(row.Annotations) == 0 {
+		if row.Line == "" && len(row.Labels)+len(row.Annotations) == 0 {
 			continue
 		}
 		text := profileRowText(row, b.Format, format)
 		if text == "" {
 			continue
 		}
-		if b.Format == "a" && prefix == "" {
+		if b.Format == "a" && prefix == "" && len(row.Labels) > 0 {
 			prefix = Escaper(format)(profileSingleLine(row.Labels[0].Key)) + ": "
 		}
 		if row.Resolved {
@@ -209,6 +209,9 @@ func profileSingleLine(value string) string {
 }
 
 func profileRowText(row ProfileRow, layout string, format Markup) string {
+	if row.Line != "" {
+		return row.Line
+	}
 	escape := Escaper(format)
 	field := func(v ProfileValue, multiline bool) string {
 		raw := v.Values[0]

@@ -431,11 +431,14 @@ func distinctAlerts(alerts []SourceAlert) []SourceAlert {
 // distinguishingLabel is the label that tells the Alerts apart (C-29.FR-3, P-67): the first of the Instance labels
 // whose values differ among them, else the first label, by name, whose values differ, a missing one counting as
 // empty; none when every Alert has the same labels.
-func distinguishingLabel(alerts []SourceAlert, instance []string) string {
+func distinguishingLabel(alerts []SourceAlert, instance []string, allowed func(string) bool) string {
 	if len(alerts) < 2 {
 		return ""
 	}
 	differs := func(name string) bool {
+		if !allowed(name) {
+			return false
+		}
 		first := alerts[0].Labels[name]
 		return slices.ContainsFunc(alerts[1:], func(a SourceAlert) bool { return a.Labels[name] != first })
 	}
@@ -470,7 +473,9 @@ func (r *Renderer) alertsLine(src *Source, markup Markup, always bool) (*AlertsL
 	if len(alerts) == 0 || (total < 2 && !always) {
 		return nil, nil
 	}
-	label := distinguishingLabel(alerts, src.InstanceLabels)
+	label := distinguishingLabel(alerts, src.InstanceLabels, func(name string) bool {
+		return src.profileLabelAllowed(markup, "alerts", name)
+	})
 	if label == "" && src.Route.Line == nil {
 		return nil, nil
 	}

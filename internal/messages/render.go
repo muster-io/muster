@@ -282,8 +282,29 @@ type SourceAlert struct {
 	Annotations   map[string]string
 	StartsAt      time.Time  `json:"starts_at"`
 	EndsAt        *time.Time `json:"ended_at"`
-	GeneratorURL  string
+	GeneratorURL  string     `json:"generator_url"`
 	Firing        bool
+}
+
+// readRenderAlerts supplies the same bounded context to live templates and
+// read-only notice previews, without evaluating links or touching delivery.
+func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) error {
+	rows, err := r.q(db).ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: r.orgID,
+		AlertGroupID: src.ID, Lim: ReadAlerts})
+	if err != nil {
+		return fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
+	}
+	for _, a := range rows {
+		src.TotalAlerts = a.Total
+		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: jsonMap(a.Labels), Annotations: jsonMap(a.Annotations),
+			StartsAt: a.StartsAt.UTC(), GeneratorURL: a.GeneratorUrl.String, Firing: a.State == "firing"}
+		if a.EndedAt.Valid {
+			t := a.EndedAt.Time.UTC()
+			sa.EndsAt = &t
+		}
+		src.Alerts = append(src.Alerts, sa)
+	}
+	return nil
 }
 
 // Load reads the Alert Group groupID and its Alerts through db.
@@ -296,20 +317,8 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.q(db).ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: r.orgID,
-		AlertGroupID: groupID, Lim: ReadAlerts})
-	if err != nil {
-		return nil, fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
-	}
-	for _, a := range rows {
-		src.TotalAlerts = a.Total
-		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: jsonMap(a.Labels), Annotations: jsonMap(a.Annotations),
-			StartsAt: a.StartsAt.UTC(), GeneratorURL: a.GeneratorUrl.String, Firing: a.State == "firing"}
-		if a.EndedAt.Valid {
-			t := a.EndedAt.Time.UTC()
-			sa.EndsAt = &t
-		}
-		src.Alerts = append(src.Alerts, sa)
+	if err := r.readRenderAlerts(ctx, db, src); err != nil {
+		return nil, err
 	}
 	src.Teams = src.teamNames
 	if err := r.withLinks(ctx, db, src); err != nil {
@@ -378,6 +387,15 @@ func (r *Renderer) linkInput(src *Source) links.Input {
 // selects the previous heading, Alert lines and template semantics. A later
 // Destination uses its own channel from the same creation, even after Reopen.
 type Presentation struct {
+	DocumentHash []byte `json:"-"`
+	// These columns are read next to the document. The document cannot
+	// choose its own version or claim an earlier attempt.
+	ProfileID       string                             `json:"-"`
+	ContentRevision int64                              `json:"-"`
+	Revision        int64                              `json:"-"`
+	Legacy          bool                               `json:"-"`
+	Unreadable      bool                               `json:"-"`
+	Tracked         bool                               `json:"-"`
 	Channels        map[string]messageprofiles.Channel `json:"channels"`
 	Layouts         map[string]routing.MessageLayout   `json:"layouts,omitempty"`
 	Styles          messageprofiles.Styles             `json:"status_styles"`
@@ -408,6 +426,9 @@ func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (
 
 func (src *Source) usePresentation(p *Presentation) {
 	src.presentation = p
+	if p.Unreadable {
+		return
+	}
 	src.TimeZone, src.WorkdayStart, src.WeekStart = p.TimeZone, p.WorkdayStart, p.WeekStart
 	src.InstanceLabels, src.Route.MessageLabels = p.InstanceLabels, p.Labels
 	src.Route.Language, src.Route.SnoozeDurations = p.Language, p.SnoozeDurations
@@ -418,6 +439,7 @@ func (src *Source) usePresentation(p *Presentation) {
 		return &v
 	}
 	src.Route.RootMessage, src.Route.Line = text(p.Root), text(p.Line)
+	src.Route.AckTimeoutNotice = text(p.AckTimeout)
 }
 
 // Keep the C-38 renderer until the profile renderer takes over. Use the
@@ -426,7 +448,7 @@ func (src *Source) forMarkup(markup Markup) *Source {
 	if src.presentation == nil {
 		return src
 	}
-	name := map[Markup]string{MarkupMarkdown: "mattermost", MarkupHTML: "telegram", MarkupMrkdwn: "slack", MarkupCommonMark: "bridge"}[markup]
+	name := channelName(markup)
 	layout, ok := src.presentation.Layouts[name]
 	if !ok {
 		return src
@@ -522,12 +544,16 @@ func textOf(t pgtype.Text) *string {
 
 // Failure is a Route template that failed while rendering a message: its kind and the error with its position.
 type Failure struct {
-	Template string
-	Error    *templates.Error
+	profileDetail string
+	Template      string
+	Error         *templates.Error
 }
 
 // Detail is the failure as the Timeline and the Route show it: "root_message template failed: line 4, column 7: …".
 func (f Failure) Detail() string {
+	if f.profileDetail != "" {
+		return f.profileDetail
+	}
 	return f.Template + " template failed: " + f.Error.Error()
 }
 
@@ -552,7 +578,19 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 	if src.AttachedTo != nil {
 		return Rendered{Message: r.attachedLine(src, language(src.Route.Language), markup)}
 	}
-	return r.root(src.forMarkup(markup), markup, true)
+	if src.presentation == nil {
+		return r.root(src, markup, true)
+	}
+	if src.presentation.Unreadable {
+		return r.profileMinimum(src)
+	}
+	projected, buttons := src.forMarkup(markup).profileCompatibility(markup)
+	rd := r.root(projected, markup, buttons)
+	if !buttons {
+		rd.Message.Buttons = nil
+		rd.KeyID = ""
+	}
+	return rd
 }
 
 // root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout
@@ -579,6 +617,9 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 	out := Rendered{KeyID: keyID}
 	// The Fallback template keeps every label in Muster's default frame: the fields of C-29.FR-1 and every link.
 	fallback := func() Message {
+		if src.presentation != nil {
+			return m
+		}
 		m.Fields, m.Links, m.Order = fields(src, lang, DefaultLayout(CompactAlertsListed)), r.messageLinks(src, lang,
 			true), nil
 		return r.fallback(m, src, lang)
@@ -795,6 +836,9 @@ func (r *Renderer) Settle(ctx context.Context, db DBTX, src *Source, failures []
 // TemplateSaved clears the template error of the Route routeID and resolves MusterTemplateError, in the transaction
 // db that saved a new template of the kind the error is about (C-12.FR-6).
 func (r *Renderer) TemplateSaved(ctx context.Context, db DBTX, routeID int64, publicID string, kinds []string) error {
+	if r.pinned != nil {
+		return r.retireInheritedTemplate(ctx, db, routeID, kinds)
+	}
 	q := r.q(db)
 	for _, kind := range kinds {
 		ids, err := q.ClearTemplateError(ctx, dbgen.ClearTemplateErrorParams{OrgID: r.orgID, ID: routeID,

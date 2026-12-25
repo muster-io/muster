@@ -102,7 +102,7 @@ func profileQuery(blocks []messageprofiles.Block, instance, exclusions []string)
 		switch {
 		case b.Kind == "labels" && s["source"] != "group" && s["source"] != "common" && s["distinct_values"] == "unique":
 			p.LabelLimit = max(p.LabelLimit, int64(profileNumber(s["distinct_limit"], 5)))
-		case (b.Kind == "summary" || b.Kind == "description") && s["template"] == nil:
+		case b.Kind == "summary" || b.Kind == "description":
 			key := cmp.Or(profileString(s["source"]), b.Kind)
 			p.TextKeys = append(p.TextKeys, key)
 			p.AnnotationKeys = addAnnotationKeys(p.AnnotationKeys, []string{key})

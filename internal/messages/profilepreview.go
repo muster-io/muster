@@ -20,15 +20,20 @@ import (
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
 	PreviewRequest
-	Blocks []messageprofiles.Block
-	Event  string
+	Blocks           []messageprofiles.Block
+	Event            string
+	Thread           map[string]any
+	AckTimeoutNotice *string
+	Draft            *messageprofiles.Draft
+	attempt          *ProfileAttempt
+	failedRoot       string
 }
 
 // ProfileSection is the outcome for one block, including empty and hidden blocks.
 type ProfileSection struct {
-	ID, Status, Output, Diagnostic string
-	Block                          ProfileBlock
-	Alerts                         *AlertListBlock
+	ID, Status, Output, Diagnostic, TemplateSlot string
+	Block                                        ProfileBlock
+	Alerts                                       *AlertListBlock
 }
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
@@ -41,13 +46,19 @@ type ProfilePreview struct {
 // PreviewProfile uses the read-only C-38 source and the unsigned built-in renderer.
 // Do not reuse the saved Route layout, run a legacy template or send anything.
 func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (ProfilePreview, error) {
+	if in.Draft != nil {
+		if err := in.Draft.CheckTemplateSyntax(r.sandbox); err != nil {
+			return ProfilePreview{}, err
+		}
+	}
+	in = in.withThread()
 	var src *Source
 	var set settings
 	var data profileData
 	res := ProfilePreview{Sample: SampleExample}
 	// A concurrent Resolve or new Alert may change both the heading and
 	// membership. Pin all inputs together and release the pool before rendering.
-	content := in.Event == "" && slices.ContainsFunc(in.Blocks, needsProfileContent)
+	content := (in.Event == EventAlertsAdded || in.Event == "") && slices.ContainsFunc(in.Blocks, needsProfileContent)
 	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, r.db, opts, func(tx pgx.Tx) error {
 		q := r.q(tx)
@@ -75,6 +86,13 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		default:
 			src = r.example(set)
 		}
+		if err == nil && in.Event == EventAckTimeout {
+			if in.AlertGroupID != "" {
+				return r.readRenderAlerts(ctx, tx, src)
+			}
+			legacySnapshotOrder(src)
+			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
+		}
 		if err == nil && content {
 			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
 		}
@@ -96,12 +114,31 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			return ProfilePreview{}, fmt.Errorf("read Message profile status styles: %w", err)
 		}
 	}
+	return r.renderProfile(res, src, in, data, set, m), nil
+}
+
+func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequest, data profileData, set settings, m Message) ProfilePreview {
+	in.Blocks = slices.Clone(in.Blocks)
 	res.Message = Message{Kind: KindRoot, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
-	for _, b := range in.Blocks {
-		res.Sections = append(res.Sections, profileSection(b, m, in.Format, in.Event))
+	sample := *src
+	sample.Alerts = data.rows
+	for i, b := range in.Blocks {
+		section := profileSection(b, m, in.Format, in.Event)
+		switch {
+		case in.Event == EventAckTimeout && i == 0:
+			section = r.profileNotice(src, in, b.ID)
+		case in.Event == EventAlertsAdded && b.Kind == "alerts":
+			section = profileSection(b, m, in.Format, "")
+		case in.Event == "" && b.Settings["enabled"] != false && b.Kind != "alerts" && b.Settings["template"] != nil:
+			section = r.profileTemplate(&sample, m, &in, i)
+		}
+		res.Sections = append(res.Sections, section)
+	}
+	if in.Event == "" || in.Event == EventAlertsAdded {
+		res.profileContent(src, in, data, set, r.GroupURL(src.PublicID))
+		r.profileLines(&res, src, in, data)
 	}
 	if in.Event == "" {
-		res.profileContent(src, in, data, set, r.GroupURL(src.PublicID))
 		res.service(src, in.Blocks, in.Format)
 	}
 	var lines []string
@@ -132,12 +169,15 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		lines = append(lines, required.output(in.Format))
 	}
 	res.Output = strings.Join(lines, "\n")
-	return res, nil
+	return res
 }
 
 func needsProfileContent(b messageprofiles.Block) bool {
-	if b.Settings["enabled"] == false || b.Settings["template"] != nil {
+	if b.Settings["enabled"] == false {
 		return false
+	}
+	if b.Settings["template"] != nil {
+		return true
 	}
 	switch b.Kind {
 	case "labels", "annotations", "alerts", "summary", "description":
@@ -184,10 +224,10 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 	}
 	for i, b := range in.Blocks {
 		part := &p.Sections[i]
-		if part.Status == "hidden" {
+		if part.Status == "hidden" || in.Event == EventAlertsAdded && b.Kind != "alerts" {
 			continue
 		}
-		if b.Settings["template"] != nil {
+		if b.Settings["template"] != nil && b.Kind != "alerts" {
 			continue
 		}
 		switch b.Kind {
@@ -214,7 +254,11 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		default:
 			continue
 		}
+		diagnostic := part.Diagnostic
 		part.rendered(part.Output)
+		if part.TemplateSlot != "" {
+			part.Diagnostic = diagnostic
+		}
 	}
 }
 
@@ -227,9 +271,6 @@ func profileSection(b messageprofiles.Block, m Message, format Markup, event str
 		return section
 	case event != "":
 		section.Diagnostic = "thread_renderer_unavailable"
-		return section
-	case fields["template"] != nil:
-		section.Diagnostic = "template_renderer_unavailable"
 		return section
 	}
 	escape := Escaper(format)

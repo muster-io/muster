@@ -456,3 +456,16 @@ them when a story touches the operation.
   and an object in a query has no single serialisation; its refusals point at `/query/…`. Each offer names its origin,
   the Route or the Team, which a play takes as `route_id` or `team_id`; a play with `plays` left out plays every offer
   for the same source and Severity level ("All chains"), at most 50 distinct chains.
+
+### Message profile template recovery
+
+A preview checks draft syntax before reading a sample. Execution errors are local to their occurrence.
+A section's optional `template` identifies the slot and whether it used a substitute. Its `diagnostic`
+contains a code. A failed Custom text is empty. A Thread line uses the Alerts ID, and an Ack timeout
+notice uses the first section as its preview anchor. Neither receives action identifiers.
+
+After profile activation `GET /system-status` retains one `template_errors` entry per Route with the
+oldest active cause's compatible kind. `profile_template_failures` lists individual causes only with
+`routes:read`, `alert-groups:read` and `message-profiles:read` in addition to `system-status:read`.
+The list uses public identifiers and contains no template source or Alert values. Its `revision` is
+the Alert Group's compatible overlay revision, separate from the pinned `content_revision`.

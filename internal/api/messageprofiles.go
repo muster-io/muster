@@ -298,7 +298,7 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	input := messages.ProfileRequest{
 		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
 			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
-		Blocks: resolved.Blocks, Event: string(draftValue(b.Event)),
+		Blocks: resolved.Blocks, Event: string(draftValue(b.Event)), Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
 	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
 	if errors.Is(err, templates.ErrNotWebhook) {
@@ -330,6 +330,9 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	for _, section := range preview.Sections {
 		item := gen.ProfilePreviewSection{Id: section.ID, Status: gen.ProfilePreviewSectionStatus(section.Status), Output: section.Output}
 		setProfileContent(&item, section.Block)
+		if section.TemplateSlot != "" {
+			item.Template = &gen.TemplateBlock{Slot: section.TemplateSlot, Substituted: section.Diagnostic != ""}
+		}
 		if list := section.Alerts; list != nil {
 			item.Alerts = profileAlertList(section.Block, list)
 		}

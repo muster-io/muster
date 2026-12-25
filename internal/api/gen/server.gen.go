@@ -10976,6 +10976,9 @@ type ProfilePreviewSection struct {
 	Service       *ServiceBlock               `json:"service,omitempty"`
 	Status        ProfilePreviewSectionStatus `json:"status"`
 
+	// Template Result of one sandbox slot. A substitute never counts as a successful render.
+	Template *TemplateBlock `json:"template,omitempty"`
+
 	// Text Summary or Description. Per-Alert values are in the section's rows instead of the shared values.
 	Text *TextBlock `json:"text,omitempty"`
 }
@@ -10994,6 +10997,26 @@ type ProfileReplacement struct {
 
 // ProfileSources defines model for ProfileSources.
 type ProfileSources map[string]ProfileLayer
+
+// ProfileTemplateFailure One active cause on an Alert Group. Legacy slots can have no block.
+type ProfileTemplateFailure struct {
+	// AlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	AlertGroupId PublicId `json:"alert_group_id"`
+
+	// BlockId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	BlockId         *PublicId `json:"block_id,omitempty"`
+	Channel         string    `json:"channel"`
+	ContentRevision int64     `json:"content_revision"`
+	Diagnostic      string    `json:"diagnostic"`
+	Legacy          bool      `json:"legacy"`
+	ProfileId       string    `json:"profile_id"`
+	Revision        int64     `json:"revision"`
+
+	// RouteId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	RouteId PublicId  `json:"route_id"`
+	Since   time.Time `json:"since"`
+	Slot    string    `json:"slot"`
+}
 
 // ProxyConfig Per-client proxy as read. The password is a Secret.
 type ProxyConfig struct {
@@ -12640,7 +12663,10 @@ type SystemStatus struct {
 	DeliveryQueues        []QueueDepth            `json:"delivery_queues"`
 	IntegrationsAttention []IntegrationAttention  `json:"integrations_attention"`
 	OutgoingHeartbeat     OutgoingHeartbeatResult `json:"outgoing_heartbeat"`
-	Recovery              struct {
+
+	// ProfileTemplateFailures Active causes, visible with routes:read, alert-groups:read and message-profiles:read in addition to system-status:read.
+	ProfileTemplateFailures *[]ProfileTemplateFailure `json:"profile_template_failures,omitempty"`
+	Recovery                struct {
 		Active     bool                         `json:"active"`
 		PeriodFrom nullable.Nullable[time.Time] `json:"period_from,omitempty"`
 		PeriodTo   nullable.Nullable[time.Time] `json:"period_to,omitempty"`
@@ -13121,6 +13147,12 @@ type TelegramUpdate struct {
 
 // TelegramUpdateMode defines model for TelegramUpdateMode.
 type TelegramUpdateMode string
+
+// TemplateBlock Result of one sandbox slot. A substitute never counts as a successful render.
+type TemplateBlock struct {
+	Slot        string `json:"slot"`
+	Substituted bool   `json:"substituted"`
+}
 
 // TemplateErrorEntry defines model for TemplateErrorEntry.
 type TemplateErrorEntry struct {

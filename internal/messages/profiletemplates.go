@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package messages
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/templates"
+)
+
+// A Thread inherits its resolved Alert settings, not the visibility of
+// unrelated root blocks. Keep the original IDs for the editor.
+func (in ProfileRequest) withThread() ProfileRequest {
+	if in.Event != EventAlertsAdded {
+		return in
+	}
+	in.Blocks = slices.Clone(in.Blocks)
+	for i, b := range in.Blocks {
+		if b.Kind == "alerts" {
+			in.Blocks[i].Settings = in.Thread
+		} else {
+			in.Blocks[i].Settings = map[string]any{"enabled": false}
+		}
+	}
+	return in
+}
+
+func (in ProfileRequest) result(section *ProfileSection, block, slot, source string, failed bool) {
+	section.TemplateSlot = slot
+	if failed {
+		section.Diagnostic = "template_execution_failed"
+	}
+	in.attempt.record(templatePart{channelName(in.Format), block, slot}, source, failed)
+}
+
+// Render a single occurrence. Escape plain values only at composition time.
+// A failed Summary or Description re-enters ordinary annotation ownership
+// with that occurrence's template removed. A failed Custom text is omitted.
+func (r *Renderer) profileTemplate(src *Source, m Message, in *ProfileRequest, i int) ProfileSection {
+	b := in.Blocks[i]
+	source := profileString(b.Settings["template"])
+	format := MarkupPlain
+	if b.Kind == "custom_text" && b.Settings["format"] != nil && b.Settings["format"] != "plain" {
+		if b.Settings["format"] != string(in.Format) {
+			return ProfileSection{ID: b.ID, Status: "unavailable", Diagnostic: "text_format_unavailable"}
+		}
+		format = in.Format
+	}
+	var text string
+	failed := source == in.failedRoot
+	if !failed {
+		output, err := r.execute(TemplateRootMessage, source, SafeData(r.data(src), format))
+		text, failed = Neutralize(templates.StripTokens(output)), err != nil
+	}
+	section := ProfileSection{ID: b.ID, Block: ProfileBlock{ID: b.ID, Kind: b.Kind}}
+	if failed {
+		b.Settings = maps.Clone(b.Settings)
+		delete(b.Settings, "template")
+		in.Blocks[i] = b
+		section = profileSection(b, m, in.Format, "")
+		if b.Kind == "custom_text" {
+			section.rendered("")
+		}
+	} else {
+		switch b.Kind {
+		case "heading":
+			settings := maps.Clone(b.Settings)
+			settings["show_title"] = true
+			section.Block.Header = profileHeader(m, settings, text)
+			section.rendered(section.Block.Header.output(in.Format))
+		case "summary", "description":
+			value, _ := profileTextValue(text, profileNumber(b.Settings["limit"], 0))
+			section.Block.BodyText = &TextBlock{Source: "template", Bold: b.Settings["bold"] == true, Values: []string{value}}
+			section.rendered(profileTextOutput(section.Block, in.Format, ""))
+		case "custom_text":
+			section.Block.Text = text
+			if format == MarkupPlain {
+				text = Escaper(in.Format)(text)
+			} else {
+				section.Block.Format = string(format)
+			}
+			section.rendered(text)
+		}
+	}
+	in.result(&section, b.ID, b.Kind, source, failed)
+	return section
+}
+
+// Execute the Line slot per visible row. A failure leaves just that row's
+// safe built-in labels in place. A subsequent good row cannot mask it.
+func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequest, data profileData) {
+	for i, b := range in.Blocks {
+		source := profileString(b.Settings["template"])
+		if b.Kind != "alerts" || source == "" || b.Settings["enabled"] == false {
+			continue
+		}
+		section := &out.Sections[i]
+		block := &section.Block
+		if len(block.Rows) == 0 || block.Firing+block.Resolved == 1 && b.Settings["single"] == "hidden" {
+			continue
+		}
+		failed := false
+		group, loc := r.groupData(src), location(src.TimeZone)
+		for j, a := range data.rows {
+			if source == in.failedRoot {
+				failed = true
+				continue
+			}
+			start := r.real.Now()
+			text, err := r.execute(TemplateLine, source, SafeLine(alertData(a, loc), group, in.Format))
+			if in.attempt != nil {
+				observe(TemplateLine, r.real.Now().Sub(start))
+			}
+			if err != nil || (block.Format == "a" || block.Format == "b") && strings.ContainsAny(text, "\r\n\u0085\u2028\u2029") {
+				failed = true
+				continue
+			}
+			// SafeLine already stripped tokens from Alert input. Keep only
+			// tokens produced by the sandbox for the live adapter, which
+			// decides whether the post is Loud or Quiet.
+			if in.attempt == nil {
+				text = templates.StripTokens(text)
+			}
+			line := Neutralize(text)
+			block.Rows[j] = profileRow(a)
+			block.Rows[j].Line = line
+		}
+		emoji := Message{Colour: ColourResolved, StatusStyles: out.Message.StatusStyles}.profileEmoji()
+		section.Alerts, section.Output = profileAlertText(*block, src.Route.Language, in.Format, emoji)
+		section.rendered(section.Output)
+		slot := TemplateLine
+		if in.Event == EventAlertsAdded {
+			slot = "thread_line"
+		}
+		blockID := b.ID
+		if in.attempt != nil && in.attempt.src.presentation.Line != "" {
+			blockID = ""
+		}
+		in.result(section, blockID, slot, source, failed)
+	}
+}
+
+func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) ProfileSection {
+	builtin := BuiltinSource(TemplateAckTimeoutNotice, src.Route.Language)
+	source := cmp.Or(deref(in.AckTimeoutNotice), builtin)
+	data := SafeData(r.data(src), in.Format)
+	text, err := r.execute(TemplateAckTimeoutNotice, source, data)
+	failed := err != nil
+	if failed && source != builtin {
+		text, err = r.execute(TemplateAckTimeoutNotice, builtin, data)
+	}
+	if err != nil {
+		text = Escaper(in.Format)(T(src.Route.Language, "link.open", nil))
+	}
+	text = Neutralize(templates.StripTokens(text))
+	section := ProfileSection{ID: id, Block: ProfileBlock{ID: id, Kind: "custom_text", Text: text, Format: string(in.Format)}}
+	section.rendered(text)
+	if source != builtin {
+		in.result(&section, "", TemplateAckTimeoutNotice, source, failed)
+	}
+	return section
+}
+
+// The Compact view has one place per block kind. An opt-in belongs
+// only to that kind. If several occurrences share it, do not expose a
+// label excluded by one of them through a different occurrence.
+func (src *Source) profileLabelAllowed(markup Markup, kind, key string) bool {
+	p := src.presentation
+	if p == nil {
+		return true
+	}
+	labels := profileLabels{exclusions: p.Exclusions}
+	matched := false
+	for _, b := range p.Channels[channelName(markup)].Blocks {
+		if b.Kind == kind && b.Settings["enabled"] != false {
+			matched = true
+			if !labels.allowed(b.Settings, key) {
+				return false
+			}
+		}
+	}
+	return matched || labels.allowed(nil, key)
+}
+
+// Keep the template input and the Alerts used by other blocks intact.
+// Each automatic selector consults its own exclusions.
+func (src *Source) profileCompatibility(markup Markup) (*Source, bool) {
+	ch := src.presentation.Channels[channelName(markup)]
+	out := *src
+	layout := src.Route.layout()
+	layout.Fields = slices.DeleteFunc(slices.Clone(layout.Fields), func(f routing.LayoutField) bool {
+		return f.Field == routing.FieldLabel && !src.profileLabelAllowed(markup, "information", f.Label)
+	})
+	out.Route.Layout = &layout
+	out.Route.MessageLabels = slices.DeleteFunc(slices.Clone(src.Route.MessageLabels), func(key string) bool {
+		return !src.profileLabelAllowed(markup, "labels", key)
+	})
+	return &out, profileButtons(ch)
+}
+
+func profileButtons(ch messageprofiles.Channel) bool {
+	return slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "buttons" && b.Settings["enabled"] != false })
+}
+
+// ProfileRoot runs only on the isolated reader. A working Route template
+// keeps its original context and frame. Its substitute never calls Root.
+func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, markup Markup) (Rendered, error) {
+	src := a.src
+	p := src.presentation
+	channel := channelName(markup)
+	if channel == "" || src.AttachedTo != nil {
+		return r.Root(src, markup), nil
+	}
+	if p.Unreadable || p.Tracked {
+		a.record(templatePart{channel, "", "profile"}, "profile", p.Unreadable)
+	}
+	if p.Unreadable {
+		return r.profileMinimum(src), nil
+	}
+	ch := p.Channels[channel]
+	buttons := profileButtons(ch)
+	if p.Root != "" {
+		rd := r.Root(src, markup)
+		a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
+		if rd.Failure == nil {
+			// The Route controls only the body. Its success must not
+			// bypass a separately templated Heading or leak label fields.
+			if err := r.profileRootFrame(ctx, db, a, ch, markup, &rd.Message); err != nil {
+				return Rendered{}, err
+			}
+			return rd, nil
+		}
+	} else if p.Line == "" && !slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool {
+		return b.Settings["enabled"] != false && b.Settings["template"] != nil
+	}) {
+		return r.Root(src, markup), nil
+	}
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
+	if p.Line != "" {
+		for i, b := range in.Blocks {
+			if b.Kind == "alerts" {
+				values := maps.Clone(b.Settings)
+				if values == nil {
+					values = map[string]any{}
+				}
+				// A Route Line historically allows multiple lines and starts
+				// each Alert on its own line, even under Compact format A.
+				values["format"] = "d"
+				values["template"] = p.Line
+				in.Blocks[i].Settings = values
+			}
+		}
+	}
+	data, err := r.loadProfileData(ctx, r.q(db), src, in.Blocks, p.Exclusions)
+	if err != nil {
+		return Rendered{}, err
+	}
+	m, key := r.frame(src, language(src.Route.Language), buttons, LayoutSettings{})
+	m.StatusStyles = &p.Styles
+	if !buttons {
+		m.Buttons = nil
+		key = ""
+	}
+	set := settings{exclusions: p.Exclusions, teamLabel: p.TeamLabel, severityLabel: p.SeverityLabel}
+	out := r.renderProfile(ProfilePreview{}, src, in, data, set, m)
+	// Until adapters consume semantic blocks, put the ordered visible middle
+	// sections into the existing markup body, retaining Muster's signed frame.
+	var body []string
+	for i, part := range out.Sections {
+		switch in.Blocks[i].Kind {
+		case "heading":
+			if part.Block.Header != nil {
+				applyHeader(&m, part.Block.Header)
+			}
+		case "service", "buttons":
+		default:
+			if part.Output != "" {
+				body = append(body, part.Output)
+			}
+		}
+	}
+	if len(body) > 0 {
+		m.Body = &Body{Text: strings.Join(body, "\n"), Markup: markup}
+	}
+	if p.Root != "" {
+		m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
+	}
+	return Rendered{Message: m, KeyID: key}, nil
+}
+
+func applyHeader(m *Message, h *HeaderBlock) {
+	title := h.Text
+	if h.ShowNumber {
+		title = strings.TrimSpace(strings.TrimPrefix(title, "#"+strconv.FormatInt(m.Heading.Number, 10)))
+	}
+	m.Heading.Title = title
+}
+
+func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAttempt, ch messageprofiles.Channel, markup Markup, m *Message) error {
+	src := a.src
+	p := src.presentation
+	if len(ch.Blocks) == 0 {
+		return nil
+	}
+	heading := ch.Blocks[0]
+	if heading.Kind != "heading" {
+		return nil
+	}
+	if heading.Settings["template"] == nil {
+		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		return nil
+	}
+	data, err := r.loadProfileData(ctx, r.q(db), src, ch.Blocks, p.Exclusions)
+	if err != nil {
+		return err
+	}
+	sample := *src
+	sample.Alerts = data.rows
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: []messageprofiles.Block{heading}, attempt: a}
+	part := r.profileTemplate(&sample, *m, &in, 0)
+	if part.Block.Header != nil {
+		applyHeader(m, part.Block.Header)
+	}
+	return nil
+}
+
+// No value from an unreadable document or from an unfiltered Alert enters
+// the independent minimum. In particular no button is known to be enabled.
+func (r *Renderer) profileMinimum(src *Source) Rendered {
+	m, _ := r.frame(src, language(src.Route.Language), false, LayoutSettings{})
+	m.Heading.Title = ""
+	m.Buttons = nil
+	m.Notices = append([]string{T(m.Language, "profile.fallback", nil)}, m.Notices...)
+	return Rendered{Message: m}
+}

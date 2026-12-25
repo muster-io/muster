@@ -63,16 +63,24 @@ ORDER BY a.name, a.public_id, a.issue;
 
 -- ListTemplateErrors lists the Routes and the Destinations that are not deleted and whose template keeps failing.
 -- name: ListTemplateErrors :many
-SELECT t.kind, t.public_id, t.name, t.template, t.since, t.error
+SELECT t.kind, t.public_id, t.name, t.template, t.since, t.error, t.failures::jsonb AS failures
 FROM (
     SELECT 'route'::text AS kind, r.public_id, r.name,
            coalesce(r.template_error_template, 'root_message')::text AS template,
-           r.template_error_since::timestamptz AS since, coalesce(r.template_error, '')::text AS error
+           r.template_error_since::timestamptz AS since, coalesce(r.template_error, '')::text AS error,
+           coalesce((SELECT jsonb_agg(jsonb_build_object(
+               'alert_group_id', g.public_id, 'profile_id', f.profile_id, 'content_revision', f.content_revision,
+               'legacy', f.legacy, 'revision', f.revision, 'channel', f.channel, 'block_id', f.block_id,
+               'slot', f.slot, 'diagnostic', f.diagnostic, 'since', f.since)
+               ORDER BY f.since, f.alert_group_id, f.channel, f.block_id, f.slot)
+             FROM profile_template_failures f
+             JOIN alert_groups g ON g.org_id = @org_id AND g.id = f.alert_group_id
+             WHERE f.org_id = @org_id AND f.route_id = r.id AND f.since IS NOT NULL), '[]'::jsonb) AS failures
     FROM routes r
     WHERE r.org_id = @org_id AND r.deleted_at IS NULL AND r.template_error_since IS NOT NULL
     UNION ALL
     SELECT 'destination'::text, d.public_id, d.name, 'webhook_request'::text, d.template_error_since::timestamptz,
-           coalesce(d.template_error, '')::text
+           coalesce(d.template_error, '')::text, '[]'::jsonb
     FROM destinations d
     WHERE d.org_id = @org_id AND d.deleted_at IS NULL AND d.template_error_since IS NOT NULL
 ) t

@@ -1239,6 +1239,10 @@ export const PreviewMessageProfileResponse = zod.object({
   "status": zod.enum(['rendered', 'hidden', 'empty', 'unavailable']),
   "output": zod.string(),
   "diagnostic": zod.string().optional(),
+  "template": zod.object({
+  "slot": zod.string(),
+  "substituted": zod.boolean()
+}).optional().describe('Result of one sandbox slot. A substitute never counts as a successful render.'),
   "heading": zod.object({
   "text": zod.string(),
   "url": zod.string(),

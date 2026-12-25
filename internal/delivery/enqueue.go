@@ -449,6 +449,13 @@ func (s *Service) Enqueue(ctx context.Context, tx groups.DBTX, r groups.Renderin
 		return err
 	}
 	if len(dests) == 0 {
+		// The last template can disappear even without a recipient.
+		// A lifecycle change can also pick up a pending revision.
+		if renderer, ok := s.renderer.(MessageRenderer); ok {
+			if err := renderer.ReconcileProfileAttempts(ctx, tx, g.ID, g.RouteID); err != nil {
+				return err
+			}
+		}
 		return s.wake(ctx, q, left > 0 || queued || edits != 0)
 	}
 	joined := r.Joined()

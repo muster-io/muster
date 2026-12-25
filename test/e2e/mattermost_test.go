@@ -1059,15 +1059,18 @@ func TestMattermostMessages(t *testing.T) {
 
 	t.Run("fallback template", func(t *testing.T) {
 		e := e.on(t)
+		if a := putOrganization(e.api, func(o profileJSON) { o["message_label_exclusions"] = []string{"private_detail"} }); a.status != http.StatusOK {
+			t.Fatalf("exclude private label: %s", a.body)
+		}
 		route := e.route("tpl", "tpl", []string{dest}, func(p map[string]any) {
 			p["templates"].(map[string]any)["root_message"] = `second alert {{ (index .Alerts 1).Labels.disk }}`
 		})
 		e.group("t1", "Templated")
-		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl"}`, "")
+		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`, "")
 		e.notify("t1", "first notification")
 		root := e.root(e.number(e.groupOf("tpl")))
-		if text := root.attachment(t).Text; !strings.Contains(text, "The message template of this Route failed") ||
-			!strings.Contains(text, "team: tpl") {
+		if text := root.attachment(t).Text; !strings.Contains(text, "Muster could not render the configured message") || strings.Contains(text, "every label") ||
+			strings.Contains(text, "must-not-leak") || strings.Contains(text, "private_detail") || !strings.Contains(text, "Open in Muster") {
 			t.Errorf("fallback post %q", text)
 		}
 		eventually(t, "MusterTemplateError", func() bool { return slices.Contains(e.internalAlerts(), "MusterTemplateError") })

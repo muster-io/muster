@@ -1302,8 +1302,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
 		settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
 		p.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
-			p, _, err := groups.ReadPresentation(ctx, tx, orgID, id)
-			return p, err
+			pin, revision, err := groups.ReadPresentation(ctx, tx, orgID, id)
+			if pin != nil {
+				pin.Revision = revision
+			}
+			return pin, err
 		})
 		profiles = candidate
 	}
@@ -1368,6 +1371,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 // the ended calls through Notification gateways whose Alert Groups it deleted (C-09.FR-16, C-30.FR-4). It returns
 // what the Alert Group retention and the retention of deliveries deleted; the calls follow it, unlogged.
 func (p *process) alertGroupRetention(ctx context.Context, orgID int64, now time.Time) (int64, int64, error) {
+	if p.opts.Development && p.renderer != nil && orgID == p.orgID {
+		if err := p.renderer.ExpireProfileAttempts(ctx, now); err != nil {
+			return 0, 0, err
+		}
+	}
 	details, summaries, err := groups.RetentionTask(p.db.GroupsStore())(ctx, orgID, now)
 	if err != nil {
 		return details, summaries, err
@@ -1687,7 +1695,7 @@ func (p *process) startWork(ctx context.Context) func(context.Context) {
 	presentationTicks, stopPresentationTicks := every(time.Second)
 	wg.Go(func() {
 		defer stopPresentationTicks()
-		p.groups.RunPresentationBackfill(ctx, presentationTicks)
+		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer)
 	})
 	wg.Go(func() { p.deliverer.Run(ctx) })
 	wg.Go(func() { p.gatewaySender.Run(ctx) })

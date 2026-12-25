@@ -126,7 +126,8 @@ type Renderer interface {
 }
 
 // MessageRenderer is the Renderer of messages.Renderer: a Root message is rendered once per markup and the template
-// error state of its Route settled in the same transaction (C-12.FR-6).
+// error state of its Route settled in the same transaction (C-12.FR-6). A pinned profile instead records
+// outcomes in that transaction for the presentation worker to apply after commit.
 type MessageRenderer struct {
 	*messages.Renderer
 }
@@ -142,10 +143,22 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		return Roots{}, err
 	}
 	out := Roots{Messages: make(map[messages.Markup]messages.Rendered, len(markups))}
+	attempt, err := r.BeginProfileAttempt(ctx, db, src)
+	if err != nil {
+		return Roots{}, err
+	}
 	var rendered []string
 	failed := map[string]bool{}
 	for _, mk := range markups {
 		if _, ok := out.Messages[mk]; ok {
+			continue
+		}
+		if attempt != nil {
+			rd, err := r.ProfileRoot(ctx, db, attempt, mk)
+			if err != nil {
+				return Roots{}, err
+			}
+			out.Messages[mk] = rd
 			continue
 		}
 		rd := r.Root(src, mk)
@@ -156,7 +169,12 @@ func (r MessageRenderer) Roots(ctx context.Context, db messages.DBTX, g GroupVie
 		}
 		rendered = append(rendered, rd.Rendered...)
 	}
-	if out.After, err = r.Settle(ctx, db, src, out.Failures, rendered); err != nil {
+	if attempt != nil {
+		err = r.QueueProfileAttempt(ctx, db, attempt)
+	} else {
+		out.After, err = r.Settle(ctx, db, src, out.Failures, rendered)
+	}
+	if err != nil {
 		return Roots{}, err
 	}
 	data := r.Data(src)

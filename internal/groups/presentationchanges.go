@@ -5,6 +5,7 @@ package groups
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,7 +36,14 @@ func ReadPresentation(ctx context.Context, tx DBTX, orgID, groupID int64) (*Pres
 		return nil, 0, fmt.Errorf("read the Alert Group presentation: %w", err)
 	}
 	p, err := decodePresentation(row.Document)
-	return p, row.Revision, err
+	if err != nil || row.FormatVersion != 1 || !messageprofiles.ReadableChannels(p.Channels) {
+		p = &Presentation{Unreadable: true}
+	}
+	p.ProfileID, p.ContentRevision, p.Legacy, p.Tracked = row.ProfileID, row.ContentRevision, row.Legacy, row.Tracked
+	p.Revision = row.Revision
+	digest := sha256.Sum256(row.Document)
+	p.DocumentHash = digest[:]
+	return p, row.Revision, nil
 }
 
 func decodePresentation(raw []byte) (*Presentation, error) {

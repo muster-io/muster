@@ -3,3 +3,41 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type ProfileTemplateFailure struct {
+	OrgID           int64
+	AlertGroupID    int64
+	RouteID         int64
+	ProfileID       string
+	ContentRevision int64
+	Legacy          bool
+	Revision        int64
+	Channel         string
+	BlockID         string
+	Slot            string
+	SourceHash      []byte
+	Attempt         int64
+	Since           pgtype.Timestamptz
+	Diagnostic      string
+}
+
+type ProfileTemplateResult struct {
+	OrgID              int64
+	Attempt            int64
+	AlertGroupID       int64
+	RouteID            int64
+	ProfileID          string
+	ContentRevision    int64
+	Legacy             bool
+	Revision           int64
+	DocumentHash       []byte
+	ObservedGeneration pgtype.Int8
+	RenderedAt         time.Time
+	Outcomes           []byte
+}

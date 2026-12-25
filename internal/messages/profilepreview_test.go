@@ -88,9 +88,7 @@ func TestProfilePreviewDiagnostics(t *testing.T) {
 		fields              map[string]any
 	}{
 		{"heading", "acknowledged", "thread_renderer_unavailable", nil},
-		{"custom_text", "", "template_renderer_unavailable", map[string]any{"template": "{{ env }}"}},
 		{"custom_text", "", "text_format_unavailable", map[string]any{"format": "html"}},
-		{"description", "", "template_renderer_unavailable", map[string]any{"template": "{{ .Status }}"}},
 	} {
 		got := profileSection(messageprofiles.Block{Kind: tc.kind, Settings: tc.fields}, Message{}, MarkupHTML, tc.event)
 		if got.Status != "unavailable" || got.Diagnostic != tc.reason || got.Output != "" {
@@ -110,11 +108,11 @@ func TestProfileAlertListDiagnostics(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		in.Blocks[0].Settings["enabled"] = enabled
 		out, err := r.PreviewProfile(t.Context(), in)
-		if err != nil || len(out.Sections) != 1 || out.Sections[0].Alerts != nil || out.Output != "" || len(out.Message.Blocks) != 0 {
+		if err != nil || len(out.Sections) != 1 || (out.Sections[0].Alerts != nil) != enabled || (out.Output != "") != enabled || (len(out.Message.Blocks) > 0) != enabled {
 			t.Fatalf("unexpected template content: %+v, %v", out, err)
 		}
 		section := out.Sections[0]
-		if enabled && (section.Status != "unavailable" || section.Diagnostic != "template_renderer_unavailable") ||
+		if enabled && (section.Status != "rendered" || section.Diagnostic != "" || section.TemplateSlot != TemplateLine) ||
 			!enabled && (section.Status != "hidden" || section.Diagnostic != "") {
 			t.Errorf("diagnostic: %+v", section)
 		}

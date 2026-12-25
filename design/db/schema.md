@@ -2861,6 +2861,54 @@ Only `internal/maintenance` writes the table.
 The Permissions `maintenance:read` and `maintenance:write` and their allocation are reference data of migration 0063,
 as in 0025 and 0046.
 
+### 4.21 Profile template failures
+
+Expansion 0092 adds `profile_template_failures` and the monotonic sequence
+`profile_template_attempt`. Only the isolated candidate settles profile renders before activation.
+The primary key identifies the Organization, pinned Alert Group, channel, block and template slot.
+An empty block ID reserves a slot outside the ordered document. The profile public ID, content
+revision, legacy flag and effective overlay revision identify the source. A source digest preserves
+unresolved, unchanged parts across compatible edits. Never store source text or Alert values here.
+
+Reserve an attempt before executing a template. In the delivery transaction insert a compact row in
+`profile_template_results`, keyed by Organization and attempt. Include Alert Group and Route IDs, the
+profile and overlay identity, a digest of the effective document, time and per-slot digests and outcome
+flags. No source text, rendered data or document is queued. An index by Organization, Alert Group and
+attempt gives each group its order. The existing presentation loop claims the oldest committed result
+of a group with SKIP LOCKED. It locks affected Routes by ID before the Alert Group and pin. A separate
+statement checks current content, revision, Route and detail retention after the wait. A temporary
+legacy document is unavailable until activation. A missing or stale pin discards the result.
+A valid result applies to the journal, Timeline, Route and Internal alert atomically with removal from
+the queue. A crash before commit leaves the result eligible for retry. Counters and logs follow commit.
+Use application time for the Timeline entry so a delayed result for an open Alert Group can be recorded
+after its original Timeline partition has expired. Keep the time of the render on the failure.
+If a transaction fails, another group may still run within this batch. Earlier work for the failed group
+remains ahead of every later attempt.
+
+`profile_template_projections` holds only the Organization and Route IDs of a currently installed
+profile projection. An unmarked Route warning belongs to the previous writer even if its diagnostic
+matches a profile code. Preserve its kind and time until its own template succeeds or is retired.
+Updating the warning or deleting the Route removes the marker. Installing a profile warning inserts
+the marker again under the same Route lock in the same transaction. A hard deletion cascades.
+
+Expansion 0092 adds nullable bigint `routes.template_error_generation`. The trigger allocates a
+new generation from `profile_template_attempt` on a warning write, even if its kind, time and
+diagnostic repeat. A warning predating expansion reads as generation zero. Clearing the warning
+sets the generation to null. Ordinary configuration edits leave the generation untouched, and
+warning changes do not change the configuration version or ETag. The result carries the inherited
+generation observed when reserving its attempt. A successful slot can clear that warning only if
+its kind and generation still match under the Route lock. On retirement by a compatibility save,
+project remaining causes immediately. A missing projection can be restored on a repeated failure
+without recording a second Timeline entry. Downgrade removes the generation and leaves the warning.
+Cleanup processes bounded batches. No delivery transaction upgrades its shared Route lock.
+A null `since` records a successful slot's last accepted attempt to reject late failures.
+Retire a removed slot after validating the effective pin revision.
+Ordinary renders with no templates and no existing causes need no row. Retire causes before Alert Group detail
+retention and cascade any remaining rows with the pin. Recompute the old and new Route summaries on movement, using the active index
+ordered by onset, group, channel, block and slot. Keep the 0001 Route checks. Existing single warnings
+remain readable and are reconciled by the next applicable render. Downgrade drops the new detail,
+leaving the summary intact. Previews neither allocate an attempt nor write a result.
+
 ## 5. Queues and claims
 
 All three queue mechanisms of [ADR-0006](../adr/0006-postgresql-only-storage-and-queues.md) follow one shape: claim

@@ -143,10 +143,20 @@ func (s *Service) BackfillPresentations(ctx context.Context) (bool, error) {
 }
 
 // RunPresentationBackfill starts immediately and polls for late writes even
-// after an empty sweep. It never invokes a renderer or enqueues a delivery.
-func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time) {
+// after an empty sweep. In development the same poll applies committed
+// template results without executing a template or enqueuing a delivery.
+func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer) {
 	for ctx.Err() == nil {
 		work, err := s.BackfillPresentations(ctx)
+		if s.development && renderer != nil {
+			n, resultErr := renderer.ApplyProfileResults(ctx, PresentationBatch, func(ctx context.Context, tx msg.DBTX, id int64, at time.Time, detail string) error {
+				return RecordSystemEntry(ctx, tx, SystemEntry{OrgID: s.orgID, AlertGroupID: id, At: at, System: SystemFallbackTemplateUsed, Detail: detail})
+			})
+			if resultErr != nil && ctx.Err() == nil {
+				s.log.Log(ctx, logging.ProfileResultFailed)
+			}
+			work = work || n == PresentationBatch
+		}
 		if work {
 			continue
 		}

@@ -131,3 +131,35 @@ func TestSystemStatusOffersNoChange(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileTemplateStatusPermissions(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	x.srv.messageProfiles = &fakeProfiles{}
+	x.srv.systemStatus = &fakeSystemStatus{status: systemstatus.Status{TemplateErrors: []systemstatus.TemplateError{
+		{SubjectKind: systemstatus.SubjectRoute, Subject: systemstatus.Entity{ID: "RT0000000000AA"}, Template: "root_message", Since: t0,
+			Error: "template_execution_failed", Failures: []systemstatus.ProfileTemplateFailure{
+				{AlertGroupID: "AG0000000000AA", ProfileID: "MP0000000000AA", ContentRevision: 3, Legacy: true, Revision: 2, Slot: "custom_text", Channel: "telegram", BlockID: "MB0000000000AA", Since: t0, Diagnostic: "template_execution_failed"},
+				{AlertGroupID: "AG0000000000AB", ProfileID: "MP0000000000AB", ContentRevision: 1, Slot: "line", Channel: "mattermost", Since: t0, Diagnostic: "template_execution_failed"},
+			}},
+	}}}
+	all := []auth.Permission{"system-status:read", "routes:read", "alert-groups:read", "message-profiles:read"}
+	for _, without := range []auth.Permission{"routes:read", "alert-groups:read", "message-profiles:read", "all", ""} {
+		var perms []auth.Permission
+		for _, p := range all {
+			if p != without && (without != "all" || p == "system-status:read") {
+				perms = append(perms, p)
+			}
+		}
+		tokens.idents[fullToken].Permissions = perms
+		got := x.as(t, fullToken, http.MethodGet, "/api/v1/system-status", "")
+		body := string(got.body)
+		if got.status != http.StatusOK || !strings.Contains(body, `"template":"root_message"`) {
+			t.Fatalf("%v: %d %s", perms, got.status, body)
+		}
+		for _, value := range []string{"profile_template_failures", "AG0000000000AA", "AG0000000000AB", "MB0000000000AA", `"legacy":true`, `"revision":2`} {
+			if strings.Contains(body, value) != (without == "") {
+				t.Errorf("%v: %q in %s", perms, value, body)
+			}
+		}
+	}
+}

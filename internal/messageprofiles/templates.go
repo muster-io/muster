@@ -146,3 +146,41 @@ func (s *Service) dryRun(path, src string, line bool) (bool, error) {
 	}
 	return multiline, err
 }
+
+// CheckTemplateSyntax checks the submitted draft before reading any sample.
+// Execution uses the selected sample and produces local editor diagnostics.
+func (d Draft) CheckTemplateSyntax(sandbox *templates.Sandbox) error {
+	checked := map[string]bool{}
+	check := func(path, text string) error {
+		if checked[text] {
+			return nil
+		}
+		if strings.TrimSpace(text) == "" || strings.ContainsRune(text, 0) {
+			return invalid(path, "Supply a template or omit it.")
+		}
+		_, err := sandbox.Parse("message_profile", text)
+		if e, ok := errors.AsType[*templates.Error](err); ok {
+			return &FieldError{Pointer: path, Code: e.Code, Detail: e.Detail, Line: e.Line, Column: e.Column}
+		}
+		checked[text] = true
+		return err
+	}
+	if ack := d.Document.AckTimeoutNotice; ack != nil {
+		if err := check("/document/ack_timeout_notice", *ack); err != nil {
+			return err
+		}
+	}
+	return d.eachChannel(func(_ string, r Resolved) error {
+		for _, b := range r.Blocks {
+			if t, ok := b.Settings["template"].(string); ok {
+				if err := check(r.Sources[b.ID].paths["template"], t); err != nil {
+					return err
+				}
+			}
+		}
+		if t, ok := r.Thread["template"].(string); ok {
+			return check(r.threadPaths["template"], t)
+		}
+		return nil
+	})
+}

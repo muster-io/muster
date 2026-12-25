@@ -55,4 +55,4 @@ Raised while: An Integration has a truncated groupKey: Alertmanager cut a Snapsh
 
 warning · labels: `route`, `route_name`, `destination`, `destination_name`, `template` · C-12 · runbook: [`operations/runbooks/MusterTemplateError/`](../operations/runbooks/MusterTemplateError.md)
 
-Raised while: A template of a Route failed while rendering a message, so its messages use the Fallback template; or a request template of an outgoing webhook Destination failed, so that request was not sent. It resolves when the template renders again or, for a Route, a new template is saved.
+Raised while: A Route template failed and a substitute was used, or a request template failed and the outgoing webhook was not sent. Active Message profiles keep the warning until the last failing part recovers or retires. Earlier Routes clear it on a successful render or replacement of the failing template.
