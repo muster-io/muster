@@ -15,9 +15,12 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.alert_group_count AS storm_alert_group_count, r.owning_team_id, t.public_id AS owning_team_public_id,
        t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout,
+       r.message_profile_id, r.message_overrides, mp.public_id AS profile_public_id,
+       mp.system_key AS profile_key, mp.document AS profile_document
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
+LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = @org_id AND r.deleted_at IS NULL
@@ -39,9 +42,12 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
        s.started_at AS storm_since, s.alert_group_count AS storm_alert_group_count,
        r.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name, t.slug AS owning_team_slug,
        (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, r.message_labels, org.severity_label, org.team_label,
-       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout
+       r.deliver_to_teams, r.run_team_chains, r.managed_by, r.loud_events, r.new_alerts_remove_ack, r.message_layout,
+       r.message_profile_id, r.message_overrides, mp.public_id AS profile_public_id,
+       mp.system_key AS profile_key, mp.document AS profile_document
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
+LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = @org_id AND r.public_id = @public_id AND r.deleted_at IS NULL;
@@ -86,7 +92,7 @@ INSERT INTO routes (
     template_ack_timeout_notice,
     ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled, reminders_first_interval_seconds,
     reminders_cap_seconds, auto_unacknowledge, owning_team_id, message_labels, deliver_to_teams, run_team_chains,
-    managed_by, loud_events, new_alerts_remove_ack, message_layout, created_at, updated_at
+    managed_by, loud_events, new_alerts_remove_ack, message_layout, message_profile_id, message_overrides, created_at, updated_at
 )
 SELECT @org_id, @public_id, @name, @description,
        coalesce((SELECT CASE WHEN @first::boolean THEN min(p.position) - 1 ELSE max(p.position) + 1 END
@@ -100,7 +106,7 @@ SELECT @org_id, @public_id, @name, @description,
        @reminders_first_interval_seconds, @reminders_cap_seconds, @auto_unacknowledge,
        sqlc.narg('owning_team_id')::bigint, sqlc.narg('message_labels')::text[], @deliver_to_teams, @run_team_chains,
        sqlc.narg('managed_by')::text, @loud_events::text[], @new_alerts_remove_ack,
-       sqlc.narg('message_layout')::jsonb, @now, @now
+       sqlc.narg('message_layout')::jsonb, sqlc.narg('message_profile_id')::bigint, sqlc.narg('message_overrides')::jsonb, @now, @now
 RETURNING id;
 
 -- EnsureDefaultRoute creates the Default route of the Organization when it has none, and returns its public_id only
@@ -142,6 +148,7 @@ SET name = @name, description = @description, minimum_severity = @minimum_severi
     deliver_to_teams = @deliver_to_teams, run_team_chains = @run_team_chains,
     managed_by = sqlc.narg('managed_by')::text, loud_events = @loud_events::text[],
     new_alerts_remove_ack = @new_alerts_remove_ack, message_layout = sqlc.narg('message_layout')::jsonb,
+    message_profile_id = sqlc.narg('message_profile_id')::bigint, message_overrides = sqlc.narg('message_overrides')::jsonb,
     updated_at = @now, version = version + 1
 WHERE org_id = @org_id AND id = @id;
 

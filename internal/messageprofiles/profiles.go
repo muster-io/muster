@@ -91,6 +91,7 @@ type Page struct {
 // Queries are the scoped reads and the writes of a single transaction.
 type Queries interface {
 	audit.Store
+	DependentRouteOverrides(context.Context, dbgen.DependentRouteOverridesParams) ([][]byte, error)
 	LockProfileTeam(context.Context, dbgen.LockProfileTeamParams) (int64, error)
 	LockProfileRules(context.Context, dbgen.LockProfileRulesParams) ([]string, error)
 	InsertProfile(context.Context, dbgen.InsertProfileParams) error

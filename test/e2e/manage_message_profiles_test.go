@@ -327,7 +327,10 @@ func checkOrganizationProfiles(t *testing.T, h *Harness, api patClient, saved, t
 	id := h.text(t, `SELECT public_id FROM routes WHERE is_default AND deleted_at IS NULL`)
 	rt := layoutRoute{t: t, h: h, api: api, id: id, path: "/api/v1/routes/" + id}
 	_, tag := rt.read()
-	body := rt.body(func(m profileJSON) { m["own_message_labels"], m["message_labels"] = true, []string{"cluster"} })
+	body := rt.body(func(m profileJSON) {
+		m["own_message_layout"] = true
+		m["message_layout"].(profileJSON)["alerts_listed"] = 3
+	})
 	api.json(http.MethodPut, rt.path, body, http.StatusOK, "If-Match", tag)
 	prior, tag := rt.read()
 	profileConflict(t, putOrganization(api, func(o profileJSON) { o["default_message_profile_id"] = builtin["id"]; storm(o)["emoji"] = "✅" }), "profile_impact_required")

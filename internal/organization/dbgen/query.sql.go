@@ -392,10 +392,11 @@ func (q *Queries) GetSettings(ctx context.Context, orgID int64) (GetSettingsRow,
 
 const hasPresentationOverrides = `-- name: HasPresentationOverrides :one
 SELECT EXISTS (SELECT 1 FROM routes WHERE org_id = $1 AND deleted_at IS NULL
-               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL))::boolean
+               AND message_profile_id IS NULL
+               AND (message_labels IS NOT NULL OR message_layout IS NOT NULL OR message_overrides IS NOT NULL))::boolean
 `
 
-// Until explicit assignments exist every Route inherits. Even an empty
+// Only inheriting Routes depend on a change to the default. Even an empty
 // explicit label list is a difference that cannot be discarded here.
 func (q *Queries) HasPresentationOverrides(ctx context.Context, orgID int64) (bool, error) {
 	row := q.db.QueryRow(ctx, hasPresentationOverrides, orgID)

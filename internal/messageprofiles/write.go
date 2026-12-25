@@ -150,8 +150,20 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 			}
 			team.Valid = true
 		}
-		if id != "" && (owner != before.OwningTeamID || losesDependentBlock(before.Document, doc)) {
-			return organization.ErrProfileImpactRequired
+		var removed removedBlocks
+		if id != "" {
+			if owner != before.OwningTeamID {
+				return organization.ErrProfileImpactRequired
+			}
+			removed = removedProfileBlocks(before.Document, doc)
+			// Removing the referring profile overrides in this same PUT
+			// cannot bypass confirmation.
+			for ch := range removed {
+				o := before.Document.ProfileChannels[ch]
+				if removed.referencedBy(ch, o.Order, o.Changes) {
+					return organization.ErrProfileImpactRequired
+				}
+			}
 		}
 		data, err := s.prepareDocument(ctx, q, by, doc, in.SourceID != "")
 		if err != nil {
@@ -177,6 +189,11 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 			if len(diff) == 0 {
 				out = before
 				return nil
+			}
+			if !sameValue(before.Document, doc) {
+				if err := s.checkDependents(ctx, q, before.PublicID, doc, removed); err != nil {
+					return err
+				}
 			}
 			var count int64
 			count, err = q.UpdateProfile(ctx, dbgen.UpdateProfileParams{OrgID: s.orgID, PublicID: savedID, Name: name,
@@ -204,37 +221,6 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 	return out, nil
 }
 
-// Even removing the referring overrides in the same PUT cannot bypass confirmation.
-func losesDependentBlock(before, after Document) bool {
-	for channel, o := range before.ProfileChannels {
-		exists := map[string]bool{}
-		for _, b := range after.Blocks {
-			exists[publicid.Normalize(b.ID)] = true
-		}
-		for _, b := range after.ProfileChannels[channel].Blocks {
-			exists[publicid.Normalize(b.ID)] = true
-		}
-		removed := map[string]bool{}
-		for _, b := range before.Blocks {
-			removed[b.ID] = !exists[b.ID]
-		}
-		for _, b := range o.Blocks {
-			removed[b.ID] = !exists[b.ID]
-		}
-		for _, id := range o.Order {
-			if removed[id] {
-				return true
-			}
-		}
-		for _, c := range o.Changes {
-			if removed[c.ID] || removed[c.After] || removed[c.Before] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, doc Document, copying bool) ([]byte, error) {
 	draft := Draft{Document: doc}
 	rules := draft.RuleIDs()
@@ -250,7 +236,7 @@ func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, 
 			return nil, fmt.Errorf("check the profile's Link rules: %w", err)
 		}
 		if len(found) != len(rules) {
-			return nil, fieldError(rulePointer(doc, found), "unknown_id", "No such Link rule.")
+			return nil, fieldError(rulePointer(draft, found), "unknown_id", "No such Link rule.")
 		}
 	}
 	return encodeDocument(doc, copying)
@@ -259,26 +245,25 @@ func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, 
 // walkSettings visits common and channel-local fields, including sparse edits.
 // A reset discards a simultaneous value before it is stored or checked for references.
 func walkSettings(d Document, visit func(string, map[string]any, []string)) {
-	blocks := func(path string, list []Block) {
-		for i, b := range list {
-			visit(fmt.Sprintf("%s/blocks/%d/settings", path, i), b.Settings, nil)
-		}
-	}
-	blocks("/document", d.Blocks)
+	walkOverride("/document", Override{Blocks: d.Blocks}, visit)
 	for _, ch := range channels {
-		o := d.ProfileChannels[ch]
-		p := "/document/profile_channels/" + ch
-		blocks(p, o.Blocks)
-		for i, c := range o.Changes {
-			visit(fmt.Sprintf("%s/changes/%d/settings", p, i), c.Settings, c.Reset)
-		}
-		visit(p+"/thread", o.Thread, o.ResetThread)
+		walkOverride("/document/profile_channels/"+ch, d.ProfileChannels[ch], visit)
 	}
 }
 
-func rulePointer(doc Document, found []string) string {
+func walkOverride(path string, o Override, visit func(string, map[string]any, []string)) {
+	for i, b := range o.Blocks {
+		visit(fmt.Sprintf("%s/blocks/%d/settings", path, i), b.Settings, nil)
+	}
+	for i, c := range o.Changes {
+		visit(fmt.Sprintf("%s/changes/%d/settings", path, i), c.Settings, c.Reset)
+	}
+	visit(path+"/thread", o.Thread, o.ResetThread)
+}
+
+func rulePointer(d Draft, found []string) string {
 	var pointer string
-	walkSettings(doc, func(path string, settings map[string]any, reset []string) {
+	check := func(path string, settings map[string]any, reset []string) {
 		if pointer != "" || slices.Contains(reset, "rules") {
 			return
 		}
@@ -289,7 +274,12 @@ func rulePointer(doc Document, found []string) string {
 				return
 			}
 		}
-	})
+	}
+	walkSettings(d.Document, check)
+	walkOverride("/route_override", d.Route, check)
+	for _, ch := range channels {
+		walkOverride("/route_channels/"+ch, d.RouteChannels[ch], check)
+	}
 	return pointer
 }
 

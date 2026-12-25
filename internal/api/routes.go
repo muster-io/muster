@@ -10,6 +10,7 @@ import (
 	"github.com/oapi-codegen/nullable"
 
 	"github.com/muster-io/muster/internal/api/gen"
+	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/maintenance"
@@ -60,7 +61,11 @@ func (s *Server) CreateRoute(ctx context.Context, req gen.CreateRouteRequestObje
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	rt, err := s.routes.Create(ctx, r, routeInputOf(*req.Body))
+	in, err := s.routeWriteInput(ctx, *req.Body)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := s.routes.Create(ctx, r, in)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +109,11 @@ func (s *Server) UpdateRoute(ctx context.Context, req gen.UpdateRouteRequestObje
 	if req.Body == nil {
 		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
 	}
-	rt, err := s.routes.Update(ctx, r, req.RouteId, version, routeInputOf(*req.Body))
+	in, err := s.routeWriteInput(ctx, *req.Body)
+	if err != nil {
+		return nil, err
+	}
+	rt, err := s.routes.Update(ctx, r, req.RouteId, version, in)
 	if err != nil {
 		return nil, err
 	}
@@ -422,6 +431,7 @@ func routeListOf(list routing.List) gen.RouteList {
 // routeOf is the API form of a Route without its Destinations, which routeView adds, with its template error and its
 // active Storm.
 func routeOf(rt routing.Route) gen.Route {
+	rt = rt.CompatibilityView()
 	tag, description := etag(rt.Version), rt.Description
 	key := rt.GroupKey
 	if key == nil {
@@ -500,6 +510,38 @@ func routePolicyOf(p routing.Policy) gen.RoutePolicy {
 			FirstIntervalSeconds: int(p.Reminders.FirstIntervalSeconds), CapSeconds: int(p.Reminders.CapSeconds)},
 		AutoUnacknowledge: p.AutoUnacknowledge, LoudEvents: &loud, NewAlertsRemoveAck: &p.NewAlertsRemoveAck,
 	}
+}
+
+// The old operation still requires only routes:write. A new reference or
+// difference also requires read access to the selected presentation.
+func (s *Server) routeWriteInput(ctx context.Context, b gen.RouteInput) (routing.Input, error) {
+	in := routeInputOf(b)
+	p := b.MessageProfile
+	if p == nil {
+		return in, nil
+	}
+	if s.messageProfiles == nil {
+		return in, errNotImplemented
+	}
+	id, err := identity(ctx)
+	if err != nil {
+		return in, err
+	}
+	if !id.Can(auth.Permission(gen.MessageProfilesRead)) {
+		return in, forbidden(gen.MessageProfilesRead)
+	}
+	input := &routing.MessageProfileInput{Channels: profileChannels(p.RouteChannels), CanReadRules: id.Can(auth.Permission(gen.LinkRulesRead))}
+	if p.ProfileId.IsSpecified() {
+		input.ProfileID = new(string)
+		if !p.ProfileId.IsNull() {
+			*input.ProfileID = p.ProfileId.MustGet()
+		}
+	}
+	if p.RouteOverride != nil {
+		input.Route = new(profileOverride(*p.RouteOverride))
+	}
+	in.MessageProfile = input
+	return in, nil
 }
 
 // routeInputOf is the Route a request writes; urgent true without minimum_severity, a 0.1 client's urgent mark, is read
@@ -652,9 +694,30 @@ func (s *Server) fillDestinations(ctx context.Context, rts []routing.Route, out 
 	return nil
 }
 
+func (s *Server) visibleRouteProfile(ctx context.Context, p *routing.MessageProfile) *gen.RouteMessageProfile {
+	if s.messageProfiles == nil || p == nil {
+		return nil
+	}
+	id, err := identity(ctx)
+	if err != nil || !id.Can(auth.Permission(gen.MessageProfilesRead)) {
+		return nil
+	}
+	result := &gen.RouteMessageProfile{RouteChannels: profileChannelsOf(p.Channels)}
+	if p.ProfileID == "" {
+		result.ProfileId.SetNull()
+	} else {
+		result.ProfileId.Set(p.ProfileID)
+	}
+	if len(p.Route.Blocks)+len(p.Route.Changes)+len(p.Route.Order)+len(p.Route.Thread) > 0 {
+		result.RouteOverride = new(profileOverrideOf(p.Route))
+	}
+	return result
+}
+
 // routeView is the API form of one Route with its Destinations.
 func (s *Server) routeView(ctx context.Context, rt routing.Route) (gen.Route, error) {
 	out := []gen.Route{routeOf(rt)}
+	out[0].MessageProfile = s.visibleRouteProfile(ctx, rt.MessageProfile)
 	if err := s.fillDestinations(ctx, []routing.Route{rt}, out); err != nil {
 		return gen.Route{}, err
 	}
@@ -664,6 +727,9 @@ func (s *Server) routeView(ctx context.Context, rt routing.Route) (gen.Route, er
 // routeListView is the API form of the Route list with their Destinations.
 func (s *Server) routeListView(ctx context.Context, list routing.List) (gen.RouteList, error) {
 	out := routeListOf(list)
+	for i, rt := range list.Routes {
+		out.Items[i].MessageProfile = s.visibleRouteProfile(ctx, rt.MessageProfile)
+	}
 	if err := s.fillDestinations(ctx, list.Routes, out.Items); err != nil {
 		return gen.RouteList{}, err
 	}

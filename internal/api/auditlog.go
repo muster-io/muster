@@ -14,6 +14,7 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/routing"
 )
 
 // auditCursor names the cursors of listAuditLog.
@@ -81,7 +82,7 @@ func auditEntryOf(e audit.Listed, canReadProfiles bool) gen.AuditEntry {
 		e.ResourceID, e.ResourceName = "", ""
 		e.Diff, e.Details = nil, map[string]any{}
 	}
-	hideSettings := !canReadProfiles && e.ResourceType == organization.ResourceType
+	hideSettings := !canReadProfiles && (e.ResourceType == organization.ResourceType || e.ResourceType == routing.ResourceRoute)
 	out := gen.AuditEntry{
 		Id: e.PublicID, At: e.At.UTC(), Action: e.Action, Transport: gen.Transport(e.Transport),
 		Actor: gen.AuditActor{Kind: gen.AuditActorKind(e.Actor.Kind), Name: e.Actor.Name},
@@ -121,7 +122,7 @@ func auditEntryOf(e audit.Listed, canReadProfiles bool) gen.AuditEntry {
 func presentationSetting(pointer string) bool {
 	field, _, _ := strings.Cut(strings.TrimPrefix(pointer, "/"), "/")
 	switch field {
-	case "default_message_profile_id", "message_status_styles", "message_label_exclusions":
+	case "message_profile", "default_message_profile_id", "message_status_styles", "message_label_exclusions":
 		return true
 	default:
 		return false

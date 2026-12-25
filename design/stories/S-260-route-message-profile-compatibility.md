@@ -12,14 +12,28 @@ files_touched:
   - internal/api/problem.go
   - internal/api/server_test.go
   - design/db/schema.md
+  - internal/db/db_test.go
   - internal/db/migrate_test.go
   - internal/db/migrations/0089_route_message_profiles.up.sql
   - internal/db/migrations/0089_route_message_profiles.down.sql
+  - internal/api/auditlog.go
+  - internal/api/auditlog_test.go
+  - internal/api/messageprofiles.go
   - internal/api/routes.go
   - internal/api/routes_test.go
+  - internal/routing/messageprofiles.go
+  - internal/routing/messageprofiles_test.go
   - internal/routing/routes.go
   - internal/routing/query.sql
   - internal/routing/routes_integration_test.go
+  - internal/organization/query.sql
+  - internal/messageprofiles/profiles.go
+  - internal/messageprofiles/resolve.go
+  - internal/messageprofiles/write.go
+  - internal/messageprofiles/write_test.go
+  - internal/messageprofiles/assignment.go
+  - internal/messageprofiles/templates.go
+  - internal/messageprofiles/templates_test.go
   - internal/messageprofiles/projection.go
   - internal/messageprofiles/projection_test.go
   - internal/routing/messagelayout.go
@@ -27,6 +41,7 @@ files_touched:
   - design/prd/l1/defaults.md
   - internal/runtime/runtime.go
   - internal/api/server.go
+  - test/e2e/manage_message_profiles_test.go
   - test/e2e/route_message_profile_compatibility_test.go
 acceptance:
   - "[C-44.FR-4, C-44.AC-4] Returning a GET unchanged or omitting both flags preserves inheritance. Explicit false resets just its own setting and ignores the accompanying value. True with an empty label list stays explicit."
@@ -73,6 +88,12 @@ PUT /routes/{route_id} with If-Match on ordinary and Default routes. Read projec
 None.
 
 ## Notes
+
+- The file list includes the migration version checks, profile and Organization writes that must preserve
+  dependent Route differences, the shared override encoder and the Route Audit log permission checks.
+  The Organization impact fixture now changes the Alerts limit because Detailed has two Labels blocks.
+  The shared template checks also need to exercise Route templates hidden by every channel override.
+  Keep assignment and projection separate from the Route CRUD and exercise both independently.
 
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - Suggested commit — `feat(messages): assign a Message profile to a Route and preserve the old REST view`.

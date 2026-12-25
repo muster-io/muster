@@ -12,6 +12,40 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const dependentRouteOverrides = `-- name: DependentRouteOverrides :many
+SELECT r.message_overrides
+FROM routes r
+JOIN organizations o ON o.id = r.org_id
+JOIN message_profiles p ON p.org_id = r.org_id AND p.id = coalesce(r.message_profile_id, o.default_message_profile_id)
+WHERE r.org_id = $1 AND p.public_id = $2 AND r.deleted_at IS NULL AND r.message_overrides IS NOT NULL
+ORDER BY r.id
+`
+
+type DependentRouteOverridesParams struct {
+	OrgID    int64
+	PublicID string
+}
+
+func (q *Queries) DependentRouteOverrides(ctx context.Context, arg DependentRouteOverridesParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, dependentRouteOverrides, arg.OrgID, arg.PublicID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var message_overrides []byte
+		if err := rows.Scan(&message_overrides); err != nil {
+			return nil, err
+		}
+		items = append(items, message_overrides)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const ensureBuiltin = `-- name: EnsureBuiltin :exec
 INSERT INTO message_profiles (org_id, public_id, system_key, name, format_version, document, created_at, updated_at)
 SELECT $1, $2::text, $3::text, $4::text, $5::bigint, $6::jsonb,
@@ -269,6 +303,42 @@ func (q *Queries) LockProfileTeam(ctx context.Context, arg LockProfileTeamParams
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const routeProfile = `-- name: RouteProfile :one
+SELECT p.id, p.public_id, p.system_key, p.document, p.owning_team_id
+FROM organizations o
+JOIN message_profiles p ON p.org_id = $1
+WHERE o.id = $1
+  AND CASE WHEN $2::text = '' THEN p.id = o.default_message_profile_id ELSE p.public_id = $2::text END
+`
+
+type RouteProfileParams struct {
+	OrgID  int64
+	Choice string
+}
+
+type RouteProfileRow struct {
+	ID           int64
+	PublicID     string
+	SystemKey    pgtype.Text
+	Document     []byte
+	OwningTeamID pgtype.Int8
+}
+
+// Resolve inheritance and an explicit choice under the same Organization lock as
+// profile writes. A Team label never authorizes use of a Team profile.
+func (q *Queries) RouteProfile(ctx context.Context, arg RouteProfileParams) (RouteProfileRow, error) {
+	row := q.db.QueryRow(ctx, routeProfile, arg.OrgID, arg.Choice)
+	var i RouteProfileRow
+	err := row.Scan(
+		&i.ID,
+		&i.PublicID,
+		&i.SystemKey,
+		&i.Document,
+		&i.OwningTeamID,
+	)
+	return i, err
 }
 
 const updateProfile = `-- name: UpdateProfile :execrows

@@ -10964,11 +10964,39 @@ type Route struct {
 	// Matchers Combined with AND. The Default route has none.
 	Matchers []Matcher `json:"matchers"`
 
-	// MessageLabels The label names of the line of key labels of the Route's Root messages, in their order, each shown as `name=value` when every firing Alert has the same value, as `name: N values` when they differ, and not at all when no Alert has it. Read only when `own_message_labels` is true, and then required unless the Route already has a list of its own, which an update that omits it keeps; an empty name is refused with `422` `invalid_format`, one given twice with `duplicate`, and the names a Group key takes are taken. A change, a change of the Group key while the list is computed, or a rename of the Route re-renders its open Root messages Quietly. A read gives the effective list: the Route's own, or while `own_message_labels` is false the list computed from the Group key without `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`. The computed list follows the Organization's settings as they are now, and a change of them does not change the Route's ETag; sent back with `own_message_labels` false, it is ignored.
+	// MessageLabels The effective legacy label names in order. Each key with a value appears as `name=value` when all
+	// firing Alerts agree or as `name: N values` when they differ. With Message profiles the common Labels
+	// selection is projected when representable. The computed fallback takes the Group key except
+	// `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`.
+	// Inherited changes leave the Route ETag alone.
+	// The server reads this input only with `own_message_labels` true. Supply the list unless the Route
+	// already owns one. An empty list is explicit. Names follow the Group key rules. Empty names return
+	// `422 invalid_format` and repeated names return `422 duplicate`. A changed selection requires a unique
+	// Labels block per channel. Returning a read unchanged preserves inheritance. A legacy label edit,
+	// a Group key change affecting the computed list or a rename re-renders open Root messages Quietly.
 	MessageLabels []string `json:"message_labels"`
 
-	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
+	// MessageLayout The effective four-block view of the common presentation, including representable Message profile
+	// settings and Route overrides. The fallback is the C-29.FR-1 layout. A false `own_message_layout`
+	// can therefore return a different layout. Inherited changes leave the Route ETag alone (C-38.FR-15).
+	// The server reads this input only with `own_message_layout` true. Supply the layout unless the Route
+	// already owns one. Returning the read unchanged keeps the stored overrides. A changed field without
+	// a unique target in every channel returns `422 ambiguous_message_profile_field`. Change the relevant
+	// blocks by ID instead. Legacy saves and resets re-render open Root messages Quietly (C-38.FR-14).
+	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout RouteMessageLayout `json:"message_layout"`
+
+	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation other builds omit it and return 501 on writes that include it.
+	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+	// profile with local differences requires confirmation (409 profile_impact_required).
+	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+	MessageProfile *RouteMessageProfile `json:"message_profile,omitempty"`
 
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity MinimumSeverity `json:"minimum_severity"`
@@ -10977,10 +11005,14 @@ type Route struct {
 	Name                string `json:"name"`
 	OpenAlertGroupCount int    `json:"open_alert_group_count"`
 
-	// OwnMessageLabels Whether the Route has a list of "Labels in the message" of its own (`route.message_labels`, C-29.FR-2). False, the default of a create, computes the list from the current Group key and the Organization's settings and ignores `message_labels`; an update that omits it keeps it.
+	// OwnMessageLabels Whether the Route owns its legacy label selection (C-29.FR-2). False on creation unless supplied.
+	// Omit the flag on update to keep the choice. False resets only this selection and ignores
+	// `message_labels`. The Route can still project labels from its Message profile and overrides.
 	OwnMessageLabels bool `json:"own_message_labels"`
 
-	// OwnMessageLayout Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+	// OwnMessageLayout Whether the Route owns a legacy layout (C-38.FR-1). False on creation unless supplied. Omit the flag
+	// on update to keep the choice. False ignores `message_layout` and resets only the legacy layout.
+	// Labels in the message, the Message profile choice and unrelated overrides survive this reset.
 	OwnMessageLayout bool `json:"own_message_layout"`
 
 	// OwningTeam The Team that owns the Route, null when none does.
@@ -11033,11 +11065,39 @@ type RouteInput struct {
 	// Matchers Combined with AND. The Default route has none.
 	Matchers []Matcher `json:"matchers"`
 
-	// MessageLabels The label names of the line of key labels of the Route's Root messages, in their order, each shown as `name=value` when every firing Alert has the same value, as `name: N values` when they differ, and not at all when no Alert has it. Read only when `own_message_labels` is true, and then required unless the Route already has a list of its own, which an update that omits it keeps; an empty name is refused with `422` `invalid_format`, one given twice with `duplicate`, and the names a Group key takes are taken. A change, a change of the Group key while the list is computed, or a rename of the Route re-renders its open Root messages Quietly. A read gives the effective list: the Route's own, or while `own_message_labels` is false the list computed from the Group key without `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`. The computed list follows the Organization's settings as they are now, and a change of them does not change the Route's ETag; sent back with `own_message_labels` false, it is ignored.
+	// MessageLabels The effective legacy label names in order. Each key with a value appears as `name=value` when all
+	// firing Alerts agree or as `name: N values` when they differ. With Message profiles the common Labels
+	// selection is projected when representable. The computed fallback takes the Group key except
+	// `alertname` and `organization.severity_label`, then `organization.team_label` and `namespace`.
+	// Inherited changes leave the Route ETag alone.
+	// The server reads this input only with `own_message_labels` true. Supply the list unless the Route
+	// already owns one. An empty list is explicit. Names follow the Group key rules. Empty names return
+	// `422 invalid_format` and repeated names return `422 duplicate`. A changed selection requires a unique
+	// Labels block per channel. Returning a read unchanged preserves inheritance. A legacy label edit,
+	// a Group key change affecting the computed list or a rename re-renders open Root messages Quietly.
 	MessageLabels *[]string `json:"message_labels,omitempty"`
 
-	// MessageLayout The message layout of the Route's Root messages in every Destination of the Route (C-38.FR-1, FR-2). Read only when `own_message_layout` is true, and then required unless the Route already has a layout of its own, which an update that omits it keeps; refused as `RouteMessageLayout` says. A read gives the effective layout: the Route's own, or while `own_message_layout` is false Muster's default as it is now, and a change of the default does not change the Route's ETag; sent back with `own_message_layout` false, it is ignored (C-38.FR-15). A change of the stored layout, or a reset, re-renders the open Root messages of the Route Quietly (C-38.FR-14). The Audit log's diff records it whole at `/message_layout`, Muster's default as it was then on the side without a layout of its own.
+	// MessageLayout The effective four-block view of the common presentation, including representable Message profile
+	// settings and Route overrides. The fallback is the C-29.FR-1 layout. A false `own_message_layout`
+	// can therefore return a different layout. Inherited changes leave the Route ETag alone (C-38.FR-15).
+	// The server reads this input only with `own_message_layout` true. Supply the layout unless the Route
+	// already owns one. Returning the read unchanged keeps the stored overrides. A changed field without
+	// a unique target in every channel returns `422 ambiguous_message_profile_field`. Change the relevant
+	// blocks by ID instead. Legacy saves and resets re-render open Root messages Quietly (C-38.FR-14).
+	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
+
+	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation other builds omit it and return 501 on writes that include it.
+	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+	// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+	// profile with local differences requires confirmation (409 profile_impact_required).
+	// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+	// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+	// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+	MessageProfile *RouteMessageProfile `json:"message_profile,omitempty"`
 
 	// MinimumSeverity Omitted on a create, `none`; omitted on an update, kept. A change applies at once to the Route's open Alert Groups, Quietly and without removing an acknowledgement or a Snooze.
 	MinimumSeverity *MinimumSeverity `json:"minimum_severity,omitempty"`
@@ -11045,10 +11105,14 @@ type RouteInput struct {
 	// Name Unique in the Organization.
 	Name string `json:"name"`
 
-	// OwnMessageLabels Whether the Route has a list of "Labels in the message" of its own (`route.message_labels`, C-29.FR-2). False, the default of a create, computes the list from the current Group key and the Organization's settings and ignores `message_labels`; an update that omits it keeps it.
+	// OwnMessageLabels Whether the Route owns its legacy label selection (C-29.FR-2). False on creation unless supplied.
+	// Omit the flag on update to keep the choice. False resets only this selection and ignores
+	// `message_labels`. The Route can still project labels from its Message profile and overrides.
 	OwnMessageLabels *bool `json:"own_message_labels,omitempty"`
 
-	// OwnMessageLayout Whether the Route has a message layout of its own (`route.message_layout`, C-38.FR-1). False, the default of a create, follows Muster's default, the layout of C-29.FR-1, which later releases may improve, and ignores `message_layout`; an update that omits it keeps it. Setting it false is "Reset to default", which keeps "Labels in the message" and their own setting as they are and keeps no earlier layout (C-38.FR-5).
+	// OwnMessageLayout Whether the Route owns a legacy layout (C-38.FR-1). False on creation unless supplied. Omit the flag
+	// on update to keep the choice. False ignores `message_layout` and resets only the legacy layout.
+	// Labels in the message, the Message profile choice and unrelated overrides survive this reset.
 	OwnMessageLayout *bool `json:"own_message_layout,omitempty"`
 
 	// OwningTeamId The Team that owns the Route (C-25.FR-2), which only organizes and filters and never adds delivery; `null` clears it, and an update that omits it keeps it. An unknown or deleted Team is refused with `422` `unknown_id`.
@@ -11124,6 +11188,30 @@ type RouteMessageLayoutField struct {
 
 // RouteMessageLayoutFieldName A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
 type RouteMessageLayoutFieldName string
+
+// RouteMessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
+// Until activation other builds omit it and return 501 on writes that include it.
+// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
+// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
+// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
+// update to preserve it. Replace a supplied layer as a whole, using {} to clear it. Switching away from a
+// profile with local differences requires confirmation (409 profile_impact_required).
+// Old clients retain independent own_message_labels and own_message_layout. A false flag ignores its
+// value. The server maps only changed fields, in all channels. An ambiguous_message_profile_field error
+// identifies the old field. Edit the corresponding block IDs instead. An unchanged read is safe to return.
+type RouteMessageProfile struct {
+	ProfileId nullable.Nullable[PublicId] `json:"profile_id,omitempty"`
+
+	// RouteChannels Overrides keyed by mattermost, slack, telegram or bridge.
+	RouteChannels *ProfileChannels `json:"route_channels,omitempty"`
+
+	// RouteOverride Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+	// local order. An inherited block absent from this list follows its nearest surviving predecessor
+	// in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+	// follow this merge. Omit order to keep the parent order. Heading stays first and service and
+	// buttons stay last. Thread settings use the same sparse precedence.
+	RouteOverride *ProfileOverride `json:"route_override,omitempty"`
+}
 
 // RouteOrder defines model for RouteOrder.
 type RouteOrder struct {
@@ -19093,7 +19181,7 @@ type ClientInterface interface {
 
 	// CreateRouteWithBody Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -19102,7 +19190,7 @@ type ClientInterface interface {
 
 	// CreateRoute Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19123,7 +19211,7 @@ type ClientInterface interface {
 
 	// UpdateRouteWithBody Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -19132,7 +19220,7 @@ type ClientInterface interface {
 
 	// UpdateRoute Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -23698,7 +23786,7 @@ func (c *Client) ListRoutes(ctx context.Context, params *ListRoutesParams, reqEd
 
 // CreateRouteWithBody Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes any type of body and a specified content type.
 //
@@ -23717,7 +23805,7 @@ func (c *Client) CreateRouteWithBody(ctx context.Context, contentType string, bo
 
 // CreateRoute Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23768,7 +23856,7 @@ func (c *Client) GetRoute(ctx context.Context, routeId RouteId, reqEditors ...Re
 
 // UpdateRouteWithBody Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes any type of body and a specified content type.
 //
@@ -23787,7 +23875,7 @@ func (c *Client) UpdateRouteWithBody(ctx context.Context, routeId RouteId, param
 
 // UpdateRoute Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -38804,7 +38892,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRouteWithBodyWithResponse Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38813,7 +38901,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateRouteWithResponse Create a Route
 	//
-	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+	// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38838,7 +38926,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithBodyWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38847,7 +38935,7 @@ type ClientWithResponsesInterface interface {
 
 	// UpdateRouteWithResponse Update a Route
 	//
-	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+	// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -53075,6 +53163,8 @@ type CreateRouteResponse struct {
 	ApplicationproblemJSON422 *Unprocessable
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
 	// Headers201 the parsed response headers for an HTTP 201 response
 	Headers201 *CreateRouteResponse201Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -53114,6 +53204,11 @@ func (r CreateRouteResponse) GetApplicationproblemJSON422() *Unprocessable {
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
 func (r CreateRouteResponse) GetApplicationproblemJSON429() *TooManyRequests {
 	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CreateRouteResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
 }
 
 // GetBody returns the raw response body bytes
@@ -53344,6 +53439,8 @@ type UpdateRouteResponse struct {
 	ApplicationproblemJSON428 *PreconditionRequired
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
 	// Headers200 the parsed response headers for an HTTP 200 response
 	Headers200 *UpdateRouteResponse200Headers
 	// Headers429 the parsed response headers for an HTTP 429 response
@@ -53398,6 +53495,11 @@ func (r UpdateRouteResponse) GetApplicationproblemJSON428() *PreconditionRequire
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
 func (r UpdateRouteResponse) GetApplicationproblemJSON429() *TooManyRequests {
 	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r UpdateRouteResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
 }
 
 // GetBody returns the raw response body bytes
@@ -61913,7 +62015,7 @@ func (c *ClientWithResponses) ListRoutesWithResponse(ctx context.Context, params
 
 // CreateRouteWithBodyWithResponse Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61928,7 +62030,7 @@ func (c *ClientWithResponses) CreateRouteWithBodyWithResponse(ctx context.Contex
 
 // CreateRouteWithResponse Create a Route
 //
-// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position.
+// Inserted before the Default route. Fields omitted from `policy` are not defaulted: fetch a profile with `listRouteProfiles` to pre-fill the form. Templates are parsed and dry-run against recent Stored Snapshots; a template that fails is refused with `422` and the error position. Supplying `message_profile` also requires `message-profiles:read`. The response omits it without that permission.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61971,7 +62073,7 @@ func (c *ClientWithResponses) GetRouteWithResponse(ctx context.Context, routeId 
 
 // UpdateRouteWithBodyWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61986,7 +62088,7 @@ func (c *ClientWithResponses) UpdateRouteWithBodyWithResponse(ctx context.Contex
 
 // UpdateRouteWithResponse Update a Route
 //
-// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one.
+// Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -75540,6 +75642,13 @@ func ParseCreateRouteResponse(rsp *http.Response) (*CreateRouteResponse, error) 
 		}
 		response.ApplicationproblemJSON429 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
 	}
 
 	switch {
@@ -75812,6 +75921,13 @@ func ParseUpdateRouteResponse(rsp *http.Response) (*UpdateRouteResponse, error) 
 			return nil, err
 		}
 		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
 
 	}
 

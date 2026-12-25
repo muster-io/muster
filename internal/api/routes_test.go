@@ -1033,3 +1033,73 @@ func TestRouteMessageLayoutSchema(t *testing.T) {
 		t.Errorf("Route %v", route.Required)
 	}
 }
+
+// TestRouteMessageProfileScopes checks the handler conjunction and every
+// representation with narrowed personal and Service account tokens.
+func TestRouteMessageProfileScopes(t *testing.T) {
+	const routesPath = "/api/v1/routes"
+	const path = routesPath + "/" + routeID
+	body := strings.Replace(routeBody, "{", `{"message_profile":{"profile_id":"MP0000000000AA","route_override":{"thread":{"limit":3}},"route_channels":{}},`, 1)
+	for _, token := range []string{fullToken, serviceToken} {
+		x, tokens, _, _ := newTokensAPI(t)
+		fr := newFakeRoutes()
+		fr.list.Routes[0].MessageProfile = &routing.MessageProfile{ProfileID: compactID}
+		fr.list.Routes[0].MessageProfile.Route.Thread = map[string]any{"limit": 3}
+		x.srv.routes = fr
+		id := tokens.idents[token]
+		id.Permissions = []auth.Permission{"routes:read", "routes:write", "message-profiles:read"}
+		put := func(raw string) answer { return x.as(t, token, http.MethodPut, path, raw, "If-Match", `"3"`) }
+		if a := put(body); a.status != http.StatusNotImplemented {
+			t.Fatalf("production assignment: %d %s", a.status, a.body)
+		}
+		if a := x.as(t, token, http.MethodGet, path, ""); a.status != http.StatusOK || strings.Contains(string(a.body), compactID) {
+			t.Fatalf("production read: %d %s", a.status, a.body)
+		}
+		x.srv.messageProfiles = &fakeProfiles{}
+		for _, scopes := range [][]auth.Permission{{"routes:write"}, {"routes:read", "message-profiles:read"}, {"routes:write", "message-profiles:write"}} {
+			id.Permissions = scopes
+			if a := put(body); a.status != http.StatusForbidden || strings.Contains(string(a.body), compactID) {
+				t.Fatalf("scopes %v: %d %s", scopes, a.status, a.body)
+			}
+			if a := x.as(t, token, http.MethodPost, routesPath, body); a.status != http.StatusForbidden {
+				t.Fatalf("create %v: %d %s", scopes, a.status, a.body)
+			}
+		}
+		if len(fr.inputs) != 0 {
+			t.Fatal("refused references reached storage")
+		}
+		id.Permissions = []auth.Permission{"routes:write"}
+		if a := put(routeBody); a.status != http.StatusOK || strings.Contains(string(a.body), "message_profile") || a.json(t)["message_layout"] == nil || fr.inputs[0].MessageProfile != nil {
+			t.Fatalf("old writer: %d %s", a.status, a.body)
+		}
+		if a := x.as(t, token, http.MethodPost, routesPath, routeBody); a.status != http.StatusCreated || strings.Contains(string(a.body), "message_profile") {
+			t.Fatalf("old create: %d %s", a.status, a.body)
+		}
+		for _, read := range []bool{false, true} {
+			id.Permissions = []auth.Permission{"routes:read"}
+			if read {
+				id.Permissions = append(id.Permissions, "message-profiles:read")
+			}
+			for _, target := range []string{routesPath, path} {
+				a := x.as(t, token, http.MethodGet, target, "")
+				if a.status != http.StatusOK || strings.Contains(string(a.body), compactID) != read || strings.Contains(string(a.body), "message_profile") != read {
+					t.Fatalf("read %t: %d %s", read, a.status, a.body)
+				}
+			}
+		}
+		id.Permissions = []auth.Permission{"routes:write", "message-profiles:read", "link-rules:read"}
+		if a := put(body); a.status != http.StatusOK || !strings.Contains(string(a.body), compactID) {
+			t.Fatalf("combined: %d %s", a.status, a.body)
+		}
+		p := fr.inputs[len(fr.inputs)-1].MessageProfile
+		if p == nil || p.ProfileID == nil || *p.ProfileID != compactID || p.Route == nil || p.Route.Thread["limit"] != float64(3) || p.Channels == nil || !p.CanReadRules {
+			t.Fatalf("assignment: %+v", p)
+		}
+		if a := put(strings.Replace(body, `"MP0000000000AA"`, "null", 1)); a.status != http.StatusOK || *fr.inputs[len(fr.inputs)-1].MessageProfile.ProfileID != "" {
+			t.Fatalf("inheritance: %d %s", a.status, a.body)
+		}
+		if a := put(strings.Replace(body, `"profile_id":"MP0000000000AA",`, "", 1)); a.status != http.StatusOK || fr.inputs[len(fr.inputs)-1].MessageProfile.ProfileID != nil {
+			t.Fatalf("omission: %d %s", a.status, a.body)
+		}
+	}
+}
