@@ -1141,7 +1141,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			return nil
 		}
 		d := Destination{ID: row.DestinationID, PublicID: row.DestinationPublicID, Name: row.DestinationName,
-			Type: row.DestinationType, Connection: int8Of(row.ConnectionID)}
+			Type: row.DestinationType, Connection: int8Of(row.ConnectionID), TelegramChannel: row.TelegramChannelChatID.Int64, TelegramDiscussion: row.TelegramDiscussionChatID.Int64}
 		msg, err := decode(row.DesiredPayload)
 		if err != nil {
 			return err
@@ -1559,6 +1559,9 @@ func (w *Worker) publicationState(ctx context.Context, q queries, org, id int64)
 // send is one adapter call of a prepared delivery: a Publication, an edit, or the final edit of a Root message past
 // its edit window as a Thread reply; a type no adapter serves is an unknown response (D277).
 func (w *Worker) send(ctx context.Context, a attempt, c Call) Outcome {
+	if a.row.WrongTelegramChannel {
+		return unverifiedTelegramPost()
+	}
 	switch adapter := w.Adapters[a.destination.Type]; {
 	case adapter == nil:
 		return Outcome{Kind: OutcomeUnknown, Error: outbound.Untrusted("no adapter for the destination type " +

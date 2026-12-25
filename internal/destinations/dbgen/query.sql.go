@@ -1728,13 +1728,15 @@ func (q *Queries) LockTelegramConnection(ctx context.Context, arg LockTelegramCo
 const lockTestBinding = `-- name: LockTestBinding :one
 WITH tested AS (
     SELECT x.id FROM connections x
-    WHERE x.org_id = $1 AND x.id = $5 AND x.version = $6 AND x.deleted_at IS NULL
+    WHERE x.org_id = $1 AND x.id = $7 AND x.version = $8 AND x.deleted_at IS NULL
     FOR SHARE
 )
 SELECT d.id FROM destinations d
 JOIN tested c ON c.id = d.connection_id
 WHERE d.org_id = $1 AND d.id = $2 AND d.version = $3
-  AND d.deleted_at IS NULL AND d.mattermost_channel_id = $4::text
+  AND d.deleted_at IS NULL AND d.type = $4 AND ((d.type = 'mattermost' AND d.mattermost_channel_id = $5::text)
+           OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = $5
+               AND d.telegram_discussion_chat_id::text = $6::text))
 FOR NO KEY UPDATE OF d
 `
 
@@ -1742,7 +1744,9 @@ type LockTestBindingParams struct {
 	OrgID              int64
 	DestinationID      int64
 	DestinationVersion int64
+	Channel            string
 	Chat               string
+	Discussion         string
 	ConnectionID       int64
 	ConnectionVersion  int64
 }
@@ -1754,7 +1758,9 @@ func (q *Queries) LockTestBinding(ctx context.Context, arg LockTestBindingParams
 		arg.OrgID,
 		arg.DestinationID,
 		arg.DestinationVersion,
+		arg.Channel,
 		arg.Chat,
+		arg.Discussion,
 		arg.ConnectionID,
 		arg.ConnectionVersion,
 	)

@@ -2269,7 +2269,26 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 - **`telegram_post_copies`** — the Telegram Thread mapping buffer: the automatic copy of a channel post in the
   discussion group, keyed by `(connection_id, channel_chat_id, channel_message_id)`, written by whichever replica sees
   the update (the Leader's poller or the webhook) — before or after the send call returns — and learned from the copy or
-  from the first comment under the post. Pruned after a day.
+  from the first comment under the post. Accept the first copy in the configured discussion group.
+  A matching copy replaces a buffered entry for a different group. Pruned after a day.
+- Migration 0094 stores the original numeric channel in `deliveries.telegram_channel_chat_id`.
+  A Telegram message number is local to that chat. The anchor and chain in a delivery and the number
+  of a sent Thread reply each have a separate `telegram_discussion_chat_id`. Changing the Destination
+  invalidates the old addresses at read time, with no delivery locks in a save. Preserve the post and reply
+  history. A new channel never inherits another channel's message number. An unmatched attempt ends
+  Not delivered and does not break the Destination. A changed discussion waits for its own matching copy.
+  The nullable columns support earlier writers. There is no bulk backfill. Without a recorded binding,
+  an unchanged Destination at version one can prove the original address. A numeric permalink containing
+  the exact post number independently identifies the channel, never its discussion. Neither a username
+  nor a timestamp proves which committed setting the sender could read.
+
+  `deliveries.telegram_thread_revision` starts at zero. The new writer advances the revision when
+  it sets the copy or chain with a verified discussion. A trigger invalidates a binding on a write
+  by an older replica, including a write of the same number. A missing discussion at a nonzero
+  revision is unverified even at Destination version one. New Root edits and reconciliation preserve
+  a binding when they keep the same Thread. Clearing a post resets the bindings and revision too.
+  Delivery records a Telegram health result only against the Connection, channel and discussion of
+  that attempt. A save never locks those deliveries.
 - **`bridge_events_seen`** (migration 0011, C-22.FR-11) — the ids of the Bridge events a Connection handled, keyed by
   `(org_id, connection_id, event_id)` (`event_id` checked as 1 to 200 printable ASCII characters), with `seen_at` on
   the business clock. An event is claimed in a transaction that takes the claim's advisory lock (section 5) and looks

@@ -144,8 +144,8 @@ func (f *profileFit) prepareProfile() {
 	// display name. Leave both costs to the exact target measurement.
 	lowerBound := func(s string) string {
 		return templates.ReplaceTokens(s, func(token templates.Token) string {
-			if plan.Format == MarkupMarkdown {
-				// Mattermost keeps the neutral text in the body on every post.
+			if plan.Format == MarkupMarkdown || plan.Format == MarkupHTML {
+				// Mattermost and Telegram keep the neutral text in the body on every post.
 				// The extra line of a Loud post is counted only by the adapter.
 				return Neutralize(tokenText(token))
 			}
@@ -256,6 +256,9 @@ func (m Message) ProjectProfile(in ProfileRequest) (Message, ProfileRenderBudget
 			if !f.Budget.Fits {
 				return Message{}, f.Budget, errors.New("protected Message profile exceeds the target budget")
 			}
+			return f.Message, f.Budget, nil
+		}
+		if p.Format == MarkupHTML && f.shortenBeforeRemoval(p.Steps[i]) {
 			return f.Message, f.Budget, nil
 		}
 		blocks, err = applyChanges(blocks, p.Steps[i])

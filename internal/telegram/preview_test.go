@@ -79,3 +79,37 @@ func TestPreviewFit(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramProfileParsedBudget(t *testing.T) {
+	const text = `<s><b><a href="https://example.org/?a=1&amp;b=2">🧑‍🚒é&amp;&lt;</a></b></s>`
+	for _, size := range []int{4095, 4096, 4097} {
+		m := messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "custom_text", Format: "html", Text: text + strings.Repeat("x", size-9)}}}
+		p := ProfilePayload("-100", false)(messages.ProfilePreview{Message: m})
+		b := messages.MeasureProfile(messages.MarkupHTML, 0, p)
+		if b.Used != size || b.Fits != (size <= LengthLimit) || b.Unit != "utf16_after_html" || !strings.Contains(string(p.Request), `"chat_id":-100`) {
+			t.Fatalf("size %d budget %+v %.150s", size, b, p.Request)
+		}
+	}
+}
+
+func TestTelegramProfileExpandableQuote(t *testing.T) {
+	const quote = "<blockquote expandable><b>one</b></blockquote>"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en",
+		Blocks: []messages.ProfileBlock{{Kind: "custom_text", Format: "html", Text: quote}}}
+	for _, test := range []bool{false, true} {
+		p := ProfilePayload("-100", test)(messages.ProfilePreview{Message: m})
+		want, units := quote, 3
+		if test {
+			want = messages.TestMark("en") + "\n" + quote
+			units += length(messages.TestMark("en")) + 1
+		}
+		if b := messages.MeasureProfile(messages.MarkupHTML, 0, p); p.Body != want || !b.Fits || b.Used != units {
+			t.Fatalf("test %v: %+v %q", test, b, p.Body)
+		}
+	}
+	for _, bad := range []string{"<b expandable>one</b>", "<blockquote other>one</blockquote>", "<blockquote expandable><b>one</blockquote></b>"} {
+		if messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: bad}).Fits {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

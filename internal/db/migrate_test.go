@@ -2768,18 +2768,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (93)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (94)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":93`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":94`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":93`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":94`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2795,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (93)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (94)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":93`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":94`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8125,5 +8125,119 @@ func TestIntegrationThreadPresentationMigration(t *testing.T) {
 				e.step(t, -1)
 			}
 		}
+	})
+}
+
+// TestIntegrationTelegramPublicationMigration starts with the 0.2.5
+// schema and exercises both old and new writers after expansion.
+func TestIntegrationTelegramPublicationMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e := newMigrationEnv(t, s, versionBefore(t, 88))
+		e.exec(t, `INSERT INTO routes (org_id, public_id, name, position, urgent, group_key, reopen_window_seconds,
+			grace_period_seconds, urgent_rise_removes_ack, snooze_durations_seconds, thread_batching_window_seconds,
+			storm_threshold, language, ack_timeout_enabled, ack_timeout_first_interval_seconds, reminders_enabled,
+			reminders_first_interval_seconds, reminders_cap_seconds, auto_unacknowledge, created_at, updated_at, message_labels)
+			SELECT id, 'RT0000000000GP', 'r', 1, false, '{alertname}', 0, 0, true, '{}', 0, 10, 'en', true, 900,
+				false, 60, 60, false, created_at, updated_at, '{}' FROM organizations`)
+		e.exec(t, `INSERT INTO alert_groups (org_id, public_id, number, route_id, group_key_labels,
+			group_key_values, group_key_sha256, title, common_labels, common_annotations, integration_ids, status,
+			severity_level, urgent, created_at, last_changed_at)
+			SELECT org_id,'AG0000000000AT',1,id,'{alertname}','{}',sha256('1'),'t','{}','{}','{}','firing','warning',false,created_at,updated_at
+			FROM routes`)
+		e.exec(t, `INSERT INTO connections (org_id,public_id,type,name,telegram_bot_api_base_url,
+			telegram_update_mode,bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,
+			limiter_limit,limiter_per_seconds,created_at,updated_at)
+			SELECT id,'CNAAAAAAAAAAC1','telegram','tg','https://api.telegram.org','long_polling','\x00','k1',
+			created_at,1000,1,created_at,created_at FROM organizations`)
+		e.exec(t, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,telegram_channel_id,
+			telegram_channel_chat_id,telegram_discussion_chat_id,mentions,limiter_limit,limiter_per_seconds,
+			health,created_at,updated_at)
+			SELECT org_id,'DSAAAAAAAAAAC1','telegram','alerts',id,'@alerts',-100111,-100222,'{}',1000,1,
+			'healthy',created_at,created_at FROM connections`)
+		e.exec(t, `INSERT INTO deliveries(org_id,destination_id,alert_group_id,state,urgent,next_attempt_at,
+			created_at,updated_at,message_id,message_url,publication_started_at,published_at,thread_state,thread_anchor_id)
+			SELECT g.org_id,d.id,g.id,'delivered',false,'2026-12-09','2026-12-09','2026-12-09','501',
+			'https://t.me/alerts/501','2026-12-09','2026-12-10','attached','91'
+			FROM alert_groups g JOIN destinations d ON d.org_id=g.org_id`)
+		e.step(t, 6)
+		for pass := range 2 {
+			e.step(t, 1)
+			if e.count(t, `SELECT count(*) FROM deliveries WHERE message_id='501' AND telegram_channel_chat_id IS NULL
+			AND telegram_discussion_chat_id IS NULL AND telegram_thread_revision=0 AND thread_anchor_id='91'`) != 1 {
+				t.Fatal("bulk rewrite of legacy Publication")
+			}
+			if pass == 0 {
+				e.step(t, -1)
+			}
+		}
+		var id, org int64
+		if err := e.d.Pool.QueryRow(t.Context(), "SELECT id,org_id FROM deliveries").Scan(&id, &org); err != nil {
+			t.Fatal(err)
+		}
+		q := deliverydb.New(e.d.Pool)
+		check := func(wrong, changed bool) {
+			t.Helper()
+			row, err := q.LockDeliveryThread(t.Context(), deliverydb.LockDeliveryThreadParams{OrgID: org, ID: id})
+			if err != nil || row.WrongTelegramChannel != wrong || row.ChangedDiscussion != changed {
+				t.Fatalf("expected unverified post %t discussion %t, got %+v %v", wrong, changed, row, err)
+			}
+		}
+		check(false, false)
+		// Exercise an edit against the upgraded row before testing the same
+		// legacy Publication under a changed Destination.
+		tx, err := e.d.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+		if _, err := tx.Exec(t.Context(), `UPDATE deliveries SET state = 'pending', desired_version = 2,
+			lease_owner = 'edit', lease_until = '2026-12-11'`); err != nil {
+			t.Fatal(err)
+		}
+		edit := deliverydb.New(tx)
+		now := time.Date(2026, time.December, 10, 1, 0, 0, 0, time.UTC)
+		before, err := edit.GetLeasedDelivery(t.Context(), deliverydb.GetLeasedDeliveryParams{
+			OrgID: org, ID: id, Owner: "edit", Now: now,
+		})
+		if err != nil || before.WrongTelegramChannel || before.TelegramChannelChatID.Int64 != -100111 ||
+			before.MessageID.String != "501" || !before.PublishedAt.Valid {
+			t.Fatalf("cannot edit the original post: %+v %v", before, err)
+		}
+		after, err := edit.RecordDelivered(t.Context(), deliverydb.RecordDeliveredParams{
+			OrgID: org, ID: id, Owner: "edit", Now: now, Version: before.DesiredVersion,
+			MessageID: before.MessageID, TelegramChannelChatID: before.TelegramChannelChatID,
+		})
+		if err != nil || after.State != "delivered" || !after.PublishedAt.Time.Equal(before.PublishedAt.Time) {
+			t.Fatalf("did not retain the original Publication: %+v %v", after, err)
+		}
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		// An old writer can set an identical number. This is a new
+		// unverified assignment even at Destination version one.
+		e.exec(t, `UPDATE deliveries SET thread_anchor_id='91'`)
+		check(false, true)
+		e.exec(t, `UPDATE destinations SET version=2,updated_at='2026-12-08'`)
+		check(true, true)
+		// The save is strictly between start and completion. A username
+		// and even an unchanged post number prove neither address.
+		e.exec(t, `UPDATE destinations SET version=3,updated_at='2026-12-09 12:00:00+00',
+			telegram_channel_chat_id=-100333,telegram_discussion_chat_id=-100444`)
+		check(true, true)
+		e.exec(t, `UPDATE deliveries SET message_url='https://t.me/c/333/501'`)
+		check(false, true)
+		e.exec(t, `UPDATE deliveries SET message_url='https://t.me/c/333/502'`)
+		check(true, true)
+		e.exec(t, `UPDATE deliveries SET telegram_channel_chat_id=-100333,telegram_discussion_chat_id=-100444`)
+		check(false, false)
+		// A previous writer clears the message for a new Publication. It
+		// cannot carry those bindings over to the late success of its send.
+		e.exec(t, `UPDATE deliveries SET message_id=NULL,message_url=NULL,publication_started_at='2026-12-11'`)
+		e.exec(t, `UPDATE destinations SET version=4,updated_at='2026-12-12',telegram_channel_chat_id=-100555`)
+		e.exec(t, `UPDATE deliveries SET message_id='501',published_at='2026-12-13',message_url='https://t.me/alerts/501'`)
+		if e.count(t, `SELECT count(*) FROM deliveries WHERE telegram_channel_chat_id IS NULL AND telegram_discussion_chat_id IS NULL AND telegram_thread_revision=0`) != 1 {
+			t.Fatal("an old writer inherited the preceding Publication")
+		}
+		check(true, true)
 	})
 }

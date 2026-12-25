@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -105,15 +107,36 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 		return []delivery.TestStep{st}, err
 	}
 	d.Connection = &tg.ConnectionID
-	m := t.Renderer.TestRoot(in.Source, messages.MarkupHTML, d.PublicID).Message
-	pub := &testPublisher{adapter: t.Adapter, target: tg, out: testMessage(tg, m, false),
-		plain: testMessage(tg, m, true)}
+	var m messages.Message
+	pub := &testPublisher{adapter: t.Adapter, target: tg}
+	path := t.Path
+	if draft := in.Profile; draft != nil {
+		if draft.ConnectionID != tg.ConnectionID || tg.ChannelID == 0 || tg.GroupID == 0 || tg.ChannelID == tg.GroupID || draft.Chat != tg.channel() || draft.Discussion != strconv.FormatInt(tg.GroupID, 10) {
+			return nil, messageprofiles.ErrVersionMismatch
+		}
+		m = draft.Message
+		path = draft.Guard(path)
+		pub.out = quiet(profileMessage(m, writer{}, "", true, false))
+		pub.out.ChatID = chatRef(tg.channel())
+		if !messages.MeasureProfile(messages.MarkupHTML, 0, measuredMessage(pub.out, m, true)).Fits {
+			return nil, errors.New("the Message profile cannot fit this Telegram test")
+		}
+	} else {
+		m = t.Renderer.TestRoot(in.Source, messages.MarkupHTML, d.PublicID).Message
+		pub.out, pub.plain = testMessage(tg, m, false), testMessage(tg, m, true)
+	}
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
-	out, err := t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
+	out, err := path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
 	if err == nil && out.Kind == delivery.OutcomeMarkupRejected {
-		out, err = t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(plainPublisher{pub}, m))
+		if in.Profile != nil {
+			pub.plain, err = plainProfileTest(m, pub.out.ChatID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		out, err = path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(plainPublisher{pub}, m))
 	}
 	st, err := delivery.Step(StepMessage, out, err, t.real().Now().Sub(start))
 	if err != nil {
@@ -125,6 +148,27 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	st.Request = sendRequest(tg, pub.sent)
 	st.ResponseStatus, st.ResponseBody = pub.result.Status, delivery.ResponseText(pub.result.Body, tg.mask)
 	return []delivery.TestStep{st}, nil
+}
+
+// Measure the fallback separately. Strikes need no visible space, but
+// their emoji replacements do. Reuse only the already rendered input.
+func plainProfileTest(m messages.Message, chat any) (outgoing, error) {
+	var out outgoing
+	payload := func(p messages.ProfilePreview) messages.ProfilePayload {
+		out = quiet(profileMessage(p.Message, writer{plain: true}, "", true, false))
+		out.ChatID = chat
+		return measuredMessage(out, p.Message, true)
+	}
+	if messages.MeasureProfile(messages.MarkupHTML, 0, payload(messages.ProfilePreview{Message: m})).Fits {
+		return out, nil
+	}
+	if !m.HasProfile() {
+		return outgoing{}, errors.New("the Message profile cannot fit this Telegram test")
+	}
+	if _, _, err := m.ProjectProfile(messages.ProfileRequest{Format: messages.MarkupHTML, NativePayload: payload}); err != nil {
+		return outgoing{}, err
+	}
+	return out, nil
 }
 
 // plainPublisher is the publisher of a test message asked for plain text, after its markup was rejected.

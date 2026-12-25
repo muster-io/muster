@@ -258,3 +258,130 @@ func TestProfileProjectionPeople(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramResolvedNestedLine(t *testing.T) {
+	for _, quote := range []bool{false, true} {
+		open := `<b><a href="https://example.org/?q=1&amp;b=2">`
+		endTags := "</a></b>"
+		if quote {
+			open, endTags = "<blockquote expandable>"+open, endTags+"</blockquote>"
+		}
+		text := profileResolved(open+"é &amp; 🧑‍🚒\nsecond"+endTags, "strike", "✅", MarkupHTML)
+		expected := "<s>" + open + "é &amp; 🧑‍🚒" + endTags + "</s>\n<s>" + open + "second" + endTags + "</s>"
+		if text != expected {
+			t.Fatalf("nested resolution got %s, want %s", text, expected)
+		}
+	}
+}
+
+func TestTelegramProfileResolvedRestart(t *testing.T) {
+	const open = `<b><a href="https://example.org/?q=1&amp;b=2">`
+	const endTags = "</a></b>"
+	const cluster = "é🧑‍🚒"
+	for _, size := range []int{584, 660} {
+		g := source(ColourResolved, 1)
+		g.Alerts[0].Firing = false
+		r := withFake(t, &fakeQueries{group: g})
+		blocks := []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			{ID: "a", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "template": open + strings.Repeat(cluster, size) + "\nsecond" + endTags}},
+		}
+		g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"telegram": {Blocks: blocks}}})
+		a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+		rd, err := r.ProfileRoot(t.Context(), nil, a, MarkupHTML)
+		if err != nil || !rd.Message.HasProfile() {
+			t.Fatalf("prepare %v %+v", err, rd.Failure)
+		}
+		m := rd.Message
+		for j := range 2 {
+			if j > 0 {
+				m = LateNote(restoreProfile(t, m), t0, t0)
+			}
+			var budget ProfileRenderBudget
+			m, budget, err = m.ProjectProfile(ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+				return ProfilePayload{Body: p.Message.ProfileText(p.Message.Blocks[0], MarkupHTML) + "\n" + p.Message.ProfileBody(MarkupHTML)}
+			}})
+			if err != nil || !budget.Fits || budget.Used < 4088 {
+				t.Fatalf("%d attempt %d budget %+v err %v body %.240v", size, j, budget, err, m.Body)
+			}
+			first, rest, ok := strings.Cut(m.Body.Text, "\n")
+			cut := strings.TrimSuffix(strings.TrimPrefix(first, "<s>"+open), "…"+endTags+"</s>")
+			if !ok || cut == "" || strings.TrimSuffix(cut, "é") != strings.Repeat(cluster, strings.Count(cut, cluster)) || !strings.HasPrefix(rest, "<s>"+open+"second"+endTags+"</s>") {
+				t.Fatalf("broken strike, link or grapheme %.200q %.200q", first, rest)
+			}
+		}
+	}
+}
+
+func TestTelegramShortenedLabelLink(t *testing.T) {
+	g := linkSample()
+	g.Alerts[1].Firing = false
+	g.Alerts[1].Labels["pod"] = strings.Repeat("x", 4096)
+	r, _ := linkRenderer(t, &fakeQueries{group: g})
+	in := linkRequest(g, "label")
+	in.Blocks[1].Settings["format"] = "b"
+	in.Blocks[1].Settings["show_resolved"] = true
+	got := mustLinkPreview(t, r, in)
+	rows := got.Sections[1].Block.Rows
+	if len(rows) != 2 || !got.Budget.Fits || !strings.Contains(got.Sections[1].Output, "<s>") || !strings.Contains(got.Sections[1].Output, "…</a>") {
+		t.Fatalf("shortening budget %+v rows %d %.160s", got.Budget, len(rows), got.Sections[1].Output)
+	}
+	links := got.Sections[2].Links.Items
+	if len(links) != 4 {
+		t.Fatalf("links %+v", links)
+	}
+	for _, l := range links {
+		if l.RowIndex == nil || l.LabelIndex == nil || l.ValueIndex == nil || *l.RowIndex >= len(rows) {
+			t.Fatalf("incomplete target %+v", l)
+		}
+		row := rows[*l.RowIndex]
+		if *l.LabelIndex >= len(row.Labels) || *l.ValueIndex >= len(row.Labels[*l.LabelIndex].Values) {
+			t.Fatalf("dangling label link %+v", l)
+		}
+		value := row.Labels[*l.LabelIndex].Values[*l.ValueIndex]
+		if row.Resolved && !strings.HasSuffix(value, "…") || l.Inline && !strings.Contains(got.Output, `<a href="`+l.Href+`">`+value+"</a>") {
+			t.Fatalf("mismatched link %+v to %.80q", l, value)
+		}
+	}
+}
+
+// A draft test at the exact HTML limit can require a shorter resolved
+// entry on the plain retry. The second fit has no source or templates.
+func TestTelegramProfileDraftRetryBudget(t *testing.T) {
+	g := source(ColourFiring, 2)
+	g.Alerts[0].Labels["pod"] = "worker"
+	g.Alerts[1].Labels["pod"] = "finished"
+	g.Alerts[1].Firing = false
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{Test: true, PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: g.PublicID},
+		Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			optionalText("text", "high", strings.Repeat("y", 2100)),
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "resolved_style": "strike",
+				"template": `{{ if eq .Labels.pod "finished" }}` + strings.Repeat("x", 2100) + `{{ else }}worker{{ end }}`}},
+		},
+	}
+	payload := func(p ProfilePreview) ProfilePayload {
+		m := p.Message
+		return ProfilePayload{Body: TestMark("en") + "\n" + m.ProfileText(m.Blocks[0], MarkupHTML) + "\n" + m.ProfileBody(MarkupHTML)}
+	}
+	in.NativePayload = payload
+	initial, err := r.PreviewProfile(t.Context(), in)
+	if err != nil || !initial.Message.HasProfile() || !initial.Budget.Fits || initial.Budget.Used != 4096 || !strings.Contains(payload(initial).Body, "worker\n<s>xxx") {
+		t.Fatalf("HTML %v %+v", err, initial.Budget)
+	}
+	g.Alerts = nil
+	var body string
+	_, b, err := initial.Message.ProjectProfile(ProfileRequest{Format: MarkupHTML, NativePayload: func(p ProfilePreview) ProfilePayload {
+		p.Message.Blocks = slices.Clone(p.Message.Blocks)
+		for i := range p.Message.Blocks {
+			p.Message.Blocks[i].ResolvedStyle = "emoji"
+		}
+		plain := payload(p)
+		body = plain.Body
+		return plain
+	}})
+	if err != nil || !b.Fits || b.Used != 4096 || !strings.Contains(body, "worker\n"+StatusEmoji(ColourResolved)+" xxx") || !strings.HasSuffix(body, "…") {
+		t.Fatalf("plain %v %+v %.150s", err, b, body)
+	}
+}

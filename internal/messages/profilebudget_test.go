@@ -210,8 +210,10 @@ func TestProfileBudgetTwoFailures(t *testing.T) {
 }
 
 func TestProfileBudgetTelegramLineURL(t *testing.T) {
-	const raw = "https://prom.example/graph?g0.expr=up&g0.tab=1"
-	const want = `<a href="https://prom.example/graph?g0.expr=up&amp;g0.tab=1">Source</a>`
+	const raw = "https://prom.example/graph?owner=@ops&g0.tab=1"
+	const anchor = `<a href="https://prom.example/graph?owner=@ops&amp;g0.tab=1">`
+	const want = anchor + "Source @\u200bops</a>"
+	const custom = anchor + "Details @\u200bops</a>"
 	const summary = "Check the service"
 	g := linkSample()
 	g.Alerts = g.Alerts[:1]
@@ -222,7 +224,9 @@ func TestProfileBudgetTelegramLineURL(t *testing.T) {
 		Blocks: []messageprofiles.Block{
 			{ID: "head", Kind: "heading"},
 			{ID: "summary", Kind: "summary", Settings: map[string]any{"priority": "low"}},
-			{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": `<a href="{{ .GeneratorURL }}">Source</a>`}},
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": `<a href="{{ .GeneratorURL }}">Source @ops</a>`}},
+			{ID: "details", Kind: "custom_text", Settings: map[string]any{"format": "html",
+				"template": `<a href="{{ (index .Alerts 0).GeneratorURL }}">Details &#64;ops</a>`}},
 		}}
 	r, f := threadFixture(t, g, messageprofiles.Channel{Blocks: in.Blocks})
 	check := func(t *testing.T, got ProfilePreview) {
@@ -243,13 +247,15 @@ func TestProfileBudgetTelegramLineURL(t *testing.T) {
 	t.Run("root", func(t *testing.T) {
 		got := mustLinkPreview(t, r, in)
 		check(t, got)
-		mustKeep(t, got.Output, summary)
+		mustKeep(t, got.Output, summary, custom)
 		attempt := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
 		root, err := r.ProfileRoot(t.Context(), nil, attempt, MarkupHTML)
 		if err != nil || root.Message.Body == nil {
 			t.Fatalf("Root body: %+v %v", root, err)
 		}
-		mustKeep(t, root.Message.Body.Text, summary, want)
+		for _, body := range []string{root.Message.Body.Text, root.Message.ProfileBody(MarkupHTML)} {
+			mustKeep(t, body, summary, want, custom)
+		}
 	})
 	t.Run(EventAlertsAdded, func(t *testing.T) {
 		e := captured(EventAlertsAdded, 8, g.Alerts[0])
@@ -266,6 +272,7 @@ func TestProfileBudgetTelegramLineURL(t *testing.T) {
 		if err != nil || reply.Body == nil || reply.Body.Text != got.Output {
 			t.Fatalf("Thread body: %+v %v, preview %q", reply, err, got.Output)
 		}
+		mustKeep(t, reply.ProfileBody(MarkupHTML), want)
 	})
 }
 

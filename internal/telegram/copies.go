@@ -80,7 +80,7 @@ func copyOf(u Update) (delivery.Copy, bool) {
 		return delivery.Copy{ChannelChatID: channel, PostID: post, DiscussionChatID: m.Chat.ID, CopyID: m.MessageID,
 			LearnedFrom: delivery.LearnedFromAutomaticForward}, true
 	}
-	if r := m.ReplyToMessage; r != nil && (r.Chat.ID == 0 || r.Chat.ID == m.Chat.ID) {
+	if r := m.ReplyToMessage; r != nil && r.Chat.ID == m.Chat.ID && r.Chat.Type == m.Chat.Type {
 		if channel, post, ok := automaticCopy(r); ok {
 			return delivery.Copy{ChannelChatID: channel, PostID: post, DiscussionChatID: m.Chat.ID, CopyID: r.MessageID,
 				LearnedFrom: delivery.LearnedFromComment}, true
@@ -92,7 +92,7 @@ func copyOf(u Update) (delivery.Copy, bool) {
 // automaticCopy is the channel and the post of an automatic copy, false for any other message.
 func automaticCopy(m *groupMessage) (int64, int64, bool) {
 	o := m.ForwardOrigin
-	if !m.IsAutomaticForward || m.MessageID <= 0 || o == nil || o.Type != "channel" || o.Chat == nil || o.Chat.ID == 0 ||
+	if !m.IsAutomaticForward || m.MessageID <= 0 || o == nil || o.Type != "channel" || o.Chat == nil || o.Chat.ID == 0 || o.Chat.Type != "channel" || o.Chat.ID == m.Chat.ID ||
 		o.MessageID <= 0 {
 		return 0, 0, false
 	}

@@ -78,7 +78,7 @@ func (r *Renderer) profileTemplate(src *Source, m Message, in *ProfileRequest, i
 	failed := source == in.failedRoot
 	if !failed {
 		output, err := r.execute(TemplateRootMessage, source, SafeData(r.data(src), format))
-		text, failed = Neutralize(templates.StripTokens(output)), err != nil
+		text, failed = neutralizeProfileTemplate(templates.StripTokens(output), format), err != nil
 	}
 	section := ProfileSection{ID: b.ID, Block: ProfileBlock{ID: b.ID, Kind: b.Kind}}
 	if failed {
@@ -151,13 +151,13 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 			// tokens produced by the sandbox for the live adapter, which
 			// decides whether the post is Loud or Quiet.
 			if in.attempt == nil {
-				if in.Format == MarkupMarkdown {
+				if in.Format == MarkupMarkdown || in.Format == MarkupHTML {
 					text = templates.ReplaceTokens(text, tokenText)
 				} else {
 					text = templates.StripTokens(text)
 				}
 			}
-			line := Neutralize(text)
+			line := neutralizeProfileTemplate(text, in.Format)
 			if section.lines == nil {
 				section.lines = make(map[int]string)
 			}
@@ -197,9 +197,13 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 		text = Escaper(in.Format)(T(src.Route.Language, "link.open", nil))
 	}
 	if in.attempt == nil {
-		text = templates.StripTokens(text)
+		if in.Format == MarkupHTML {
+			text = templates.ReplaceTokens(text, tokenText)
+		} else {
+			text = templates.StripTokens(text)
+		}
 	}
-	text = Neutralize(text)
+	text = neutralizeProfileTemplate(text, in.Format)
 	section := ProfileSection{ID: id, Block: ProfileBlock{ID: id, Kind: "custom_text", Text: text, Format: string(in.Format)}}
 	section.rendered(text)
 	if source != builtin {

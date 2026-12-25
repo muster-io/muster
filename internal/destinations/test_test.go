@@ -588,3 +588,24 @@ func TestDestinationProfileLateSuccess(t *testing.T) {
 		t.Fatalf("same address %+v %v", got, err)
 	}
 }
+
+func TestTelegramDraftAddress(t *testing.T) {
+	e := newTestEnv(t)
+	d, err := e.s.Get(t.Context(), "DSAAAAAAAAAAA1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	channel, discussion := "-1001", "-1002"
+	d.Type, d.TelegramChannelChatID, d.TelegramDiscussionGroupID = TypeTelegram, &channel, &discussion
+	p := &delivery.ProfileTest{DestinationID: d.ID, DestinationVersion: d.Version, Chat: channel, Discussion: discussion, Check: func(context.Context) error { return nil }}
+	src := Source{Kind: "profile_draft", Profile: p}
+	if in, err := e.s.input(t.Context(), d, src); err != nil || in.Profile != p || in.Source != nil {
+		t.Fatalf("checked pair %+v %v", in, err)
+	}
+	for _, pair := range [][2]string{{"-1001", "-1001"}, {"-1001", "-1003"}, {"-1003", "-1002"}, {"", "-1002"}, {"-1001", "0"}} {
+		channel, discussion = pair[0], pair[1]
+		if _, err := e.s.input(t.Context(), d, src); !errors.Is(err, ErrVersionMismatch) {
+			t.Fatalf("accepted %v: %v", pair, err)
+		}
+	}
+}

@@ -118,6 +118,8 @@ type Destination struct {
 	Type       string
 	Connection *int64
 	Buttons    *buttons.Set
+	// A Thread anchor is only valid for the pair seen when the worker prepared the call.
+	TelegramChannel, TelegramDiscussion int64
 }
 
 // OutcomeKind classifies what an adapter call ended with (C-11.FR-8).
@@ -195,6 +197,9 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
+	// The Telegram adapter refused the prepared address before HTTP.
+	// A fresh binding can be retried without a messenger failure.
+	TelegramAddressChanged bool
 	// limitedAt is the real-clock receipt time for a Telegram chat's 429.
 	limitedAt time.Time
 	// heldUntil is the business deadline of a RetryAfter, captured at receipt before a shared

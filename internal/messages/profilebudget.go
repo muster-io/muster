@@ -54,6 +54,20 @@ func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profile
 		f.prepareProfile()
 		return
 	}
+	if in.Test && in.Format == MarkupHTML && in.NativePayload != nil {
+		// A Telegram test can be retried without markup. Its resolved
+		// emoji then needs room in addition to the test marker. Keep
+		// the same post-template candidates as the delivery worker.
+		f.prepareProfile()
+		if p.Message.HasProfile() {
+			msg, budget, err := p.Message.ProjectProfile(in)
+			p.Budget = budget
+			if err == nil {
+				p.Message = msg
+			}
+		}
+		return
+	}
 	p.Budget = in.measure(*p)
 	if p.Budget.Fits {
 		return
@@ -179,6 +193,9 @@ func (f *profileFit) optional() bool {
 			// The last rendered index may precede empty input rows.
 			// Never decrease either category in the exact comparison set.
 			last := list.Rows[len(list.Rows)-1].RowIndex
+			if f.shortenTelegramRow(i, last) {
+				return true
+			}
 			f.in.rowLimit = &last
 			reason = "alert_removed"
 		} else {

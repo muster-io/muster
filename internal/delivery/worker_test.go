@@ -131,6 +131,7 @@ type (
 		actualVersion                       int64
 		actualHash                          []byte
 		messageID, messageURL               *string
+		tgPostChannel, tgThreadGroup        int64
 		publishedAt, lastDelivered, started *time.Time
 		publications, attempts              int64
 		batchUntil                          *time.Time
@@ -853,7 +854,7 @@ func (f *fakeDB) GetLeasedDelivery(_ context.Context, arg dbgen.GetLeasedDeliver
 		ThreadOpened: d.threadOpened, PublicationStartedAt: tz(d.started), Attempts: d.attempts, DestinationID: ds.id,
 		DestinationPublicID: ds.publicID, DestinationName: ds.name, DestinationType: ds.typ,
 		ConnectionID: nullInt(ds.connection), DestinationHealth: ds.health, GroupCreatedAt: d.updated,
-		TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup),
+		TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup), WrongTelegramChannel: d.wrongChannel(ds),
 		DestinationDeleted: ds.deleted,
 		ActualButtonKeyID:  txt(d.actualKey), ThreadAnchorID: txt(d.anchorID), ActualStatus: txt(d.actualStatus),
 		PastEditWindow: d.pastEditWindow, RepublicationStartedAt: tz(d.restarted), Urgent: d.urgent,
@@ -1092,6 +1093,9 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.actualVersion, d.actualHash, d.receivedAt, d.actualStatus = arg.Version, arg.Hash, nil, strOf(arg.ActualStatus)
 	}
 	d.actualKey = strOf(arg.ButtonKeyID)
+	if arg.TelegramChannelChatID.Valid {
+		d.tgPostChannel = arg.TelegramChannelChatID.Int64
+	}
 	if arg.MessageID.Valid {
 		d.messageID = strOf(arg.MessageID)
 	}
@@ -1483,7 +1487,7 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 		ThreadChainLastID: txt(d.chainLastID), RepublishedAfterDelete: d.republished,
 		PublicationStartedAt: tz(d.started), DestinationID: ds.id,
 		DestinationPublicID: ds.publicID, DestinationName: ds.name, DestinationType: ds.typ,
-		ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel),
+		ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), WrongTelegramChannel: d.wrongChannel(ds), ChangedDiscussion: d.changedDiscussion(ds),
 		TelegramDiscussionChatID: nullInt(ds.tgGroup), AlertGroupPublicID: g.publicID, Number: g.number, Title: g.title,
 		Status: g.status, Urgent: g.urgent, Language: f.routes[g.route].language, DesiredPayload: d.payload,
 		PublishedAt:    tz(d.publishedAt),
@@ -2035,6 +2039,7 @@ func (f *fakeDB) ResetForRepublish(_ context.Context, arg dbgen.ResetForRepublis
 		return 0, nil
 	}
 	d.messageID, d.messageURL, d.actualVersion, d.actualHash, d.started = nil, nil, 0, nil, nil
+	d.tgPostChannel, d.tgThreadGroup = 0, 0
 	d.publishedAt, d.responseValues, d.threadOpened, d.actualKey = nil, nil, false, nil
 	d.actualStatus, d.pastEditWindow, d.restarted = nil, false, nil
 	d.threadState, d.anchorID, d.chainLastID, d.republished, d.configOnly = "none", nil, nil, true, false
@@ -2170,7 +2175,7 @@ func (f *fakeDB) ClaimBrokenProbes(_ context.Context, arg dbgen.ClaimBrokenProbe
 		}
 		ds.nextProbe, ds.probeOnNext = at(arg.NextProbe), false
 		out = append(out, dbgen.ClaimBrokenProbesRow{ID: ds.id, PublicID: ds.publicID, Name: ds.name, Type: ds.typ,
-			ConnectionID: nullInt(ds.connection)})
+			ConnectionID: nullInt(ds.connection), TelegramChannelChatID: nullInt(ds.tgChannel), TelegramDiscussionChatID: nullInt(ds.tgGroup)})
 	}
 	return out, nil
 }
@@ -2215,6 +2220,11 @@ func (f *fakeDB) MarkProbeOnNextDelivery(_ context.Context, arg dbgen.MarkProbeO
 	return nil
 }
 
+func (d *fakeDest) matchesTelegram(connection pgtype.Int8, channel, discussion int64) bool {
+	return d.typ != delivery.TypeTelegram || nullInt(d.connection) == connection &&
+		nullInt(d.tgChannel).Int64 == channel && nullInt(d.tgGroup).Int64 == discussion
+}
+
 func (f *fakeDB) BreakDestination(_ context.Context, arg dbgen.BreakDestinationParams) (dbgen.BreakDestinationRow,
 	error) {
 	f.mu.Lock()
@@ -2223,7 +2233,7 @@ func (f *fakeDB) BreakDestination(_ context.Context, arg dbgen.BreakDestinationP
 		return dbgen.BreakDestinationRow{}, err
 	}
 	ds := f.dests[arg.ID]
-	if ds.health != "healthy" {
+	if ds.health != "healthy" || !ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		return dbgen.BreakDestinationRow{}, pgx.ErrNoRows
 	}
 	ds.health, ds.brokenSince, ds.brokenCause, ds.brokenReason = "broken", at(arg.Now), &arg.Cause, &arg.Reason
@@ -2237,7 +2247,7 @@ func (f *fakeDB) UpdateBrokenReason(_ context.Context, arg dbgen.UpdateBrokenRea
 	if err := f.call("UpdateBrokenReason"); err != nil {
 		return err
 	}
-	if ds := f.dests[arg.ID]; ds.health == "broken" {
+	if ds := f.dests[arg.ID]; ds.health == "broken" && ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		ds.brokenReason = &arg.Reason
 		if arg.Cause.Valid {
 			ds.brokenCause = &arg.Cause.String
@@ -2273,7 +2283,7 @@ func (f *fakeDB) MarkDestinationHealthy(_ context.Context, arg dbgen.MarkDestina
 		return dbgen.MarkDestinationHealthyRow{}, err
 	}
 	ds := f.dests[arg.ID]
-	if ds.health != "broken" {
+	if ds.health != "broken" || arg.CheckTelegram && !ds.matchesTelegram(arg.TelegramConnectionID, arg.TelegramChannel, arg.TelegramDiscussion) {
 		return dbgen.MarkDestinationHealthyRow{}, pgx.ErrNoRows
 	}
 	since := *ds.brokenSince

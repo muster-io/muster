@@ -163,7 +163,7 @@ type ProfileTest struct {
 	Message                           Message
 	DestinationID, DestinationVersion int64
 	ConnectionID, ConnectionVersion   int64
-	Chat                              string
+	Chat, Discussion                  string
 	Check                             func(context.Context) error
 }
 

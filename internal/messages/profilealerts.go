@@ -167,6 +167,9 @@ func profileResolved(text, style, emoji string, format Markup) string {
 	if style == "emoji" || format == MarkupPlain {
 		return Escaper(format)(emoji) + " " + text
 	}
+	if format == MarkupHTML && strings.Contains(text, "\n") && strings.Contains(text, "<") {
+		text = telegramLine(text, 0)
+	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
