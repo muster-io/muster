@@ -241,43 +241,39 @@ func slackStrikeContent(line string) string {
 	if !strings.ContainsAny(line, slackEmphasis) {
 		return line
 	}
-	var plain strings.Builder
-	// Keep the original group name for the adapter. Its underscores
-	// have no formatting meaning inside a trusted Mention token.
-	for _, tk := range templates.Tokens(line) {
-		token := templates.MentionToken(tk)
-		before, after, ok := strings.Cut(line, token)
-		if !ok {
-			break
-		}
-		slackStripEmphasis(&plain, before)
-		plain.WriteString(token)
-		line = after
-	}
-	slackStripEmphasis(&plain, line)
-	return plain.String()
-}
-
-func slackStripEmphasis(plain *strings.Builder, line string) {
 	boundary := func(i int) bool {
 		return i < 0 || i >= len(line) || strings.IndexByte(" \t.,!?;:()[]"+slackEmphasis, line[i]) >= 0
 	}
+	// Copy trusted Mentions intact. A token can occur inside a link
+	// caption or next to a word, so keep both boundaries on the full line.
+	tokens := templates.Tokens(line)
+	var token string
+	var plain strings.Builder
+	inLink := false
 	for i := 0; i < len(line); i++ {
-		if line[i] == '<' {
-			if end := strings.IndexByte(line[i:], '>'); end >= 0 {
-				plain.WriteString(line[i : i+end+1])
-				i += end
-				continue
-			}
-			plain.WriteString(line[i:])
-			break
+		if token == "" && len(tokens) > 0 {
+			token = templates.MentionToken(tokens[0])
+			tokens = tokens[1:]
 		}
-		if strings.IndexByte(slackEmphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
+		if token != "" && strings.HasPrefix(line[i:], token) {
+			plain.WriteString(token)
+			i += len(token) - 1
+			token = ""
+			continue
+		}
+		switch line[i] {
+		case '<':
+			inLink = true
+		case '>':
+			inLink = false
+		}
+		if !inLink && strings.IndexByte(slackEmphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
 			(boundary(i-1) || boundary(i+1)) {
 			continue
 		}
 		plain.WriteByte(line[i])
 	}
+	return plain.String()
 }
 
 // profileAlertText derives the one remainder from the rows that still

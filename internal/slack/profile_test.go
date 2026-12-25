@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/delivery"
@@ -235,17 +236,22 @@ func TestSlackProfileResolvedLinks(t *testing.T) {
 	const label = "Source @\u200bops>"
 	const struck = "~" + link + "first>~\n~" + link + "second>~"
 	const group = "~@\u200bops_\u200b_\u200bprod~"
+	const caption = "~<https://example.org/log|@\u200bops db__prod>~"
+	const suffix = "~@\u200bops_east~"
+	const rows = struck + "\n" + group + "\n" + caption + "\n" + suffix
 	for _, br := range []string{"\n", "\r\n"} {
 		t.Run(strconv.Quote(br), func(t *testing.T) {
 			e := newTesterEnv(t)
 			m := slackProfile()
 			m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "info", Kind: "custom_text", Format: "mrkdwn", Text: link + label}, m.Blocks[3]}
 			token := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops__prod"})
-			m.Blocks[2].Rows[0].Line = link + "first" + br + "second>" + br + token
+			ops := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops"})
+			line := strings.Join([]string{link + "first", "second>", token, "<https://example.org/log|" + ops + " db__prod>", ops + "_east"}, br)
+			m.Blocks[2].Rows[0].Line = line
 			m = storedSlack(t, m)
 			check := func(got string) {
 				t.Helper()
-				if !strings.Contains(got, link+label+"\n"+struck+"\n"+group) || strings.Contains(got, "<!") || strings.Contains(got, "<@") {
+				if !strings.Contains(got, link+label+"\n"+rows) || strings.Contains(got, "<!") || strings.Contains(got, "<@") {
 					t.Fatalf("wrong links or Mention %q", got)
 				}
 			}
@@ -266,6 +272,24 @@ func TestSlackProfileResolvedLinks(t *testing.T) {
 				t.Fatalf("text retry %v %+v", err, steps)
 			}
 			check(ms[1].Text)
+			bodies := e.bodies(t, "chat.postMessage")
+			if len(bodies) != 3 {
+				t.Fatalf("expected Quiet post, draft and text retry, got %d calls", len(bodies))
+			}
+			for _, body := range bodies[:2] {
+				blocks := body["attachments"].([]any)[0].(map[string]any)["blocks"].([]any)
+				if got := blocks[1].(map[string]any)["text"].(map[string]any)["text"]; got != rows {
+					t.Fatalf("resolved section %q, want %q", got, rows)
+				}
+			}
+			for _, size := range []int{3000, 3001} {
+				sized := slackProfile()
+				sized.Blocks[3].Rows[0].Line = line + strings.Repeat("x", size-utf8.RuneCountInString(rows))
+				wire := DeliveryProfilePayload(e.adapter.Version, "")(messages.ProfilePreview{Message: sized})
+				if b := messages.MeasureProfile(messages.MarkupMrkdwn, 0, wire); b.Used != size || b.Fits != (size == 3000) {
+					t.Fatalf("section size %d: %+v", size, b)
+				}
+			}
 		})
 	}
 }

@@ -386,8 +386,6 @@ func TestTelegramProfileDraftRetryBudget(t *testing.T) {
 	}
 }
 
-// The two fields together exceed one section's text limit, yet each field
-// and the accessible notification fit. Preserve both across a restart.
 func TestSlackProfileTemplateLinks(t *testing.T) {
 	const raw = "https://prom.example/graph?owner=@ops&g0.tab=1"
 	const link = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|"
@@ -401,6 +399,8 @@ func TestSlackProfileTemplateLinks(t *testing.T) {
 		{"lf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
 		{"crlf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\r\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
 		{"mention", `{{ mention "group" "ops__prod" }}`, "", "~@\u200bops_\u200b_\u200bprod~"},
+		{"mention_caption", `<https://example.org/log|{{ mention "group" "ops" }} db__prod>`, "", "~<https://example.org/log|@\u200bops db__prod>~"},
+		{"mention_suffix", `{{ mention "group" "ops" }}_east`, "", "~@\u200bops_east~"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := source(ColourResolved, 1)
@@ -439,8 +439,14 @@ func TestSlackProfileTemplateLinks(t *testing.T) {
 			}
 			m := restoreProfile(t, root.Message)
 			for _, body := range []string{root.Message.Body.Text, m.ProfileBody(MarkupMrkdwn)} {
-				if tc.name == "mention" && !slices.Equal(templates.Tokens(body), []templates.Token{{Name: templates.MentionGroup, Group: "ops__prod"}}) {
-					t.Fatalf("changed group in stored Line %q", body)
+				if strings.HasPrefix(tc.name, "mention") {
+					group := "ops"
+					if tc.name == "mention" {
+						group = "ops__prod"
+					}
+					if !slices.Equal(templates.Tokens(body), []templates.Token{{Name: templates.MentionGroup, Group: group}}) {
+						t.Fatalf("changed group in stored Line %q", body)
+					}
 				}
 				check(profilePreviewTokens(body, MarkupMrkdwn, true))
 			}
@@ -461,6 +467,8 @@ func TestSlackProfileTemplateLinks(t *testing.T) {
 	})
 }
 
+// The two fields together exceed one section's text limit, yet each field
+// and the accessible notification fit. Preserve both across a restart.
 func TestSlackProfileFieldProjection(t *testing.T) {
 	g := source(ColourFiring, 1)
 	g.Teams = []string{strings.Repeat("t", 1580)}
