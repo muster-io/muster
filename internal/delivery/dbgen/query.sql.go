@@ -7081,7 +7081,9 @@ FROM (SELECT x.id,
       FROM deliveries x
       WHERE x.org_id = $15 AND x.id = $17) AS f
 WHERE d.org_id = $15 AND d.id = f.id AND d.lease_owner = $16::text
-RETURNING d.state, d.published_at
+RETURNING d.state, d.published_at, d.urgent,
+          (CASE WHEN $3::bytea IS NOT NULL AND d.state = 'delivered'
+                THEN d.desired_payload END)::jsonb AS published_profile_payload
 `
 
 type RecordDeliveredParams struct {
@@ -7105,8 +7107,10 @@ type RecordDeliveredParams struct {
 }
 
 type RecordDeliveredRow struct {
-	State       string
-	PublishedAt pgtype.Timestamptz
+	State                   string
+	PublishedAt             pgtype.Timestamptz
+	Urgent                  bool
+	PublishedProfilePayload []byte
 }
 
 // RecordDelivered records a successful call that brought the actual message to @version: the delivery is delivered
@@ -7135,6 +7139,8 @@ type RecordDeliveredRow struct {
 // whatever order the window's transaction and this record commit in; a delivery with a Root message is never held. A
 // withheld row that comes back, its Publication having raced the withholding, loses the reason it was withheld for
 // (withheld_reason, C-34.FR-17).
+// RefreshDesiredMessage can replace the profile plan without changing
+// its version or hash. Compare that plan while the outcome holds the lock.
 func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams) (RecordDeliveredRow, error) {
 	row := q.db.QueryRow(ctx, recordDelivered,
 		arg.Replayed,
@@ -7156,7 +7162,12 @@ func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams
 		arg.ID,
 	)
 	var i RecordDeliveredRow
-	err := row.Scan(&i.State, &i.PublishedAt)
+	err := row.Scan(
+		&i.State,
+		&i.PublishedAt,
+		&i.Urgent,
+		&i.PublishedProfilePayload,
+	)
 	return i, err
 }
 

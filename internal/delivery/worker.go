@@ -1465,9 +1465,10 @@ func (a attempt) publishedProfileHash(out Outcome) []byte {
 		return nil
 	}
 	_, hash, err := projectProfile(m, *out.PublishedProfile)
-	if err != nil || bytes.Equal(hash, a.row.DesiredHash) {
+	if err != nil {
 		return nil
 	}
+	// Even an unchanged hash can cover a plan refreshed during the POST.
 	return hash
 }
 

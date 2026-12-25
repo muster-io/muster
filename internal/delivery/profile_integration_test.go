@@ -298,7 +298,13 @@ func profileBridgeDestination(t *testing.T, l *live) int64 {
 		Log: l.logger, Audit: audit.NewWriter(l.logger, l.business), CapturePresentations: true})
 	l.sink = ingest.Chain(routing.NewRouter(l.orgID), l.groups)
 	l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business,
-		Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
+		Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: func(d delivery.Destination) messages.ProfileRequest {
+			if d.Type == delivery.TypeMattermost {
+				return messages.ProfileRequest{NativePayload: mattermost.DeliveryProfilePayload("test", "https://example.org",
+					mentions.IdentitySpace(d.Type, d.Connection))}
+			}
+			return bridge.DeliveryProfileRequest(d)
+		}})
 	l.groups.SetRerender(l.svc.Enqueue)
 	return conn
 }
@@ -309,7 +315,111 @@ func TestIntegrationBridgeProfilePublication(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		t.Run("cold", func(t *testing.T) { profilePublication(t, s, false) })
 		t.Run("concurrent acknowledgement", func(t *testing.T) { profilePublication(t, s, true) })
+		t.Run("visible buttons", func(t *testing.T) { profilePublicationButtons(t, s, true) })
+		t.Run("hidden buttons", func(t *testing.T) { profilePublicationButtons(t, s, false) })
 	})
+}
+
+// Mattermost already marked the first Publication. No later dispatcher
+// render can repair the Bridge's POST after a concurrent payload refresh.
+func profilePublicationButtons(t *testing.T, s dbtest.Server, visible bool) {
+	t.Helper()
+	ctx, l := t.Context(), newProfileQueue(t, s)
+	conn := profileBridgeDestination(t, l)
+	l.attach(t, l.dests[0])
+	l.exec(t, `UPDATE connections SET bridge_info=NULL, bridge_info_read_at=NULL WHERE org_id=$1 AND id=$2`, l.orgID, conn)
+	finishProfileBackfill(t, l)
+	if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active {
+		t.Fatalf("activation: %v %v", active, err)
+	}
+	l.a.Published = l.groups.MarkPublished
+	l.fire(t, "buttons", "Buttons/a")
+	l.round(t, l.a)
+	if l.count(t, `SELECT count(*) FROM deliveries d JOIN alert_groups g ON g.org_id=d.org_id AND g.id=d.alert_group_id
+		WHERE d.org_id=$1 AND d.destination_id=$2 AND d.publications=1 AND g.first_published_at IS NOT NULL`,
+		l.orgID, l.dests[0]) != 1 {
+		t.Fatalf("missing Mattermost Publication: %s", l.log)
+	}
+	f, targets := profileWindowBridge(t, l.a, conn)
+	wantEdits := 1
+	if !visible {
+		wantEdits = 0
+		config := f.Config()
+		config.Capabilities.Buttons, config.Capabilities.ThreadMessages = nil, nil
+		config.Capabilities.StructuredBlocks = new(true)
+		if err := f.SetConfig(config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := l.setDestinations(t, routePublicIDOf(t, l), "DSAAAAAAAAAAA1", "DSAAAAAAAAAAB1"); err != nil {
+		t.Fatal(err)
+	}
+	var dest int64
+	var original, hash []byte
+	if err := l.d.Pool.QueryRow(ctx, `SELECT d.destination_id, d.desired_payload, d.desired_hash FROM deliveries d
+		JOIN destinations ds ON ds.org_id=d.org_id AND ds.id=d.destination_id
+		WHERE d.org_id=$1 AND ds.connection_id=$2 AND d.desired_version=1`, l.orgID, conn).Scan(&dest, &original, &hash); err != nil {
+		t.Fatal(err)
+	}
+	setButtons := func(ctx context.Context) error {
+		if err := db.Write(ctx, l.d.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `UPDATE destinations SET buttons='[{"button":"acknowledge"}]'
+				WHERE org_id=$1 AND id=$2`, l.orgID, dest); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO open_group_updates (org_id, kind, destination_id, requested_at)
+				VALUES ($1,'destination_buttons',$2,$3)`, l.orgID, dest, l.business.Now())
+			return err
+		}); err != nil {
+			return err
+		}
+		_, err := l.updates().Round(ctx)
+		return err
+	}
+	targets.save = func(ctx context.Context, next bridge.Stored) error {
+		if err := setButtons(ctx); err != nil {
+			return err
+		}
+		var refreshed []byte
+		if err := l.d.Pool.QueryRow(ctx, `SELECT desired_payload FROM deliveries WHERE org_id=$1 AND destination_id=$2
+			AND lease_owner='r1' AND desired_version=1 AND desired_hash=$3`, l.orgID, dest, hash).Scan(&refreshed); err != nil {
+			return err
+		}
+		m, err := messages.ReadStoredMessage(refreshed)
+		if err != nil || bytes.Equal(refreshed, original) || len(m.Buttons) != 1 || m.Buttons[0].Command != buttons.CommandAcknowledge {
+			t.Errorf("expected a refreshed plan with Acknowledge only: %+v, %v", m.Buttons, err)
+		}
+		_, err = l.d.Pool.Exec(ctx, `UPDATE connections SET bridge_info=$1, bridge_info_read_at=$2
+			WHERE org_id=$3 AND id=$4`, next.Info.Raw, next.ReadAt, l.orgID, conn)
+		return err
+	}
+	l.round(t, l.a)
+	l.round(t, l.a)
+	posts := f.Messages()
+	if len(posts) != 1 || posts[0].Envelope.Notify || len(posts[0].Edits) != wantEdits || len(f.Requests()) != 2+wantEdits ||
+		l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1 AND destination_id=$2 AND state='delivered'
+			AND publications=1 AND desired_hash=actual_hash AND desired_version=actual_version AND desired_version=$3`,
+			l.orgID, dest, 1+wantEdits) != 1 {
+		t.Fatalf("unexpected Bridge delivery: %+v, %s", f.Requests(), l.log)
+	}
+	first := posts[0].Envelope.Buttons
+	if visible {
+		edit := posts[0].Edits[0]
+		if len(first) < 2 || first[0].Label != "Ack" || len(edit.Buttons) != 1 || edit.Buttons[0] != first[0] {
+			t.Fatalf("buttons after refresh: %+v -> %+v", first, edit.Buttons)
+		}
+	} else if len(first) != 0 {
+		t.Fatalf("unexpected buttons: %+v", first)
+	}
+	f.ResetRequests()
+	if err := setButtons(ctx); err != nil {
+		t.Fatal(err)
+	}
+	l.round(t, l.a)
+	if len(f.Requests()) != 0 || l.count(t, `SELECT count(*) FROM open_group_updates WHERE org_id=$1 AND destination_id=$2`,
+		l.orgID, dest) != 0 {
+		t.Fatalf("repeat render: %+v, %s", f.Requests(), l.log)
+	}
 }
 
 func profilePublication(t *testing.T, s dbtest.Server, ack bool) {

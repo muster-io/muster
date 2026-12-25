@@ -732,7 +732,11 @@ FROM (SELECT x.id,
       FROM deliveries x
       WHERE x.org_id = @org_id AND x.id = @id) AS f
 WHERE d.org_id = @org_id AND d.id = f.id AND d.lease_owner = @owner::text
-RETURNING d.state, d.published_at;
+-- RefreshDesiredMessage can replace the profile plan without changing
+-- its version or hash. Compare that plan while the outcome holds the lock.
+RETURNING d.state, d.published_at, d.urgent,
+          (CASE WHEN sqlc.narg('published_profile_hash')::bytea IS NOT NULL AND d.state = 'delivered'
+                THEN d.desired_payload END)::jsonb AS published_profile_payload;
 
 -- RecordRepublished records a Root message published again past its bridge's edit window (C-22.FR-9): the new
 -- message, its url and its `thread_ref`, which later Thread replies go under, replace the old one, whose id joins

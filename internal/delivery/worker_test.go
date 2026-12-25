@@ -1153,7 +1153,11 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.next, d.attempts, d.errorClass, d.lastError, d.owner, d.until = arg.Now, 0, nil, nil, "", time.Time{}
 	}
 	d.firstFailed = nil
-	return dbgen.RecordDeliveredRow{State: d.state, PublishedAt: tz(d.publishedAt)}, nil
+	r := dbgen.RecordDeliveredRow{State: d.state, PublishedAt: tz(d.publishedAt), Urgent: d.urgent}
+	if arg.PublishedProfileHash != nil && d.state == "delivered" {
+		r.PublishedProfilePayload = d.payload
+	}
+	return r, nil
 }
 
 func (f *fakeDB) RecordRepublished(_ context.Context, arg dbgen.RecordRepublishedParams) (int64, error) {
