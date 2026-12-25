@@ -22,6 +22,8 @@
  * | `escalation-chains:write` (Escalation chains with their steps; naming a chain on a Route needs `routes:write`, on a Team `teams:write`) | yes | no | no |
  * | `maintenance:read` (Maintenance windows, also those of an Integration, a Route or a Team on its read) | yes | yes | yes |
  * | `maintenance:write` (Maintenance windows of any Integration, Route or Team) | yes | yes | no |
+ * | `message-profiles:read` (catalogue, content and presentation defaults) | yes | yes | yes |
+ * | `message-profiles:write` (custom Message profiles) | yes | no | no |
  * | `stored-snapshots:read` | yes | no | no |
  * | `users:read`, `users:write`, `oidc:read`, `oidc:write`, `service-accounts:read`, `service-accounts:write`, `organization:read`, `organization:write` | yes | no | no |
  * | `audit-log:read`, `system-status:read` | yes | no | no |
@@ -75,4 +77,6 @@ export const Permission = {
   'escalation-chains:write': 'escalation-chains:write',
   'maintenance:read': 'maintenance:read',
   'maintenance:write': 'maintenance:write',
+  'message-profiles:read': 'message-profiles:read',
+  'message-profiles:write': 'message-profiles:write',
 } as const;

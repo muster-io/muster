@@ -235,9 +235,11 @@
   [`0085_direct_snooze_buttons`](../../internal/db/migrations/0085_direct_snooze_buttons.up.sql)
   (the durations of a direct message's Snooze buttons, C-43.FR-7 and FR-14),
   [`0086_direct_bridge_bot`](../../internal/db/migrations/0086_direct_bridge_bot.up.sql)
-  (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14), and
+  (the original Bridge bot of a direct message, C-43.FR-2, FR-8 and FR-14),
   [`0087_account_links_direct_unreachable`](../../internal/db/migrations/0087_account_links_direct_unreachable.up.sql)
-  (Account links unreachable by direct message, C-43.FR-19), in
+  (Account links unreachable by direct message, C-43.FR-19), and
+  [`0088_message_profiles`](../../internal/db/migrations/0088_message_profiles.up.sql)
+  (Message profiles, the Organization default and status styles, C-44.FR-1), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -328,7 +330,7 @@ later migrations keep that pattern and follow expand/contract
 `ANALYZE` of the tables of the current schema, partitioned tables with their partitions, under the migration advisory
 lock (`schema_analyzed`). The migration creates no data except the reference
 rows of `roles`, `permissions` and `role_permissions`. The Organization and its companions — the outbound policy, the
-Default route, the built-in "Muster" Integration, the built-in "Explore" Link rule, the Keyring state with the canary
+Default route, the built-in "Muster" Integration, the built-in "Explore" Link rule, Compact and Detailed, the Keyring state with the canary
 and the bootstrap Admin — are created by Go at first start under the migration advisory lock, with the values of
 `defaults.md` (C-02.FR-7, C-02.FR-23, C-03.FR-22). The `alert_group_counters` row is the exception: `groups`, its only
 writer, creates it with the first Alert Group ([4.2](#42-organization)).
@@ -352,13 +354,15 @@ the Pages with their people and the runs of the Notification rules, `pages`, `pa
 (0049), and the Assignees of Alert Groups, `alert_group_assignees` (0050), and the Maintenance windows,
 `maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
 and the step-by-step tests of Destinations, `destination_test_runs` (0068), and the presses on their Test messages,
-`destination_test_presses` (0069), which makes 95 tables.
+`destination_test_presses` (0069). With `webhook_reach` (0073), `attachment_drain` (0075), `direct_messages` (0083),
+`telegram_chat_holds` (0084) and `message_profiles` (0088) the schema has 100 tables.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
 | Reference data | `roles`, `permissions`, `role_permissions` | migrations | — |
 | Platform state | `keyring_state`, `replicas`, `runtime_state`, `downtime_periods` | runtime, Leader, CLI | stale replicas pruned |
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
+| Message profiles | `message_profiles` | messageprofiles | Built-ins are permanent |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
 | Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `destination_test_presses`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination; `destination_test_presses` destinations, called by the interactive path of each messenger | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row; `destination_test_presses` with their run |
@@ -768,6 +772,7 @@ erDiagram
 ```mermaid
 erDiagram
     organizations ||--|| outbound_policies : has
+    organizations ||--o{ message_profiles : has
     organizations ||--o{ lookup_tables : has
     lookup_tables ||--o{ lookup_table_entries : rows
     organizations ||--o{ link_rules : has
@@ -787,6 +792,9 @@ erDiagram
         bigint oidc_token_grace_seconds
         bytea outgoing_heartbeat_url_ciphertext "Secret"
         jsonb buttons "button set, all by default"
+        bigint default_message_profile_id FK
+        jsonb message_status_styles
+        text_array message_label_exclusions
         bigint version "ETag"
     }
     audit_log {
@@ -924,6 +932,18 @@ Serves C-02.FR-21–23, C-03.FR-20, C-10.FR-17, C-19.FR-7, C-20; [ADR-0003](../a
   moment they are needed, so that a change reaches them at once; a change touches no other table (journal D569).
   `direct_messages` (migration 0082, C-43.FR-23) permits direct messages in a person's Notification rules,
   true by default for existing and new Organizations. The Organization's own rules never allow the action.
+  The Organization selects a Message profile by `default_message_profile_id` (0088, C-44.FR-1). The composite
+  foreign key includes the Organization ID. `message_status_styles` maps firing, acknowledged, snoozed, resolved
+  and storm to emoji and colour. Both columns admit null until bootstrap so an earlier replica can still insert
+  a row. `message_label_exclusions` starts empty. Existing Organization updates leave all three fields alone.
+- **`message_profiles`** — each Organization has one immutable profile per `system_key`, `compact` and `detailed`.
+  On startup, under the Organization row lock, one transaction inserts missing built-ins and fills only missing
+  defaults (Compact and the [five styles](../prd/l1/defaults.md#message-profiles)). It keeps existing IDs, choices
+  and versions. The `document` contains ordered blocks with persistent IDs. `format_version` selects the reader,
+  `content_revision` identifies saved content and `version` supplies the resource ETag. Only profiles without
+  a system key may have an owning Team or a `managed_by` mark. The catalogue requires `message-profiles:read`
+  and reads only the presentation settings from the Organization. `message-profiles:write` belongs to Admins.
+  The Audit log resource is `message_profile`. Bootstrap and reads queue no work and leave Route layouts alone.
 - **`outbound_policies`** — the outbound address policy (`standard` or `strict`) with its allowed and denied lists of
   networks, host names and domains, a resource with its own ETag (`organization/outbound-policy`). Rules that always
   apply (link-local, metadata, unspecified, multicast) are code, not data.

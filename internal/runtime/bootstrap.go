@@ -15,6 +15,7 @@ import (
 	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/users"
@@ -28,13 +29,26 @@ type ensureStep struct {
 	run  func(context.Context, *process) error
 }
 
-// ensureSteps grow with the capabilities: the built-in Integration, the Default route and the built-in Link rule follow
+// ensureSteps grow with the capabilities: the built-in Message profiles, Integration, Default route and Link rule follow
 // the Organization. The partitions that the next days and months need are created
 // before serving, so that no write finds its partition missing; the bootstrap Admin comes after them, because its
 // creation writes the Audit log.
 var ensureSteps = []ensureStep{
 	{name: "organization", run: func(ctx context.Context, p *process) error {
 		return organization.Ensure(ctx, p.db.OrganizationStore(), p.log, p.clocks.Business.Now())
+	}},
+	{name: "builtin message profiles", run: func(ctx context.Context, p *process) error {
+		ids, err := p.db.LeaderStore().ListOrganizationIDs(ctx)
+		if err != nil {
+			return fmt.Errorf("list Organizations: %w", err)
+		}
+		store := p.db.MessageProfilesStore()
+		for _, id := range ids {
+			if err := messageprofiles.Ensure(ctx, store, id, p.clocks.Business.Now()); err != nil {
+				return err
+			}
+		}
+		return nil
 	}},
 	{name: "builtin integration", run: func(ctx context.Context, p *process) error {
 		orgID, err := p.organizationID(ctx)

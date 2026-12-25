@@ -32,6 +32,8 @@ const (
 	EscalationRun      Prefix = "ER"
 	GatewayContact     Prefix = "GC"
 	LinkRule           Prefix = "KR"
+	MessageBlock       Prefix = "MB"
+	MessageProfile     Prefix = "MP"
 	MaintenanceWindow  Prefix = "MW"
 	Note               Prefix = "NE"
 	IntegrationToken   Prefix = "NK"

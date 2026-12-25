@@ -32,6 +32,7 @@ import (
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/oidc"
 	"github.com/muster-io/muster/internal/organization"
@@ -515,6 +516,8 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 			"The built-in Muster Integration cannot be changed, deleted or given a token.")
 	case errors.Is(err, integrations.ErrVersionMismatch):
 		return errPreconditionFailed
+	case errors.Is(err, messageprofiles.ErrNotFound):
+		return problem(http.StatusNotFound, typeNotFound, "", "No such Message profile.")
 	case errors.Is(err, links.ErrTableNotFound):
 		return problem(http.StatusNotFound, typeNotFound, "", "No such Lookup table.")
 	case errors.Is(err, links.ErrRuleNotFound):

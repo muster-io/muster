@@ -52,6 +52,7 @@ import (
 	"github.com/muster-io/muster/internal/maintenance"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/notificationrules"
@@ -156,6 +157,7 @@ type database interface {
 	// pruned through it. LinksStore serves Lookup tables and Link rules.
 	MessagesDB() messages.DBTX
 	LinksStore() links.Store
+	MessageProfilesStore() messageprofiles.Store
 	DestinationsStore() destinations.Store
 	DestinationsWriter() destinations.Writer
 	// WebhooksStore serves the outgoing webhooks and WebhooksWriter the changes of their secrets.
@@ -243,6 +245,10 @@ func (d pgDatabase) TimersStore() timers.Store { return timers.NewStore(d.Pool) 
 func (d pgDatabase) DeliveryStore() *delivery.Store { return delivery.NewStore(d.Pool, d.Pool) }
 
 func (d pgDatabase) MessagesDB() messages.DBTX { return d.Pool }
+
+func (d pgDatabase) MessageProfilesStore() messageprofiles.Store {
+	return messageprofiles.NewStore(d.Pool)
+}
 
 func (d pgDatabase) LinksStore() links.Store { return links.NewStore(d.Pool) }
 
@@ -1286,6 +1292,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// A change of the outbound address policy applies on this replica as soon as it commits.
 	settings := organization.NewService(orgID, p.db.SettingsStore(), w, p.clocks.Business).WithKeyring(p.keyring).
 		WithLog(p.log).WithOutboundPolicyChanged(p.policies.Invalidate)
+	// Keep the candidate catalogue private to development until profile delivery is activated.
+	var profiles api.MessageProfiles
+	if p.opts.Development {
+		profiles = messageprofiles.New(orgID, p.db.MessageProfilesStore())
+	}
 	return api.New(api.Config{
 		Sessions:     sessions,
 		Users:        users.NewService(orgID, p.db.UsersStore(), w, p.clocks.Business),
@@ -1312,6 +1323,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Deliveries:      p.delivery,
 		Templates:       p.renderer,
 		Links:           linkService,
+		MessageProfiles: profiles,
 		AccountLinks:    p.links,
 		GatewayContacts: p.gatewayContacts,
 		// The Notification rules are kept in the main pool, as the contacts they call are (C-31).
