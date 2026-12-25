@@ -401,6 +401,8 @@ func TestSlackProfileTemplateLinks(t *testing.T) {
 		{"mention", `{{ mention "group" "ops__prod" }}`, "", "~@\u200bops_\u200b_\u200bprod~"},
 		{"mention_caption", `<https://example.org/log|{{ mention "group" "ops" }} db__prod>`, "", "~<https://example.org/log|@\u200bops db__prod>~"},
 		{"mention_suffix", `{{ mention "group" "ops" }}_east`, "", "~@\u200bops_east~"},
+		{"mention_dot", `{{ mention "group" "ops." }}_east`, "", "~@\u200bops.east~"},
+		{"mention_escaped", `{{ mention "group" "ops_" }}_east`, "", "~@\u200bops_\u200b_east~"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := source(ColourResolved, 1)
@@ -441,8 +443,13 @@ func TestSlackProfileTemplateLinks(t *testing.T) {
 			for _, body := range []string{root.Message.Body.Text, m.ProfileBody(MarkupMrkdwn)} {
 				if strings.HasPrefix(tc.name, "mention") {
 					group := "ops"
-					if tc.name == "mention" {
+					switch tc.name {
+					case "mention":
 						group = "ops__prod"
+					case "mention_dot":
+						group = "ops."
+					case "mention_escaped":
+						group = "ops_"
 					}
 					if !slices.Equal(templates.Tokens(body), []templates.Token{{Name: templates.MentionGroup, Group: group}}) {
 						t.Fatalf("changed group in stored Line %q", body)

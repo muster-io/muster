@@ -241,8 +241,8 @@ func slackStrikeContent(line string) string {
 	if !strings.ContainsAny(line, slackEmphasis) {
 		return line
 	}
-	boundary := func(i int) bool {
-		return i < 0 || i >= len(line) || strings.IndexByte(" \t.,!?;:()[]"+slackEmphasis, line[i]) >= 0
+	boundary := func(b byte) bool {
+		return strings.IndexByte(" \t.,!?;:()[]"+slackEmphasis, b) >= 0
 	}
 	// Copy trusted Mentions intact. A token can occur inside a link
 	// caption or next to a word, so keep both boundaries on the full line.
@@ -250,12 +250,17 @@ func slackStrikeContent(line string) string {
 	var token string
 	var plain strings.Builder
 	inLink := false
+	leftBoundary := true
 	for i := 0; i < len(line); i++ {
 		if token == "" && len(tokens) > 0 {
 			token = templates.MentionToken(tokens[0])
-			tokens = tokens[1:]
 		}
 		if token != "" && strings.HasPrefix(line[i:], token) {
+			// The preview sees the escaped name here, including a possible
+			// trailing dot or a zero-width space after an underscore.
+			visible := EscapeMrkdwn(tokenText(tokens[0]))
+			leftBoundary = boundary(visible[len(visible)-1])
+			tokens = tokens[1:]
 			plain.WriteString(token)
 			i += len(token) - 1
 			token = ""
@@ -267,11 +272,12 @@ func slackStrikeContent(line string) string {
 		case '>':
 			inLink = false
 		}
-		if !inLink && strings.IndexByte(slackEmphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
-			(boundary(i-1) || boundary(i+1)) {
-			continue
+		strip := !inLink && strings.IndexByte(slackEmphasis, line[i]) >= 0 && !strings.HasPrefix(line[i+1:], zeroWidthSpace) &&
+			(leftBoundary || i+1 == len(line) || boundary(line[i+1]))
+		if !strip {
+			plain.WriteByte(line[i])
 		}
-		plain.WriteByte(line[i])
+		leftBoundary = boundary(line[i])
 	}
 	return plain.String()
 }

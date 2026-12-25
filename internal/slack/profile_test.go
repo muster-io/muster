@@ -237,7 +237,7 @@ func TestSlackProfileResolvedLinks(t *testing.T) {
 	const struck = "~" + link + "first>~\n~" + link + "second>~"
 	const group = "~@\u200bops_\u200b_\u200bprod~"
 	const caption = "~<https://example.org/log|@\u200bops db__prod>~"
-	const suffix = "~@\u200bops_east~"
+	const suffix = "~@\u200bops_east~\n~@\u200bops.east~"
 	const rows = struck + "\n" + group + "\n" + caption + "\n" + suffix
 	for _, br := range []string{"\n", "\r\n"} {
 		t.Run(strconv.Quote(br), func(t *testing.T) {
@@ -246,7 +246,8 @@ func TestSlackProfileResolvedLinks(t *testing.T) {
 			m.Blocks = []messages.ProfileBlock{m.Blocks[0], {ID: "info", Kind: "custom_text", Format: "mrkdwn", Text: link + label}, m.Blocks[3]}
 			token := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops__prod"})
 			ops := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops"})
-			line := strings.Join([]string{link + "first", "second>", token, "<https://example.org/log|" + ops + " db__prod>", ops + "_east"}, br)
+			dotted := templates.MentionToken(templates.Token{Name: templates.MentionGroup, Group: "ops."})
+			line := strings.Join([]string{link + "first", "second>", token, "<https://example.org/log|" + ops + " db__prod>", ops + "_east", dotted + "_east"}, br)
 			m.Blocks[2].Rows[0].Line = line
 			m = storedSlack(t, m)
 			check := func(got string) {
