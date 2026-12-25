@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import type { MessageProfile, MessageProfileDraft, Route, RouteInput } from "../src/api/gen/model";
+import { test } from "./admin-language";
 import { profiles, routes } from "./message-block-fixtures";
 import { dropOverrides, overridesName, seedLayers } from "./profile-override-fixtures";
 import {
   type Api,
-  TEAM_SPEC_PASSWORD,
   adminApi,
-  chooseLanguage,
-  ensureLocalUser,
   expectNoHorizontalScroll,
   shot,
-  signIn,
   signInAdmin,
   watchCsp,
 } from "./support";
@@ -74,50 +71,50 @@ test.afterAll(async () => {
 
 for (const ru of [false, true]) {
   const locale = ru ? "ru" : "en";
-  test("profile and Route layers at 1280 and 360 in " + locale, async ({ page }) => {
-    const csp = watchCsp(page);
-    const login = "profile-layer-" + locale;
-    await ensureLocalUser(admin, login, "admin");
-    await signIn(page, login, TEAM_SPEC_PASSWORD);
-    if (ru) {
-      await page.goto("/profile");
-      await chooseLanguage(page, "ru");
-    }
-    for (const local of [false, true]) {
-      const name = "layer-" + locale + (local ? "-route" : "-profile");
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await open(page, local);
-      await channel(page).selectOption("telegram");
-      await layer(page).selectOption("channel");
-      await pick(page, seed.alerts.id);
-      await expect(
-        page.getByTestId("block-properties").locator('[data-setting="limit"] input'),
-      ).toHaveValue("5");
-      await expect(page.getByTestId("profile-preview")).toBeVisible();
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-wide");
-      await page.setViewportSize({ width: 360, height: 740 });
-      await message(page).selectOption("thread");
-      const settings = page.getByTestId("thread-settings");
-      await expect(settings).toBeVisible();
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-thread");
-      await button(page, ru ? "Предпросмотр" : "Preview").click();
-      await expect(page.getByTestId("thread-output")).toBeVisible();
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-preview");
-      if (local) {
-        await button(page, ru ? "Перенести шаблон" : "Transfer template").click();
-        await expect(page.getByTestId("transfer-after")).toContainText("MovedRoot");
-        await expectNoHorizontalScroll(page);
-        await shot(page, name + "-transfer");
-        await page.keyboard.press("Escape");
+  test(
+    "profile and Route layers at 1280 and 360 in " + locale,
+    async ({ page, signInAdmin: signInWithLanguage }) => {
+      const csp = watchCsp(page);
+      await signInWithLanguage(admin, locale);
+      if (ru) {
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
       }
-    }
-    expect(csp).toEqual([]);
-    expect((await readRoute()).etag).toBe(seed.route.etag);
-    expect((await readProfile()).etag).toBe(seed.profile.etag);
-  });
+      for (const local of [false, true]) {
+        const name = "layer-" + locale + (local ? "-route" : "-profile");
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await open(page, local);
+        await channel(page).selectOption("telegram");
+        await layer(page).selectOption("channel");
+        await pick(page, seed.alerts.id);
+        await expect(
+          page.getByTestId("block-properties").locator('[data-setting="limit"] input'),
+        ).toHaveValue("5");
+        await expect(page.getByTestId("profile-preview")).toBeVisible();
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-wide");
+        await page.setViewportSize({ width: 360, height: 740 });
+        await message(page).selectOption("thread");
+        const settings = page.getByTestId("thread-settings");
+        await expect(settings).toBeVisible();
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-thread");
+        await button(page, ru ? "Предпросмотр" : "Preview").click();
+        await expect(page.getByTestId("thread-output")).toBeVisible();
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-preview");
+        if (local) {
+          await button(page, ru ? "Перенести шаблон" : "Transfer template").click();
+          await expect(page.getByTestId("transfer-after")).toContainText("MovedRoot");
+          await expectNoHorizontalScroll(page);
+          await shot(page, name + "-transfer");
+          await page.keyboard.press("Escape");
+        }
+      }
+      expect(csp).toEqual([]);
+      expect((await readRoute()).etag).toBe(seed.route.etag);
+      expect((await readProfile()).etag).toBe(seed.profile.etag);
+    },
+  );
 }
 
 test("a Telegram limit of 7 inherits 20 then 5 without losing local order", async ({ page }) => {
