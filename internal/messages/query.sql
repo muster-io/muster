@@ -83,7 +83,11 @@ ORDER BY u.name, a.user_id, team_name, a.escalation_run_id;
 -- internal/delivery reads it (C-34.FR-11): by object type, the earliest of the latest ends of the windows of each
 -- object, and the latest of those; the zero time when none keeps it back.
 -- name: GetGroupIDByPublicID :one
-SELECT g.id, g.resolved_at, o.retention_alert_details_days,
+SELECT g.id, g.resolved_at, g.acknowledged_at, g.resolve_reason_text, o.retention_alert_details_days,
+       (g.status = 'firing' AND EXISTS (
+           SELECT 1 FROM escalation_runs er
+           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
+             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
        (SELECT coalesce(max(per_type.ends_at), '0001-01-01 00:00:00+00')
         FROM (SELECT per_object.object_type, min(per_object.ends_at) AS ends_at
               FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
@@ -276,6 +280,7 @@ WITH latest AS (
     -- Numeric runs compare by length and then digits, without a numeric cast
     -- or a locale-dependent collation. The raw value breaks ties such as 2/02.
     SELECT d.*, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
+           min(first_pos) FILTER (WHERE d.value <> '') OVER (PARTITION BY d.annotation, d.key) AS first_text_pos,
            row_number() OVER (PARTITION BY d.annotation, d.key ORDER BY
         CASE WHEN (NOT d.annotation AND @label_limit::bigint > 0) OR d.collect_unique
          THEN (SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
@@ -288,6 +293,10 @@ WITH latest AS (
     SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
            max(value) FILTER (WHERE first_pos = earliest AND (
               sqlc.narg('annotation_keys')::text[] IS NULL OR key = ANY(sqlc.narg('annotation_keys')::text[]))) AS first_value,
+           -- A present empty annotation is significant to Annotations. Text
+           -- needs the first nonempty value only when it differs from first_value.
+           max(value) FILTER (WHERE first_pos = first_text_pos AND first_pos <> earliest
+              AND key = ANY(@text_keys::text[])) AS first_text,
            array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
               OR (NOT annotation AND (rank = 1 OR rank <= @label_limit::bigint))) AS samples
     FROM ranked

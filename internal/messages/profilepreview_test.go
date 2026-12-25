@@ -54,6 +54,7 @@ func TestProfilePreviewExample(t *testing.T) {
 func TestProfilePreviewSamples(t *testing.T) {
 	f := &fakeQueries{group: source("acknowledged", 2), snapshots: [][]byte{webhook("checkout")}}
 	f.group.Summary = "<unsafe> @channel"
+	f.group.Alerts[0].Annotations["summary"] = f.group.Summary
 	r := withFake(t, f)
 	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupHTML, AlertGroupID: f.group.PublicID, RouteID: "RTAAAAAAAAAAA1"},
 		Blocks: []messageprofiles.Block{{ID: "a", Kind: "heading"}, {ID: "b", Kind: "summary"}}}
@@ -89,7 +90,7 @@ func TestProfilePreviewDiagnostics(t *testing.T) {
 		{"heading", "acknowledged", "thread_renderer_unavailable", nil},
 		{"custom_text", "", "template_renderer_unavailable", map[string]any{"template": "{{ env }}"}},
 		{"custom_text", "", "text_format_unavailable", map[string]any{"format": "html"}},
-		{"description", "", "annotation_renderer_unavailable", map[string]any{"differences": "per_alert"}},
+		{"description", "", "template_renderer_unavailable", map[string]any{"template": "{{ .Status }}"}},
 	} {
 		got := profileSection(messageprofiles.Block{Kind: tc.kind, Settings: tc.fields}, Message{}, MarkupHTML, tc.event)
 		if got.Status != "unavailable" || got.Diagnostic != tc.reason || got.Output != "" {

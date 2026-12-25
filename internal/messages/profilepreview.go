@@ -61,6 +61,10 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			// Full delivery reads evaluate Link rules and report failures
 			// against the real Alert Group. Keep previews read-only.
 			src, err = r.readGroupWith(ctx, tx, in.AlertGroupID, true, r.groupSample)
+			if err == nil {
+				src.Teams = src.teamNames
+				err = r.withAssignees(ctx, tx, src, false)
+			}
 			if err == nil && in.RouteID != "" {
 				src.Route = set.route
 			}
@@ -80,28 +84,33 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		return ProfilePreview{}, err
 	}
 	src.Route.Language = language(cmp.Or(in.Language, src.Route.Language))
-	layout := DefaultLayout(CompactAlertsListed)
-	layout.ShowAlerts, layout.ShowLabels, layout.ShowLinks = false, false, false
-	src.Route.Layout = &layout
-	m, err := r.previewMessage(src, TemplateRootMessage, nil, in.Format)
-	if err != nil {
-		return ProfilePreview{}, err
+	// The frame supplies the same status and unsigned actions as C-38.
+	// A profile owns its body and never executes a saved Route template.
+	m, _ := r.frame(src, src.Route.Language, false, LayoutSettings{})
+	m = ShownButtons(m, in.Buttons, src.Route.SnoozeDurations)
+	if src.AttachedTo != nil {
+		m.Buttons = nil
 	}
-	m = ShownButtons(maintenanceMarked(src, m), in.Buttons, src.Route.SnoozeDurations)
 	if len(set.styles) != 0 {
 		if err := json.Unmarshal(set.styles, &m.StatusStyles); err != nil {
 			return ProfilePreview{}, fmt.Errorf("read Message profile status styles: %w", err)
 		}
 	}
-	res.Message = Message{Kind: KindRoot, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusStyles: m.StatusStyles}
+	res.Message = Message{Kind: KindRoot, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
 	for _, b := range in.Blocks {
 		res.Sections = append(res.Sections, profileSection(b, m, in.Format, in.Event))
 	}
-	if content && !m.Attached {
-		res.profileContent(src, in, data, set.exclusions, r.GroupURL(src.PublicID))
+	if in.Event == "" {
+		res.profileContent(src, in, data, set, r.GroupURL(src.PublicID))
+		res.service(src, in.Blocks, in.Format)
 	}
 	var lines []string
+	required := res.Message.RequiredService
 	for i, part := range res.Sections {
+		if required != nil && in.Blocks[i].Kind == "buttons" {
+			lines = append(lines, required.output(in.Format))
+			required = nil
+		}
 		if part.Output != "" {
 			lines = append(lines, part.Output)
 			block := part.Block
@@ -119,17 +128,29 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			res.Message.Blocks = append(res.Message.Blocks, block)
 		}
 	}
+	if required != nil {
+		lines = append(lines, required.output(in.Format))
+	}
 	res.Output = strings.Join(lines, "\n")
 	return res, nil
 }
 
 func needsProfileContent(b messageprofiles.Block) bool {
-	return b.Settings["enabled"] != false && (b.Kind == "labels" || b.Kind == "annotations" || b.Kind == "alerts")
+	if b.Settings["enabled"] == false || b.Settings["template"] != nil {
+		return false
+	}
+	switch b.Kind {
+	case "labels", "annotations", "alerts", "summary", "description":
+		return true
+	case "information":
+		return slices.ContainsFunc(profileNames(b.Settings["fields"]), func(field string) bool { return field == "firing_total" || strings.HasPrefix(field, "label:") })
+	}
+	return false
 }
 
-func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data profileData, exclusions []string, groupURL string) {
+func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data profileData, set settings, groupURL string) {
 	blocks := make([]ProfileBlock, len(in.Blocks))
-	labels := profileLabels{src: src, data: data, exclusions: exclusions, shown: make(map[profilePair]bool)}
+	labels := profileLabels{src: src, data: data, exclusions: set.exclusions, shown: make(map[profilePair]bool)}
 	for i, b := range in.Blocks {
 		blocks[i] = ProfileBlock{ID: b.ID, Kind: b.Kind}
 		if b.Kind == "heading" && p.Sections[i].Status == "rendered" &&
@@ -143,12 +164,17 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 			}
 		}
 	}
+	for i, b := range in.Blocks {
+		if b.Kind == "information" && b.Settings["enabled"] != false {
+			blocks[i].Information = labels.information(b.Settings, set)
+		}
+	}
 	labels.labelBlocks(in.Blocks, blocks)
 	annotations := profileAnnotations{
 		data: data, shared: make(map[profilePair]bool), detailed: make(map[profilePair]bool),
 		rows: make([]map[profilePair]bool, len(data.rows)),
 	}
-	annotations.annotationBlocks(in.Blocks, p.Sections, src, blocks)
+	annotations.annotationBlocks(in.Blocks, blocks)
 	resolved := Message{Colour: ColourResolved, StatusStyles: p.Message.StatusStyles}.profileEmoji()
 	style := "strike"
 	for _, b := range in.Blocks {
@@ -161,11 +187,20 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		if part.Status == "hidden" {
 			continue
 		}
+		if b.Settings["template"] != nil {
+			continue
+		}
 		switch b.Kind {
-		case "alerts":
-			if b.Settings["template"] != nil {
-				continue
+		case "information":
+			part.Block = blocks[i]
+			part.Output = part.Block.Information.output(in.Format)
+		case "summary", "description":
+			if len(blocks[i].Rows) > 0 {
+				blocks[i].ResolvedStyle = style
 			}
+			part.Block = blocks[i]
+			part.Output = profileTextOutput(part.Block, in.Format, resolved)
+		case "alerts":
 			blocks[i].GroupURL, blocks[i].ResolvedStyle = groupURL, style
 			labels.alertRows(b.Settings, &blocks[i], annotations)
 			part.Block = blocks[i]
@@ -179,10 +214,7 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 		default:
 			continue
 		}
-		part.Diagnostic, part.Status = "", "rendered"
-		if part.Output == "" {
-			part.Status = "empty"
-		}
+		part.rendered(part.Output)
 	}
 }
 
@@ -204,31 +236,15 @@ func profileSection(b messageprofiles.Block, m Message, format Markup, event str
 	var text string
 	switch b.Kind {
 	case "heading":
-		h := m.Heading
-		if h == nil {
+		if m.Heading == nil {
 			section.Diagnostic = "block_renderer_unavailable"
 			return section
 		}
-		if fields["show_number"] != false {
-			text = fmt.Sprintf("#%d", h.Number)
-		}
-		if fields["show_title"] != false {
-			text = strings.TrimSpace(text + " " + h.Title)
-		}
-		text = m.profileEmoji() + " " + link(format, text, SafeURL(h.URL))
-	case "summary", "description":
-		if source := fields["source"]; source != nil && source != b.Kind || fields["limit"] != nil ||
-			fields["differences"] != nil && fields["differences"] != "first" {
-			section.Diagnostic = "annotation_renderer_unavailable"
-			return section
-		}
-		text = escape(m.Summary)
-		if b.Kind == "description" {
-			text = escape(m.Description)
-		}
-		if text != "" && fields["bold"] == true {
-			text = profileBold(text, format)
-		}
+		header := profileHeader(m, fields, m.Heading.Title)
+		section.Block = ProfileBlock{ID: b.ID, Kind: b.Kind, Header: header}
+		text = header.output(format)
+	case "summary", "description", "information", "service":
+		// These blocks use the complete comparison set or lifecycle state.
 	case "custom_text":
 		if fields["format"] != nil && fields["format"] != "plain" {
 			section.Diagnostic = "text_format_unavailable"
@@ -238,7 +254,10 @@ func profileSection(b messageprofiles.Block, m Message, format Markup, event str
 		text = escape(Value(raw))
 	case "buttons":
 		var labels []string
+		buttons := &ButtonBlock{Items: []ProfileButton{}}
+		section.Block = ProfileBlock{ID: b.ID, Kind: b.Kind, Buttons: buttons}
 		for _, button := range m.Buttons {
+			buttons.Items = append(buttons.Items, ProfileButton{Command: button.Command, Argument: button.Argument, Label: button.Label})
 			labels = append(labels, escape(button.Label))
 		}
 		text = strings.Join(labels, " · ")
@@ -246,27 +265,13 @@ func profileSection(b messageprofiles.Block, m Message, format Markup, event str
 		section.Diagnostic = "block_renderer_unavailable"
 		return section
 	}
-	section.Output, section.Status = text, "rendered"
-	if text == "" {
-		section.Status = "empty"
-	}
+	section.rendered(text)
 	return section
 }
 
-func (m Message) profileEmoji() string {
-	if s := m.StatusStyles; s != nil {
-		switch m.Colour {
-		case ColourFiring:
-			return s.Firing.Emoji
-		case ColourAcknowledged:
-			return s.Acknowledged.Emoji
-		case ColourResolved:
-			return s.Resolved.Emoji
-		case ColourSnoozed:
-			return s.Snoozed.Emoji
-		case ColourStorm:
-			return s.Storm.Emoji
-		}
+func (s *ProfileSection) rendered(text string) {
+	s.Output, s.Status, s.Diagnostic = text, "rendered", ""
+	if text == "" {
+		s.Status = "empty"
 	}
-	return StatusEmoji(m.Colour)
 }

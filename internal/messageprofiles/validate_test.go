@@ -243,3 +243,33 @@ func TestProfileAlertSelectionMatrix(t *testing.T) {
 		t.Errorf("Thread missing sort key: %v", err)
 	}
 }
+
+func TestProfileFieldControls(t *testing.T) {
+	d := profileDraft()
+	info := map[string]any{"fields": []any{"started_at", "resolved_at", "duration", "label:zone", "route", "severity", "teams", "firing_total"},
+		"captions": map[string]any{"started_at": "Start"}, "icons": map[string]any{"duration": "⏱"}}
+	d.Document.Blocks[1] = Block{ID: labelsID, Kind: "information", Settings: info}
+	d.Document.Blocks[2] = Block{ID: notesID, Kind: "information", Settings: map[string]any{"fields": []any{}}}
+	service := map[string]any{"fields": []any{"owner", "acknowledgement", "snooze", "resolution", "reopen", "escalation", "maintenance"}, "show_time": false}
+	d.Document.Blocks[5].Settings = service
+	resolveDraft(t, d)
+	for _, tc := range []struct {
+		id, key string
+		value   any
+		field   string
+	}{
+		{labelsID, "fields", []any{"severity", "label:"}, "fields/1"},
+		{labelsID, "icons", map[string]any{"not/a/field": "x"}, "icons/not~1a~1field"},
+		{labelsID, "captions", map[string]any{"duration": false}, "captions/duration"},
+		{serviceID, "fields", []any{"made_up"}, "fields/0"},
+		{serviceID, "show_time", "no", "show_time"},
+		{buttonsID, "items", []any{}, "items"},
+	} {
+		d.Route.Changes = []Change{{ID: tc.id, Settings: map[string]any{tc.key: tc.value}}}
+		_, err := Resolve(d, "telegram")
+		var problem *FieldError
+		if !errors.As(err, &problem) || problem.Pointer != "/route_override/changes/0/settings/"+tc.field {
+			t.Errorf("%s: %v", tc.field, err)
+		}
+	}
+}

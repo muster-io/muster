@@ -106,6 +106,7 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 			Valid: f.routeErr != ""}, TimeZone: s.TimeZone, WorkdayStart: s.WorkdayStart, WeekStart: s.WeekStart,
 		OwnerName: s.Owner, RouteGroupKey: s.KeyLabels, MessageLabels: s.Route.MessageLabels, SeverityLabel: "severity",
 		TeamLabel: "team", InstanceLabels: s.InstanceLabels, ChainsStopped: s.ChainsStopped,
+		Unclaimed: s.Unclaimed, SnoozedByName: s.SnoozedBy, SnoozeNoEnd: s.SnoozeNoEnd, ResolvedByName: s.ResolvedBy,
 		TeamNames: slices.Clone(s.Teams), HasAssignees: len(s.Assignees) > 0, MessageLayout: f.layout,
 		AttachedNumbers: slices.Clone(s.AttachedNumbers), AttachedCount: s.AttachedCount,
 		ResolvedWithNumber: s.ResolvedWith}
@@ -138,6 +139,14 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 		MaintenanceUntil: f.maintenanceUntil}
 	if row.MaintenanceUntil.IsZero() {
 		row.MaintenanceUntil = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	row.Escalating = f.group.Escalating
+	row.ResolveReasonText = pgtype.Text{String: f.group.ResolveReasonText, Valid: f.group.ResolveReasonText != ""}
+	if at := f.group.AcknowledgedAt; at != nil {
+		row.AcknowledgedAt = pgtype.Timestamptz{Time: *at, Valid: true}
+	}
+	if at := f.group.ResolvedAt; at != nil {
+		row.ResolvedAt = pgtype.Timestamptz{Time: *at, Valid: true}
 	}
 	if f.resolvedAt != nil {
 		row.ResolvedAt = pgtype.Timestamptz{Time: *f.resolvedAt, Valid: true}
@@ -223,6 +232,7 @@ func (f *fakeQueries) GetRenderSettings(context.Context, int64) (dbgen.GetRender
 	row := dbgen.GetRenderSettingsRow{TimeZone: "UTC", WorkdayStart: "09:00", WeekStart: "monday", Name: "Default",
 		MessageLabelExclusions: f.exclusions, MessageStatusStyles: f.styles,
 		Language: "en", SnoozeDurationsSeconds: []int64{3600}, MessageLayout: f.defaultLayout}
+	row.SeverityLabel, row.TeamLabel = "severity", "team"
 	if f.group != nil && f.group.WorkdayStart != "" {
 		row.WorkdayStart, row.WeekStart = f.group.WorkdayStart, f.group.WeekStart
 	}

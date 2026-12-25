@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/muster-io/muster/internal/fakes/fakemattermost"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
+	"github.com/muster-io/muster/internal/messages"
+)
+
+// Exercise the real group clock, dispatcher and Destination set. No preview
+// creates, signs or presses an action.
+func TestMessageProfileHeadingAndNotices(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	c := &compact{mm: newMM(t, h, r)}
+	api := c.api
+	profiles := readBuiltinProfiles(t, api)
+	if a := putOrganization(api, func(o profileJSON) { o["time_zone"] = "Europe/Moscow" }); a.status != http.StatusOK {
+		t.Fatalf("time zone: %s", a.body)
+	}
+	dest := c.destination("header", c.connection(100), fakemattermost.ChannelAlerts, nil, 100)
+	if a := c.putButtons(dest, `{"source":"own","items":[{"button":"acknowledge"}]}`, ""); a.status != http.StatusOK {
+		t.Fatalf("buttons: %s", a.body)
+	}
+	buttons := c.buttonsOf(dest)
+	route := c.routeOf("Heading", "head", []string{"alertname"}, []string{dest}, "")
+	// Paging normally queues an ack timeout reply 15 minutes into each
+	// firing period. Keep this Route's timer outside the two clock jumps.
+	savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) {
+		o["policy"].(profileJSON)["ack_timeout"].(profileJSON)["first_interval_seconds"] = 3600
+	})
+	advanceAll := func(seconds int) {
+		t.Helper()
+		clock := advance(t, r, seconds)
+		for _, rep := range h.Replicas {
+			eventually(t, rep.name()+" on the advanced clock", func() bool {
+				return readClock(t, rep).OffsetSeconds == clock.OffsetSeconds
+			})
+		}
+	}
+	c.group("clock", "QueueDelay")
+	notify := func(status, reason string) {
+		t.Helper()
+		for i, pod := range []string{"pod-1", "pod-2"} {
+			labels := draftJSON(t, profileJSON{"cluster": "clock", "pod": pod, "category": "head"})
+			extra := fmt.Sprintf(`,"status":"%s","annotations":{"summary":"Delayed","description":"detail %d","why":"<hot> @all"}`, status, i+1)
+			c.alert("clock", pod, labels, extra)
+		}
+		c.notify("clock", reason)
+	}
+	notify("firing", "first notification")
+	group := c.groupOf("clock")
+	root := c.root(c.number(group))
+	const resolvedReply = "Resolved automatically"
+	resolveReplies := `SELECT count(*) FROM thread_replies t JOIN alert_groups g ON g.id = t.alert_group_id
+		WHERE g.public_id = '` + group + `' AND t.event = 'resolved'`
+	traffic := &layoutPreview{compact: c, h: h}
+	title := c.alertGroup(group)["title"].(string)
+	post := func(draft profileJSON) profileJSON {
+		t.Helper()
+		draft["route_id"], draft["alert_group_id"], draft["destination_id"], draft["channel"] = route, group, dest, "telegram"
+		return api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+	}
+	check := func(status string, minutes int64) {
+		t.Helper()
+		eventually(t, "profile sample "+status, func() bool { return c.alertGroup(group)["status"] == status })
+		// The fake servers count both Root edits and Thread replies. Check all
+		// three queues in the same snapshot before taking the baseline.
+		eventually(t, "profile sample edits and Thread replies", func() bool {
+			return h.count(t, `SELECT (SELECT count(*) FROM open_group_updates)
+				+ (SELECT count(*) FROM deliveries WHERE state = 'pending')
+				+ (SELECT count(*) FROM thread_replies WHERE state IN ('collecting','pending'))`) == 0
+		})
+		if minutes > 0 {
+			want, replies := []int{http.StatusCreated}, int64(1)
+			if minutes == 40 {
+				want, replies = append(want, http.StatusTooManyRequests, http.StatusCreated), 2
+			}
+			var statuses []int
+			for _, call := range c.calls(http.MethodPost, "/api/v4/posts") {
+				if strings.Contains(call.Body, `"root_id":"`+root.ID+`"`) && strings.Contains(call.Body, resolvedReply) {
+					statuses = append(statuses, call.Status)
+				}
+			}
+			if sent := h.count(t, resolveReplies+` AND t.state = 'sent'`); sent != replies || !slices.Equal(statuses, want) {
+				t.Fatalf("Resolve replies before preview under %s: %v, %d sent", root.ID, statuses, sent)
+			}
+		}
+		before := traffic.sends()
+		seconds := int64(0)
+		if minutes > 0 {
+			seconds = h.count(t, `SELECT floor(extract(epoch FROM resolved_at-created_at))::bigint FROM alert_groups WHERE public_id='`+group+`'`)
+			if seconds/60 != minutes {
+				t.Fatalf("elapsed at %d min: %ds", minutes, seconds)
+			}
+		}
+		for _, lang := range []string{"en", "ru"} {
+			for _, key := range []string{"compact", "detailed"} {
+				stored := profiles[key]
+				out := post(profileJSON{"language": lang, "profile_id": stored["id"], "profile_etag": stored["etag"]})
+				sections := out["sections"].([]any)
+				head := sections[0].(profileJSON)
+				header := head["heading"].(profileJSON)
+				if header["status"] != status || header["emoji"] != messages.StatusEmoji(status) || !strings.HasSuffix(header["url"].(string), "/"+group) ||
+					strings.Count(head["output"].(string), header["emoji"].(string)) != 1 || strings.Contains(head["output"].(string), header["status_word"].(string)) {
+					t.Fatalf("heading: %v", head)
+				}
+				fields := sections[3].(profileJSON)["information"].(profileJSON)["fields"].([]any)
+				want := []string{"started_at"}
+				if key == "detailed" && minutes > 0 {
+					want = append(want, "resolved_at", "duration")
+				}
+				if !slices.Equal(strs(fields, "field"), want) || !strings.Contains(fields[0].(profileJSON)["value"].(string), "MSK") ||
+					len(want) == 3 && fields[2].(profileJSON)["value"] != messages.Duration(lang, seconds) {
+					t.Fatalf("%s %s at %d: %v", lang, key, minutes, fields)
+				}
+				b := sections[len(sections)-1].(profileJSON)["buttons"].(profileJSON)
+				var commands []string
+				switch status {
+				case "firing":
+					commands = []string{"acknowledge"}
+				case "acknowledged":
+					commands = []string{"unacknowledge"}
+				case "snoozed":
+					commands = []string{"acknowledge", "unsnooze"}
+				}
+				if !slices.Equal(strs(b["items"], "command"), commands) || strings.Contains(draftJSON(t, b), "action_id") {
+					t.Fatalf("buttons for %s: %v", status, b)
+				}
+			}
+		}
+		if before != traffic.sends() || c.buttonsOf(dest) != buttons || c.alertGroup(group)["title"] != title {
+			t.Fatal("preview changed delivery, title or buttons")
+		}
+	}
+	check("firing", 0)
+	blocks := []profileJSON{
+		{"id": "MB0000000000AA", "kind": "heading", "settings": profileJSON{"show_number": false}},
+		{"id": "MB0000000000AB", "kind": "summary", "settings": profileJSON{"source": "why", "bold": true}},
+		{"id": "MB0000000000AC", "kind": "description", "settings": profileJSON{"differences": "per_alert"}},
+		{"id": "MB0000000000AD", "kind": "information", "settings": profileJSON{"fields": []string{"route"}}},
+		{"id": "MB0000000000AE", "kind": "information", "settings": profileJSON{"fields": []string{"started_at"}, "captions": profileJSON{"started_at": "Start"}, "icons": profileJSON{"started_at": "⏱"}}},
+		{"id": "MB0000000000AF", "kind": "service", "settings": profileJSON{"enabled": false}},
+		{"id": "MB0000000000AG", "kind": "buttons", "settings": profileJSON{"enabled": false}},
+	}
+	doc := profileJSON{"blocks": blocks}
+	draft := profileJSON{"document": doc, "language": "en"}
+	out := post(draft)
+	parts := out["sections"].([]any)
+	line := parts[0].(profileJSON)
+	if line["heading"].(profileJSON)["text"] != title || strings.Contains(line["output"].(string), "#") ||
+		parts[1].(profileJSON)["output"] != "<b>&lt;hot&gt; @\u200ball</b>" ||
+		len(parts[2].(profileJSON)["rows"].([]any)) != 2 || !strings.Contains(out["output"].(string), "detail 1") ||
+		!strings.Contains(out["output"].(string), "detail 2") || !strings.Contains(parts[4].(profileJSON)["output"].(string), "⏱ Start") ||
+		parts[6].(profileJSON)["status"] != "hidden" || c.alertGroup(group)["title"] != title || c.buttonsOf(dest) != buttons {
+		t.Fatalf("custom composition: %v", out)
+	}
+	info := blocks[4]["settings"].(profileJSON)
+	info["icons"] = profileJSON{"started_at": false}
+	for _, a := range []answer{api.do(http.MethodPost, profilePreviews, draftJSON(t, draft)), api.do(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Invalid", "document": doc}))} {
+		profileFieldError(t, a, "/document/blocks/4/settings/icons/started_at")
+	}
+	delete(info, "icons")
+	advanceAll(1200)
+	notify("resolved", "resolved")
+	check("resolved", 20)
+	notify("firing", "firing again")
+	check("firing", 0)
+	if c.alertGroup(group)["reopen_count"] != float64(1) {
+		t.Fatal("not the original Alert Group after Reopen")
+	}
+	advanceAll(1200)
+	// A 429 holds the entire Connection. Target only the second Resolve
+	// reply, then wait for its retry to commit before releasing the hold.
+	c.fault(fakeserver.Fault{Path: "/api/v4/posts", BodyContains: resolvedReply,
+		Status: http.StatusTooManyRequests, RetryAfterSeconds: 120, Times: 1})
+	notify("resolved", "resolved")
+	eventually(t, "delayed Resolve reply", func() bool {
+		return h.count(t, resolveReplies+` AND t.state = 'pending' AND t.last_error_class = 'retry_after'`) == 1
+	})
+	advanceAll(121)
+	check("resolved", 40)
+
+	// A separate sample exercises the state-dependent actions and the
+	// warning after manual resolution while the source Alert still fires.
+	group = c.fire("controls", "Controls", map[string]string{}, map[string]string{"category": "head", "cluster": "controls"})
+	title = c.alertGroup(group)["title"].(string)
+	c.root(c.number(group))
+	c.command(group, "acknowledge")
+	check("acknowledged", 0)
+	c.command(group, "unacknowledge")
+	api.json(http.MethodPost, "/api/v1/alert-groups/"+group+"/snooze", `{"no_end":true}`, http.StatusOK)
+	check("snoozed", 0)
+	c.command(group, "unsnooze")
+	c.command(group, "resolve")
+	out = post(draft)
+	if !strings.Contains(out["output"].(string), "still firing in Alertmanager") || out["required_service"] == nil {
+		t.Fatalf("manual warning: %v", out)
+	}
+}
+
+// A real Page and the last step of its chain protect both the Assignee
+// and Unclaimed. A Route maintenance window protects its end time.
+func TestMessageProfileRequiredService(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	c := &compact{mm: newMM(t, h, r)}
+	api := c.api
+	admin := newAgentSignedIn(t, r)
+	ivan, session := pagedPerson(t, admin, r.App, "ivan")
+	conn := c.connection(100)
+	c.linkMattermost(session, conn, fakemattermost.IvanUsername, fakemattermost.IvanUserID)
+	dest := c.destination("service", conn, fakemattermost.ChannelAlerts, nil, 100)
+	team := (&routingTeams{mm: c.mm}).team("ops", []map[string]string{})
+	api.json(http.MethodPost, "/api/v1/teams/"+team+"/users", `{"user_id":"`+ivan+`"}`, http.StatusCreated)
+	chain := api.json(http.MethodPost, "/api/v1/escalation-chains", `{"name":"One page","owning_team_id":"`+team+
+		`","steps":[{"kind":"page_people","user_ids":["`+ivan+`"],"importance":"normal"}]}`, http.StatusCreated)["id"].(string)
+	var paging profileJSON
+	for _, item := range api.json(http.MethodGet, "/api/v1/route-profiles", "", http.StatusOK)["items"].([]any) {
+		if p := item.(profileJSON); p["id"] == "paging" {
+			paging = p["policy"].(profileJSON)
+		}
+	}
+	(&removal{mm: c.mm, paging: paging}).route("profilechain", []string{dest}, []string{chain}, nil)
+	g := c.fire("pages", "Assignees", map[string]string{}, map[string]string{"cluster": "pages", "team": "profilechain"})
+	c.waitAssignees(g, "ivan/ops")
+	eventually(t, "Unclaimed with an Assignee", func() bool { people, unclaimed := c.assigneesOf(g); return len(people) == 1 && unclaimed })
+	preview := func(group string, hidden bool) profileJSON {
+		t.Helper()
+		blocks := []profileJSON{{"id": "MB0000000000AA", "kind": "heading", "settings": profileJSON{}}}
+		if hidden {
+			blocks = append(blocks, profileJSON{"id": "MB0000000000AB", "kind": "service", "settings": profileJSON{"enabled": false}})
+		}
+		blocks = append(blocks, profileJSON{"id": "MB0000000000AC", "kind": "buttons", "settings": profileJSON{"enabled": false}})
+		draft := profileJSON{"channel": "telegram", "language": "en", "alert_group_id": group, "document": profileJSON{"blocks": blocks}}
+		return api.json(http.MethodPost, profilePreviews, draftJSON(t, draft), http.StatusOK)
+	}
+	for _, hidden := range []bool{true, false} {
+		out := preview(g, hidden)
+		if !strings.Contains(out["output"].(string), "ivan (ops)") || !strings.Contains(out["output"].(string), "Nobody has taken this") ||
+			!slices.Equal(strs(out["required_service"].(profileJSON)["items"], "field"), []string{"unclaimed", "assignees"}) {
+			t.Fatalf("protected service: %v", out)
+		}
+	}
+	c.command(g, "acknowledge")
+	if out := preview(g, true); out["required_service"] != nil || strings.Contains(out["output"].(string), "ivan") {
+		t.Fatalf("stale assignment: %v", out)
+	}
+	route := c.routeOf("Maintenance", "maintenance", []string{"alertname"}, []string{dest}, "")
+	now := readClock(t, r).Now.UTC().Truncate(time.Second)
+	api.json(http.MethodPost, "/api/v1/maintenance-windows", draftJSON(t, profileJSON{"object": profileJSON{"type": "route", "id": route},
+		"start": now, "end": now.Add(time.Hour), "urgent_passes": false}), http.StatusCreated)
+	g = c.fire("window", "Window", map[string]string{}, map[string]string{"category": "maintenance", "cluster": "window"})
+	if out := preview(g, false); !strings.Contains(out["output"].(string), "In a Maintenance window until") {
+		t.Fatalf("missing maintenance: %v", out)
+	}
+}

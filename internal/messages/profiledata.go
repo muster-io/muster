@@ -30,6 +30,7 @@ type profileAggregate struct {
 	Present    int64
 	Distinct   int64  `json:"distinct_count"`
 	First      string `json:"first_value"`
+	FirstText  string `json:"first_text"`
 	Samples    []string
 }
 
@@ -101,6 +102,13 @@ func profileQuery(blocks []messageprofiles.Block, instance, exclusions []string)
 		switch {
 		case b.Kind == "labels" && s["source"] != "group" && s["source"] != "common" && s["distinct_values"] == "unique":
 			p.LabelLimit = max(p.LabelLimit, int64(profileNumber(s["distinct_limit"], 5)))
+		case (b.Kind == "summary" || b.Kind == "description") && s["template"] == nil:
+			key := cmp.Or(profileString(s["source"]), b.Kind)
+			p.TextKeys = append(p.TextKeys, key)
+			p.AnnotationKeys = addAnnotationKeys(p.AnnotationKeys, []string{key})
+			if s["differences"] == "unique" {
+				p.UniqueAnnotationKeys = addAnnotationKeys(p.UniqueAnnotationKeys, []string{key})
+			}
 		case b.Kind == "annotations":
 			p.AnnotationKeys = addAnnotationKeys(p.AnnotationKeys, s["annotations"])
 			if s["differences"] == "unique" {
@@ -234,6 +242,9 @@ func sampleAggregates(alerts []SourceAlert, annotation bool, keys, unique []stri
 					a.First = value
 				}
 				seen[key] = make(map[string]bool)
+			}
+			if annotation && a.First == "" && a.FirstText == "" && (keys == nil || slices.Contains(keys, key)) {
+				a.FirstText = value
 			}
 			a.Present++
 			seen[key][value] = true

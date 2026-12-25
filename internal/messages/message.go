@@ -142,28 +142,34 @@ type Message struct {
 	// keeps the Alert Group back (C-22.FR-9, C-34.FR-11). Unset for
 	// any other message, whose hash it keeps.
 	Attached bool `json:"attached,omitempty"`
-	// Present only for a rendered Message profile. Omitting both keeps old
+	// Present only for a rendered Message profile. Omitting these keeps old
 	// Desired state payloads and their hashes byte-for-byte stable.
-	Blocks       []ProfileBlock          `json:"blocks,omitempty"`
-	StatusStyles *messageprofiles.Styles `json:"status_styles,omitempty"`
+	Blocks          []ProfileBlock          `json:"blocks,omitempty"`
+	RequiredService *ServiceBlock           `json:"required_service,omitempty"`
+	StatusStyles    *messageprofiles.Styles `json:"status_styles,omitempty"`
 }
 
 // ProfileBlock is one visible occurrence in document order. Diagnostics and
 // source settings belong to the editor, never to this representation.
 type ProfileBlock struct {
-	ID            string         `json:"id"`
-	Kind          string         `json:"kind"`
-	Source        string         `json:"source,omitempty"`
-	Caption       string         `json:"caption,omitempty"`
-	Format        string         `json:"format,omitempty"`
-	BoldNames     bool           `json:"bold_names,omitempty"`
-	Text          string         `json:"text,omitempty"`
-	Items         []ProfileValue `json:"items,omitempty"`
-	Rows          []ProfileRow   `json:"rows,omitempty"`
-	Firing        int64          `json:"firing_count,omitempty"`
-	Resolved      int64          `json:"resolved_count,omitempty"`
-	ResolvedStyle string         `json:"resolved_style,omitempty"`
-	GroupURL      string         `json:"group_url,omitempty"`
+	ID            string            `json:"id"`
+	Kind          string            `json:"kind"`
+	Source        string            `json:"source,omitempty"`
+	Caption       string            `json:"caption,omitempty"`
+	Format        string            `json:"format,omitempty"`
+	BoldNames     bool              `json:"bold_names,omitempty"`
+	Text          string            `json:"text,omitempty"`
+	Items         []ProfileValue    `json:"items,omitempty"`
+	Rows          []ProfileRow      `json:"rows,omitempty"`
+	Firing        int64             `json:"firing_count,omitempty"`
+	Resolved      int64             `json:"resolved_count,omitempty"`
+	ResolvedStyle string            `json:"resolved_style,omitempty"`
+	GroupURL      string            `json:"group_url,omitempty"`
+	Header        *HeaderBlock      `json:"heading,omitempty"`
+	BodyText      *TextBlock        `json:"text_block,omitempty"`
+	Information   *InformationBlock `json:"information,omitempty"`
+	Service       *ServiceBlock     `json:"service,omitempty"`
+	Buttons       *ButtonBlock      `json:"buttons,omitempty"`
 }
 
 // ProfileValue preserves the source key separately from its display name.

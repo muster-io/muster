@@ -319,6 +319,7 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		}
 	}
 	out.Output, out.Format, out.Sample = preview.Output, gen.MessageProfilePreviewFormat(format), gen.MessageProfilePreviewSample(preview.Sample)
+	out.RequiredService = profileServiceBlock(preview.Message.RequiredService)
 	out.Thread, out.ThreadSources = resolved.Thread, profileSources(resolved.ThreadSources)
 	for _, block := range resolved.Blocks {
 		out.Blocks = append(out.Blocks, gen.MessageBlock{Id: block.ID, Kind: block.Kind, Settings: block.Settings})
@@ -352,10 +353,42 @@ func profileAlertList(b messages.ProfileBlock, list *messages.AlertListBlock) *g
 	return out
 }
 
+func profileServiceBlock(b *messages.ServiceBlock) *gen.ServiceBlock {
+	if b == nil {
+		return nil
+	}
+	out := &gen.ServiceBlock{Items: make([]gen.ProfileNotice, 0, len(b.Items))}
+	for _, v := range b.Items {
+		out.Items = append(out.Items, gen.ProfileNotice(v))
+	}
+	return out
+}
+
 // The internal membership ID never leaves the renderer. Examples and Stored
 // Snapshots have no membership and do not acquire an invented episode.
 func setProfileContent(item *gen.ProfilePreviewSection, b messages.ProfileBlock) {
+	if h := b.Header; h != nil {
+		item.Heading = &gen.HeaderBlock{Text: h.Text, Url: h.URL, ShowNumber: h.ShowNumber, ShowTitle: h.ShowTitle,
+			Status: h.Status, StatusWord: h.StatusWord, Emoji: h.Emoji, Color: h.Color}
+	}
+	if info := b.Information; info != nil {
+		item.Information = &gen.InformationBlock{Caption: info.Caption, Fields: make([]gen.ProfileInformationField, 0, len(info.Fields))}
+		for _, f := range info.Fields {
+			item.Information.Fields = append(item.Information.Fields, gen.ProfileInformationField{Field: f.Field, Caption: f.Caption, Icon: f.Icon, Value: f.Value})
+		}
+	}
+	item.Service = profileServiceBlock(b.Service)
+	if set := b.Buttons; set != nil {
+		item.Buttons = &gen.ButtonBlock{Items: make([]gen.ProfileButton, 0, len(set.Items))}
+		for _, button := range set.Items {
+			item.Buttons.Items = append(item.Buttons.Items, gen.ProfileButton{Command: button.Command, Argument: button.Argument, Label: button.Label})
+		}
+	}
 	switch b.Kind {
+	case "summary", "description":
+		if text := b.BodyText; text != nil {
+			item.Text = &gen.TextBlock{Source: text.Source, Bold: text.Bold, Values: text.Values}
+		}
 	case "labels":
 		item.Labels = &gen.ProfileLabelBlock{Source: b.Source, Items: profileValues(b.Items)}
 	case "annotations":
