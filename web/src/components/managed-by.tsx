@@ -23,6 +23,7 @@ export type ManagedObject =
   | "destination"
   | "lookupTable"
   | "linkRule"
+  | "messageProfile"
   | "organization"
   | "outboundPolicy"
   | "oidcSettings";
@@ -50,6 +51,8 @@ function objectName(t: TFunction, object: ManagedObject): string {
       return t("managedBy.objects.lookupTable");
     case "linkRule":
       return t("managedBy.objects.linkRule");
+    case "messageProfile":
+      return t("managedBy.objects.messageProfile");
     case "organization":
       return t("managedBy.objects.organization");
     case "outboundPolicy":

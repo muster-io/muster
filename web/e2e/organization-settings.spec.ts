@@ -9,7 +9,7 @@
 // Severity levels lists the unmapped value P5 and maps it; Outbound addresses saves a denied network and refuses an
 // entry that is not one; Keyring follows an activation by the CLI without a reload; Security saves the token grace and
 // shows a conflict; Alert handling lists the buttons of Root messages, which a Destination that follows shows in the
-// fake Mattermost server; a Responder sees only Lookup tables and Link rules. The spec puts the Organization, the Admin's
+// fake Mattermost server. A Responder sees the three reader pages. The spec puts the Organization, the Admin's
 // language and the outbound address policy back as it found them, and no Content Security Policy violation occurs.
 
 import { spawnSync } from "node:child_process";
@@ -47,6 +47,7 @@ const SUB_ENTRIES = [
   "Outgoing heartbeat",
   "Lookup tables",
   "Link rules",
+  "Message profiles",
   "System status",
   "Audit log",
 ];
@@ -183,7 +184,7 @@ test("one Organization entry leads to General, which saves the time zone of mess
   const csp = watchCsp(page);
   await signInAdmin(page);
 
-  // 1. "Organization" and none of the moved entries → the twelve sub-entries → General → "Europe/Berlin" → "Saved.".
+  // 1. "Organization" and none of the moved entries → the thirteen sub-entries → General → "Europe/Berlin" → "Saved.".
   await expect(nav(page, "Organization")).toBeVisible();
   for (const entry of MOVED) {
     await expect(nav(page, entry)).toHaveCount(0);
@@ -203,7 +204,15 @@ test("one Organization entry leads to General, which saves the time zone of mess
     zone.locator("option", { hasText: /^Europe\/Berlin \(UTC\+0[12]:00\)$/ }),
   ).toHaveCount(1);
   await zone.selectOption("Europe/Berlin");
+  const sending = page.waitForRequest(
+    (req) => req.method() === "PUT" && req.url().endsWith("/api/v1/organization"),
+  );
   await save(page);
+  const body: unknown = (await sending).postDataJSON();
+  expect(body).toMatchObject({ time_zone: "Europe/Berlin" });
+  expect(body).not.toHaveProperty("default_message_profile_id");
+  expect(body).not.toHaveProperty("message_status_styles");
+  expect(body).not.toHaveProperty("message_label_exclusions");
   await expect(page.getByTestId("general-status")).toHaveText("Saved.");
   await shot(page, "organization-general");
   const org = await withAdmin((admin) =>
@@ -591,6 +600,9 @@ test("Alert handling has no Critical is Urgent, and saves the Instance labels wi
   await save(page);
   const body: unknown = (await request).postDataJSON();
   expect(body).not.toHaveProperty("critical_is_urgent");
+  expect(body).not.toHaveProperty("default_message_profile_id");
+  expect(body).not.toHaveProperty("message_status_styles");
+  expect(body).not.toHaveProperty("message_label_exclusions");
   expect(body).toMatchObject({ instance_labels: expect.arrayContaining(["zone"]) });
   await expect(page.getByTestId("alert-handling-status")).toHaveText("Saved.");
   expect(csp).toEqual([]);
@@ -1090,7 +1102,7 @@ test("Security saves the token grace and shows a save over a newer version", asy
   expect(csp).toEqual([]);
 });
 
-test("a Responder sees only Lookup tables and Link rules under Organization", async ({ page }) => {
+test("a Responder sees the three reader pages under Organization", async ({ page }) => {
   const csp = watchCsp(page);
   await withAdmin(async (admin) => {
     const { token } = await admin.createUser("org-rita", "responder");
@@ -1098,17 +1110,24 @@ test("a Responder sees only Lookup tables and Link rules under Organization", as
   });
   await signIn(page, "org-rita", "org-rita-password-1");
 
-  // 7. "Organization" → only "Lookup tables" and "Link rules"; /admin/organization leads to Lookup tables; General
-  // refuses.
+  // 7. Organization leads to Lookup tables. General refuses.
   await expect(nav(page, "Organization")).toBeVisible();
   await nav(page, "Organization").click();
   await expect(page).toHaveURL(/\/admin\/organization\/lookup-tables$/);
-  await expect(subNav(page).getByRole("link")).toHaveText(["Lookup tables", "Link rules"]);
+  await expect(subNav(page).getByRole("link")).toHaveText([
+    "Lookup tables",
+    "Link rules",
+    "Message profiles",
+  ]);
   await page.goto("/admin/organization");
   await expect(page).toHaveURL(/\/admin\/organization\/lookup-tables$/);
   await page.goto("/admin/organization/general");
   await expect(page.getByText(NO_PERMISSION)).toBeVisible();
-  await expect(subNav(page).getByRole("link")).toHaveText(["Lookup tables", "Link rules"]);
+  await expect(subNav(page).getByRole("link")).toHaveText([
+    "Lookup tables",
+    "Link rules",
+    "Message profiles",
+  ]);
   // Alert handling, with the default Notification rules and their editor, is not theirs either.
   await page.goto("/admin/organization/alert-handling");
   await expect(page.getByText(NO_PERMISSION)).toBeVisible();

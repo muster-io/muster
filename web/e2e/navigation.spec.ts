@@ -222,7 +222,7 @@ test("a Responder and a Viewer see nine entries and no admin page", async ({ pag
     ["nav-rita", "responder"],
     ["nav-vera", "viewer"],
   ] as const) {
-    // 6. Nine entries without Access; Organization with Lookup tables and Link rules; the admin pages refuse.
+    // 6. Nine entries without Access. Organization opens its three reader pages.
     const password = `${login}-password-1`;
     await user(login, role, password);
     await signIn(page, login, password);
@@ -231,7 +231,7 @@ test("a Responder and a Viewer see nine entries and no admin page", async ({ pag
     await expect(page).toHaveURL(`${APP}/admin/organization/lookup-tables`);
     await expect(
       page.getByRole("navigation", { name: "Organization" }).getByRole("link"),
-    ).toHaveText(["Lookup tables", "Link rules"]);
+    ).toHaveText(["Lookup tables", "Link rules", "Message profiles"]);
     for (const address of [
       "/admin/access",
       "/admin/users",

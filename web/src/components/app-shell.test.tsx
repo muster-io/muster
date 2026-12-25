@@ -243,6 +243,7 @@ describe("navigation", () => {
         "organization:read",
         "lookup-tables:read",
         "link-rules:read",
+        "message-profiles:read",
         "system-status:read",
         "audit-log:read",
       ]),

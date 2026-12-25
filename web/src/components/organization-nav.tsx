@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { Permission } from "../api/gen/model";
+import { useMessageProfilesReady } from "../lib/message-profiles";
 import type { PageDocsKey } from "./docs-link";
 import {
   type SectionEntry,
@@ -29,12 +30,13 @@ export type OrganizationNavLabel =
   | "outgoingHeartbeat"
   | "lookupTables"
   | "linkRules"
+  | "messageProfiles"
   | "systemStatus"
   | "auditLog";
 
 export interface OrganizationEntry extends SectionEntry<OrganizationNavLabel> {
   /** The entry of docs-links.json that the Guide link beside the page's title opens. */
-  docs: PageDocsKey;
+  docs?: PageDocsKey;
 }
 
 /** The sub-entries, in the order of the sub-navigation. */
@@ -100,6 +102,11 @@ export const ORGANIZATION_NAVIGATION: readonly OrganizationEntry[] = [
     docs: "page.link_rules",
   },
   {
+    to: "/message-profiles",
+    label: "messageProfiles",
+    permission: "message-profiles:read",
+  },
+  {
     to: "/admin/system-status",
     label: "systemStatus",
     permission: "system-status:read",
@@ -158,6 +165,8 @@ export function organizationNavLabel(
       return t("organization.nav.lookupTables");
     case "linkRules":
       return t("organization.nav.linkRules");
+    case "messageProfiles":
+      return t("organization.nav.messageProfiles");
     case "systemStatus":
       return t("organization.nav.systemStatus");
     default:
@@ -167,10 +176,15 @@ export function organizationNavLabel(
 
 export function OrganizationNav({ permissions }: { permissions: readonly Permission[] }) {
   const { t } = useTranslation();
+  const ready = useMessageProfilesReady();
   return (
     <SectionNav
       name={t("organization.nav.label")}
-      entries={ORGANIZATION_NAVIGATION}
+      entries={
+        ready
+          ? ORGANIZATION_NAVIGATION
+          : ORGANIZATION_NAVIGATION.filter((e) => e.label !== "messageProfiles")
+      }
       permissions={permissions}
       entryLabel={(label) => organizationNavLabel(t, label)}
     />

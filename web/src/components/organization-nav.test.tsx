@@ -15,6 +15,7 @@ import { I18nextProvider } from "react-i18next";
 import { beforeEach, describe, expect, test } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { Permission } from "../api/gen/model";
 import i18n from "../i18n";
 import {
@@ -33,12 +34,20 @@ const ADMIN: Permission[] = [
   "organization:read",
   "lookup-tables:read",
   "link-rules:read",
+  "message-profiles:read",
   "system-status:read",
   "audit-log:read",
 ];
-const RESPONDER: Permission[] = ["alert-groups:read", "lookup-tables:read", "link-rules:read"];
+const RESPONDER: Permission[] = [
+  "alert-groups:read",
+  "lookup-tables:read",
+  "link-rules:read",
+  "message-profiles:read",
+];
 
-async function renderNav(permissions: Permission[]) {
+async function renderNav(permissions: Permission[], ready = true) {
+  const client = new QueryClient();
+  client.setQueryData(getGetMeQueryKey(), { message_profiles_ready: ready });
   const rootRoute = createRootRoute({
     component: () => <OrganizationNav permissions={permissions} />,
   });
@@ -48,7 +57,7 @@ async function renderNav(permissions: Permission[]) {
   });
   return render(
     <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <RouterProvider router={router} />
       </QueryClientProvider>
     </I18nextProvider>,
@@ -56,7 +65,7 @@ async function renderNav(permissions: Permission[]) {
 }
 
 describe("organization navigation", () => {
-  test("lists the twelve entries in order, each with its Permission", () => {
+  test("lists the thirteen entries in order, each with its Permission", () => {
     expect(ORGANIZATION_NAVIGATION.map((e) => [e.to, e.permission])).toEqual([
       ["/admin/organization/general", "organization:write"],
       ["/admin/organization/severity-levels", "organization:write"],
@@ -68,6 +77,7 @@ describe("organization navigation", () => {
       ["/admin/organization/outgoing-heartbeat", "organization:write"],
       ["/admin/organization/lookup-tables", "lookup-tables:read"],
       ["/admin/organization/link-rules", "link-rules:read"],
+      ["/message-profiles", "message-profiles:read"],
       ["/admin/system-status", "system-status:read"],
       ["/admin/audit-log", "audit-log:read"],
     ]);
@@ -92,6 +102,7 @@ describe("organization navigation", () => {
       "Outgoing heartbeat",
       "Lookup tables",
       "Link rules",
+      "Message profiles",
       "System status",
       "Audit log",
     ]);
@@ -106,15 +117,27 @@ describe("organization navigation", () => {
       .toHaveAttribute("href", "/admin/audit-log");
   });
 
-  test("a Responder sees only Lookup tables and Link rules", async () => {
+  test("a Responder sees Lookup tables, Link rules and Message profiles after activation", async () => {
     expect(organizationEntries(RESPONDER).map((e) => e.label)).toEqual([
       "lookupTables",
       "linkRules",
+      "messageProfiles",
     ]);
     const screen = await renderNav(RESPONDER);
     const nav = screen.getByRole("navigation", { name: "Organization" });
     await expect.element(nav.getByRole("link", { name: "Lookup tables" })).toBeVisible();
-    expect(nav.getByRole("link").elements()).toHaveLength(2);
+    await expect
+      .element(nav.getByRole("link", { name: "Message profiles" }))
+      .toHaveAttribute("href", "/message-profiles");
+    expect(nav.getByRole("link").elements()).toHaveLength(3);
+  });
+
+  test("hides the catalogue before activation even with the read Permission", async () => {
+    const screen = await renderNav(ADMIN, false);
+    await expect.element(screen.getByRole("link", { name: "Link rules" })).toBeVisible();
+    await expect
+      .element(screen.getByRole("link", { name: "Message profiles" }))
+      .not.toBeInTheDocument();
   });
 
   test("a session that can open no entry gets no sub-navigation", async () => {

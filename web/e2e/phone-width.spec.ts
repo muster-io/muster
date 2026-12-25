@@ -309,10 +309,10 @@ test("the navigations reach every entry 360 px wide", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "General", level: 1 })).toBeVisible();
   await expectNoHorizontalScroll(page);
 
-  // The sub-navigation wraps: its twelve entries are on the screen without scrolling.
+  // The sub-navigation wraps. All thirteen entries are on the screen without scrolling.
   const sub = page.getByRole("navigation", { name: "Organization" });
   const links = sub.getByRole("link");
-  await expect(links).toHaveCount(12);
+  await expect(links).toHaveCount(13);
   await expect(links.last()).toHaveText("Audit log");
   const subWidths = await sub.evaluate((el) => ({
     scroll: el.scrollWidth,

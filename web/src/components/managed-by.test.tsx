@@ -44,6 +44,22 @@ describe("ManagedByBadge", () => {
 });
 
 describe("ManagedByWarning", () => {
+  test("names a Message profile in both languages", async () => {
+    const screen = await renderIn(<ManagedByWarning object="messageProfile" tool="terraform" />);
+    const warning = screen.getByRole("note");
+    await expect
+      .element(warning)
+      .toHaveTextContent(
+        "This Message profile is managed by terraform. Changes you save here are undone by the next run of terraform: change its code instead.",
+      );
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(warning)
+      .toHaveTextContent(
+        "Этим объектом (профиль сообщений) управляет terraform. Изменения, сохранённые здесь, отменит следующий запуск terraform: меняйте его код.",
+      );
+  });
+
   test("names the object and the tool, as an informational note", async () => {
     const screen = await renderIn(<ManagedByWarning object="route" tool="terraform" />);
     const warning = screen.getByTestId("managed-by-warning");
