@@ -201,6 +201,9 @@ type Outcome struct {
 	LeftOut         []string
 	LeftOutMentions []mentions.Target
 	Plain           []string
+	// PublishedProfile measures a Quiet edit under the Bridge capabilities
+	// actually used for a new Root. They may have changed since enqueue.
+	PublishedProfile *messages.ProfileRequest
 	// The Telegram adapter refused the prepared address before HTTP.
 	// A fresh binding can be retried without a messenger failure.
 	TelegramAddressChanged bool

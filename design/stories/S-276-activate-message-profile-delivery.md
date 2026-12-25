@@ -40,6 +40,9 @@ files_touched:
   - test/e2e/apply_legacy_message_changes_test.go
   - test/e2e/manage_message_profiles_test.go
   - test/e2e/maintenance_window_timers_test.go
+  - test/e2e/maintenance_delivery_test.go
+  - test/e2e/maintenance_release_test.go
+  - test/e2e/leader_test.go
   - test/e2e/message_profile_size_budgets_test.go
   - test/e2e/message_profile_template_recovery_test.go
   - test/e2e/thread_presentation_test.go
@@ -63,6 +66,7 @@ files_touched:
   - internal/delivery/enqueue.go
   - internal/messages/profiletemplates_test.go
   - internal/messages/profilethread_test.go
+  - internal/bridge/delivery.go
   - internal/bridge/envelope.go
   - internal/bridge/profile_test.go
   - internal/mattermost/layout.go
@@ -143,6 +147,7 @@ files_touched:
   - internal/delivery/render.go
   - internal/delivery/rerender.go
   - internal/delivery/threads.go
+  - internal/delivery/outcomes.go
   - internal/delivery/worker.go
   - internal/delivery/query.sql
   - internal/messages/render.go
@@ -214,6 +219,10 @@ Run `web/e2e/route-message-layout.spec.ts` on a fresh active server. Check the e
 Check TestSlackProfileFallback, TestSlack, TestSlackAccountLinks and TestMentionKinds for C-24.FR-4 and C-24.AC-15. Decode the posted JSON including escaped angle brackets. A Loud Root carries the exact chosen recipients once each in the top section and once each in the accessible text. Its attachment, including its fallback, carries none. A test keeps its marker in the fallback. Keep Quiet edits, Service names and retries unchanged.
 
 Run TestMattermost, TestMattermostMessages, TestTelegram, TestSlack, TestBridgeBodyLimit, TestAccountLinks, TestBridgeAccountLinks, TestSlackAccountLinks, TestSeveralConnectionsTelegramSameChat, TestMentionKinds and TestAssignees on a fresh active server. Repeat each with its Legacy suffix on an isolated server in backfill. Compare native headings, fields, escaping, dates, links, accessibility text, edits, fallback and omitted Alert counts, including the 600-Alert case. Verify the exact identity and position of each Account link, Loud and Quiet recipients, the note after deletion and a second Telegram bot. Check Slack group and everyone Mentions in the native Root and Thread sections and accessibility text, including withdrawal of access. Exercise a Bridge without structured blocks and a separate Service block for Assignees with their Teams and linked identity.
+
+Run TestMaintenanceDelivery and TestMaintenanceRelease in both phases. Compare the Bridge body and its Service blocks with structured blocks enabled after activation. In backfill check the original layout notices. Verify each phase's acknowledged Mattermost heading, the timing of the release marks and the exact Thread replies. In TestDowntimeAfterAFullStop register the newly started replica with current profile support and verify that it cannot hide the downtime. Keep TestBridgeTransientInvalidGone's retry, Destination health and deleted Root guarantees.
+
+Start TestBridgeTransientInvalidGone with no cached Bridge info. Require one POST with buttons and no PATCH after marking the first Publication, then exactly one failed edit and one successful retry for the acknowledgement. In TestIntegrationBridgeProfilePublication on both database versions compare the Quiet projection of the original payload under the capabilities used for the first POST. Only a first successful, unreplayed profile Publication with the same Desired state version and hash may correct that hash. Preserve a concurrent change, retirement, replay and later capability changes.
 
 Exercise overlapping short writers and insert groups between the scan and phase change on both database versions. Check progress from the actual worker loop, a long writer, a late old writer and interrupted work. Scan history outside the phase lock, retain only verified evidence in that worker and bound the last group batch. Confirm that a changed common input cannot be published without reconciliation.
 

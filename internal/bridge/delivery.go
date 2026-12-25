@@ -269,6 +269,13 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 		o.ThreadRef, o.Replayed = out.ThreadRef.GetOrEmpty(), out.Replayed
 		o.LeftOut, o.Plain = leftOut(c, in.Mentions), plainNamed(c)
 		o.LeftOutMentions = leftOutMentions(tokens, i, in.Mentions)
+		if m.Kind == messages.KindRoot && m.HasProfile() && !o.Replayed {
+			// Retain only the negotiated limits, capabilities and identity
+			// space. The worker compares the original payload without Loud marks.
+			info := Info{Info: gen.Info{Capabilities: i.Capabilities, Limits: i.Limits}}
+			quiet := profileTarget{info: info, connection: t.Conn.ID, edit: true}.request()
+			o.PublishedProfile = &quiet
+		}
 	}
 	return o
 }

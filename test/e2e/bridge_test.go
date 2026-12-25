@@ -238,16 +238,32 @@ func TestBridgeTransientInvalidGone(t *testing.T) {
 	dest := e.destination("alerts", "ch-alerts")
 	e.route("classes", "classes", []string{dest}, nil)
 
+	if h.count(t, `SELECT count(*) FROM connections WHERE public_id = '`+e.conn+`' AND bridge_info IS NULL`) != 1 {
+		t.Fatal("expected no cached Bridge info before the first Publication")
+	}
 	g := e.start("c1", "Classes", "classes", "classes")
 	root := e.waitPosted("Classes", 1)[0]
+	// The POST discovers the buttons. Wait for the dispatcher's render
+	// after the Publication, which can enqueue an edit of that same Root.
+	eventually(t, "the first Publication to be marked", func() bool {
+		return h.count(t, `SELECT count(*) FROM alert_groups WHERE public_id = '`+g+`' AND first_published_at IS NOT NULL`) == 1
+	})
 	e.settled()
 	patch := "/v1/messages/" + root.ID
+	if posts, edits := e.bridgeCalls(http.MethodPost, "/v1/messages"), e.bridgeCalls(http.MethodPatch, patch); len(posts) != 1 ||
+		len(root.Envelope.Buttons) == 0 || len(edits) != 0 || h.count(t, `SELECT count(*) FROM deliveries d
+			JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id WHERE g.public_id = '`+g+`'
+			AND d.state = 'delivered' AND d.publications = 1 AND d.desired_version = 1
+			AND d.actual_version = 1 AND d.desired_hash = d.actual_hash`) != 1 {
+		t.Fatalf("first Publication: %d POST, %d buttons, PATCH %+v", len(posts), len(root.Envelope.Buttons), edits)
+	}
 
 	// transient: retried after the backoff; the Destination stays healthy.
 	e.bridgeFault(problemFault("/v1/messages/*", http.StatusInternalServerError, "transient", "Try again later."))
 	e.command(g, "acknowledge")
 	eventually(t, "the transient edit", func() bool {
-		return h.count(t, `SELECT count(*) FROM deliveries WHERE attempts = 1 AND last_error_class = 'transient'`) == 1
+		return h.count(t, `SELECT count(*) FROM deliveries WHERE attempts = 1 AND last_error_class = 'transient'
+			AND next_attempt_at = first_failed_at + interval '2 seconds'`) == 1
 	})
 	advance(t, r, 3)
 	eventually(t, "the edit after the backoff", func() bool {

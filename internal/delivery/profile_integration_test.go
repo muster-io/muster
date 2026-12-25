@@ -16,9 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/bridge"
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
@@ -30,6 +33,7 @@ import (
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/templates"
 	"github.com/muster-io/muster/internal/webhooks"
@@ -297,6 +301,108 @@ func profileBridgeDestination(t *testing.T, l *live) int64 {
 		Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
 	l.groups.SetRerender(l.svc.Enqueue)
 	return conn
+}
+
+// The worker learns the Bridge's capabilities after claiming the first
+// Publication. A concurrent command commits while the Publication is in flight.
+func TestIntegrationBridgeProfilePublication(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		t.Run("cold", func(t *testing.T) { profilePublication(t, s, false) })
+		t.Run("concurrent acknowledgement", func(t *testing.T) { profilePublication(t, s, true) })
+	})
+}
+
+func profilePublication(t *testing.T, s dbtest.Server, ack bool) {
+	t.Helper()
+	ctx, l := t.Context(), newProfileQueue(t, s)
+	conn := profileBridgeDestination(t, l)
+	l.exec(t, `UPDATE connections SET bridge_info=NULL, bridge_info_read_at=NULL WHERE org_id=$1 AND id=$2`, l.orgID, conn)
+	finishProfileBackfill(t, l)
+	if active, err := l.groups.ActivatePresentations(ctx, "r1"); err != nil || !active {
+		t.Fatalf("activation: %v %v", active, err)
+	}
+	f, targets := profileWindowBridge(t, l.a, conn)
+	l.fire(t, "cold", "Cold/a")
+	group := l.group(t, "Cold")
+	var original, acknowledged []byte
+	if err := l.d.Pool.QueryRow(ctx, `SELECT desired_hash FROM deliveries WHERE org_id=$1
+		AND desired_version=1 AND desired_payload ? '_profile'`, l.orgID).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	targets.save = func(ctx context.Context, next bridge.Stored) error {
+		if _, err := l.d.Pool.Exec(ctx, `UPDATE connections SET bridge_info=$1, bridge_info_read_at=$2
+			WHERE org_id=$3 AND id=$4`, next.Info.Raw, next.ReadAt, l.orgID, conn); err != nil {
+			return err
+		}
+		if ack && acknowledged == nil {
+			if _, err := l.groups.Acknowledge(ctx, l.alice, group); err != nil {
+				return err
+			}
+			return l.d.Pool.QueryRow(ctx, `SELECT desired_hash FROM deliveries WHERE org_id=$1
+				AND desired_version=2 AND lease_owner='r1'`, l.orgID).Scan(&acknowledged)
+		}
+		return nil
+	}
+	l.a.Published = func(ctx context.Context, id int64, at time.Time, starts bool) error {
+		// Observe the outcome before MarkPublished can render the group again.
+		var state string
+		var desired, actual []byte
+		if err := l.d.Pool.QueryRow(ctx, `SELECT state, desired_hash, actual_hash FROM deliveries
+			WHERE org_id=$1 AND alert_group_id=$2 AND actual_version=1 AND publications=1`, l.orgID, id).
+			Scan(&state, &desired, &actual); err != nil {
+			return err
+		}
+		if bytes.Equal(actual, original) || ack && (state != "pending" || !bytes.Equal(desired, acknowledged) ||
+			bytes.Equal(actual, desired)) || !ack && (state != "delivered" || !bytes.Equal(actual, desired)) {
+			t.Errorf("after POST: %s, desired %x, actual %x, original %x, acknowledged %x", state, desired, actual, original, acknowledged)
+		}
+		return l.groups.MarkPublished(ctx, id, at, starts)
+	}
+	l.round(t, l.a)
+	l.round(t, l.a)
+	posts := f.Messages()
+	if len(posts) != 1 || posts[0].Envelope.Status != "firing" || len(posts[0].Envelope.Buttons) == 0 ||
+		posts[0].Envelope.Layout != nil || l.count(t, `SELECT count(*) FROM alert_groups WHERE org_id=$1
+		AND public_id=$2 AND first_published_at IS NOT NULL`, l.orgID, group) != 1 {
+		t.Fatalf("first Publication: %+v, %s", f.Requests(), l.log)
+	}
+	if !ack {
+		if len(posts[0].Edits) != 0 || len(f.Requests()) != 2 {
+			t.Fatalf("unexpected edit after first Publication: %+v", f.Requests())
+		}
+		// A later check really does change the layout. Render the same group
+		// with no command and no change to the Destination's button set.
+		config := f.Config()
+		config.Capabilities.StructuredBlocks = new(true)
+		if err := f.SetConfig(config); err != nil {
+			t.Fatal(err)
+		}
+		if _, result, err := targets.cache.Refresh(ctx, targets.conn, outbound.ClassDelivery); err != nil || !result.OK() {
+			t.Fatalf("refresh: %+v, %v", result, err)
+		}
+		if err := db.Write(ctx, l.d.Pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO open_group_updates (org_id, kind, destination_id, requested_at)
+				SELECT org_id, 'destination_buttons', id, $3 FROM destinations WHERE org_id=$1 AND connection_id=$2`,
+				l.orgID, conn, l.business.Now())
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.updates().Round(ctx); err != nil {
+			t.Fatal(err)
+		}
+		l.round(t, l.a)
+	}
+	posts = f.Messages()
+	if len(posts) != 1 || len(posts[0].Edits) != 1 || l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1
+		AND state='delivered' AND desired_version=2 AND actual_version=2 AND desired_hash=actual_hash
+		AND publications=1`, l.orgID) != 1 {
+		t.Fatalf("expected one real edit: %+v, %s", f.Requests(), l.log)
+	}
+	edit := posts[0].Edits[0]
+	if ack && edit.Status != "acknowledged" || !ack && (edit.Status != "firing" || edit.Layout == nil || edit.Layout.Blocks == nil) {
+		t.Fatalf("wrong edit: %+v", edit)
+	}
 }
 
 // A single claim reserves both edits. The second lease is released by

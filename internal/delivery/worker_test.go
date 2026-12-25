@@ -1089,10 +1089,17 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 	}
 	// A replayed Publication keeps the actual version, leaves actual_hash and actual_status NULL and keeps the
 	// receipt time.
+	sameHash := arg.PublishedProfileHash == nil || bytes.Equal(d.hash, arg.Hash)
 	if arg.Replayed {
 		d.actualHash, d.actualStatus = nil, nil
 	} else {
 		d.actualVersion, d.actualHash, d.receivedAt, d.actualStatus = arg.Version, arg.Hash, nil, strOf(arg.ActualStatus)
+		if arg.PublishedProfileHash != nil {
+			d.actualHash = arg.PublishedProfileHash
+			if arg.Published && d.publications == 0 && !ended && !d.desiredRetire && d.version == arg.Version && sameHash {
+				d.hash = arg.PublishedProfileHash
+			}
+		}
 	}
 	d.actualKey = strOf(arg.ButtonKeyID)
 	if arg.TelegramChannelChatID.Valid {
@@ -1128,7 +1135,7 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.state = "retired"
 	case raced && left:
 		d.state = "pending"
-	case d.version == arg.Version && !d.desiredRetire && !arg.Replayed:
+	case d.version == arg.Version && sameHash && !d.desiredRetire && !arg.Replayed:
 		d.state, d.configOnly = "delivered", false
 	default:
 		d.state = "pending"

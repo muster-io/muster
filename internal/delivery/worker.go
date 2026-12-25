@@ -951,6 +951,8 @@ type attempt struct {
 	needsWindow bool
 	hold        bool
 	pointer     *Outcome
+	// A first Bridge Publication can learn the effective profile target during the call.
+	publishedHash []byte
 	// leaseUntil is the end of the lease its preparation renewed (real clock), and turn its place on the line of its
 	// Connection in the round (gate).
 	leaseUntil time.Time
@@ -1427,6 +1429,7 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 		}
 	}
 	leave()
+	a.publishedHash = a.publishedProfileHash(out)
 	recorded := false
 	var logs after
 	err = w.Store.inTx(ctx, func(q queries) error {
@@ -1446,6 +1449,26 @@ func (w *Worker) call(ctx context.Context, org int64, a attempt) error {
 			max(a.at.Sub(a.row.DesiredReceivedAt.Time).Seconds(), 0))
 	}
 	return err
+}
+
+// Reuse the stored plan outside the outcome transaction. The sent message
+// can carry transient notes and Mentions that do not belong in the Quiet
+// comparison. On failure keep the original hash and let the next render
+// reconcile the accepted Publication.
+func (a attempt) publishedProfileHash(out Outcome) []byte {
+	if !a.publication || a.row.Publications != 0 || a.row.DesiredRetire || a.destination.Type != TypeBridge ||
+		out.Kind != OutcomeOK || out.Replayed || out.PublishedProfile == nil || out.PublishedProfile.NativePayload == nil {
+		return nil
+	}
+	m, err := decode(a.row.DesiredPayload)
+	if err != nil || m.Kind != messages.KindRoot || !m.HasProfile() {
+		return nil
+	}
+	_, hash, err := projectProfile(m, *out.PublishedProfile)
+	if err != nil || bytes.Equal(hash, a.row.DesiredHash) {
+		return nil
+	}
+	return hash
 }
 
 // A Bridge check can fail after the start of a Publication was committed,

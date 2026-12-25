@@ -7002,34 +7002,43 @@ func (q *Queries) QuietStormSummaries(ctx context.Context, arg QuietStormSummari
 const recordDelivered = `-- name: RecordDelivered :one
 UPDATE deliveries d
 SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::bigint END,
-    actual_hash         = CASE WHEN $1::boolean THEN NULL ELSE $3::bytea END,
-    actual_status       = CASE WHEN $1::boolean THEN NULL ELSE $4::text END,
-    actual_button_key_id = $5::text,
-    message_id          = coalesce($6::text, d.message_id),
-    telegram_channel_chat_id = coalesce($7::bigint, d.telegram_channel_chat_id),
-    message_url         = coalesce($8::text, d.message_url),
-    thread_anchor_id    = coalesce($9::text, d.thread_anchor_id),
+    actual_hash         = CASE WHEN $1::boolean THEN NULL
+                               ELSE coalesce($3::bytea, $4::bytea) END,
+    -- A Bridge can learn its capabilities between enqueue and the first POST.
+    -- Only that Publication's unchanged Desired state shares the corrected hash.
+    desired_hash        = CASE WHEN $5::boolean AND NOT $1::boolean AND d.publications = 0
+                                   AND NOT f.ended AND NOT d.desired_retire
+                                   AND d.desired_version = $2::bigint AND d.desired_hash = $4::bytea
+                                   AND $3::bytea IS NOT NULL
+                               THEN $3::bytea ELSE d.desired_hash END,
+    actual_status       = CASE WHEN $1::boolean THEN NULL ELSE $6::text END,
+    actual_button_key_id = $7::text,
+    message_id          = coalesce($8::text, d.message_id),
+    telegram_channel_chat_id = coalesce($9::bigint, d.telegram_channel_chat_id),
+    message_url         = coalesce($10::text, d.message_url),
+    thread_anchor_id    = coalesce($11::text, d.thread_anchor_id),
     -- Preserve the existing Telegram Thread on a Root edit. Only a bridge supplies thread_ref.
     telegram_thread_revision = d.telegram_thread_revision + CASE WHEN d.thread_state <> 'none' THEN 1 ELSE 0 END,
     published_at        = CASE
-                              WHEN $10::boolean THEN coalesce(d.published_at,
-                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $11::timestamptz)
+                              WHEN $5::boolean THEN coalesce(d.published_at,
+                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $12::timestamptz)
                               ELSE d.published_at
                           END,
-    possible_duplicate  = d.possible_duplicate OR $12::boolean,
-    publications        = d.publications + CASE WHEN $10::boolean THEN 1 ELSE 0 END,
-    republication_started_at = CASE WHEN $10::boolean THEN NULL ELSE d.republication_started_at END,
+    possible_duplicate  = d.possible_duplicate OR $13::boolean,
+    publications        = d.publications + CASE WHEN $5::boolean THEN 1 ELSE 0 END,
+    republication_started_at = CASE WHEN $5::boolean THEN NULL ELSE d.republication_started_at END,
     response_values     = CASE
-                              WHEN $10::boolean THEN coalesce($13::jsonb, '{}'::jsonb)
+                              WHEN $5::boolean THEN coalesce($14::jsonb, '{}'::jsonb)
                               ELSE d.response_values
                           END,
-    thread_opened       = d.thread_opened AND NOT $10::boolean,
-    last_delivered_at   = $11::timestamptz,
+    thread_opened       = d.thread_opened AND NOT $5::boolean,
+    last_delivered_at   = $12::timestamptz,
     state               = CASE
                               WHEN f.ended AND NOT f.raced THEN d.state
                               WHEN f.raced AND d.storm_id IS NOT NULL THEN 'retired'
                               WHEN f.raced AND f.left_destination THEN 'pending'
                               WHEN d.desired_version = $2::bigint AND NOT d.desired_retire
+                                  AND ($3::bytea IS NULL OR d.desired_hash = $4::bytea)
                                   AND NOT $1::boolean THEN 'delivered'
                               ELSE 'pending'
                           END,
@@ -7038,10 +7047,10 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
                                                     OR d.desired_retire OR $1::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
     desired_received_at = CASE WHEN $1::boolean THEN d.desired_received_at END,
-    held_by_maintenance = d.held_by_maintenance AND NOT $10::boolean,
+    held_by_maintenance = d.held_by_maintenance AND NOT $5::boolean,
     next_attempt_at     = CASE
-                              WHEN d.held_by_maintenance AND NOT $10::boolean THEN d.next_attempt_at
-                              ELSE $11::timestamptz
+                              WHEN d.held_by_maintenance AND NOT $5::boolean THEN d.next_attempt_at
+                              ELSE $12::timestamptz
                           END,
     attempts            = 0,
     first_failed_at     = NULL,
@@ -7049,11 +7058,11 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
     last_error          = NULL,
     lease_owner         = NULL,
     lease_until         = NULL,
-    updated_at          = $11::timestamptz
+    updated_at          = $12::timestamptz
 FROM (SELECT x.id,
              x.state IN ('withheld', 'retired', 'deleted_in_messenger') AS ended,
              (x.state IN ('withheld', 'retired', 'deleted_in_messenger') AND x.published_at IS NULL
-              AND $10::boolean) AS raced,
+              AND $5::boolean) AS raced,
              (EXISTS (SELECT 1
                       FROM destinations ds
                       WHERE ds.org_id = x.org_id AND ds.id = x.destination_id AND ds.deleted_at IS NOT NULL)
@@ -7070,22 +7079,23 @@ FROM (SELECT x.id,
                                   WHERE g.org_id = x.org_id AND g.id = x.alert_group_id
                                     AND td.destination_id = x.destination_id))) AS left_destination
       FROM deliveries x
-      WHERE x.org_id = $14 AND x.id = $16) AS f
-WHERE d.org_id = $14 AND d.id = f.id AND d.lease_owner = $15::text
+      WHERE x.org_id = $15 AND x.id = $17) AS f
+WHERE d.org_id = $15 AND d.id = f.id AND d.lease_owner = $16::text
 RETURNING d.state, d.published_at
 `
 
 type RecordDeliveredParams struct {
 	Replayed              bool
 	Version               int64
+	PublishedProfileHash  []byte
 	Hash                  []byte
+	Published             bool
 	ActualStatus          pgtype.Text
 	ButtonKeyID           pgtype.Text
 	MessageID             pgtype.Text
 	TelegramChannelChatID pgtype.Int8
 	MessageUrl            pgtype.Text
 	ThreadRef             pgtype.Text
-	Published             bool
 	Now                   time.Time
 	PossibleDuplicate     bool
 	ResponseValues        []byte
@@ -7129,14 +7139,15 @@ func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams
 	row := q.db.QueryRow(ctx, recordDelivered,
 		arg.Replayed,
 		arg.Version,
+		arg.PublishedProfileHash,
 		arg.Hash,
+		arg.Published,
 		arg.ActualStatus,
 		arg.ButtonKeyID,
 		arg.MessageID,
 		arg.TelegramChannelChatID,
 		arg.MessageUrl,
 		arg.ThreadRef,
-		arg.Published,
 		arg.Now,
 		arg.PossibleDuplicate,
 		arg.ResponseValues,

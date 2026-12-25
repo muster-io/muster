@@ -3551,6 +3551,7 @@ type profileWindowTargets struct {
 	conn   bridge.Conn
 	cache  *bridge.InfoCache
 	stored bridge.Stored
+	save   func(context.Context, bridge.Stored) error
 }
 
 func (p *profileWindowTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
@@ -3565,7 +3566,12 @@ func (p *profileWindowTargets) StoredInfo(context.Context, bridge.Conn) (bridge.
 	return p.stored, !p.stored.ReadAt.IsZero(), nil
 }
 
-func (p *profileWindowTargets) StoreInfo(_ context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+func (p *profileWindowTargets) StoreInfo(ctx context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+	if p.save != nil {
+		if err := p.save(ctx, next); err != nil {
+			return false, err
+		}
+	}
 	p.stored = next
 	return true, nil
 }

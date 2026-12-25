@@ -323,6 +323,7 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 	duplicate := a.duplicate(out)
 	r, err := q.RecordDelivered(ctx, dbgen.RecordDeliveredParams{OrgID: org, ID: a.row.ID, Owner: w.Lease.Owner,
 		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, MessageID: nonEmpty(out.MessageID),
+		PublishedProfileHash:  a.publishedHash,
 		TelegramChannelChatID: a.row.TelegramChannelChatID,
 		MessageUrl:            nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
 		Replayed: a.replayed(out), PossibleDuplicate: duplicate, ResponseValues: valuesJSON(out.Values),

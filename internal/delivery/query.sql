@@ -653,7 +653,15 @@ WHERE org_id = @org_id AND id = @id AND lease_owner = @owner::text;
 -- name: RecordDelivered :one
 UPDATE deliveries d
 SET actual_version      = CASE WHEN @replayed::boolean THEN d.actual_version ELSE @version::bigint END,
-    actual_hash         = CASE WHEN @replayed::boolean THEN NULL ELSE @hash::bytea END,
+    actual_hash         = CASE WHEN @replayed::boolean THEN NULL
+                               ELSE coalesce(sqlc.narg('published_profile_hash')::bytea, @hash::bytea) END,
+    -- A Bridge can learn its capabilities between enqueue and the first POST.
+    -- Only that Publication's unchanged Desired state shares the corrected hash.
+    desired_hash        = CASE WHEN @published::boolean AND NOT @replayed::boolean AND d.publications = 0
+                                   AND NOT f.ended AND NOT d.desired_retire
+                                   AND d.desired_version = @version::bigint AND d.desired_hash = @hash::bytea
+                                   AND sqlc.narg('published_profile_hash')::bytea IS NOT NULL
+                               THEN sqlc.narg('published_profile_hash')::bytea ELSE d.desired_hash END,
     actual_status       = CASE WHEN @replayed::boolean THEN NULL ELSE sqlc.narg('actual_status')::text END,
     actual_button_key_id = sqlc.narg('button_key_id')::text,
     message_id          = coalesce(sqlc.narg('message_id')::text, d.message_id),
@@ -681,6 +689,7 @@ SET actual_version      = CASE WHEN @replayed::boolean THEN d.actual_version ELS
                               WHEN f.raced AND d.storm_id IS NOT NULL THEN 'retired'
                               WHEN f.raced AND f.left_destination THEN 'pending'
                               WHEN d.desired_version = @version::bigint AND NOT d.desired_retire
+                                  AND (sqlc.narg('published_profile_hash')::bytea IS NULL OR d.desired_hash = @hash::bytea)
                                   AND NOT @replayed::boolean THEN 'delivered'
                               ELSE 'pending'
                           END,
