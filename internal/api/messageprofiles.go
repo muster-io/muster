@@ -329,12 +329,27 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	for _, section := range preview.Sections {
 		item := gen.ProfilePreviewSection{Id: section.ID, Status: gen.ProfilePreviewSectionStatus(section.Status), Output: section.Output}
 		setProfileContent(&item, section.Block)
+		if list := section.Alerts; list != nil {
+			item.Alerts = profileAlertList(section.Block, list)
+		}
 		if section.Diagnostic != "" {
 			item.Diagnostic = &section.Diagnostic
 		}
 		out.Sections = append(out.Sections, item)
 	}
 	return gen.PreviewMessageProfile200JSONResponse(out), nil
+}
+
+func profileAlertList(b messages.ProfileBlock, list *messages.AlertListBlock) *gen.AlertListBlock {
+	out := &gen.AlertListBlock{Format: b.Format, ResolvedStyle: b.ResolvedStyle, ResolvedEmoji: list.ResolvedEmoji,
+		MoreFiring: list.MoreFiring, MoreResolved: list.MoreResolved, Rows: make([]gen.AlertDisplayRow, 0, len(list.Rows))}
+	if list.MoreURL != "" {
+		out.MoreUrl = &list.MoreURL
+	}
+	for _, row := range list.Rows {
+		out.Rows = append(out.Rows, gen.AlertDisplayRow{RowIndex: row.RowIndex, Output: row.Output})
+	}
+	return out
 }
 
 // The internal membership ID never leaves the renderer. Examples and Stored

@@ -6071,6 +6071,12 @@ type ActorRef struct {
 // ActorRefKind defines model for ActorRef.Kind.
 type ActorRefKind string
 
+// AlertDisplayRow A visible row in the preview markup. Its zero-based index identifies the section's source row.
+type AlertDisplayRow struct {
+	Output   string `json:"output"`
+	RowIndex int    `json:"row_index"`
+}
+
 // AlertGroup defines model for AlertGroup.
 type AlertGroup struct {
 	// AllowedCommands Commands the current status allows for the caller's Permissions and identity; Acknowledge on another user's Alert Group is a Takeover. A Service account is not offered `acknowledge` or `still_on_it`.
@@ -6379,6 +6385,18 @@ type AlertGroupTeam struct {
 
 	// Team The Team an object names, with its slug; `deleted` is true for a Team that was deleted since.
 	Team TeamRef `json:"team"`
+}
+
+// AlertListBlock The visible list after selection. The two remaining counts share a single link.
+// A hidden single Alert has no display row and no remainder.
+type AlertListBlock struct {
+	Format        string            `json:"format"`
+	MoreFiring    int64             `json:"more_firing"`
+	MoreResolved  int64             `json:"more_resolved"`
+	MoreUrl       *string           `json:"more_url,omitempty"`
+	ResolvedEmoji string            `json:"resolved_emoji"`
+	ResolvedStyle string            `json:"resolved_style"`
+	Rows          []AlertDisplayRow `json:"rows"`
 }
 
 // AlertState defines model for AlertState.
@@ -9481,8 +9499,17 @@ type MessageBlock struct {
 	// Both kinds accept caption, aliases (an object from source key to nonempty display
 	// name) and repeat (a boolean to display an already shown pair). Labels and Alerts
 	// accept exclude (additional exact or * patterns), inherit_exclusions (default true)
-	// and allow (local exceptions by original name). Invalid settings return 422 with a
-	// pointer into the supplying layer.
+	// and allow (local exceptions by original name).
+	// Alerts labels can be distinguishing (default), all_differences, an ordered array of
+	// keys, selected (label_priority or Route labels) or all (selected first, then the rest).
+	// Use format a for one distinguishing or explicitly named label inline with no per-Alert
+	// text, b for one line per Alert (default), c for separate sections or d for annotations
+	// below labels. Select additional annotation keys with annotations. Single is hidden,
+	// instance (default) or all. Order is identifier (default), label with order_label,
+	// newest or oldest. Resolved_order is latest (default), identifier or label with
+	// resolved_order_label. Set resolved_style to strike (default) or emoji. Show_resolved
+	// defaults to true. Limit is 1 through 20, default 5. Thread overrides inherit these
+	// settings. Invalid settings return 422 with a pointer into the supplying layer.
 	Settings map[string]interface{} `json:"settings"`
 }
 
@@ -10863,8 +10890,13 @@ type ProfileOverride struct {
 }
 
 // ProfilePreviewSection One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
-// The bounded rows and exact eligible counts can be inspected before Alert formatting is available.
+// In an Alerts section, rows and exact eligible counts describe the sorted input. The alerts
+// object refers to the rows that produced visible content.
 type ProfilePreviewSection struct {
+	// Alerts The visible list after selection. The two remaining counts share a single link.
+	// A hidden single Alert has no display row and no remainder.
+	Alerts *AlertListBlock `json:"alerts,omitempty"`
+
 	// Annotations Shared, first or unique annotations. Per-Alert annotations are in the section's rows.
 	Annotations *ProfileAnnotationBlock `json:"annotations,omitempty"`
 	Diagnostic  *string                 `json:"diagnostic,omitempty"`

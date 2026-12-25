@@ -275,6 +275,29 @@ An omitted key differs from a present empty string. The Alerts section exposes `
 `resolved_count` and bounded `rows`. Each real row carries the Integration public ID, fingerprint
 and episode. A row limit never changes the counts or the values used for comparison.
 
+### Alert lists in a draft
+
+The Alerts block and its Thread override use the same settings. Firing Alerts fill the available
+places before resolved Alerts. Set `limit` from 1 to 20 (default 5). Set `order` to `identifier`,
+`newest`, `oldest` or `label` with `order_label`. Set `resolved_order` to `latest`, `identifier`
+or `label` with `resolved_order_label`. Identifiers use the first differing Instance label, then
+the first other differing name. Natural order puts `pod-2` before `pod-10`. Missing values come
+last within each state. The stable Alert ID breaks ties. The example and Stored Snapshots use
+their own stable input order for ties.
+
+For `labels` choose `distinguishing`, `all_differences`, an array such as `["pod","node"]`, or
+`all` for selected names followed by all remaining names. Set `label_priority` to order the
+selection for `all` or `selected` (selection alone). Omitting it uses the Route's selected names.
+For `single` choose `hidden`, `instance` (Instance labels, then selected labels), or `all`.
+Select additional annotation rows by name in `annotations`.
+
+Format `a` lists one distinguishing or explicitly named value per Alert inline. Incompatible
+settings return 422 at the supplying field. Use `b` for one line, `c` for a section, or `d` for
+labels with annotations below each row. Without annotations D looks like B. Use `resolved_style`
+`strike` to strike each resolved line or `emoji` for the configured symbol.
+The section's `alerts.rows[].row_index` indexes `rows` even when empty entries are suppressed.
+`more_firing` and `more_resolved` share one `more_url` when there is a remainder.
+
 ## Security
 
 - `sessionCookie` plus `csrf` (`X-CSRF-Token`, value from the session) for the UI; both are needed on mutating requests.

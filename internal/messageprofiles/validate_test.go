@@ -193,3 +193,53 @@ func TestDraftCanonicalRuleIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileAlertSelectionMatrix(t *testing.T) {
+	for _, format := range []string{"a", "b", "c", "d"} {
+		for _, tc := range []struct {
+			labels any
+			inline bool
+		}{{"distinguishing", true}, {"all_differences", false}, {[]any{"node"}, true}, {[]any{"node", "pod"}, false}, {"all", false}, {"selected", false}} {
+			d := profileDraft()
+			d.Document.Blocks[3].Settings = map[string]any{"format": format, "labels": tc.labels, "label_priority": []any{"pod", "node"}}
+			_, err := Resolve(d, "telegram")
+			if format == "a" && !tc.inline {
+				if err == nil || !strings.Contains(err.Error(), "Use D") {
+					t.Errorf("%s/%v accepted: %v", format, tc.labels, err)
+				}
+			} else if err != nil {
+				t.Errorf("%s/%v: %v", format, tc.labels, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		s     map[string]any
+		field string
+	}{
+		{map[string]any{"order": "label"}, "order"},
+		{map[string]any{"order": "label", "order_label": " "}, "order_label"},
+		{map[string]any{"resolved_order": "label"}, "resolved_order"},
+		{map[string]any{"resolved_order": "label", "resolved_order_label": false}, "resolved_order_label"},
+		{map[string]any{"label_priority": []any{"pod", "pod"}}, "label_priority/1"},
+		{map[string]any{"format": "a", "single": "all"}, "single"},
+		{map[string]any{"format": "a", "labels": "selected", "label_priority": []string{"node", "pod"}}, "label_priority"},
+	} {
+		d := profileDraft()
+		d.RouteChannels = map[string]Override{"slack": {Changes: []Change{{ID: alertsID, Settings: tc.s}}}}
+		_, err := Resolve(d, "telegram")
+		var field *FieldError
+		if !errors.As(err, &field) || field.Pointer != "/route_channels/slack/changes/0/settings/"+tc.field {
+			t.Errorf("%v: %v", tc, err)
+		}
+	}
+	d := profileDraft()
+	d.Document.Blocks[3].Settings = map[string]any{"format": "a", "labels": "selected", "label_priority": []any{"pod"}, "order_label": "pod"}
+	d.Thread = map[string]any{"order": "label", "resolved_order": "label", "resolved_order_label": "node"}
+	if got := resolveDraft(t, d); got.Thread["order_label"] != "pod" || got.Thread["resolved_order_label"] != "node" {
+		t.Errorf("Thread: %+v", got.Thread)
+	}
+	delete(d.Thread, "resolved_order_label")
+	if _, err := Resolve(d, "telegram"); err == nil || !strings.Contains(err.Error(), "/thread/resolved_order") {
+		t.Errorf("Thread missing sort key: %v", err)
+	}
+}

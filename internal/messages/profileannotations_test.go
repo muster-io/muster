@@ -44,7 +44,8 @@ func TestProfileAnnotationDifferences(t *testing.T) {
 	}
 	p := preview()
 	rows := p.Sections[0].Block.Rows
-	if len(rows) != 3 || rows[0].AlertID != 100 || rows[1].IntegrationID != "NT0000000000AB" || !rows[1].Resolved ||
+	if len(rows) != 3 || rows[0].AlertID != 100 || rows[2].IntegrationID != "NT0000000000AB" || !rows[2].Resolved ||
+		!strings.Contains(p.Sections[0].Output, "<s>Reason: pod-2</s>") ||
 		rows[2].Annotations[0].Values[0] != "pod-2" || p.Sections[3].Status != "empty" {
 		t.Fatalf("per-Alert values: %+v", p.Sections)
 	}
@@ -89,7 +90,8 @@ func TestProfileSampleIgnoresWebhookCommonValues(t *testing.T) {
 		t.Fatalf("hidden: %+v, %v", p, err)
 	}
 	s["show_resolved"] = true
-	if p, err = r.PreviewProfile(t.Context(), in); err != nil || p.Output != "" || len(p.Sections[2].Block.Rows) != 1 || p.Sections[2].Block.Resolved != 1 {
+	if p, err = r.PreviewProfile(t.Context(), in); err != nil || p.Sections[0].Output != "" || p.Sections[1].Output != "" ||
+		!strings.Contains(p.Sections[2].Output, "1 more resolved") || len(p.Sections[2].Block.Rows) != 1 || p.Sections[2].Block.Resolved != 1 {
 		t.Fatalf("visible but clipped: %+v, %v", p, err)
 	}
 }
