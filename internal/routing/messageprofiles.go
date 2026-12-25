@@ -271,3 +271,11 @@ func (p MessageProfile) legacyOnly() bool {
 	}
 	return true
 }
+
+// LegacyPresentation reads the two nullable columns exactly as the Route
+// reader does. An explicit empty label list remains different from inheritance.
+func LegacyPresentation(layout []byte, labels, groupKey []string, severity, team string) messageprofiles.Legacy {
+	l, own := layoutOf(layout)
+	return Route{MessageLayout: l, OwnMessageLayout: own, OwnMessageLabels: labels != nil,
+		MessageLabels: MessageLabels(labels, groupKey, severity, team)}.legacy()
+}

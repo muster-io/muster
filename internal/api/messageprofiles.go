@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/auth"
@@ -504,4 +505,26 @@ func (s *Server) profileChange(ctx context.Context, b gen.ProfileChange, in mess
 	}
 	err = json.Unmarshal(raw, &out)
 	return out, err
+}
+
+// ProfileUpgrade is available to operators even while the catalogue is private.
+type ProfileUpgrade interface {
+	UpgradeStatus(context.Context, time.Time) (messageprofiles.UpgradeStatus, error)
+}
+
+// GetMessageProfileUpgradeStatus returns the scoped counts from one read.
+// The operation's system-status:read permission is checked by the dispatcher.
+func (s *Server) GetMessageProfileUpgradeStatus(ctx context.Context, _ gen.GetMessageProfileUpgradeStatusRequestObject) (gen.GetMessageProfileUpgradeStatusResponseObject, error) {
+	if s.profileUpgrade == nil {
+		return nil, errNotImplemented
+	}
+	status, err := s.profileUpgrade.UpgradeStatus(ctx, s.real.Now())
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetMessageProfileUpgradeStatus200JSONResponse{
+		Phase:       gen.MessageProfileUpgradeStatusPhase(status.Phase),
+		AlertGroups: status.Total, MissingPresentations: status.Missing, DirtySources: status.DirtySources,
+		LegacyReplicas: status.LegacyReplicas, Draining: status.Draining, LegacyLeases: status.LegacyLeases,
+	}, nil
 }

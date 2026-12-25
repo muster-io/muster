@@ -661,6 +661,68 @@ func (q *Queries) LockProfileTeam(ctx context.Context, arg LockProfileTeamParams
 	return id, err
 }
 
+const readProfileUpgrade = `-- name: ReadProfileUpgrade :one
+WITH live AS (
+    SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > $2::timestamptz
+), claims AS (
+    -- Only the stale Alert scanner shares a replica's identity under
+    -- another owner. Its suffix is valid exclusively on ingest_claims.
+    SELECT lease_owner, false AS ingest FROM deliveries WHERE org_id = $1 AND lease_until > $3::timestamptz
+    UNION ALL SELECT lease_owner, false FROM thread_replies WHERE org_id = $1 AND lease_until > $3::timestamptz
+    UNION ALL SELECT leased_by, false FROM open_group_updates WHERE org_id = $1 AND lease_until > $3::timestamptz
+    UNION ALL SELECT lease_owner, false FROM timers WHERE org_id = $1 AND lease_until > $3::timestamptz
+    UNION ALL SELECT lease_owner, true FROM ingest_claims WHERE org_id = $1 AND lease_until > $3::timestamptz
+), progress AS (
+    SELECT count(*) AS total, count(*) FILTER (WHERE p.alert_group_id IS NULL) AS missing
+    FROM alert_groups g
+    LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id
+    WHERE g.org_id = $1
+)
+SELECT u.phase, progress.total, progress.missing,
+       (SELECT count(*) FROM message_profile_dirty d WHERE d.org_id = $1) AS dirty_sources,
+       (SELECT count(*) FROM live WHERE message_profile_phase = 0) AS legacy_replicas,
+       (NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= $2::timestamptz))::integer AS draining,
+       (SELECT count(*) FROM claims c WHERE NOT EXISTS
+          (SELECT FROM live r WHERE r.message_profile_phase >= 1
+             AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan')))) AS legacy_leases
+FROM message_profile_upgrade u CROSS JOIN progress
+WHERE u.org_id = $1
+`
+
+type ReadProfileUpgradeParams struct {
+	OrgID     int64
+	LiveSince time.Time
+	RealNow   time.Time
+}
+
+type ReadProfileUpgradeRow struct {
+	Phase          string
+	Total          int64
+	Missing        int64
+	DirtySources   int64
+	LegacyReplicas int64
+	Draining       int32
+	LegacyLeases   int64
+}
+
+// Only the status operation counts the complete backlog. The worker itself
+// reads one checkpoint and at most one batch. An unknown lease owner, even
+// after graceful unregistration, is conservative evidence of an old claim.
+func (q *Queries) ReadProfileUpgrade(ctx context.Context, arg ReadProfileUpgradeParams) (ReadProfileUpgradeRow, error) {
+	row := q.db.QueryRow(ctx, readProfileUpgrade, arg.OrgID, arg.LiveSince, arg.RealNow)
+	var i ReadProfileUpgradeRow
+	err := row.Scan(
+		&i.Phase,
+		&i.Total,
+		&i.Missing,
+		&i.DirtySources,
+		&i.LegacyReplicas,
+		&i.Draining,
+		&i.LegacyLeases,
+	)
+	return i, err
+}
+
 const releaseDeletedRoutes = `-- name: ReleaseDeletedRoutes :exec
 UPDATE routes SET message_profile_id = NULL
 WHERE org_id = $1 AND message_profile_id = $2::bigint AND deleted_at IS NOT NULL

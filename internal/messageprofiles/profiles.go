@@ -92,6 +92,7 @@ type Page struct {
 
 // Queries are the scoped reads and the writes of a single transaction.
 type Queries interface {
+	ReadProfileUpgrade(context.Context, dbgen.ReadProfileUpgradeParams) (dbgen.ReadProfileUpgradeRow, error)
 	impactQueries
 	audit.Store
 	DependentRouteOverrides(context.Context, dbgen.DependentRouteOverridesParams) ([][]byte, error)

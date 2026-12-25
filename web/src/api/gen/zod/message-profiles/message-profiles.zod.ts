@@ -6,6 +6,35 @@ import * as zod from 'zod';
 
 
 /**
+ * Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+ * @summary Read Message profile upgrade progress
+ */
+export const getMessageProfileUpgradeStatusResponseAlertGroupsMin = 0;
+
+export const getMessageProfileUpgradeStatusResponseMissingPresentationsMin = 0;
+
+export const getMessageProfileUpgradeStatusResponseDirtySourcesMin = 0;
+
+export const getMessageProfileUpgradeStatusResponseLegacyReplicasMin = 0;
+
+export const getMessageProfileUpgradeStatusResponseDrainingMin = 0;
+export const getMessageProfileUpgradeStatusResponseDrainingMax = 1;
+
+export const getMessageProfileUpgradeStatusResponseLegacyLeasesMin = 0;
+
+
+
+export const GetMessageProfileUpgradeStatusResponse = zod.object({
+  "phase": zod.enum(['backfill', 'active']).describe('Backfill also covers reconciliation and waiting for activation.'),
+  "alert_groups": zod.int().min(getMessageProfileUpgradeStatusResponseAlertGroupsMin),
+  "missing_presentations": zod.int().min(getMessageProfileUpgradeStatusResponseMissingPresentationsMin),
+  "dirty_sources": zod.int().min(getMessageProfileUpgradeStatusResponseDirtySourcesMin).describe('Sources with unfinished batches or intervening changes.'),
+  "legacy_replicas": zod.int().min(getMessageProfileUpgradeStatusResponseLegacyReplicasMin).describe('Live replicas without support for this transition.'),
+  "draining": zod.int().min(getMessageProfileUpgradeStatusResponseDrainingMin).max(getMessageProfileUpgradeStatusResponseDrainingMax).describe('One during the initial or last removed replica\'s safety interval.'),
+  "legacy_leases": zod.int().min(getMessageProfileUpgradeStatusResponseLegacyLeasesMin).describe('Unexpired claims whose owner has no live supporting registration.')
+})
+
+/**
  * Profiles in creation order, with the Organization's presentation defaults. Does not grant access to the outbound address policy, Keyring or any Secrets.
  * @summary List Message profiles
  */

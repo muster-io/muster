@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/ingest"
 	ingestdb "github.com/muster-io/muster/internal/ingest/dbgen"
+	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/publicid"
@@ -51,7 +52,12 @@ type Config struct {
 	Audit *audit.Writer
 	// Business is the business clock, which dates every change, window and deadline.
 	Business clock.Clock
-	// Real dates the replica records checked by Attach during a rolling update.
+	// The runtime installs presentation capture after the Organization and
+	// profiles have been bootstrapped. Only isolated development can use
+	// the new document before the delivery switch.
+	CapturePresentations bool
+	Development          bool
+	// Real dates the replica records checked during a rolling update.
 	Real    clock.Clock
 	Log     *logging.Logger
 	Restamp Restamp
@@ -70,6 +76,9 @@ type Service struct {
 	queries func(dbgen.DBTX) Queries
 	d       *dispatcher
 	links   Linker
+	// Capture runs after bootstrap on every replica. Only development
+	// can select a new presentation while delivery still reads 0.2.5.
+	capturePresentations, development bool
 	// classifier classifies the firing Alerts of the open Alert Groups by their Teams when a Team or the Team label is
 	// saved (C-25.FR-13), cached per replica as the Router's is, and classify gives it its queries in a transaction.
 	classifier *teams.Classifier
@@ -83,6 +92,7 @@ type Service struct {
 // New returns the Service of the Organization in cfg.
 func New(cfg Config) *Service {
 	s := &Service{orgID: cfg.OrgID, store: cfg.Store, audit: cfg.Audit, clock: cfg.Business, real: cfg.Real, log: cfg.Log,
+		capturePresentations: cfg.CapturePresentations, development: cfg.Development,
 		restamp: cfg.Restamp, queries: newQueries, classifier: teams.NewClassifier(cfg.OrgID),
 		classify: classifyQueries, attachMax: AttachMax}
 	s.d = &dispatcher{orgID: cfg.OrgID, clock: cfg.Business, log: cfg.Log, audit: cfg.Audit,
@@ -879,6 +889,15 @@ func (e *engine) create(ctx context.Context, s *slot) error {
 	}
 	g.Severity = s.route.raise(g.Severity)
 	g.Urgent = urgentOf(g.Severity)
+	var mode dbgen.StartPresentationRow
+	if e.s.capturePresentations {
+		mode, err = e.q.StartPresentation(ctx, dbgen.StartPresentationParams{
+			OrgID: e.s.orgID, Development: e.s.development, LiveSince: e.s.real.Now().Add(-keyring.LiveExpiry),
+		})
+		if err != nil {
+			return fmt.Errorf("lock the presentation phase: %w", err)
+		}
+	}
 	id, err := e.q.InsertGroup(ctx, dbgen.InsertGroupParams{OrgID: e.s.orgID, PublicID: g.PublicID,
 		Number: g.Number, RouteID: g.RouteID, GroupKeyLabels: g.KeyLabels, GroupKeyValues: jsonOf(g.KeyValues),
 		GroupKeySha256: g.KeySHA, Title: g.Title, TitleFromGroupKey: g.TitleFromKey, Summary: text(g.Summary),
@@ -888,6 +907,11 @@ func (e *engine) create(ctx context.Context, s *slot) error {
 		FiringAgainAfterID: nullInt(g.FiringAgainAfterID), CreatedAt: e.now})
 	if err != nil {
 		return fmt.Errorf("create alert group #%d: %w", number, err)
+	}
+	if e.s.capturePresentations {
+		if err := pinPresentation(ctx, e.q, e.s.orgID, id, mode.Legacy); err != nil {
+			return err
+		}
 	}
 	g.ID = id
 	s.target = id

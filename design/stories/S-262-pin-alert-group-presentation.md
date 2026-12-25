@@ -9,10 +9,16 @@ covers: [C-44.FR-7, C-44.FR-31, C-44.FR-32, C-44.AC-7, C-12.FR-1]
 files_touched:
   - api/openapi.yaml
   - api/README.md
-  - internal/api/problem.go
   - internal/api/server_test.go
   - design/db/schema.md
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
+  - internal/runtime/runtime_test.go
+  - internal/groups/presentation_integration_test.go
+  - internal/routing/messageprofiles.go
+  - internal/messageprofiles/profiles.go
+  - test/upgrade/migrations_test.go
+  - test/upgrade/rolling_test.go
   - internal/db/migrations/0090_group_presentations.up.sql
   - internal/db/migrations/0090_group_presentations.down.sql
   - internal/runtime/runtime.go
@@ -22,17 +28,19 @@ files_touched:
   - internal/messageprofiles/upgrade.go
   - internal/messageprofiles/upgrade_test.go
   - internal/groups/grouping.go
+  - internal/groups/dispatcher.go
+  - internal/groups/dispatcher_test.go
+  - internal/logging/events.go
   - internal/groups/query.sql
   - internal/messageprofiles/query.sql
-  - internal/db/migrate.go
-  - internal/runtime/bootstrap.go
   - internal/api/messageprofiles.go
   - test/upgrade/presentations_test.go
   - internal/keyring/query.sql
   - internal/keyring/replicas.go
   - internal/keyring/replicas_test.go
-  - internal/keyring/replicas_integration_test.go
+  - internal/keyring/keyring_test.go
   - test/e2e/pin_alert_group_presentation_test.go
+  - test/e2e/preview_message_profile_drafts_test.go
 acceptance:
   - "[C-44.FR-7, C-44.AC-7] A pre-upgrade Alert Group keeps the last known 0.2.5 presentation. For a new Alert Group a concurrent profile save produces exactly one coherent revision, including for later Destinations and Reopen."
   - "[C-44.FR-31, C-44.FR-32, C-44.AC-7] A late legacy write leaves dirty work or is refused at activation. Crash and resume creates neither holes nor duplicates. No backfill alone publishes or edits a Root message."
@@ -79,6 +87,17 @@ None.
 
 ## Notes
 
+- The schema version and migration sequence are pinned in db_test.go as well as migrate_test.go.
+  The runtime test double covers the worker, the database tests cover the transaction boundary,
+  and the existing rolling and migration checks inspect the new guard and registration.
+  Reuse the Route's legacy reader and the Message profile store for the snapshot and status.
+  The groups transaction interface and its test double include the new queries. Register
+  a content-free diagnostic for a failed batch so a stalled copy is observable.
+  Replica integration cases live in replicas_test.go and the recorder double in keyring_test.go.
+  The existing migration runner, profile bootstrap and API problem catalogue need no changes.
+
+- In the preview isolation fixture, insert the foreign Organization and its Message profile in
+  separate statements so the Organization trigger creates the upgrade row before the profile guard runs.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.
 - Suggested commit — `feat(messages): pin complete presentation at Alert Group creation`.

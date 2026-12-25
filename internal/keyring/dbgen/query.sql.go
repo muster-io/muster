@@ -308,7 +308,7 @@ func (q *Queries) ListLiveReplicaKeys(ctx context.Context, liveSince time.Time) 
 }
 
 const listLiveReplicas = `-- name: ListLiveReplicas :many
-SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments
+SELECT replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments, message_profile_phase
 FROM replicas
 WHERE refreshed_at > $1
 ORDER BY replica_id
@@ -331,6 +331,7 @@ func (q *Queries) ListLiveReplicas(ctx context.Context, liveSince time.Time) ([]
 			&i.StartedAt,
 			&i.RefreshedAt,
 			&i.SupportsAttachments,
+			&i.MessageProfilePhase,
 		); err != nil {
 			return nil, err
 		}
@@ -1161,21 +1162,33 @@ WITH initial_drain AS (
     ON CONFLICT (singleton) DO UPDATE
     SET registered = true, refreshed_at = greatest(attachment_drain.refreshed_at, excluded.refreshed_at)
     WHERE NOT attachment_drain.registered
+), initial_profile_drain AS (
+    INSERT INTO message_profile_drain (refreshed_at, registered)
+    SELECT CASE WHEN EXISTS (
+        SELECT 1 FROM organizations o
+        WHERE EXISTS (SELECT 1 FROM message_profile_upgrade u WHERE u.org_id = o.id AND u.preexisting)
+           OR EXISTS (SELECT 1 FROM alert_groups g WHERE g.org_id = o.id)
+    ) THEN $6::timestamptz ELSE '-infinity'::timestamptz END, true
+    WHERE NOT EXISTS (SELECT 1 FROM message_profile_drain WHERE registered)
+    ON CONFLICT (singleton) DO UPDATE
+    SET registered = true, refreshed_at = greatest(message_profile_drain.refreshed_at, excluded.refreshed_at)
+    WHERE NOT message_profile_drain.registered
 )
-INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments)
-VALUES ($1, $2, $3, $4, $5, $6, true)
+INSERT INTO replicas (replica_id, hostname, version, key_ids, started_at, refreshed_at, supports_attachments, message_profile_phase)
+VALUES ($1, $2, $3, $4, $5, $6, true, $7)
 ON CONFLICT (replica_id) DO UPDATE
 SET key_ids = EXCLUDED.key_ids, started_at = EXCLUDED.started_at, refreshed_at = EXCLUDED.refreshed_at,
-    supports_attachments = EXCLUDED.supports_attachments
+    supports_attachments = EXCLUDED.supports_attachments, message_profile_phase = EXCLUDED.message_profile_phase
 `
 
 type RecordReplicaParams struct {
-	ReplicaID   string
-	Hostname    pgtype.Text
-	Version     string
-	KeyIds      []string
-	StartedAt   time.Time
-	RefreshedAt time.Time
+	ReplicaID           string
+	Hostname            pgtype.Text
+	Version             string
+	KeyIds              []string
+	StartedAt           time.Time
+	RefreshedAt         time.Time
+	MessageProfilePhase int32
 }
 
 // RecordReplica writes the replica's record at start and refreshes it; a pruned record comes back. started_at moves
@@ -1191,6 +1204,7 @@ func (q *Queries) RecordReplica(ctx context.Context, arg RecordReplicaParams) er
 		arg.KeyIds,
 		arg.StartedAt,
 		arg.RefreshedAt,
+		arg.MessageProfilePhase,
 	)
 	return err
 }

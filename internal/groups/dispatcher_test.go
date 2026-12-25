@@ -64,6 +64,7 @@ type fakeEntry struct {
 // fakeDB is the database of the package in memory, with the semantics of its queries: the routes, Alerts, Alert
 // Groups, memberships, Timeline, timers and counter of one Organization.
 type fakeDB struct {
+	presentationQueries
 	mu sync.Mutex
 	// instance are the Instance labels of the Organization.
 	instance []string

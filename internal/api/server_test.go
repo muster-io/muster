@@ -28,6 +28,7 @@ import (
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/users"
 )
@@ -933,5 +934,31 @@ func TestCanceledRequestNotLogged(t *testing.T) {
 		if !strings.Contains(x.log.String(), `"event":"api_request_failed"`) {
 			t.Errorf("%v: not logged", c.err)
 		}
+	}
+}
+
+type profileStatusReader struct{ calls int }
+
+func (r *profileStatusReader) UpgradeStatus(context.Context, time.Time) (messageprofiles.UpgradeStatus, error) {
+	r.calls++
+	return messageprofiles.UpgradeStatus{Phase: "backfill", Total: 13, Missing: 6, DirtySources: 2, LegacyReplicas: 1, Draining: 1, LegacyLeases: 3}, nil
+}
+
+func TestMessageProfileUpgradePermission(t *testing.T) {
+	x := newTestAPI(t)
+	reader := new(profileStatusReader)
+	x.srv.profileUpgrade = reader
+	const path = "/api/v1/message-profile-upgrade"
+	if a := x.call(t, http.MethodGet, path, "", "Cookie", "viewer-cookie"); a.status != http.StatusForbidden || reader.calls != 0 {
+		t.Fatal(a.status)
+	}
+	a := x.call(t, http.MethodGet, path, "", "Cookie", "admin-cookie")
+	if a.status != http.StatusOK || reader.calls != 1 {
+		t.Fatalf("%d: %s", a.status, a.body)
+	}
+	got := a.json(t)
+	if len(got) != 7 || got["phase"] != "backfill" || got["alert_groups"] != float64(13) || got["missing_presentations"] != float64(6) ||
+		got["dirty_sources"] != float64(2) || got["legacy_replicas"] != float64(1) || got["draining"] != float64(1) || got["legacy_leases"] != float64(3) {
+		t.Fatal(got)
 	}
 }

@@ -32,6 +32,7 @@ import type {
   MessageProfileDraft,
   MessageProfileList,
   MessageProfilePreview,
+  MessageProfileUpgradeStatus,
   NotFoundResponse,
   NotImplementedResponse,
   PreconditionFailedResponse,
@@ -65,6 +66,107 @@ const withQueryKey = <T extends object, K>(query: T, queryKey: K): T & { queryKe
   }
   return result;
 };
+
+export const getGetMessageProfileUpgradeStatusUrl = () => {
+
+
+
+
+  return `/api/v1/message-profile-upgrade`
+}
+
+/**
+ * Organization counts and installation-wide replica readiness from a single read. A drained replica can still have a request in progress. Zero counters never authorize a switch. No profile, Route, Alert Group or replica identifiers are returned.
+ * @summary Read Message profile upgrade progress
+ */
+export const getMessageProfileUpgradeStatus = async ( options?: Parameters<typeof apiFetch>[1]): Promise<MessageProfileUpgradeStatus> => {
+
+  return apiFetch<MessageProfileUpgradeStatus>(getGetMessageProfileUpgradeStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetMessageProfileUpgradeStatusQueryKey = () => {
+    return [
+    `/api/v1/message-profile-upgrade`
+    ] as const;
+    }
+
+
+export const getGetMessageProfileUpgradeStatusQueryOptions = <TData = Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetMessageProfileUpgradeStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>> = ({ signal }) => getMessageProfileUpgradeStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetMessageProfileUpgradeStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>>
+export type GetMessageProfileUpgradeStatusQueryError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse
+
+
+export function useGetMessageProfileUpgradeStatus<TData = Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageProfileUpgradeStatus<TData = Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>,
+          TError,
+          Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetMessageProfileUpgradeStatus<TData = Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read Message profile upgrade progress
+ */
+
+export function useGetMessageProfileUpgradeStatus<TData = Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError = UnauthorizedResponse | ForbiddenResponse | TooManyRequestsResponse>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getMessageProfileUpgradeStatus>>, TError, TData>>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetMessageProfileUpgradeStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
 
 export const getListMessageProfilesUrl = (params?: ListMessageProfilesParams,) => {
   const normalizedParams = new URLSearchParams();

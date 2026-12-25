@@ -2747,6 +2747,24 @@ func (e MessageProfilePreviewSample) Valid() bool {
 	}
 }
 
+// Defines values for MessageProfileUpgradeStatusPhase.
+const (
+	MessageProfileUpgradeStatusPhaseActive   MessageProfileUpgradeStatusPhase = "active"
+	MessageProfileUpgradeStatusPhaseBackfill MessageProfileUpgradeStatusPhase = "backfill"
+)
+
+// Valid indicates whether the value is a known member of the MessageProfileUpgradeStatusPhase enum.
+func (e MessageProfileUpgradeStatusPhase) Valid() bool {
+	switch e {
+	case MessageProfileUpgradeStatusPhaseActive:
+		return true
+	case MessageProfileUpgradeStatusPhaseBackfill:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Messenger.
 const (
 	MessengerBridge     Messenger = "bridge"
@@ -9737,6 +9755,30 @@ type MessageProfileSummary struct {
 	// SystemKey Stable key of an immutable built-in profile (`compact` or `detailed`), null for custom profiles.
 	SystemKey nullable.Nullable[string] `json:"system_key"`
 }
+
+// MessageProfileUpgradeStatus defines model for MessageProfileUpgradeStatus.
+type MessageProfileUpgradeStatus struct {
+	AlertGroups int64 `json:"alert_groups"`
+
+	// DirtySources Sources with unfinished batches or intervening changes.
+	DirtySources int64 `json:"dirty_sources"`
+
+	// Draining One during the initial or last removed replica's safety interval.
+	Draining int64 `json:"draining"`
+
+	// LegacyLeases Unexpired claims whose owner has no live supporting registration.
+	LegacyLeases int64 `json:"legacy_leases"`
+
+	// LegacyReplicas Live replicas without support for this transition.
+	LegacyReplicas       int64 `json:"legacy_replicas"`
+	MissingPresentations int64 `json:"missing_presentations"`
+
+	// Phase Backfill also covers reconciliation and waiting for activation.
+	Phase MessageProfileUpgradeStatusPhase `json:"phase"`
+}
+
+// MessageProfileUpgradeStatusPhase Backfill also covers reconciliation and waiting for activation.
+type MessageProfileUpgradeStatusPhase string
 
 // MessageStatusStyles defines model for MessageStatusStyles.
 type MessageStatusStyles struct {
@@ -18024,6 +18066,9 @@ type ServerInterface interface {
 	// PreviewMessageProfile Resolve and preview a Message profile draft
 	// (POST /message-profile-previews)
 	PreviewMessageProfile(w http.ResponseWriter, r *http.Request)
+	// GetMessageProfileUpgradeStatus Read Message profile upgrade progress
+	// (GET /message-profile-upgrade)
+	GetMessageProfileUpgradeStatus(w http.ResponseWriter, r *http.Request)
 	// ListMessageProfiles List Message profiles
 	// (GET /message-profiles)
 	ListMessageProfiles(w http.ResponseWriter, r *http.Request, params ListMessageProfilesParams)
@@ -23730,6 +23775,20 @@ func (siw *ServerInterfaceWrapper) PreviewMessageProfile(w http.ResponseWriter, 
 	handler.ServeHTTP(w, r)
 }
 
+// GetMessageProfileUpgradeStatus operation middleware
+func (siw *ServerInterfaceWrapper) GetMessageProfileUpgradeStatus(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetMessageProfileUpgradeStatus(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListMessageProfiles operation middleware
 func (siw *ServerInterfaceWrapper) ListMessageProfiles(w http.ResponseWriter, r *http.Request) {
 
@@ -27321,6 +27380,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/link-rules/{link_rule_id}", wrapper.DeleteLinkRule)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/link-rules/{link_rule_id}", wrapper.GetLinkRule)
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/link-rules/{link_rule_id}", wrapper.UpdateLinkRule)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-profile-upgrade", wrapper.GetMessageProfileUpgradeStatus)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-profiles", wrapper.ListMessageProfiles)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profiles", wrapper.CreateMessageProfile)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-profiles/{profile_id}", wrapper.GetMessageProfile)
@@ -42420,6 +42480,78 @@ func (response PreviewMessageProfile501ApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type GetMessageProfileUpgradeStatusRequestObject struct {
+}
+
+type GetMessageProfileUpgradeStatusResponseObject interface {
+	VisitGetMessageProfileUpgradeStatusResponse(w http.ResponseWriter) error
+}
+
+type GetMessageProfileUpgradeStatus200JSONResponse MessageProfileUpgradeStatus
+
+func (response GetMessageProfileUpgradeStatus200JSONResponse) VisitGetMessageProfileUpgradeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageProfileUpgradeStatus401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageProfileUpgradeStatus401ApplicationProblemPlusJSONResponse) VisitGetMessageProfileUpgradeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageProfileUpgradeStatus403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageProfileUpgradeStatus403ApplicationProblemPlusJSONResponse) VisitGetMessageProfileUpgradeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetMessageProfileUpgradeStatus429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response GetMessageProfileUpgradeStatus429ApplicationProblemPlusJSONResponse) VisitGetMessageProfileUpgradeStatusResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListMessageProfilesRequestObject struct {
 	Params ListMessageProfilesParams
 }
@@ -52855,6 +52987,9 @@ type StrictServerInterface interface {
 	// PreviewMessageProfile Resolve and preview a Message profile draft
 	// (POST /message-profile-previews)
 	PreviewMessageProfile(ctx context.Context, request PreviewMessageProfileRequestObject) (PreviewMessageProfileResponseObject, error)
+	// GetMessageProfileUpgradeStatus Read Message profile upgrade progress
+	// (GET /message-profile-upgrade)
+	GetMessageProfileUpgradeStatus(ctx context.Context, request GetMessageProfileUpgradeStatusRequestObject) (GetMessageProfileUpgradeStatusResponseObject, error)
 	// ListMessageProfiles List Message profiles
 	// (GET /message-profiles)
 	ListMessageProfiles(ctx context.Context, request ListMessageProfilesRequestObject) (ListMessageProfilesResponseObject, error)
@@ -57031,6 +57166,30 @@ func (sh *strictHandler) PreviewMessageProfile(w http.ResponseWriter, r *http.Re
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(PreviewMessageProfileResponseObject); ok {
 		if err := validResponse.VisitPreviewMessageProfileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetMessageProfileUpgradeStatus operation middleware
+func (sh *strictHandler) GetMessageProfileUpgradeStatus(w http.ResponseWriter, r *http.Request) {
+	var request GetMessageProfileUpgradeStatusRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.GetMessageProfileUpgradeStatus(ctx, request.(GetMessageProfileUpgradeStatusRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetMessageProfileUpgradeStatus")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetMessageProfileUpgradeStatusResponseObject); ok {
+		if err := validResponse.VisitGetMessageProfileUpgradeStatusResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -473,6 +473,10 @@ func (f *fakeDB) GroupsStore() groups.Store { return fakeGroupsStore{} }
 // nil-interface call, as nothing else reaches it here.
 type fakeGroupsStore struct{ groups.Store }
 
+func (fakeGroupsStore) LockPresentationBatch(context.Context, int64) (int64, error) {
+	return 0, pgx.ErrNoRows
+}
+
 func (s fakeGroupsStore) InTx(_ context.Context, f func(groups.Queries) error) error { return f(s) }
 
 func (fakeGroupsStore) ClaimOpenGroupUpdate(context.Context, groupsdb.ClaimOpenGroupUpdateParams) (
