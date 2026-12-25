@@ -14,6 +14,7 @@ import (
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/templates"
 )
 
@@ -257,7 +258,7 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		{true, gen.TemplatesPreview},
 		{b.ProfileId != nil, gen.MessageProfilesRead},
 		{b.RouteId != nil, gen.RoutesRead},
-		{b.DestinationId != nil, gen.DestinationsRead},
+		{b.DestinationId != nil || (b.TimelineEntryId != nil && string(draftValue(b.Event)) == messages.EventPaged), gen.DestinationsRead},
 		{realSample, gen.AlertGroupsRead},
 		{realSample, gen.AlertsRead},
 		{b.StoredSnapshotId != nil, gen.StoredSnapshotsRead},
@@ -268,6 +269,20 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	}
 	if b.AlertGroupId != nil && b.StoredSnapshotId != nil {
 		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat, "Choose a single sample.")
+	}
+	event := string(draftValue(b.Event))
+	if draftValue(b.Republication) {
+		if b.Event != nil || b.TimelineEntryId != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/republication", fieldInvalidFormat, "Choose a pointer or a lifecycle event.")
+		}
+		event = messages.Republication
+	}
+	var entry string
+	if b.TimelineEntryId != nil {
+		entry, err = publicid.Parse(publicid.TimelineEntry, *b.TimelineEntryId)
+		if b.AlertGroupId == nil || b.Event == nil || !messages.ThreadSupported(event) || err != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/timeline_entry_id", fieldInvalidFormat, "Select an Alert Group and its Timeline entry.")
+		}
 	}
 	var out gen.MessageProfilePreview
 	draft, err := s.profileDraft(ctx, b, &out)
@@ -298,9 +313,12 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	input := messages.ProfileRequest{
 		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
 			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
-		Blocks: resolved.Blocks, Event: string(draftValue(b.Event)), Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
+		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(deref(b.DestinationId)), Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
 	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
+	if errors.Is(err, messages.ErrThreadDestination) {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select one Destination for this Page.")
+	}
 	if errors.Is(err, templates.ErrNotWebhook) {
 		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat,
 			"The Stored Snapshot is not an Alertmanager webhook.")
@@ -320,6 +338,14 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 	}
 	out.Output, out.Format, out.Sample = preview.Output, gen.MessageProfilePreviewFormat(format), gen.MessageProfilePreviewSample(preview.Sample)
 	out.RequiredService = profileServiceBlock(preview.Message.RequiredService)
+	if t := preview.ThreadEvent; t != nil {
+		var item gen.ProfilePreviewSection
+		setProfileContent(&item, messages.ProfileBlock{Buttons: t.Buttons})
+		out.ThreadEvent = &gen.ThreadPresentation{Kind: t.Kind, Notice: t.Notice, Degraded: t.Degraded, Buttons: item.Buttons}
+		if t.TimelineEntryID != "" {
+			out.ThreadEvent.TimelineEntryId = &t.TimelineEntryID
+		}
+	}
 	out.Thread, out.ThreadSources = resolved.Thread, profileSources(resolved.ThreadSources)
 	for _, block := range resolved.Blocks {
 		out.Blocks = append(out.Blocks, gen.MessageBlock{Id: block.ID, Kind: block.Kind, Settings: block.Settings})

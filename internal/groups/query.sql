@@ -14,13 +14,15 @@ WHERE id = @org_id;
 -- ListChangedAlerts reads the Alerts of a Snapshot's changes, with the Route and Severity level routing stamped, and
 -- whether routing recorded no Team and no value of the Team label that names no Team on each (no_teams).
 -- name: ListChangedAlerts :many
-SELECT a.id, a.integration_id, a.fingerprint, a.labels, a.annotations, a.static_label_conflicts, a.status,
+SELECT a.id, a.integration_id, i.public_id AS integration_public_id, a.generator_url,
+       a.fingerprint, a.labels, a.annotations, a.static_label_conflicts, a.status,
        a.starts_at, a.episode, a.route_id, a.severity_level,
        (a.unknown_team_value IS NULL
         AND NOT EXISTS (SELECT 1
                         FROM alert_teams t
                         WHERE t.org_id = a.org_id AND t.alert_id = a.id))::boolean AS no_teams
 FROM alerts a
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 WHERE a.org_id = @org_id AND a.id = ANY(@ids::bigint[]);
 
 -- ListFiringMemberships reads where the Alerts fire: an Alert lives in at most one Alert Group at a time.
@@ -306,9 +308,10 @@ WHERE m.org_id = @org_id AND m.id = r.id;
 -- and the tails that a Grace period end groups again.
 -- name: ListGroupFiringAlerts :many
 SELECT m.id, m.alert_group_id, m.alert_id, m.episode, m.starts_at, m.annotations, a.integration_id, a.fingerprint,
-       a.labels, a.static_label_conflicts, a.severity_level, a.status
+       i.public_id AS integration_public_id, a.generator_url, a.labels, a.static_label_conflicts, a.severity_level, a.status
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 WHERE m.org_id = @org_id AND m.alert_group_id = ANY(@alert_group_ids::bigint[]) AND m.state = 'firing'
 ORDER BY m.alert_group_id, m.id;
 
@@ -339,6 +342,14 @@ VALUES (
     sqlc.narg('caused_by_user_id')::bigint, sqlc.narg('caused_by_service_account_id')::bigint, sqlc.narg('direct_page_id')::bigint
 );
 
+-- Only the dispatcher's existing Ack Timeout entry receives this context.
+-- Match the partition key and skip additional recipients of the same event.
+-- name: SaveThreadNotice :execrows
+UPDATE timeline_entries
+SET thread_notice = @notice::jsonb
+WHERE org_id = @org_id AND alert_group_id = @alert_group_id AND at = @at
+  AND event_seq = @event_seq::bigint AND event = 'ack_timeout' AND thread_notice IS NULL;
+
 -- InsertNote records a Note with the event_seq of its note_added lifecycle event (C-10.FR-8).
 -- name: InsertNote :exec
 INSERT INTO notes (
@@ -363,12 +374,14 @@ WITH snoozed AS (
     ORDER BY t.at DESC, t.id DESC
     LIMIT 1
 )
-SELECT DISTINCT a.fingerprint
+SELECT a.fingerprint, m.alert_id, m.episode, i.public_id AS integration_public_id, m.starts_at, m.ended_at, m.state,
+       (a.episode = m.episode)::boolean AS current_episode, a.labels, m.annotations, a.generator_url
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
 JOIN snoozed s ON m.joined_at > s.at OR (s.event = 'reopened' AND m.joined_at = s.at)
 WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
-ORDER BY a.fingerprint;
+ORDER BY a.fingerprint, m.id;
 
 -- ListOwnedGroups lists the Alert Groups a User owns, for the release of a disabled or deleted Owner (C-03.FR-13):
 -- acknowledged by them, or resolved by the system inside a Reopen window that would reopen them acknowledged by

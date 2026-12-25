@@ -720,6 +720,7 @@ LEFT JOIN alert_groups og ON og.org_id = e.org_id AND og.id = e.other_alert_grou
 LEFT JOIN users au ON au.org_id = e.org_id AND au.id = e.actor_user_id
 LEFT JOIN service_accounts sa ON sa.org_id = e.org_id AND sa.id = e.actor_service_account_id
 WHERE e.org_id = $1 AND e.alert_group_id = $2 AND e.event_seq = $3::bigint
+  AND ($4::timestamptz IS NULL OR e.at >= $4::timestamptz)
 LIMIT 1
 `
 
@@ -727,6 +728,7 @@ type GetReplyEntryParams struct {
 	OrgID        int64
 	AlertGroupID int64
 	EventSeq     int64
+	Since        pgtype.Timestamptz
 }
 
 type GetReplyEntryRow struct {
@@ -747,7 +749,12 @@ type GetReplyEntryRow struct {
 // Group, the main one, 0 once it is gone, and who made the change, a User by login and a Service account by name, empty
 // for the system (C-37.FR-10).
 func (q *Queries) GetReplyEntry(ctx context.Context, arg GetReplyEntryParams) (GetReplyEntryRow, error) {
-	row := q.db.QueryRow(ctx, getReplyEntry, arg.OrgID, arg.AlertGroupID, arg.EventSeq)
+	row := q.db.QueryRow(ctx, getReplyEntry,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.EventSeq,
+		arg.Since,
+	)
 	var i GetReplyEntryRow
 	err := row.Scan(
 		&i.Reason,
@@ -797,6 +804,97 @@ func (q *Queries) GetSnapshotRetention(ctx context.Context, orgID int64) (int64,
 	var retention_stored_snapshots_days int64
 	err := row.Scan(&retention_stored_snapshots_days)
 	return retention_stored_snapshots_days, err
+}
+
+const getThreadNotice = `-- name: GetThreadNotice :one
+SELECT e.thread_notice
+FROM timeline_entries e
+WHERE e.org_id = $1 AND e.alert_group_id = $2 AND e.event_seq = $3::bigint
+  AND e.event = 'ack_timeout' AND e.at = $4 AND e.at >= $5 AND e.thread_notice IS NOT NULL
+LIMIT 1
+`
+
+type GetThreadNoticeParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	EventSeq     int64
+	At           time.Time
+	Since        time.Time
+}
+
+func (q *Queries) GetThreadNotice(ctx context.Context, arg GetThreadNoticeParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getThreadNotice,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.EventSeq,
+		arg.At,
+		arg.Since,
+	)
+	var thread_notice []byte
+	err := row.Scan(&thread_notice)
+	return thread_notice, err
+}
+
+const getThreadPreview = `-- name: GetThreadPreview :one
+SELECT coalesce(e.event_seq, 0)::bigint AS seq, count(*) OVER ()::bigint AS matches,
+       CASE WHEN r.event_data ? e.event_seq::text
+            THEN jsonb_build_object(e.event_seq::text, r.event_data -> e.event_seq::text)
+            ELSE NULL END::jsonb AS event_data,
+       r.fingerprints, r.mentions, o.retention_alert_details_days
+FROM timeline_entries e
+JOIN thread_replies r ON r.org_id = e.org_id AND r.alert_group_id = e.alert_group_id
+    AND r.event = e.event AND e.event_seq = ANY(r.event_seqs)
+JOIN organizations o ON o.id = r.org_id
+JOIN destinations d ON d.org_id = r.org_id AND d.id = r.destination_id
+WHERE e.org_id = $1 AND e.alert_group_id = $2
+  AND e.public_id = $3::text AND e.event = $4::text
+  AND (r.event <> 'paged' OR (d.type = $5::text AND d.deleted_at IS NULL
+      AND ($6::text = '' OR d.public_id = $6::text)))
+ORDER BY (r.event_data ? e.event_seq::text) DESC NULLS LAST,
+         (r.event_data -> e.event_seq::text ->> 'notice' = 'true') DESC NULLS LAST, r.id
+LIMIT 1
+`
+
+type GetThreadPreviewParams struct {
+	OrgID           int64
+	AlertGroupID    int64
+	TimelineEntryID string
+	Event           string
+	Channel         string
+	Destination     string
+}
+
+type GetThreadPreviewRow struct {
+	Seq                       int64
+	Matches                   int64
+	EventData                 []byte
+	Fingerprints              []string
+	Mentions                  []string
+	RetentionAlertDetailsDays int64
+}
+
+// Resolve the public Timeline ID against this group and lifecycle event.
+// The private event sequence identifies the member within a collected reply.
+// Page text belongs to its Destination. Reject ambiguous channel matches.
+func (q *Queries) GetThreadPreview(ctx context.Context, arg GetThreadPreviewParams) (GetThreadPreviewRow, error) {
+	row := q.db.QueryRow(ctx, getThreadPreview,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.TimelineEntryID,
+		arg.Event,
+		arg.Channel,
+		arg.Destination,
+	)
+	var i GetThreadPreviewRow
+	err := row.Scan(
+		&i.Seq,
+		&i.Matches,
+		&i.EventData,
+		&i.Fingerprints,
+		&i.Mentions,
+		&i.RetentionAlertDetailsDays,
+	)
+	return i, err
 }
 
 const hasProfileProjection = `-- name: HasProfileProjection :one
@@ -854,6 +952,89 @@ func (q *Queries) ListAlertsByFingerprint(ctx context.Context, arg ListAlertsByF
 			&i.Labels,
 			&i.Annotations,
 			&i.StartsAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLegacyThreadAlerts = `-- name: ListLegacyThreadAlerts :many
+SELECT e.event_seq::bigint AS seq, a.fingerprint, m.alert_id, m.episode, i.public_id AS integration_public_id,
+       a.labels, m.annotations, m.starts_at, a.generator_url,
+       (a.episode = m.episode AND a.last_seen_at <= e.at AND a.updated_at <= e.at AND m.state <> 'moved'
+        AND cardinality(array_positions(e.fingerprints, a.fingerprint)) = 1)::boolean AS unchanged,
+       count(*) OVER (PARTITION BY e.event_seq, a.fingerprint)::bigint AS matches
+FROM timeline_entries e
+JOIN alert_group_alerts m ON m.org_id = e.org_id AND m.alert_group_id = e.alert_group_id
+JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
+JOIN integrations i ON i.org_id = a.org_id AND i.id = a.integration_id
+WHERE e.org_id = $1 AND e.alert_group_id = $2 AND e.event = $3
+  AND e.event_seq = ANY($4::bigint[]) AND e.at >= $5
+  AND m.joined_at <= e.at AND e.event <> 'snooze_ended'
+  AND a.fingerprint = ANY(e.fingerprints) AND a.fingerprint = ANY($6::text[])
+ORDER BY e.event_seq, m.id
+`
+
+type ListLegacyThreadAlertsParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	Event        pgtype.Text
+	Seqs         []int64
+	Since        time.Time
+	Fingerprints []string
+}
+
+type ListLegacyThreadAlertsRow struct {
+	Seq                 int64
+	Fingerprint         string
+	AlertID             int64
+	Episode             int64
+	IntegrationPublicID string
+	Labels              []byte
+	Annotations         []byte
+	StartsAt            time.Time
+	GeneratorUrl        pgtype.Text
+	Unchanged           bool
+	Matches             int64
+}
+
+// Prove uniqueness before testing freshness. A moved or superseded Alert
+// must not make another Integration's Alert appear unambiguous. The time
+// of receipt alone cannot detect changes made later by an ingest worker.
+// A previous Snooze end can identify an Alert that has already resolved.
+func (q *Queries) ListLegacyThreadAlerts(ctx context.Context, arg ListLegacyThreadAlertsParams) ([]ListLegacyThreadAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listLegacyThreadAlerts,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Event,
+		arg.Seqs,
+		arg.Since,
+		arg.Fingerprints,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLegacyThreadAlertsRow{}
+	for rows.Next() {
+		var i ListLegacyThreadAlertsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.Fingerprint,
+			&i.AlertID,
+			&i.Episode,
+			&i.IntegrationPublicID,
+			&i.Labels,
+			&i.Annotations,
+			&i.StartsAt,
+			&i.GeneratorUrl,
+			&i.Unchanged,
+			&i.Matches,
 		); err != nil {
 			return nil, err
 		}

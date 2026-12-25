@@ -139,6 +139,9 @@ var controls = map[string][]string{
 
 func settingAllowed(kind, key string) bool {
 	if kind == "thread" {
+		if key == "links_enabled" || key == "placement" {
+			return true
+		}
 		kind = "alerts"
 	}
 	return key == "enabled" || slices.Contains(controls[kind], key)
@@ -227,7 +230,7 @@ func validateValue(kind, key string, v any, path string) error {
 			}
 		}
 		return nil
-	case "enabled", "show_time", "show_number", "show_title", "show_resolved", "bold", "bold_names", "repeat", "inherit_exclusions":
+	case "enabled", "links_enabled", "show_time", "show_number", "show_title", "show_resolved", "bold", "bold_names", "repeat", "inherit_exclusions":
 		_, valid = v.(bool)
 		if kind == "heading" && key == "enabled" && v == false {
 			return invalid(path, "The Heading must remain visible.")

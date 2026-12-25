@@ -357,6 +357,8 @@ func TestDestinationChainPlay(t *testing.T) {
 	e.notify("source", "first notification")
 	group := e.groupOf("play")
 	e.root(e.number(group))
+	// Marking the first Publication renders the Root again after the delivery commits.
+	(&routingTeams{mm: e.mm}).published(group)
 	// The configuration above may have queued a separate re-render of the new Root message.
 	(&compact{mm: e.mm}).settled()
 	beforeMetrics = playMetrics()

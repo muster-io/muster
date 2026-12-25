@@ -5,6 +5,7 @@ package delivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -861,5 +862,75 @@ func TestAttachDuringReply(t *testing.T) {
 				t.Fatalf("the attached reply should target %q: %+v", anchor, r)
 			}
 		})
+	}
+}
+
+type batchRenderer struct {
+	stubRenderer
+	views *[]delivery.ReplyView
+}
+
+func (r batchRenderer) Reply(ctx context.Context, db messages.DBTX, v delivery.ReplyView, g delivery.GroupView) (delivery.Message, error) {
+	*r.views = append(*r.views, v)
+	return r.stubRenderer.Reply(ctx, db, v, g)
+}
+
+func TestThreadMixedWriters(t *testing.T) {
+	for _, old := range []int64{3, 4, 5} {
+		e := published(t)
+		g := e.group(groups.StatusFiring, "a")
+		e.enqueue(t, g, groups.System, alertsAdded(2, groups.StatusFiring, "base"))
+		e.round(t)
+		var views []delivery.ReplyView
+		e.w.Renderer = batchRenderer{views: &views}
+		for seq := int64(3); seq <= 5; seq++ {
+			event := alertsAdded(seq, groups.StatusFiring, "equal")
+			if seq != old {
+				event.Thread = &messages.ThreadEventData{Version: 1, Seq: seq, Event: string(event.Event), Alerts: []messages.SourceAlert{{AlertID: seq}}}
+			}
+			e.enqueue(t, g, groups.System, event)
+		}
+		e.business.Set(business0.Add(60 * time.Second))
+		e.round(t)
+		if len(views) != 1 || !slices.Equal(views[0].EventSeqs, []int64{3, 4, 5}) || !slices.Equal(views[0].Fingerprints, []string{"equal"}) || views[0].DetailsSince.IsZero() {
+			t.Fatalf("mixed batch %+v", views)
+		}
+		var bySeq map[int64]messages.ThreadEventData
+		if err := json.Unmarshal(views[0].EventData, &bySeq); err != nil || len(bySeq) != 2 || bySeq[old].Seq != 0 {
+			t.Fatalf("old=%d data=%s: %v", old, views[0].EventData, err)
+		}
+		for seq, v := range bySeq {
+			if v.Seq != seq || v.Alerts[0].AlertID != seq {
+				t.Fatalf("wrong sequence %d: %+v", seq, v)
+			}
+		}
+		if calls := e.replies(); len(calls) != 2 || calls[1].Loudness != groups.Loud {
+			t.Fatalf("notification changed: %+v", calls)
+		}
+	}
+}
+
+func TestProfileThreadCompactPointer(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		e, _, _ := publishedWindowed(t)
+		e.business.Set(business0.Add(11 * time.Minute))
+		e.rec.Script(deliverytest.MethodPublish, publishedAs("m2", "t-2"))
+		e.acknowledged(t, 2)
+		renderer := &messages.Renderer{}
+		if active {
+			renderer.SetPinnedPresentations(func(context.Context, messages.DBTX, int64) (*messages.Presentation, error) { return nil, nil })
+		}
+		e.w.Renderer = delivery.MessageRenderer{Renderer: renderer}
+		e.round(t)
+		calls := e.rec.Calls()
+		if callMethods(calls) != "publish,reply" {
+			t.Fatalf("calls %s", callMethods(calls))
+		}
+		reply := calls[1]
+		if reply.Loudness != groups.Quiet || len(reply.Mentions) != 0 || len(reply.Message.Buttons) != 0 || !strings.Contains(textOf(reply), "https://chat.example.org/m/m2") ||
+			active && (len(reply.Message.Blocks) != 1 || reply.Message.Blocks[0].Source != messages.Republication) ||
+			!active && len(reply.Message.Blocks) != 0 {
+			t.Fatalf("active=%t: %+v", active, reply)
+		}
 	}
 }

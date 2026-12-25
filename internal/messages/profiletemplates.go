@@ -16,17 +16,37 @@ import (
 	"github.com/muster-io/muster/internal/templates"
 )
 
-// A Thread inherits its resolved Alert settings, not the visibility of
-// unrelated root blocks. Keep the original IDs for the editor.
+// Resolve the same Alert and Link settings before selecting data, reading
+// rules or rendering. An Ack Timeout hides the Alert list, but its links
+// still use the Thread's eligibility and exclusion settings.
 func (in ProfileRequest) withThread() ProfileRequest {
-	if in.Event != EventAlertsAdded {
+	if !threadRows(in.Event) && in.Event != EventAckTimeout {
 		return in
 	}
 	in.Blocks = slices.Clone(in.Blocks)
 	for i, b := range in.Blocks {
-		if b.Kind == "alerts" {
+		switch {
+		case b.Kind == "alerts":
+			if len(b.Settings) > 0 {
+				settings := maps.Clone(b.Settings)
+				delete(settings, "enabled")
+				maps.Copy(settings, in.Thread)
+				in.Thread = settings
+			}
 			in.Blocks[i].Settings = in.Thread
-		} else {
+		case b.Kind == "links":
+			values := maps.Clone(b.Settings)
+			if values == nil {
+				values = map[string]any{}
+			}
+			if enabled, ok := in.Thread["links_enabled"].(bool); ok {
+				values["enabled"] = enabled
+			}
+			if placement, ok := in.Thread["placement"]; ok {
+				values["placement"] = placement
+			}
+			in.Blocks[i].Settings = values
+		case in.Event != EventAckTimeout:
 			in.Blocks[i].Settings = map[string]any{"enabled": false}
 		}
 	}
@@ -115,7 +135,11 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 				continue
 			}
 			start := r.real.Now()
-			text, err := r.execute(TemplateLine, source, SafeLine(alertData(a, loc), group, in.Format))
+			rowGroup := group
+			if a.threadValues != nil {
+				rowGroup = a.threadValues.Group
+			}
+			text, err := r.execute(TemplateLine, source, SafeLine(alertData(a, loc), rowGroup, in.Format))
 			if in.attempt != nil {
 				observe(TemplateLine, r.real.Now().Sub(start))
 			}
@@ -141,7 +165,7 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 			slot = "thread_line"
 		}
 		blockID := b.ID
-		if in.attempt != nil && in.attempt.src.presentation.Line != "" {
+		if in.Event != EventAlertsAdded && in.attempt != nil && in.attempt.src.presentation.Line != "" {
 			blockID = ""
 		}
 		in.result(section, blockID, slot, source, failed)
@@ -152,7 +176,11 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 	builtin := BuiltinSource(TemplateAckTimeoutNotice, src.Route.Language)
 	source := cmp.Or(deref(in.AckTimeoutNotice), builtin)
 	data := SafeData(r.data(src), in.Format)
+	start := r.real.Now()
 	text, err := r.execute(TemplateAckTimeoutNotice, source, data)
+	if in.attempt != nil {
+		observe(TemplateAckTimeoutNotice, r.real.Now().Sub(start))
+	}
 	failed := err != nil
 	if failed && source != builtin {
 		text, err = r.execute(TemplateAckTimeoutNotice, builtin, data)
@@ -160,7 +188,10 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 	if err != nil {
 		text = Escaper(in.Format)(T(src.Route.Language, "link.open", nil))
 	}
-	text = Neutralize(templates.StripTokens(text))
+	if in.attempt == nil {
+		text = templates.StripTokens(text)
+	}
+	text = Neutralize(text)
 	section := ProfileSection{ID: id, Block: ProfileBlock{ID: id, Kind: "custom_text", Text: text, Format: string(in.Format)}}
 	section.rendered(text)
 	if source != builtin {
@@ -178,8 +209,12 @@ func (src *Source) profileLabelAllowed(markup Markup, kind, key string) bool {
 		return true
 	}
 	labels := profileLabels{exclusions: p.Exclusions}
+	return labels.allowedIn(p.Channels[channelName(markup)].Blocks, kind, key)
+}
+
+func (labels profileLabels) allowedIn(blocks []messageprofiles.Block, kind, key string) bool {
 	matched := false
-	for _, b := range p.Channels[channelName(markup)].Blocks {
+	for _, b := range blocks {
 		if b.Kind == kind && b.Settings["enabled"] != false {
 			matched = true
 			if !labels.allowed(b.Settings, key) {

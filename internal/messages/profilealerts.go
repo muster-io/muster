@@ -107,6 +107,19 @@ func (p profileLabels) alertLabels(s map[string]any, alert SourceAlert, mode str
 	switch {
 	case instance:
 		add(p.src.InstanceLabels)
+		// Prefer a distinguishing pair from the captured Alert over a
+		// shared Route label. Explicit selections keep their own order.
+		if len(labels) == 0 && mode == "distinguishing" && s["label_priority"] == nil && p.data.addedCommon != nil {
+			for _, key := range slices.Sorted(maps.Keys(alert.Labels)) {
+				if value, ok := p.data.addedCommon[key]; ok && value == alert.Labels[key] {
+					continue
+				}
+				add([]string{key})
+				if len(labels) != 0 {
+					break
+				}
+			}
+		}
 		if len(labels) == 0 {
 			add(selected)
 		}

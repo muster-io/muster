@@ -108,11 +108,22 @@ func (s *Service) Evaluate(ctx context.Context, db DBTX, in Input) ([]Link, erro
 // Selection distinguishes all current rules (nil IDs, draft only) from an
 // empty selection. Preview never records metrics or touches live error state.
 type Selection struct {
+	// Batch is private to one collected reply with a single pinned selection.
+	Batch   *Batch
 	IDs     []string
 	Preview bool
 	// Owners supplies missing label values outside the template sample.
 	// Resolve only the scope keys of selected, matching rules, together.
 	Owners func([]string) (map[string][]LabelOwner, error)
+}
+
+// Batch shares only the selected definitions and the per-render Lookup
+// budget. Matchers, Alert owners and template values belong to each event.
+type Batch struct {
+	service *Service
+	ids     []string
+	rules   []Rule
+	env     templates.Env
 }
 
 // LabelOwner supplies .Labels for one distinct value of a scope key.
@@ -161,9 +172,22 @@ func (s *Service) EvaluateProfile(ctx context.Context, db DBTX, in Input, select
 
 func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selection Selection) (ProfileResult, error) {
 	q := s.q(db)
-	rules, err := s.selectedRules(ctx, q, selection.IDs)
-	if err != nil {
-		return ProfileResult{}, err
+	batch := selection.Batch
+	if batch == nil {
+		batch = &Batch{}
+	}
+	if batch.service == nil {
+		rules, err := s.selectedRules(ctx, q, selection.IDs)
+		if err != nil {
+			return ProfileResult{}, err
+		}
+		*batch = Batch{service: s, ids: slices.Clone(selection.IDs), rules: rules, env: s.newLookups(ctx, q).env()}
+	} else if batch.service != s || (batch.ids == nil) != (selection.IDs == nil) || !slices.Equal(batch.ids, selection.IDs) {
+		return ProfileResult{}, errors.New("Link rule selection changed inside one Thread reply")
+	}
+	rules := batch.rules
+	if selection.Batch != nil {
+		rules = slices.Clone(rules)
 	}
 	common := map[string]string(in.Data.CommonLabels)
 	rules = slices.DeleteFunc(rules, func(r Rule) bool { return !matchers.All(r.compiled, common) })
@@ -176,13 +200,14 @@ func (s *Service) evaluateRules(ctx context.Context, db DBTX, in Input, selectio
 			}
 		}
 		if len(keys) > 0 {
+			var err error
 			owners, err = selection.Owners(slices.Sorted(maps.Keys(keys)))
 			if err != nil {
 				return ProfileResult{}, err
 			}
 		}
 	}
-	env := s.newLookups(ctx, q).env()
+	env := batch.env
 	var out ProfileResult
 	for _, r := range rules {
 		links, err := s.ruleLinks(r, env, in.Data, owners[r.Scope.Label], selection.Preview)

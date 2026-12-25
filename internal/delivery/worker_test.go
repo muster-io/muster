@@ -172,6 +172,7 @@ type (
 		withheldReason *string
 	}
 	fakeReply struct {
+		data                      []byte
 		id, delivery, group, dest int64
 		event                     string
 		seqs                      []int64
@@ -658,7 +659,7 @@ func (f *fakeDB) InsertThreadReply(_ context.Context, arg dbgen.InsertThreadRepl
 		return err
 	}
 	f.replies = append(f.replies, &fakeReply{id: f.id(), delivery: arg.DeliveryID, group: arg.AlertGroupID,
-		dest: arg.DestinationID, event: arg.Event, seqs: arg.EventSeqs, loudness: arg.Loudness, mentions: arg.Mentions,
+		dest: arg.DestinationID, event: arg.Event, seqs: arg.EventSeqs, data: arg.EventData, loudness: arg.Loudness, mentions: arg.Mentions,
 		fingerprints: arg.Fingerprints, state: arg.State, next: arg.Due, created: arg.Now, page: arg.PageID.Int64,
 		pagedUsers: arg.PagedUserIds, pageSource: arg.PageSource.String})
 	return nil
@@ -673,6 +674,18 @@ func (f *fakeDB) CollectAlerts(_ context.Context, arg dbgen.CollectAlertsParams)
 	for _, r := range f.replies {
 		if r.delivery == arg.DeliveryID && r.state == "collecting" {
 			r.seqs = append(r.seqs, arg.EventSeqs...)
+			if arg.EventData != nil {
+				data := map[string]json.RawMessage{}
+				if len(r.data) > 0 {
+					if err := json.Unmarshal(r.data, &data); err != nil {
+						return false, err
+					}
+				}
+				if err := json.Unmarshal(arg.EventData, &data); err != nil {
+					return false, err
+				}
+				r.data, _ = json.Marshal(data)
+			}
 			for _, fp := range arg.Fingerprints {
 				if !slices.Contains(r.fingerprints, fp) {
 					r.fingerprints = append(r.fingerprints, fp)
@@ -691,7 +704,7 @@ func (f *fakeDB) CollectAlerts(_ context.Context, arg dbgen.CollectAlertsParams)
 		}
 	}
 	f.replies = append(f.replies, &fakeReply{id: f.id(), delivery: arg.DeliveryID, group: arg.AlertGroupID,
-		dest: arg.DestinationID, event: "alerts_added", seqs: arg.EventSeqs, loudness: arg.Loudness,
+		dest: arg.DestinationID, event: "alerts_added", seqs: arg.EventSeqs, data: arg.EventData, loudness: arg.Loudness,
 		mentions: arg.Mentions, fingerprints: arg.Fingerprints, state: "collecting", next: arg.Due, created: arg.Now})
 	return true, nil
 }
@@ -1465,7 +1478,7 @@ func (f *fakeDB) GetLeasedReply(_ context.Context, arg dbgen.GetLeasedReplyParam
 	}
 	d, ds, g := f.delivery(r.delivery), f.dests[r.dest], f.groups[r.group]
 	return dbgen.GetLeasedReplyRow{ID: r.id, DeliveryID: r.delivery, AlertGroupID: r.group, Event: r.event,
-		EventSeqs: r.seqs, Loudness: r.loudness, Mentions: r.mentions, Fingerprints: r.fingerprints,
+		EventSeqs: r.seqs, EventData: r.data, RetentionAlertDetailsDays: 90, Loudness: r.loudness, Mentions: r.mentions, Fingerprints: r.fingerprints,
 		Attempts: r.attempts, MessageID: txt(d.messageID), ThreadState: d.threadState, ThreadAnchorID: txt(d.anchorID),
 		ThreadChainLastID: txt(d.chainLastID), RepublishedAfterDelete: d.republished,
 		PublicationStartedAt: tz(d.started), DestinationID: ds.id,

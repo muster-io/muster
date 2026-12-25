@@ -353,6 +353,37 @@ func TestPages(t *testing.T) {
 	eventually(t, "the escalation entries", func() bool {
 		return slices.Equal(sortedCopy(e.pageEntries(g, "paged", "page_not_delivered")), want)
 	})
+	// A TE from the real Timeline selects the original Page of the Team.
+	// Previews use the same body in either language without live Mentions.
+	type previewPageEntry struct {
+		ID, Event string
+		Paged     []struct{ Login string } `json:"paged_users"`
+	}
+	var timeline struct{ Items []previewPageEntry }
+	decode(t, api.do(http.MethodGet, "/api/v1/alert-groups/"+g+"/timeline?kind=escalation&order=asc&limit=200", ""), &timeline)
+	var selected string
+	for _, v := range timeline.Items {
+		if v.Event == "paged" && len(v.Paged) == 1 && v.Paged[0].Login == "petr" {
+			selected = v.ID
+		}
+	}
+	if selected == "" {
+		t.Fatal("missing Page Timeline ID")
+	}
+	pageDraft := profileJSON{"event": "paged", "channel": "mattermost", "alert_group_id": g, "timeline_entry_id": selected, "destination_id": dests["payments-notice"],
+		"document": readBuiltinProfiles(t, api)["compact"]["document"]}
+	for lang, wantText := range map[string]string{"en": payments, "ru": "Призыв не доставлен: у @petr нет связанного аккаунта Mattermost\nЦепочка команды payments · Дежурный payments Main · обычно"} {
+		pageDraft["language"] = lang
+		out := api.json(http.MethodPost, profilePreviews, draftJSON(t, pageDraft), http.StatusOK)
+		event := out["thread_event"].(profileJSON)
+		if strings.ReplaceAll(event["notice"].(string), zeroWidth, "") != wantText || event["timeline_entry_id"] != selected || event["buttons"] != nil || event["degraded"] != false || !strings.Contains(out["output"].(string), "payments Main") {
+			t.Fatalf("wrong Page preview %s: %v", lang, out)
+		}
+	}
+	pageDraft["destination_id"] = dests["infra-notice"]
+	if a := api.do(http.MethodPost, profilePreviews, draftJSON(t, pageDraft)); a.status != http.StatusNotFound {
+		t.Fatalf("wrong Page recipient: %d %s", a.status, a.body)
+	}
 	advance(t, rep, 600)
 	eventually(t, "the important Page", func() bool {
 		return e.countIn("ch-infra-notice", "important, again in 5 min") == 1

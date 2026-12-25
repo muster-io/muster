@@ -760,6 +760,7 @@ export * from './testStepExtracted';
 export * from './testStepName';
 export * from './textBlock';
 export * from './theme';
+export * from './threadPresentation';
 export * from './timelineActor';
 export * from './timelineAlertsEntry';
 export * from './timelineAlertsEntryKind';

@@ -96,7 +96,7 @@ func New(cfg Config) *Service {
 		restamp: cfg.Restamp, queries: newQueries, classifier: teams.NewClassifier(cfg.OrgID),
 		classify: classifyQueries, attachMax: AttachMax}
 	s.d = &dispatcher{orgID: cfg.OrgID, clock: cfg.Business, log: cfg.Log, audit: cfg.Audit,
-		routeIDs: s.routePublicID}
+		routeIDs: s.routePublicID, captureThreads: cfg.Development}
 	return s
 }
 
@@ -154,17 +154,19 @@ func (s *Service) AlertChanges(ctx context.Context, tx ingestdb.DBTX, changes []
 
 // alertRow is an Alert as grouping reads it.
 type alertRow struct {
-	ID            int64
-	IntegrationID int64
-	Fingerprint   string
-	Labels        map[string]string
-	Annotations   map[string]string
-	Conflicts     []string
-	Firing        bool
-	StartsAt      time.Time
-	Episode       int64
-	RouteID       int64
-	Severity      organization.SeverityLevel
+	ID                                int64
+	IntegrationID                     int64
+	IntegrationPublicID, GeneratorURL string
+	EndedAt                           *time.Time
+	Fingerprint                       string
+	Labels                            map[string]string
+	Annotations                       map[string]string
+	Conflicts                         []string
+	Firing                            bool
+	StartsAt                          time.Time
+	Episode                           int64
+	RouteID                           int64
+	Severity                          organization.SeverityLevel
 	// noTeams says that the Alert fired in this Snapshot and that routing recorded no Team and no value of the Team
 	// label that names no Team on it, in this transaction and under the shared lock of the evaluation of the Teams,
 	// which it holds until the commit: the Teams the Alert brings are known to be none without reading them.
@@ -374,6 +376,7 @@ func (e *engine) loadAlerts(ctx context.Context, ids []int64, fired map[int64]bo
 	}
 	for _, r := range rows {
 		a := &alertRow{ID: r.ID, IntegrationID: r.IntegrationID, Fingerprint: r.Fingerprint,
+			IntegrationPublicID: r.IntegrationPublicID, GeneratorURL: r.GeneratorUrl.String,
 			Conflicts: r.StaticLabelConflicts, Firing: r.Status == "firing", StartsAt: r.StartsAt.UTC(),
 			Episode: r.Episode, RouteID: r.RouteID.Int64, Severity: severityOf(r.SeverityLevel),
 			noTeams: r.NoTeams && fired[r.ID]}

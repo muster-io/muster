@@ -99,6 +99,13 @@ func TestUpgradeMigrations(t *testing.T) {
 				generation != (want >= 92) || observed != (want >= 92) {
 				t.Fatalf("schema %d template causes=%t attempts=%t results=%t projections=%t generation=%t observed=%t: %v", want, causes, attempts, results, projections, generation, observed, err)
 			}
+			var threadColumns int
+			if err := d.Pool.QueryRow(t.Context(), `SELECT count(*) FROM pg_attribute
+                WHERE (attrelid, attname) IN (('thread_replies'::regclass,'event_data'),('timeline_entries'::regclass,'thread_notice'))
+                  AND atttypid='jsonb'::regtype AND NOT attnotnull AND NOT attisdropped`).Scan(&threadColumns); err != nil ||
+				want >= 93 && threadColumns != 2 || want < 93 && threadColumns != 0 {
+				t.Fatalf("schema %d thread columns=%d: %v", want, threadColumns, err)
+			}
 			expected := 2 * (min(want, 89) - baselineSchema)
 			if err != nil || profiles != (want >= 88) || choices != (want >= 89) || validated != expected {
 				t.Fatalf("schema %d: profiles=%t route columns=%t validated=%d: %v", want, profiles, choices, validated, err)

@@ -29,15 +29,26 @@ const (
 
 type profileRuleStore struct {
 	draftRuleStore
-	rules []linkdb.ListLinkRulesRow
-	host  string
+	rules    []linkdb.ListLinkRulesRow
+	host     string
+	prodOnly bool
 }
 
 func (s *profileRuleStore) GetLookupCells(_ context.Context, p linkdb.GetLookupCellsParams) ([]byte, error) {
+	if p.Name == "grafana" && p.Key == "prod" {
+		return json.Marshal(map[string]string{"address": s.host, "datasource_uid": "metrics"})
+	}
 	if p.Name != "hosts" || p.Key != "prod" {
 		return nil, fmt.Errorf("unexpected lookup %s %s", p.Name, p.Key)
 	}
 	return json.Marshal(map[string]string{"address": s.host})
+}
+
+func (s *profileRuleStore) ListLinkRuleMatchers(context.Context, linkdb.ListLinkRuleMatchersParams) ([]linkdb.ListLinkRuleMatchersRow, error) {
+	if s.prodOnly {
+		return []linkdb.ListLinkRuleMatchersRow{{LinkRuleID: 1, Label: "cluster", Op: "=", Value: "prod"}}, nil
+	}
+	return nil, nil
 }
 
 func (s *profileRuleStore) ListLinkRules(_ context.Context, p linkdb.ListLinkRulesParams) ([]linkdb.ListLinkRulesRow, error) {

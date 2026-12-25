@@ -19,6 +19,7 @@ import (
 // ProfileRequest selects the same explicit samples as previewTemplate. A draft
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
+	TimelineEntryID, DestinationID string
 	PreviewRequest
 	Blocks           []messageprofiles.Block
 	Event            string
@@ -40,6 +41,7 @@ type ProfileSection struct {
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
 type ProfilePreview struct {
+	ThreadEvent    *ThreadPresentation
 	Sample, Output string
 	Sections       []ProfileSection
 	Message        Message
@@ -53,7 +55,6 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			return ProfilePreview{}, err
 		}
 	}
-	in = in.withThread()
 	var src *Source
 	var set settings
 	var data profileData
@@ -88,12 +89,9 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		default:
 			src = r.example(set)
 		}
-		if err == nil && in.Event == EventAckTimeout {
-			if in.AlertGroupID != "" {
-				return r.readRenderAlerts(ctx, tx, src, false)
-			}
-			legacySnapshotOrder(src)
-			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
+		if err == nil && ThreadSupported(in.Event) {
+			res, err = r.previewThread(ctx, tx, src, in, set, res)
+			return err
 		}
 		withLinks := in.Event == "" && linkBlock(in.Blocks) >= 0
 		if err == nil && withLinks && src.ID == 0 {
@@ -116,6 +114,9 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	})
 	if err != nil {
 		return ProfilePreview{}, err
+	}
+	if res.ThreadEvent != nil {
+		return res, nil
 	}
 	src.Route.Language = language(cmp.Or(in.Language, src.Route.Language))
 	// The frame supplies the same status and unsigned actions as C-38.
@@ -141,9 +142,7 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 	for i, b := range in.Blocks {
 		section := profileSection(b, m, in.Format, in.Event)
 		switch {
-		case in.Event == EventAckTimeout && i == 0:
-			section = r.profileNotice(src, in, b.ID)
-		case in.Event == EventAlertsAdded && b.Kind == "alerts":
+		case in.Event == EventAlertsAdded && (b.Kind == "alerts" || b.Kind == "links"):
 			section = profileSection(b, m, in.Format, "")
 		case in.Event == "" && b.Settings["enabled"] != false && b.Kind != "alerts" && b.Settings["template"] != nil:
 			section = r.profileTemplate(&sample, m, &in, i)
@@ -153,9 +152,9 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 	if in.Event == "" || in.Event == EventAlertsAdded {
 		res.profileContent(src, in, data, set, r.GroupURL(src.PublicID))
 		r.profileLines(&res, src, in, data)
+		res.bindLinks(src, in, data)
 	}
 	if in.Event == "" {
-		res.bindLinks(src, in, data)
 		res.service(src, in.Blocks, in.Format)
 	}
 	var lines []string

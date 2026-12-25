@@ -22,6 +22,9 @@ type profileData struct {
 	firing, resolved    int64
 	labels, annotations map[string]profileAggregate
 	rows                []SourceAlert
+	// Group pairs at the time a single new Alert joined. Separate from
+	// the aggregates, which always describe the eligible event rows.
+	addedCommon map[string]string
 }
 
 type profileAggregate struct {

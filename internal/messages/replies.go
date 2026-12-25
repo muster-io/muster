@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -53,6 +54,10 @@ var windowCauses = []string{"window_ended", "window_closed", "window_deleted"}
 // Fallback with its detail, and what to run once the transaction of the render committed — the counter and the log
 // line of a failure — is handed to After, or run at once when After is nil.
 type ReplyInput struct {
+	Page         *PageInput
+	EventSeqs    []int64
+	EventData    []byte
+	DetailsSince time.Time
 	Event        string
 	Seq          int64
 	Fingerprints []string
@@ -65,6 +70,19 @@ type ReplyInput struct {
 
 // Reply renders the Thread reply in of the Alert Group groupID, reading through db.
 func (r *Renderer) Reply(ctx context.Context, db DBTX, groupID int64, in ReplyInput) (Message, error) {
+	if r.pinned != nil && (len(in.EventSeqs) > 0 || !in.DetailsSince.IsZero() || len(in.EventData) > 0 || in.Page != nil) {
+		src, err := r.loadGroup(ctx, db, groupID)
+		if err != nil {
+			return Message{}, err
+		}
+		// A pre-upgrade group can still be waiting for its presentation.
+		// Keep the notice, including any prepared body, without guessing
+		// display rules or looking up the current Alert by fingerprint.
+		if src.presentation == nil {
+			src.presentation = &Presentation{}
+		}
+		return r.queuedThread(ctx, db, src, in)
+	}
 	if in.Event == EventAckTimeout {
 		return r.ackTimeoutNotice(ctx, db, groupID, in)
 	}
@@ -257,11 +275,13 @@ func (r *Renderer) ackTimeoutNotice(ctx context.Context, db DBTX, groupID int64,
 	}
 	lang, markup := language(src.Route.Language), cmp.Or(in.Markup, MarkupPlain)
 	if p := src.presentation; p != nil && !p.Unreadable {
-		set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, p.Channels[channelName(markup)].Blocks, false)
+		ch := p.Channels[channelName(markup)]
+		thread := ProfileRequest{Event: EventAckTimeout, Blocks: ch.Blocks, Thread: ch.Thread}.withThread()
+		thread.links, err = r.threadLinks(ctx, db, profileLabels{src: src}, thread, false)
 		if err != nil {
 			return Message{}, err
 		}
-		src.Links = set.shared(src, markup)
+		src.Links = thread.threadCaptions(p.Exclusions)
 	}
 	builtin := BuiltinSource(TemplateAckTimeoutNotice, lang)
 	source := cmp.Or(deref(src.Route.AckTimeoutNotice), builtin)

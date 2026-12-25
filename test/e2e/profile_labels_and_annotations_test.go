@@ -128,6 +128,41 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	linkSettings := profileJSON{"rules": []string{link["id"].(string)}, "placement": "label"}
 	blocks = append(blocks, block("AK", "links", linkSettings))
 	draft["document"].(profileJSON)["blocks"] = blocks
+	checkThread := func(id string) {
+		t.Helper()
+		root := preview(id)
+		draft["event"] = "alerts_added"
+		reply := preview(id)
+		delete(draft, "event")
+		for _, field := range []string{"firing_count", "resolved_count"} {
+			if root[8][field] != reply[8][field] {
+				t.Fatalf("Thread count %s %v / %v", field, root[8], reply[8])
+			}
+		}
+		before, after := root[8]["rows"].([]any), reply[8]["rows"].([]any)
+		if len(before) != len(after) {
+			t.Fatalf("Thread rows %v / %v", before, after)
+		}
+		for i, row := range before {
+			for _, field := range []string{"fingerprint", "integration_id", "episode"} {
+				if row.(profileJSON)[field] != after[i].(profileJSON)[field] {
+					t.Fatalf("Thread identity %v / %v", before, after)
+				}
+			}
+		}
+		// A value in a singleton can have its first inline occurrence
+		// in a Root Labels block. Only the Thread's Alerts block remains.
+		urls := func(section profileJSON) []string {
+			var hrefs []string
+			for _, raw := range section["links"].(profileJSON)["items"].([]any) {
+				hrefs = append(hrefs, raw.(profileJSON)["href"].(string))
+			}
+			return hrefs
+		}
+		if !reflect.DeepEqual(urls(root[9]), urls(reply[9])) {
+			t.Fatalf("Thread URLs %v / %v", root[9], reply[9])
+		}
+	}
 	check := func(episode float64, note string) {
 		t.Helper()
 		s := preview(group)
@@ -195,6 +230,7 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	firstAlert = alert("Pods", "same", "pod-a", "again", start.Add(2*time.Minute))
 	send(c.integration, "Pods", firstAlert)
 	check(2, "again")
+	checkThread(group)
 	c.settled()
 	if text := c.root(c.number(group)).attachment(t).Text; strings.Count(text, "pod-a") != 1 || strings.Count(text, "pod-b") != 1 || strings.Contains(text, "~~pod-") {
 		t.Fatalf("Compact repeated a superseded membership: %s", text)
@@ -212,6 +248,7 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 	} else if items := s[9]["links"].(profileJSON)["items"].([]any); len(items) != 1 || items[0].(profileJSON)["href"] != "https://pods.example.org/pod-b" {
 		t.Fatalf("moved Alert contributed a link: %v", items)
 	}
+	checkThread(group)
 	linkSettings["enabled"] = false
 
 	// Two active Alerts agree. Only the resolved Alert, outside the limit,
@@ -279,6 +316,18 @@ func TestProfileLabelsAndAnnotations(t *testing.T) {
 		}
 	}
 	checkOldest(group, "first", 1)
+	checkThread(group)
+	// Thread link visibility is independent of the Root. The same query
+	// must supply Source and both label rules before any selected event.
+	linkSettings["enabled"] = false
+	draft["document"].(profileJSON)["thread"] = profileJSON{"links_enabled": true}
+	for _, event := range []string{"alerts_added", "alert_replaced", "reopened", "snooze_ended", "resolved"} {
+		draft["event"] = event
+		checkOldest(group, "first", 1)
+	}
+	delete(draft, "event")
+	delete(draft["document"].(profileJSON), "thread")
+	linkSettings["enabled"] = true
 	draft["stored_snapshot_id"] = snapshot
 	checkOldest("", "first", 0)
 	delete(draft, "stored_snapshot_id")

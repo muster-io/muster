@@ -10,8 +10,10 @@ import type { MessageProfilePreviewThread } from './messageProfilePreviewThread'
 import type { ProfilePreviewSection } from './profilePreviewSection';
 import type { ProfileSources } from './profileSources';
 import type { ServiceBlock } from './serviceBlock';
+import type { ThreadPresentation } from './threadPresentation';
 
 export interface MessageProfilePreview {
+  thread_event?: ThreadPresentation;
   /** Mandatory notices before the buttons when the Service block is absent or hidden. */
   required_service?: ServiceBlock;
   blocks: MessageBlock[];

@@ -3,7 +3,13 @@
 
 package groups
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+
+	"github.com/muster-io/muster/internal/groups/dbgen"
+	msg "github.com/muster-io/muster/internal/messages"
+)
 
 // Event is a lifecycle event (C-09.FR-22, C-10.FR-15, C-17.FR-11): the name a Timeline entry carries.
 type Event string
@@ -315,3 +321,35 @@ const (
 	ReasonNewAlerts     = "New Alerts arrived"
 	ReasonCodeNewAlerts = "new_alerts"
 )
+
+// threadEvent keeps the actual producer's rows. A later join on fingerprints
+// cannot distinguish Integrations or reconstruct changed Static labels.
+func threadEvent(p dbgen.InsertTimelineEntryParams, rows []*alertRow) *msg.ThreadEventData {
+	e := &msg.ThreadEventData{Version: 1, OrgID: p.OrgID, GroupID: p.AlertGroupID, Seq: p.EventSeq.Int64, Event: p.Event.String, At: p.At,
+		Reason: p.Reason.String, ReplacedLabel: p.ReplacedLabel.String, FromStatus: p.FromStatus.String, MissedCount: p.MissedCount.Int64, Cause: p.Cause.String}
+	for _, a := range rows {
+		if a.IntegrationPublicID == "" {
+			continue
+		}
+		end := a.EndedAt
+		if !a.Firing && end == nil {
+			end = &p.At
+		}
+		e.Alerts = append(e.Alerts, msg.SourceAlert{AlertID: a.ID, IntegrationID: a.IntegrationPublicID, Episode: a.Episode, Fingerprint: a.Fingerprint,
+			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: end, GeneratorURL: a.GeneratorURL, Firing: a.Firing})
+	}
+	return e
+}
+
+// SaveThreadNotice stores one bounded Ack Timeout input after the first real
+// recipient is known, in the transaction that inserted the Timeline entry.
+func SaveThreadNotice(ctx context.Context, tx DBTX, e *msg.ThreadEventData, notice []byte) error {
+	n, err := dbgen.New(tx).SaveThreadNotice(ctx, dbgen.SaveThreadNoticeParams{OrgID: e.OrgID, AlertGroupID: e.GroupID, EventSeq: e.Seq, At: e.At, Notice: notice})
+	if err != nil {
+		return fmt.Errorf("save Ack Timeout notice: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("save Ack Timeout notice: expected one event, updated %d", n)
+	}
+	return nil
+}

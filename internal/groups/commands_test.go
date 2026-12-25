@@ -810,7 +810,7 @@ func TestUnresolveDeletedRoute(t *testing.T) {
 	}
 }
 
-func (f *fakeDB) ListJoinedDuringSnooze(_ context.Context, arg dbgen.ListJoinedDuringSnoozeParams) ([]string, error) {
+func (f *fakeDB) ListJoinedDuringSnooze(_ context.Context, arg dbgen.ListJoinedDuringSnoozeParams) ([]dbgen.ListJoinedDuringSnoozeRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.call("ListJoinedDuringSnooze"); err != nil {
@@ -833,7 +833,11 @@ func (f *fakeDB) ListJoinedDuringSnooze(_ context.Context, arg dbgen.ListJoinedD
 			joined[f.alerts[m.alert].Fingerprint] = true
 		}
 	}
-	return slices.Sorted(maps.Keys(joined)), nil
+	var out []dbgen.ListJoinedDuringSnoozeRow
+	for _, fp := range slices.Sorted(maps.Keys(joined)) {
+		out = append(out, dbgen.ListJoinedDuringSnoozeRow{Fingerprint: fp})
+	}
+	return out, nil
 }
 
 // snoozeTimer is the deadline of the snooze_end timer of g, nil when it has none.

@@ -321,6 +321,24 @@ preview still puts `required_service` before the buttons. It includes required w
 and the Assignees before acknowledgement. Buttons may hide the whole set via `enabled`. Visible
 buttons follow the Destination and current status. Their preview has no executable action IDs.
 
+### Thread previews
+
+In `previewMessageProfile`, set `event` to preview a Thread reply. Add `alert_group_id` and
+`timeline_entry_id` using the lifecycle entry's public `id` (`TE`) from that Alert Group's Timeline.
+This selects just that event even in a batch. The event name, entry and Alert Group must match.
+A missing match gives 404. The usual sample permissions and retention apply. A captured Page also
+requires `destinations:read` and uses a reply from the requested channel. With multiple matching
+Destinations, pass `destination_id` to select one. An ambiguous choice gives 422. For a pointer set `republication: true`
+without either event field. Conflicting inputs give 422. Omit all three fields for a Root message.
+The optional `thread_event` result carries the essential notice and inert actions. Read `output`
+for the full text and the Alerts and Links sections for visible detail. A degraded notice preserves
+the event when its details have expired or could belong to multiple Alerts.
+
+The Thread uses the Alerts settings and the selected Links of the draft. Override `thread.placement`
+with `shared`, `beside_alert` or `label`, or use `thread.links_enabled` to control their visibility.
+Neither adds Link rule IDs. Link rules and Lookup tables are evaluated at render time. A preview
+never sends a message, signs a button, schedules a retry or records a live template outcome.
+
 ### Alert lists in a draft
 
 The Alerts block and its Thread override use the same settings. Firing Alerts fill the available

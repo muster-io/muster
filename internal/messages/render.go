@@ -98,6 +98,9 @@ type queries interface {
 	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)
+	GetThreadPreview(ctx context.Context, arg dbgen.GetThreadPreviewParams) (dbgen.GetThreadPreviewRow, error)
+	GetThreadNotice(ctx context.Context, arg dbgen.GetThreadNoticeParams) ([]byte, error)
+	ListLegacyThreadAlerts(ctx context.Context, arg dbgen.ListLegacyThreadAlertsParams) ([]dbgen.ListLegacyThreadAlertsRow, error)
 	GetReplyEntry(ctx context.Context, arg dbgen.GetReplyEntryParams) (dbgen.GetReplyEntryRow, error)
 	GetPreviewRoute(ctx context.Context, arg dbgen.GetPreviewRouteParams) (dbgen.GetPreviewRouteRow, error)
 	GetRenderSettings(ctx context.Context, orgID int64) (dbgen.GetRenderSettingsRow, error)
@@ -275,19 +278,20 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
-	superseded  bool
-	sampleIndex int
+	superseded   bool
+	sampleIndex  int
+	threadValues *threadValues
 	// Only an Alert Group read for a profile supplies membership identity.
-	AlertID       int64  `json:"alert_id"`
-	IntegrationID string `json:"integration_id"`
-	Episode       int64
-	Fingerprint   string
-	Labels        map[string]string
-	Annotations   map[string]string
-	StartsAt      time.Time  `json:"starts_at"`
-	EndsAt        *time.Time `json:"ended_at"`
-	GeneratorURL  string     `json:"generator_url"`
-	Firing        bool
+	AlertID       int64             `json:"alert_id"`
+	IntegrationID string            `json:"integration_id"`
+	Episode       int64             `json:"episode"`
+	Fingerprint   string            `json:"fingerprint"`
+	Labels        map[string]string `json:"labels"`
+	Annotations   map[string]string `json:"annotations"`
+	StartsAt      time.Time         `json:"starts_at"`
+	EndsAt        *time.Time        `json:"ended_at"`
+	GeneratorURL  string            `json:"generator_url"`
+	Firing        bool              `json:"firing"`
 }
 
 // readRenderAlerts supplies the same bounded context to live templates and
@@ -432,6 +436,10 @@ type Presentation struct {
 func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (*Presentation, error)) {
 	r.pinned = f
 }
+
+// UsesPinnedPresentations reports which renderer this process has enabled.
+// A Compact Root can be identical on both sides of the upgrade.
+func (r *Renderer) UsesPinnedPresentations() bool { return r != nil && r.pinned != nil }
 
 func (src *Source) usePresentation(p *Presentation) {
 	src.presentation = p
