@@ -77,6 +77,14 @@ open Alert Group and its existing configuration.
    heading and content unless an Alert, Command or [applicable configuration edit](#open-alert-groups)
    intervened.
 
+**Check automation after upgrading.** All built-in Roles gain `message-profiles:read` and Admin also
+gains `message-profiles:write`. Service account tokens follow their Role automatically. Existing Personal
+access tokens gain neither Permission. A token must hold every Permission of a Role to assign it to
+a User or Service account. Even a script that never reads profiles can therefore get `422`
+`permission_not_held` at `/role`. If your script needs the new Permissions,
+[create a replacement token in the web UI](api-tokens.md#create-a-personal-access-token)
+with only the Permissions it needs, switch the script to it, verify it works and revoke the old token.
+
 Every Route starts by inheriting Compact unless you choose otherwise. A saved layout keeps its fields,
 order, switches and limits, including choices that matched the old defaults. The old Text block maps to
 Summary and Description together. The list of labels remains independent, including an explicitly empty
