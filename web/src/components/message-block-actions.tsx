@@ -4,16 +4,15 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { MessageBlock, MessageProfileDocument } from "../api/gen/model";
-import { availableKinds } from "../lib/message-profile-state";
+import type { MessageBlock } from "../api/gen/model";
 import { blockName, newMessageBlock } from "../lib/message-profiles";
 import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 
 export function MessageBlockActions({
-  document,
+  kinds,
   onAdd,
 }: {
-  document: MessageProfileDocument;
+  kinds: string[];
   onAdd: (block: MessageBlock) => void;
 }) {
   const { t } = useTranslation();
@@ -29,7 +28,7 @@ export function MessageBlockActions({
       <NativeSelectOption value="" disabled>
         {t("blockOptions.add")}
       </NativeSelectOption>
-      {availableKinds(document).map((kind) => (
+      {kinds.map((kind) => (
         <NativeSelectOption key={kind} value={kind}>
           {blockName(t, { kind, id: "", settings: {} })}
         </NativeSelectOption>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// The saved parent and the editable common layer stay pinned while the editor
+// The saved parent and the edited layers stay pinned while the editor
 // is open. Selecting a Route as preview context never changes the save target.
 import { hashKey, type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
@@ -13,6 +13,7 @@ import { useGetMessageProfile } from "../api/gen/endpoints/message-profiles/mess
 import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { Route } from "../api/gen/model";
 import { isApiError, isStale } from "../lib/api";
+import { editLayer } from "../lib/message-profile-layers";
 import {
   DestinationChanged,
   type Parents,
@@ -23,18 +24,13 @@ import {
 import {
   type EditorDraft,
   type Sample,
-  addBlock,
   assignedProfile,
-  editableBlocks,
-  editSettings,
   editorDraft,
   hasOrder,
-  moveBlock,
-  referencedBlock,
-  removeBlock,
-  resetOrder,
+  previewDraft,
   rootDraft,
   structure,
+  threadStyle,
 } from "../lib/message-profile-state";
 import { draftIssue, issueText, serverIssue } from "../lib/message-profile-validation";
 import {
@@ -51,10 +47,18 @@ import { ManagedByBadge, ManagedByWarning } from "./managed-by";
 import { MessageBlockActions } from "./message-block-actions";
 import { MessageBlockProperties } from "./message-block-properties";
 import { MessageBlockTree } from "./message-block-tree";
+import { MessageProfileOverrides } from "./message-profile-overrides";
 import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
 import { MessageProfileReadError } from "./message-profile-read-error";
-import { MessageProfileSample, formats, useProfileSample } from "./message-profile-sample";
+import {
+  MessageProfileSample,
+  ProfileDestination,
+  formats,
+  useProfileSample,
+} from "./message-profile-sample";
 import { MessageProfileTest } from "./message-profile-test";
+import { MessageTemplateTransfer } from "./message-template-transfer";
+import { MessageThreadStyle } from "./message-thread-style";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -74,6 +78,7 @@ type Entry =
 
 export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
   const { t } = useTranslation();
+  const [revision, setRevision] = useState(0);
   const ready = useMessageProfilesReady();
   const canRead = useCan("message-profiles:read");
   const canReadRoutes = useCan("routes:read");
@@ -97,7 +102,8 @@ export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
     <>
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}
       <ReadProfile
-        key={route?.id ?? id}
+        key={[route?.id ?? id, revision].join("/")}
+        restart={() => setRevision((value) => value + 1)}
         id={id}
         route={route}
         routeKey={routeKey}
@@ -109,11 +115,13 @@ export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
 
 function ReadProfile({
   id,
+  restart,
   route,
   routeKey,
   defaultId,
 }: {
   id: string;
+  restart: () => void;
   route?: Route;
   routeKey?: QueryKey;
   defaultId: string;
@@ -134,6 +142,7 @@ function ReadProfile({
     <>
       {read.isError && <MessageProfileReadError read={read} />}
       <Editor
+        restart={restart}
         profile={profile}
         profileKey={read.queryKey}
         route={route}
@@ -147,12 +156,13 @@ function ReadProfile({
 type Panel = "structure" | "properties" | "preview";
 
 function Editor({
+  restart,
   profile,
   profileKey,
   route,
   routeKey,
   defaultId,
-}: Parents & { defaultId: string }) {
+}: Parents & { defaultId: string; restart: () => void }) {
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const [base, setBase] = useState<Parents>({ profile, route });
@@ -167,6 +177,7 @@ function Editor({
   const [context, setContext] = useState<Route>();
   const [selection, setSelection] = useState(profile.document.blocks[0]?.id ?? "");
   const [panel, setPanel] = useState<Panel>("structure");
+  const [channelOnly, setChannelOnly] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [sample, setSample] = useState<Sample>({
     channel: "mattermost",
@@ -203,14 +214,25 @@ function Editor({
   const needsRules =
     needsLinkRules(active.document) ||
     (!!active.local && referencesRules(active.local)) ||
-    Object.values(view?.message_profile?.route_channels ?? {}).some(referencesRules);
+    Object.values(active.channels ?? view?.message_profile?.route_channels ?? {}).some(
+      referencesRules,
+    );
   const permitted = !needsRules || canReadRules;
   const editable =
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
   const previewAllowed = canPreview && permitted;
   const choices = useProfileSample(previewAllowed, sample, view);
-  const request = rootDraft(base.profile, active, sample, view);
-  const localIssue = draftIssue(active, view, route ? "route" : "profile");
+  const transferAllowed = previewAllowed && !choices.groupMissing && !choices.timeline.missing;
+  const root = rootDraft(base.profile, active, sample, view);
+  const request = previewDraft(root, sample);
+  const layer = route
+    ? channelOnly
+      ? "route_channel"
+      : "route"
+    : channelOnly
+      ? "profile_channel"
+      : "profile";
+  const localIssue = draftIssue(active, view, layer);
   const preview = useProfilePreview(request, choices.available && !stale && !localIssue);
   const clearDestination = () =>
     setSample({ ...sample, destinationId: null, destinationEtag: undefined });
@@ -243,18 +265,42 @@ function Editor({
   const issue =
     localIssue ?? serverIssue(save.error, request) ?? serverIssue(preview.error, request);
   const effective = preview.result ?? structure(active, view, sample.channel);
-  const invalidBlock = effective.blocks.find((item) => item.id === issue?.id);
+  const invalidBlock =
+    issue &&
+    (effective.blocks.find((item) => item.id === issue.id) ??
+      structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
+  // A missing sort key follows its order selector. A cleared key belongs
+  // to the layer that wrote the empty string, even when its rows are hidden.
+  const sortKey = issue?.field === "order_label" || issue?.field === "resolved_order_label";
+  const threadOrigin =
+    issue?.thread && !sortKey
+      ? threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field]
+      : undefined;
+  const reviewThread =
+    issue?.thread &&
+    (sortKey ? !issue.inheritedOrder : !!sample.event || !!threadOrigin || !invalidBlock);
+  const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  const fieldIssue =
+    sortKey &&
+    (orderChannel !== channelOnly ||
+      (orderChannel && issue.channel !== sample.channel) ||
+      !!sample.event !== !!reviewThread)
+      ? undefined
+      : issue;
   const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
   const source = effective.sources.find((s) => s.id === block?.id);
   const selected = block?.id ?? "";
-  const common = editableBlocks(draft, !!route, sample.channel);
-  const target = route ? structure(draft, undefined, sample.channel) : structure(draft);
-  const edited = common.find((item) => item.id === selected);
+  const target = editLayer(draft, layer, sample.channel);
+  const edited = target.blocks.find((item) => item.id === selected);
   const editedSource = target.sources.find((item) => item.id === edited?.id);
   const update = (next: typeof draft) => {
     if (save.isPending || !editable || held || outdated || next === draft) return;
     save.reset();
-    setDraft(next);
+    const empty =
+      !base.route?.message_profile?.route_channels &&
+      next.channels &&
+      !Object.keys(next.channels).length;
+    setDraft(empty ? { ...next, channels: undefined } : next);
   };
   const blocker = useBlocker({
     shouldBlockFn: () => dirty,
@@ -273,6 +319,30 @@ function Editor({
         panelNode?.querySelector<HTMLElement>("select, input, textarea");
       field?.focus();
     });
+  };
+  const selectSample = (value: Sample) => {
+    if (value.event && !sample.event) setPanel("properties");
+    if (!value.event && sample.event) setPanel("structure");
+    setSample(value.destinationId ? value : { ...value, destinationEtag: undefined });
+  };
+  const reviewIssue = () => {
+    if (!issue) return;
+    const involved = structure(active, view, issue.channel);
+    const origin = involved.sources.find((item) => item.id === issue.id);
+    const owner = sortKey
+      ? issue.source
+      : threadOrigin || origin?.settings[issue.field] || origin?.presence;
+    const changeChannel =
+      issue.channel && (owner === "profile_channel" || owner === "route_channel");
+    setChannelOnly(!!changeChannel);
+    setSample({
+      ...sample,
+      ...(changeChannel &&
+        issue.channel && { channel: issue.channel, destinationId: "", destinationEtag: undefined }),
+      event: reviewThread ? (sample.event ?? "alerts_added") : undefined,
+      entry: undefined,
+    });
+    inspect(issue.id);
   };
   useEffect(() => {
     // Only scroll inside a visible panel. Switching panels without changing
@@ -338,6 +408,30 @@ function Editor({
             </Link>
           )}
           {dirty && <span className="text-sm">{t("profileEditor.unsaved")}</span>}
+          {base.route && canEditProfile && editable && transferAllowed && (
+            <MessageTemplateTransfer
+              profile={base.profile}
+              route={base.route}
+              observed={{ route, profile, defaultId }}
+              sample={sample}
+              onDestinationChanged={clearDestination}
+              destinationPicker={
+                choices.targetMissing && (
+                  <ProfileDestination
+                    id="transfer-destination"
+                    value={sample}
+                    onChange={setSample}
+                    choices={choices}
+                  />
+                )
+              }
+              disabled={disabled || dirty}
+              onChanged={() => {
+                if (routeKey) void client.invalidateQueries({ queryKey: routeKey }).then(restart);
+                else restart();
+              }}
+            />
+          )}
           {save.isSuccess && !dirty && (
             <span role="status" className="text-sm">
               {t("common.saved")}
@@ -375,15 +469,20 @@ function Editor({
           className="flex min-w-0 flex-wrap items-center gap-2 text-sm wrap-anywhere text-destructive"
           aria-live="polite"
         >
-          {invalidBlock && (
+          {(invalidBlock || issue.thread) && (
             <Button
               type="button"
               size="sm"
               variant="outline"
               className="h-auto max-w-full whitespace-normal"
-              onClick={() => inspect(invalidBlock.id)}
+              onClick={reviewIssue}
             >
-              {t("blockOptions.review", { name: blockName(t, invalidBlock) })}
+              {t("blockOptions.review", {
+                name:
+                  reviewThread || !invalidBlock
+                    ? t("blockOptions.thread")
+                    : blockName(t, invalidBlock),
+              })}
             </Button>
           )}
           <span>{issueText(t, issue)}</span>
@@ -400,7 +499,13 @@ function Editor({
             onChange={(event) => {
               const next = linked.find((r) => r.id === event.target.value);
               setContext(next);
-              setSample({ ...sample, groupId: "", destinationId: "", destinationEtag: undefined });
+              setSample({
+                ...sample,
+                groupId: "",
+                destinationId: "",
+                destinationEtag: undefined,
+                entry: undefined,
+              });
             }}
           >
             <NativeSelectOption value="">{t("profileEditor.noRoute")}</NativeSelectOption>
@@ -432,6 +537,14 @@ function Editor({
           )}
         </div>
       )}
+      <MessageProfileOverrides
+        route={!!route}
+        sample={sample}
+        setSample={selectSample}
+        channelOnly={channelOnly}
+        setChannelOnly={setChannelOnly}
+        disabled={save.isPending}
+      />
       <div
         className="flex flex-wrap gap-1 lg:hidden"
         role="group"
@@ -464,36 +577,45 @@ function Editor({
           <h2 id="profile-structure-title" className="mb-3 font-semibold">
             {titles.structure}
           </h2>
-          {!route && editable && !disabled && (
+          {sample.event && (
+            <p className="mb-3 text-sm text-muted-foreground">{t("profileLayers.rootHint")}</p>
+          )}
+          {!sample.event && editable && !disabled && (
             <MessageBlockActions
-              document={draft.document}
+              kinds={target.kinds}
               onAdd={(added) => {
-                update(addBlock(draft, added));
+                update(target.add(added));
                 inspect(added.id);
               }}
             />
           )}
-          {route && editable && hasOrder(draft.local) && (
+          {!sample.event && layer !== "profile" && editable && hasOrder(target.current) && (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="mb-2 max-w-full whitespace-normal"
               disabled={disabled}
-              onClick={() => update(resetOrder(draft))}
+              onClick={() => update(target.resetOrder())}
             >
               {t("profileEditor.resetOrder")}
             </Button>
           )}
           <MessageBlockTree
-            blocks={common}
-            selected={selected}
+            blocks={target.blocks}
+            selected={sample.event ? "" : selected}
             preview={effective.blocks}
-            editable={editable && !disabled}
-            onSelect={setSelection}
+            editable={!sample.event && editable && !disabled}
+            onSelect={(id) => {
+              if (sample.event) {
+                setSample({ ...sample, event: undefined, entry: undefined });
+                setPanel("properties");
+              }
+              setSelection(id);
+            }}
             onMove={(id, offset) => {
               setSelection(id);
-              update(moveBlock(draft, !!route, id, offset, sample.channel));
+              update(target.move(id, offset));
             }}
           />
         </section>
@@ -506,38 +628,58 @@ function Editor({
           <h2 id="profile-properties-title" className="mb-3 font-semibold">
             {titles.properties}
           </h2>
-          {block && source && (
-            <MessageBlockProperties
-              key={selected}
-              block={edited ?? block}
-              source={editedSource ?? source}
-              preview={block}
-              previewSource={source}
-              layer={route ? "route" : "profile"}
+          {sample.event ? (
+            <MessageThreadStyle
+              key={[layer, sample.channel].join("/")}
+              editor={target}
+              onChange={update}
+              editable={editable}
               disabled={disabled}
-              issue={issue?.id === selected ? issue : undefined}
-              canReadRules={canReadRules}
-              change={
-                editable && edited
-                  ? (patch) => update(editSettings(draft, !!route, selected, patch))
+              issue={fieldIssue}
+              preview={preview.result}
+              notice={draft.document.ack_timeout_notice}
+              setNotice={
+                editable && layer === "profile"
+                  ? (notice) =>
+                      update({
+                        ...draft,
+                        document: { ...draft.document, ack_timeout_notice: notice },
+                      })
                   : undefined
               }
-              referenced={referencedBlock(draft.document, selected)}
-              onRemove={
-                route
-                  ? undefined
-                  : () => {
-                      const next = removeBlock(draft, selected);
-                      if (next === draft) return;
-                      update(next);
-                      const index = draft.document.blocks.findIndex(
-                        (entry) => entry.id === selected,
-                      );
-                      const neighbor = next.document.blocks[index] ?? next.document.blocks.at(-1);
-                      if (neighbor) inspect(neighbor.id);
-                    }
-              }
             />
+          ) : (
+            block &&
+            source && (
+              <MessageBlockProperties
+                key={[layer, sample.channel, selected].join("/")}
+                block={edited ?? block}
+                source={editedSource ?? source}
+                preview={block}
+                previewSource={source}
+                layer={layer}
+                disabled={disabled}
+                issue={fieldIssue?.id === selected ? fieldIssue : undefined}
+                canReadRules={canReadRules}
+                change={
+                  editable && edited ? (patch) => update(target.change(selected, patch)) : undefined
+                }
+                referenced={target.referenced(selected)}
+                onRemove={
+                  !target.owns(selected)
+                    ? undefined
+                    : () => {
+                        const next = target.remove(selected);
+                        if (next === draft) return;
+                        update(next);
+                        const index = target.blocks.findIndex((entry) => entry.id === selected);
+                        const remaining = editLayer(next, layer, sample.channel).blocks;
+                        const neighbor = remaining[index] ?? remaining.at(-1);
+                        if (neighbor) inspect(neighbor.id);
+                      }
+                }
+              />
+            )
           )}
         </section>
         <section
@@ -573,16 +715,21 @@ function Editor({
                   <p role="status">{t("common.loading")}</p>
                 )}
               </div>
-              {canTest && choices.destination && preview.result && !disabled && !issue && (
-                <MessageProfileTest
-                  key={JSON.stringify(request)}
-                  parents={parents}
-                  draft={request}
-                  target={choices.destination}
-                  onDestinationChanged={clearDestination}
-                  onStale={() => setConflict(true)}
-                />
-              )}
+              {canTest &&
+                !sample.event &&
+                choices.destination &&
+                preview.result &&
+                !disabled &&
+                !issue && (
+                  <MessageProfileTest
+                    key={JSON.stringify(request)}
+                    parents={parents}
+                    draft={root}
+                    target={choices.destination}
+                    onDestinationChanged={clearDestination}
+                    onStale={() => setConflict(true)}
+                  />
+                )}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{t("profileEditor.denied")}</p>

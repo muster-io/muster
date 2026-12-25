@@ -14,6 +14,7 @@ import type {
 } from "../api/gen/model";
 import { PreviewMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
 import { fieldErrorText, isApiError } from "./api";
+import { channels } from "./message-profile-layers";
 import {
   type Channel,
   type EditorDraft,
@@ -25,6 +26,9 @@ import {
 export interface BlockIssue {
   id: string;
   field: string;
+  // A missing sort key belongs to the layer that selected label ordering.
+  controlledBy?: "order" | "resolved_order";
+  inheritedOrder?: boolean;
   code: string;
   channel?: Channel;
   source?: ProfileLayer;
@@ -173,9 +177,9 @@ function blockIssue(block: MessageBlock): BlockIssue | undefined {
 
 function styleIssue(id: string, settings: Settings): BlockIssue | undefined {
   if (settings.enabled === false) return undefined;
-  for (const key of ["order", "resolved_order"]) {
+  for (const key of ["order", "resolved_order"] as const) {
     if (settings[key] === "label" && settings[key + "_label"] === undefined)
-      return { id, field: key + "_label", code: "name" };
+      return { id, field: key + "_label", controlledBy: key, code: "name" };
   }
   // A forbids source line breaks. For B (also the default), check literal
   // text only. The sandbox checks the rendered result of a Go template.
@@ -231,6 +235,9 @@ export function validateBlocks(blocks: MessageBlock[]): BlockIssue | undefined {
 // A Route can override a profile channel's setting on a shared block.
 // Neither common editor can edit a block added only in a channel.
 function canChange(source: BlockSource | undefined, field: string, owner: ProfileLayer) {
+  if (owner === "route_channel") return !!source;
+  if (owner === "profile_channel")
+    return source?.presence === "profile_channel" || source?.presence === "profile";
   if (!source || (source.presence !== "profile" && source.presence !== owner)) return false;
   const origin = source.settings[field];
   return owner === "route" ? origin !== "route_channel" : !origin || origin === owner;
@@ -290,30 +297,44 @@ function scopeIssue(
     }
     const correction =
       root.code === "line" ? alertCorrection(root.field, source, owner) : root.field;
-    return channel || correction !== root.field
+    return channel || root.controlledBy || correction !== root.field
       ? {
           ...root,
           field: correction,
           channel,
-          source: sources.find((entry) => entry.id === root.id)?.settings[root.field],
+          source: sources.find((entry) => entry.id === root.id)?.settings[
+            root.controlledBy ?? root.field
+          ],
         }
       : root;
   }
   const thread = threadStyle(draft, alerts, route, channel);
   const { settings } = thread;
   const id = alerts?.id ?? "";
-  const issue = styleIssue(id, settings);
-  if (issue)
+  const issue = blockIssue({
+    id: alerts?.id ?? draft.document.blocks[0]?.id ?? "",
+    kind: "alerts",
+    settings,
+  });
+  if (issue) {
+    // A Route selected for preview may override the order after this
+    // profile layer. Keep the source from the scope that failed validation.
+    const threadOrder = issue.controlledBy && thread.sources[issue.controlledBy];
     return {
       ...issue,
+      id,
       field:
         issue.code === "line"
           ? alertCorrection(issue.field, source, owner, thread.sources)
           : issue.field,
       thread: true,
+      ...(issue.controlledBy && { inheritedOrder: !threadOrder }),
       channel,
-      source: thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field],
+      source: issue.controlledBy
+        ? (threadOrder ?? source?.settings[issue.controlledBy])
+        : (thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field]),
     };
+  }
   if (settings.enabled === false || settings.format !== "a") return undefined;
   const field = compactConflict(settings);
   if (!field) return undefined;
@@ -331,7 +352,6 @@ function scopeIssue(
   };
 }
 
-const channels: Channel[] = ["mattermost", "slack", "telegram", "bridge"];
 export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLayer = "profile") {
   const root = { document: draft.document };
   const shared = scopeIssue(root, owner);
@@ -346,10 +366,10 @@ export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLaye
       if (inherited) return inherited;
     }
     if (draft.local && draft.document.profile_channels?.[channel]) {
-      const local = scopeIssue(draft, owner, channel);
+      const local = scopeIssue({ ...draft, channels: undefined }, owner, channel);
       if (local) return local;
     }
-    if (route?.message_profile?.route_channels?.[channel]) {
+    if ((draft.channels ?? route?.message_profile?.route_channels)?.[channel]) {
       const effective = scopeIssue(draft, owner, channel, route);
       if (effective) return effective;
     }

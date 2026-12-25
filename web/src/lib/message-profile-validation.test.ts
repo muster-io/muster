@@ -12,9 +12,90 @@ import { draftIssue, serverIssue, validateBlocks } from "./message-profile-valid
 const id = alerts;
 const compact = { id, field: "format", code: "compact" };
 
+test("edited Route channel settings override the saved map even when clearing the last invalid Thread pin", () => {
+  const document = { blocks: [list({ format: "d", labels: ["one", "two"] })] };
+  const channels = { telegram: { thread: { format: "a" } } };
+  expect(draftIssue({ document, channels }, opsRoute, "route_channel")).toMatchObject({
+    id,
+    field: "labels",
+    channel: "telegram",
+    source: "route_channel",
+    thread: true,
+  });
+  expect(
+    draftIssue(
+      { document, channels: {} },
+      { ...opsRoute, message_profile: { route_channels: channels } },
+      "route_channel",
+    ),
+  ).toBeUndefined();
+  expect(
+    draftIssue(
+      { document, channels: { slack: { thread: { limit: 21 } } } },
+      opsRoute,
+      "route_channel",
+    ),
+  ).toMatchObject({
+    id,
+    field: "limit",
+    channel: "slack",
+    source: "route_channel",
+    thread: true,
+  });
+});
+
 function list(settings: Settings) {
   return { id, kind: "alerts", settings };
 }
+
+test.each(["order", "resolved_order"])(
+  "a missing %s label follows its selector across common and inherited Thread settings",
+  (key) => {
+    const sort = { [key]: "label" };
+    const document = { blocks: [list({})] };
+    const expected = { id, field: key + "_label", controlledBy: key };
+    expect(draftIssue({ document: { blocks: [list(sort)] } })).toMatchObject({
+      ...expected,
+      source: "profile",
+    });
+    const changes = [{ id, settings: sort }];
+    expect(draftIssue({ document, local: { changes } }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "route",
+    });
+    expect(draftIssue({ document: { ...document, thread: sort } })).toMatchObject({
+      ...expected,
+      source: "profile",
+      thread: true,
+      inheritedOrder: false,
+    });
+    const local = { thread: sort };
+    expect(draftIssue({ document, local }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "route",
+      thread: true,
+      inheritedOrder: false,
+    });
+    const hidden = { blocks: [list({ enabled: false, ...sort })] };
+    const format = { thread: { format: "d" } };
+    expect(draftIssue({ document: hidden, local: format }, opsRoute, "route")).toMatchObject({
+      ...expected,
+      source: "profile",
+      thread: true,
+      inheritedOrder: true,
+    });
+    const telegram = { changes: [{ id, settings: { enabled: false, ...sort } }] };
+    const profile = { ...document, profile_channels: { telegram } };
+    const preview = { thread: { [key]: "identifier" } };
+    expect(draftIssue({ document: profile, local: preview }, opsRoute)).toMatchObject({
+      ...expected,
+      source: "profile_channel",
+      channel: "telegram",
+      thread: true,
+      inheritedOrder: true,
+    });
+  },
+);
 
 test.each([
   { labels: "all" },

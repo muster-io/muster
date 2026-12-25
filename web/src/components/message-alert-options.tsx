@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { stringItems } from "../lib/message-profile-validation";
 import {
   Choice,
+  ConditionalOptions,
   Flag,
   Names,
   NumberSetting,
@@ -133,36 +134,40 @@ export function MessageAlertOptions() {
           oldest: t("blockOptions.oldest"),
         }}
       />
-      {(s.order === "label" || issue?.field === "order_label") && (
+      <ConditionalOptions show={s.order === "label"} invalid={issue?.field === "order_label"}>
         <TextSetting name="order_label" label={t("blockOptions.orderLabel")} />
-      )}
+      </ConditionalOptions>
       <Flag name="show_resolved" label={t("blockOptions.showResolved")} fallback={true} />
-      {(s.show_resolved !== false || issue?.field === "resolved_order_label") && (
-        <>
-          <Choice
-            name="resolved_order"
-            label={t("blockOptions.resolvedOrder")}
-            fallback="latest"
-            options={{
-              latest: t("blockOptions.latest"),
-              identifier: t("blockOptions.identifier"),
-              label: t("blockOptions.byLabel"),
-            }}
-          />
-          {(s.resolved_order === "label" || issue?.field === "resolved_order_label") && (
-            <TextSetting name="resolved_order_label" label={t("blockOptions.resolvedLabel")} />
-          )}
-          <Choice
-            name="resolved_style"
-            label={t("blockOptions.resolvedStyle")}
-            fallback="strike"
-            options={{
-              strike: t("blockOptions.strike"),
-              emoji: t("blockOptions.emoji"),
-            }}
-          />
-        </>
-      )}
+      <ConditionalOptions
+        show={s.show_resolved !== false}
+        invalid={issue?.field === "resolved_order_label"}
+      >
+        <Choice
+          name="resolved_order"
+          label={t("blockOptions.resolvedOrder")}
+          fallback="latest"
+          options={{
+            latest: t("blockOptions.latest"),
+            identifier: t("blockOptions.identifier"),
+            label: t("blockOptions.byLabel"),
+          }}
+        />
+        <ConditionalOptions
+          show={s.resolved_order === "label"}
+          invalid={issue?.field === "resolved_order_label"}
+        >
+          <TextSetting name="resolved_order_label" label={t("blockOptions.resolvedLabel")} />
+        </ConditionalOptions>
+        <Choice
+          name="resolved_style"
+          label={t("blockOptions.resolvedStyle")}
+          fallback="strike"
+          options={{
+            strike: t("blockOptions.strike"),
+            emoji: t("blockOptions.emoji"),
+          }}
+        />
+      </ConditionalOptions>
       <TemplateOption line />
       <Exclusions />
     </>

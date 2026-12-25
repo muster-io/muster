@@ -13,11 +13,15 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
-import { getGetMessageProfileQueryKey } from "../api/gen/endpoints/message-profiles/message-profiles";
+import {
+  getGetMessageProfileQueryKey,
+  getListMessageProfilesQueryKey,
+} from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
+import { alertGroup } from "../test/fixtures/alert-groups";
 import {
   alerts,
   commonLabels,
@@ -55,6 +59,7 @@ const sendButton = () => page.getByTestId("profile-test");
 const tree = () => page.getByRole("region", { name: "Structure" });
 const calls: { method: string; path: string; body: unknown; match: string | null }[] = [];
 const writes = () => calls.filter((call) => call.method !== "GET" && call.path !== preview);
+const latest = () => calls.filter((call) => call.path === preview).at(-1)?.body;
 
 beforeEach(async () => {
   await page.viewport(1280, 800);
@@ -160,6 +165,302 @@ const property = (name: string) =>
 
 const alertsButton = () => tree().getByRole("button", { name: /^Alerts/ });
 const inlineIssue = () => page.getByTestId("block-properties").getByRole("alert");
+
+test("a channel edit without preview saves only the changed map and keeps the other differences", async () => {
+  const { client } = await show({ route: opsRoute, permissions: editors });
+  await page.getByLabelText("Settings layer").selectOptions("channel");
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("slack");
+  await alertsButton().click();
+  await property("Alert limit").fill("7");
+  await property("Include resolved Alerts").selectOptions("no");
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("telegram");
+  await expect.element(property("Alert limit")).toHaveValue(5);
+  seedSession(client, PETR, "admin", readers);
+  await expect.element(save()).not.toBeInTheDocument();
+  await expect.element(property("Alert limit")).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+  seedSession(client, PETR, "admin", editors);
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("slack");
+  await expect.element(property("Alert limit")).toHaveValue(7);
+  await save().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]).toMatchObject({
+    path: routeUrl,
+    match: opsRoute.etag,
+    method: "PUT",
+  });
+  const { name, matchers, group_key, policy } = opsRoute;
+  expect(writes()[0]?.body).toEqual({
+    name,
+    matchers,
+    group_key,
+    policy,
+    message_profile: {
+      route_channels: {
+        ...opsRoute.message_profile?.route_channels,
+        slack: { changes: [{ id: alerts, settings: { limit: 7, show_resolved: false } }] },
+      },
+    },
+  });
+  expect(calls.some((call) => call.path === preview)).toBe(false);
+});
+
+for (const owner of ["profile", "route", "profile with preview Route"]) {
+  test.each([
+    { key: "order", thread: false, hidden: "none" },
+    { key: "resolved_order", thread: false, hidden: "none" },
+    { key: "order", thread: true, hidden: "none" },
+    { key: "resolved_order", thread: true, hidden: "none" },
+    { key: "order", thread: false, hidden: "block" },
+    { key: "resolved_order", thread: false, hidden: "block" },
+    { key: "resolved_order", thread: false, hidden: "block and resolved" },
+    { key: "order", thread: true, hidden: "block" },
+    { key: "resolved_order", thread: true, hidden: "block" },
+    { key: "resolved_order", thread: true, hidden: "block and resolved" },
+    { key: "order", thread: false, hidden: "selector" },
+    { key: "resolved_order", thread: false, hidden: "selector" },
+    { key: "order", thread: true, hidden: "selector" },
+    { key: "resolved_order", thread: true, hidden: "selector" },
+    { key: "resolved_order", thread: true, hidden: "all" },
+  ])(
+    owner + " review returns a missing $key label to Telegram (Thread $thread, hidden $hidden)",
+    async ({ key, thread, hidden }) => {
+      const profile = { ...operations, document: { blocks: operations.document.blocks } };
+      const route =
+        owner === "route"
+          ? { ...opsRoute, message_profile: { profile_id: profile.id } }
+          : undefined;
+      const context = {
+        ...opsRoute,
+        message_profile: {
+          profile_id: profile.id,
+          route_override: { thread: { [key]: "identifier" } },
+        },
+      };
+      const withContext = owner === "profile with preview Route";
+      const switchOrder = hidden === "selector" || hidden === "all";
+      const hideRows = hidden !== "none" && hidden !== "selector";
+      const hideResolved = hidden === "block and resolved" || hidden === "all";
+      const settings = {
+        [key]: switchOrder ? "identifier" : "label",
+        [key + "_label"]: "pod",
+        ...(hideRows && { enabled: false }),
+        ...(hideResolved && { show_resolved: false }),
+      };
+      const telegram = thread ? { thread: settings } : { changes: [{ id: alerts, settings }] };
+      const document = { ...profile.document, profile_channels: { telegram } };
+      const assignment = { route_channels: { telegram } };
+      const saved = route
+        ? { ...route, message_profile: { ...route.message_profile, ...assignment } }
+        : { ...profile, document };
+      await show({
+        permissions: withContext ? testers : editors,
+        profile,
+        route,
+        respond: (path, method) => {
+          if (withContext && path === routes) return reply(200, { items: [context] });
+          if (withContext && path === routeUrl) return reply(200, context);
+          return method === "PUT" ? reply(200, { ...saved, etag: '"8"' }) : undefined;
+        },
+      });
+      if (withContext) await page.getByLabelText("Preview on Route").selectOptions(context.id);
+      const layer = page.getByLabelText("Settings layer");
+      const channel = page.getByLabelText("Channel", { exact: true });
+      const message = page.getByLabelText("Message", { exact: true });
+      await layer.selectOptions("channel");
+      await channel.selectOptions("telegram");
+      if (thread) await message.selectOptions("thread");
+      else await alertsButton().click();
+      const order = key === "order" ? "Firing Alert order" : "Resolved Alert order";
+      const label =
+        key === "order" ? "Sort firing Alerts by label" : "Sort resolved Alerts by label";
+      const panel = page.getByTestId(thread ? "thread-settings" : "block-properties");
+      const selector = panel.getByLabelText(order, { exact: true });
+      const input = panel.getByLabelText(label, { exact: true });
+      await selector.selectOptions("label");
+      // An explicit blank remains invalid even if the user later switches
+      // the order or turns off the Thread's own Alert rows.
+      if ((thread && hideRows) || switchOrder) {
+        await input.fill("zone");
+        await expect.element(save()).toBeEnabled();
+        await input.fill("");
+        await expect.element(input).toHaveAttribute("aria-invalid", "true");
+      }
+      if (switchOrder) await selector.selectOptions("identifier");
+      if (hideResolved)
+        await panel.getByLabelText("Include resolved Alerts", { exact: true }).selectOptions("no");
+      if (hideRows)
+        await panel
+          .getByLabelText(thread ? "Show Alert rows in replies" : "Show block", { exact: true })
+          .selectOptions("no");
+      await expect.element(save()).toBeDisabled();
+      await channel.selectOptions("mattermost");
+      await expect.element(input).not.toBeInTheDocument();
+      await layer.selectOptions("common");
+      // A hidden Root list still supplies the Thread's unpinned sort order.
+      await message.selectOptions(thread ? "root" : "thread");
+      await page.getByRole("button", { name: thread ? "Check Thread" : "Check Alerts" }).click();
+      await expect.element(layer).toHaveValue("channel");
+      await expect.element(channel).toHaveValue("telegram");
+      await expect.element(message).toHaveValue(thread ? "thread" : "root");
+      await expect.element(input).toHaveFocus();
+      await expect.element(input).toHaveAttribute("aria-invalid", "true");
+      expect(writes()).toEqual([]);
+      for (const letter of "pod") {
+        await userEvent.keyboard(letter);
+        await expect.element(input).toHaveFocus();
+      }
+      await expect.element(input).toHaveValue("pod");
+      await expect.element(input).toHaveAttribute("aria-invalid", "false");
+      if (withContext)
+        await expect.element(page.getByLabelText("Preview on Route")).toHaveValue(context.id);
+      if (hidden !== "none") {
+        await page.getByText("Unsaved changes").click();
+        await expect.element(input).not.toBeInTheDocument();
+      }
+      await save().click();
+      await expect.element(page.getByText("Saved.")).toBeVisible();
+      expect(writes()).toHaveLength(1);
+      expect(writes()[0]).toEqual({
+        method: "PUT",
+        path: route ? routeUrl : profileUrl,
+        match: route?.etag ?? profile.etag,
+        body: route
+          ? {
+              name: route.name,
+              group_key: route.group_key,
+              matchers: route.matchers,
+              policy: route.policy,
+              message_profile: assignment,
+            }
+          : { document },
+      });
+    },
+  );
+}
+
+test("only a matching entry on the selected group can reach Thread preview and tests always use Root", async () => {
+  const group = alertGroup();
+  const another = alertGroup({ id: "AG000000000021" });
+  const entry = { id: "TE000000000011", event: "alerts_added", at: "2026-12-01T12:00:00Z" };
+  const notice = { ...entry, id: "TE000000000012", event: "ack_timeout" };
+  await show({
+    permissions: [...testers, "alert-groups:read", "alerts:read"],
+    route: opsRoute,
+    respond: (path) => {
+      if (path === "/api/v1/alert-groups")
+        return reply(200, { items: [group, another], next_cursor: null });
+      if (path.endsWith("/timeline"))
+        return reply(200, {
+          items: path.includes(group.id) ? [entry, notice] : [],
+          next_cursor: null,
+        });
+      return undefined;
+    },
+  });
+  await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+  await expect.element(sendButton()).toBeEnabled();
+  await page.getByLabelText("Message", { exact: true }).selectOptions("thread");
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("option", { name: /TE000000000012/ }))
+    .not.toBeInTheDocument();
+  const pick = page.getByLabelText("Timeline entry");
+  await pick.selectOptions(entry.id);
+  await expect.poll(latest).toMatchObject({
+    event: "alerts_added",
+    timeline_entry_id: entry.id,
+    alert_group_id: group.id,
+  });
+  await page.getByLabelText("Thread event").selectOptions("ack_timeout");
+  await expect.element(pick).toHaveValue("");
+  await pick.selectOptions(notice.id);
+  await expect.poll(latest).toMatchObject({ event: "ack_timeout", timeline_entry_id: notice.id });
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(another.id);
+  await expect.poll(latest).toMatchObject({ event: "ack_timeout", alert_group_id: another.id });
+  expect(latest()).not.toHaveProperty("timeline_entry_id");
+  await page.getByLabelText("Thread event").selectOptions("republication");
+  await expect.poll(latest).toMatchObject({ republication: true, alert_group_id: another.id });
+  expect(latest()).not.toHaveProperty("event");
+  expect(latest()).not.toHaveProperty("timeline_entry_id");
+  await page.getByLabelText("Message", { exact: true }).selectOptions("root");
+  await sendButton().click();
+  await expect.poll(() => writes().length).toBe(1);
+  expect(writes()[0]?.body).toEqual({ profile_draft: latest() });
+  for (const key of ["event", "republication", "timeline_entry_id"])
+    expect(latest()).not.toHaveProperty(key);
+});
+
+test("Page by Mention lists only entries with a reply in the selected channel", async () => {
+  const group = alertGroup();
+  const entry = {
+    at: "2026-12-01T12:00:00Z",
+    kind: "escalation",
+    event: "paged",
+    paged_users: [],
+    gateway: null,
+    destination_types: ["mattermost"],
+  };
+  const mattermost = { ...entry, id: "TE000000000001" };
+  const telegram = { ...entry, id: "TE000000000002", destination_types: ["telegram"] };
+  const items = [
+    mattermost,
+    telegram,
+    { ...entry, id: "TE000000000003", page_kind: "direct_message" },
+    { ...entry, id: "TE000000000004", gateway: { id: "CN000000000001", name: "Calls" } },
+    { ...entry, id: "TE000000000005", destination_types: [] },
+    { ...entry, id: "TE000000000006", destination_types: undefined },
+  ];
+  await show({
+    permissions: [...testers, "alert-groups:read", "alerts:read"],
+    route: opsRoute,
+    respond: (path) => {
+      if (path === "/api/v1/alert-groups") return reply(200, { items: [group], next_cursor: null });
+      if (path.endsWith("/timeline")) return reply(200, { items, next_cursor: null });
+      return undefined;
+    },
+  });
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+  await page.getByLabelText("Message", { exact: true }).selectOptions("thread");
+  await page.getByLabelText("Thread event").selectOptions("paged");
+  const picker = page.getByLabelText("Timeline entry");
+  const options = () => Array.from(picker.element().querySelectorAll("option"), (o) => o.value);
+  await expect.element(picker).toBeVisible();
+  expect(options()).toEqual(["", mattermost.id]);
+  await picker.selectOptions(mattermost.id);
+  await expect.poll(latest).toMatchObject({ event: "paged", timeline_entry_id: mattermost.id });
+  await page.getByLabelText("Channel", { exact: true }).selectOptions("telegram");
+  await expect.element(picker).toHaveValue("");
+  expect(options()).toEqual(["", telegram.id]);
+  await expect.poll(latest).toMatchObject({ event: "paged", channel: "telegram" });
+  expect(latest()).not.toHaveProperty("timeline_entry_id");
+  await picker.selectOptions(telegram.id);
+  await expect.poll(latest).toMatchObject({ event: "paged", timeline_entry_id: telegram.id });
+  expect(writes()).toEqual([]);
+});
+
+test("template transfer needs both write permissions and template preview", async () => {
+  const route = {
+    ...opsRoute,
+    policy: { ...opsRoute.policy, templates: { root_message: "Saved" } },
+  };
+  const { client } = await show({ permissions: editors, route });
+  const trigger = page.getByRole("button", { name: "Transfer template" });
+  await expect.element(trigger).not.toBeInTheDocument();
+  seedSession(client, PETR, "admin", testers);
+  await expect.element(trigger).toBeEnabled();
+  for (const right of ["message-profiles:write", "routes:write"]) {
+    seedSession(
+      client,
+      PETR,
+      "admin",
+      testers.filter((permission) => permission !== right),
+    );
+    await expect.element(trigger).not.toBeInTheDocument();
+  }
+  expect(writes()).toEqual([]);
+});
 
 test.each([true, false])(
   "channel settings are visible for a re-enabled list with write access %s",
@@ -735,6 +1036,187 @@ function delayedReply() {
   });
   return { response, finish };
 }
+
+test.each([
+  { first: "comparison", resume: true },
+  { first: "list", resume: true },
+  { first: "comparison", resume: false },
+])(
+  "the $first detects a changed Destination and preserves the transfer draft (resume $resume)",
+  async ({ first, resume }) => {
+    const notice = "Pager notice";
+    const route = {
+      ...opsRoute,
+      policy: { ...opsRoute.policy, templates: { ack_timeout_notice: notice } },
+    };
+    const old = delayedReply();
+    const changed = { ...opsTarget, name: "On call", etag: '"8"' };
+    let current: typeof opsTarget | typeof changed = opsTarget;
+    const templates = "/api/v1/template-previews";
+    const comparisons = () => calls.filter((call) => call.path === templates);
+    const { client } = await show({
+      route,
+      permissions: testers,
+      respond: (path) => {
+        if (path === targets) return reply(200, { items: [current], next_cursor: null });
+        if (path === targets + "/" + opsTarget.id) return reply(200, current);
+        if (path === templates)
+          return reply(200, { valid: true, output: notice, sample: "example", format: "markdown" });
+        const body = latest();
+        if (path === preview && body && typeof body === "object" && "event" in body) {
+          if (current === opsTarget) return old.response;
+          return reply(200, {
+            ...profilePreview(notice),
+            profile_etag: operations.etag,
+            thread_event: { kind: "ack_timeout", degraded: false, notice },
+          });
+        }
+        return undefined;
+      },
+    });
+    const destination = page.getByLabelText("Destination", { exact: true });
+    await destination.selectOptions(opsTarget.id);
+    await sendButton().click();
+    await expect.element(page.getByText("Sent to Ops")).toBeVisible();
+    await expect.poll(() => client.isFetching()).toBe(0);
+    await page.getByRole("button", { name: "Transfer template" }).click();
+    const dialog = page.getByRole("dialog");
+    const name = dialog.getByLabelText("Profile name", { exact: true });
+    await name.fill("Night shift");
+    await expect.poll(latest).toMatchObject({
+      destination_etag: opsTarget.etag,
+      event: "ack_timeout",
+    });
+    current = changed;
+    if (first === "comparison") old.finish(reply(412, problem(412)));
+    else await client.refetchQueries({ queryKey: [targets] });
+    const picker = dialog.getByLabelText("Destination", { exact: true });
+    await expect.element(picker).toHaveValue("changed");
+    if (first === "list") old.finish(reply(412, problem(412)));
+    await expect
+      .element(dialog.getByRole("alert"))
+      .toMatchTextContent("Choose a Destination again");
+    await expect.element(name).toHaveValue("Night shift");
+    await expect.element(output()).not.toBeInTheDocument();
+    await expect.element(page.getByText("Sent to Ops")).not.toBeInTheDocument();
+    const create = dialog.getByRole("button", { name: "Save independent profile" });
+    await expect.element(create).not.toBeInTheDocument();
+    await expect.element(dialog.getByRole("option", { name: "On call" })).toBeInTheDocument();
+    expect(comparisons()).toHaveLength(1);
+    if (resume) {
+      await picker.selectOptions(changed.id);
+      await expect.element(create).toBeEnabled();
+      await expect.element(name).toHaveValue("Night shift");
+      expect(comparisons()).toHaveLength(2);
+      const previews = calls.filter((call) => call.path === preview).map((call) => call.body);
+      expect(previews).toContainEqual(
+        expect.objectContaining({ destination_etag: changed.etag, event: "ack_timeout" }),
+      );
+    }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(destination).toHaveValue(resume ? changed.id : "changed");
+    if (resume) await expect.element(output()).toBeVisible();
+    else {
+      await expect.element(output()).not.toBeInTheDocument();
+      await expect.element(sendButton()).not.toBeInTheDocument();
+    }
+    await expect.element(page.getByText(/^Sent to /)).not.toBeInTheDocument();
+    expect(writes().filter((call) => call.path !== templates)).toMatchObject([{ path: send }]);
+  },
+);
+
+test.each(["version", "default"] as const)(
+  "a changed parent %s after local transfer invalidates the pending disable, even with an older successful GET",
+  async (change) => {
+    const line = "Pod {{ .Labels.pod }}";
+    const route: Route = {
+      ...opsRoute,
+      message_profile: { ...opsRoute.message_profile, profile_id: null },
+      policy: { ...opsRoute.policy, templates: { line } },
+    };
+    const settings = { format: "d", template: line, enabled: true };
+    const saved: Route = {
+      ...route,
+      etag: '"2"',
+      message_profile: {
+        ...route.message_profile,
+        route_override: {
+          ...route.message_profile?.route_override,
+          changes: [
+            ...(route.message_profile?.route_override?.changes ?? []),
+            { id: alerts, settings },
+          ],
+        },
+      },
+    };
+    const result = profilePreview(
+      line,
+      operations.document.blocks.map((item) => (item.id === alerts ? { ...item, settings } : item)),
+    );
+    result.profile_etag = operations.etag;
+    const section = result.sections.find((item) => item.id === alerts);
+    if (!section) throw new Error("Missing Alerts section");
+    section.template = { slot: "line", substituted: false };
+    const check = delayedReply();
+    let checking = false;
+    let waiting = false;
+    let current = route;
+    let defaultId = operations.id;
+    const { client } = await show({
+      route,
+      directId: route.id,
+      permissions: testers,
+      defaultId: () => defaultId,
+      respond: (path, method) => {
+        if (path === routeUrl) {
+          if (method === "PUT") current = saved;
+          return reply(200, current);
+        }
+        if (path === preview) return reply(200, result);
+        if (path === "/api/v1/template-previews")
+          return reply(200, {
+            output: line,
+            format: "markdown",
+            sample: "example",
+            valid: true,
+            errors: [],
+          });
+        if (path === profileUrl && checking) {
+          if (waiting) return reply(200, { ...operations, etag: '"4"' });
+          waiting = true;
+          return check.response;
+        }
+        return undefined;
+      },
+    });
+    await page.getByRole("button", { name: "Transfer template" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabelText("Transfer to").selectOptions("local");
+    await dialog.getByRole("button", { name: "Save settings on this Route" }).click();
+    const disable = dialog.getByRole("button", {
+      name: "Disable the Route template for Alert line",
+    });
+    await expect.element(disable).toBeEnabled();
+    await expect.poll(() => client.isFetching()).toBe(0);
+    checking = true;
+    await disable.click();
+    await expect.poll(() => waiting).toBe(true);
+    if (change === "default") defaultId = detailed.id;
+    await client.refetchQueries({
+      queryKey:
+        change === "default"
+          ? getListMessageProfilesQueryKey()
+          : getGetMessageProfileQueryKey(operations.id),
+    });
+    await expect.element(dialog.getByRole("alert")).toMatchTextContent("restart the comparison");
+    check.finish(reply(200, operations));
+    await expect.poll(() => client.isMutating()).toBe(0);
+    await expect.element(disable).toBeDisabled();
+    const updates = calls.filter((call) => call.method === "PUT");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.body).toMatchObject({ policy: { templates: { line } } });
+  },
+);
 
 test("a background profile change cancels a Route save even if its earlier check returns the old profile", async () => {
   const check = delayedReply();

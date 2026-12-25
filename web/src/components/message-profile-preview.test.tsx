@@ -26,6 +26,47 @@ afterEach(() => {
 });
 
 test.each([
+  { format: "markdown", basis: "sections" },
+  { format: "html", basis: "payload" },
+  { format: "mrkdwn", basis: "payload" },
+  { format: "commonmark", basis: "bridge_floor" },
+  { format: "commonmark", basis: "bridge_cached" },
+  { format: "commonmark", basis: "payload" },
+] as const)(
+  "$format with $basis renders the Ack Timeout notice and its Runbook exactly once",
+  async ({ format, basis }) => {
+    const href = "https://example.org/runbook";
+    const notice = "Timeout";
+    const link = {
+      markdown: "[Runbook](" + href + ")",
+      commonmark: "[Runbook](" + href + ")",
+      mrkdwn: "<" + href + "|Runbook>",
+      html: '<a href="' + href + '">Runbook</a>',
+    }[format];
+    const id = "MB000000000081";
+    const result = profilePreview(basis === "payload" ? notice + "\n" + link : notice);
+    result.budget.basis = basis;
+    result.format = format;
+    result.thread_event = { kind: "ack_timeout", degraded: false, notice };
+    result.sections = [
+      {
+        id,
+        status: "rendered",
+        output: link,
+        links: {
+          placement: "shared",
+          items: [{ kind: "runbook", block_id: id, name: "Runbook", href, inline: false }],
+        },
+      },
+    ];
+    await render(<MessageProfilePreview result={result} selected={id} onSelect={vi.fn()} />);
+    const replyText = page.getByTestId("thread-output");
+    expect(replyText.element().textContent).toBe("Timeout\nRunbook");
+    await expect.element(replyText.getByRole("link")).not.toBeInTheDocument();
+  },
+);
+
+test.each([
   { url: "https://muster.example/alert-groups/42", live: true, linked: true },
   { url: "https://example.org/alert-groups/1", live: false, linked: false },
   { url: "javascript:void(0)", live: true, linked: false },
