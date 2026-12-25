@@ -28,6 +28,7 @@ files_touched:
   - internal/routing/routes_integration_test.go
   - internal/organization/query.sql
   - internal/messageprofiles/profiles.go
+  - internal/messageprofiles/resolve.go
   - internal/messageprofiles/write.go
   - internal/messageprofiles/write_test.go
   - internal/messageprofiles/assignment.go

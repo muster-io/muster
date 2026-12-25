@@ -167,7 +167,7 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 }
 
 func (r *Resolved) apply(o Override, layer Layer, path string) error {
-	byID := make(map[string]Block, len(r.Blocks)+len(o.Blocks))
+	byID := make(map[string]Block, max(len(r.Blocks), len(o.Blocks)))
 	kinds := map[string]bool{}
 	var heading, service, buttons string
 	var middle, local []string
