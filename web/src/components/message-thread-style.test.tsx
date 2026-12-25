@@ -83,6 +83,37 @@ test("a Thread can independently show both blocks hidden in the Root message", a
   await expect.element(links).toHaveValue("yes");
 });
 
+test.each(["firing", "resolved"])(
+  "Thread switches immediately hide a valid %s sort key and preserve its value",
+  async (kind) => {
+    await i18n.changeLanguage("en");
+    await render(<Editor editable start={{ document: { blocks: initial.document.blocks } }} />);
+    const order = page.getByLabelText(
+      kind === "firing" ? "Firing Alert order" : "Resolved Alert order",
+      { exact: true },
+    );
+    const input = page.getByLabelText("Sort " + kind + " Alerts by label", { exact: true });
+    await order.selectOptions("label");
+    await input.fill("zone");
+    await order.selectOptions("identifier");
+    await expect.element(input).not.toBeInTheDocument();
+    await order.selectOptions("label");
+    await expect.element(input).toHaveValue("zone");
+    if (kind === "resolved") {
+      const resolved = page.getByLabelText("Include resolved Alerts", { exact: true });
+      await resolved.selectOptions("no");
+      await expect.element(input).not.toBeInTheDocument();
+      await resolved.selectOptions("yes");
+      await expect.element(input).toHaveValue("zone");
+    }
+    const rows = page.getByLabelText("Show Alert rows in replies", { exact: true });
+    await rows.selectOptions("no");
+    await expect.element(input).not.toBeInTheDocument();
+    await rows.selectOptions("yes");
+    await expect.element(input).toHaveValue("zone");
+  },
+);
+
 test("Thread pins remain separate from Alerts and Links, and drop only on reset", async () => {
   await i18n.changeLanguage("en");
   await render(<Editor editable />);

@@ -269,19 +269,19 @@ function Editor({
     issue &&
     (effective.blocks.find((item) => item.id === issue.id) ??
       structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
+  // A missing sort key follows its order selector. A cleared key belongs
+  // to the layer that wrote the empty string, even when its rows are hidden.
+  const sortKey = issue?.field === "order_label" || issue?.field === "resolved_order_label";
   const threadOrigin =
-    issue?.thread && !issue.controlledBy
+    issue?.thread && !sortKey
       ? threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field]
       : undefined;
   const reviewThread =
     issue?.thread &&
-    (issue.controlledBy
-      ? !issue.inheritedOrder
-      : !!sample.event || !!threadOrigin || !invalidBlock);
-  // A missing key must not open an extra input on an unrelated layer.
+    (sortKey ? !issue.inheritedOrder : !!sample.event || !!threadOrigin || !invalidBlock);
   const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
   const fieldIssue =
-    issue?.controlledBy &&
+    sortKey &&
     (orderChannel !== channelOnly ||
       (orderChannel && issue.channel !== sample.channel) ||
       !!sample.event !== !!reviewThread)
@@ -329,7 +329,7 @@ function Editor({
     if (!issue) return;
     const involved = structure(active, view, issue.channel);
     const origin = involved.sources.find((item) => item.id === issue.id);
-    const owner = issue.controlledBy
+    const owner = sortKey
       ? issue.source
       : threadOrigin || origin?.settings[issue.field] || origin?.presence;
     const changeChannel =
@@ -630,6 +630,7 @@ function Editor({
           </h2>
           {sample.event ? (
             <MessageThreadStyle
+              key={[layer, sample.channel].join("/")}
               editor={target}
               onChange={update}
               editable={editable}

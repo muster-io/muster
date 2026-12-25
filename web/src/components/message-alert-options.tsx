@@ -134,9 +134,9 @@ export function MessageAlertOptions() {
           oldest: t("blockOptions.oldest"),
         }}
       />
-      {(s.order === "label" || issue?.field === "order_label") && (
+      <ConditionalOptions show={s.order === "label"} invalid={issue?.field === "order_label"}>
         <TextSetting name="order_label" label={t("blockOptions.orderLabel")} />
-      )}
+      </ConditionalOptions>
       <Flag name="show_resolved" label={t("blockOptions.showResolved")} fallback={true} />
       <ConditionalOptions
         show={s.show_resolved !== false}
@@ -152,9 +152,12 @@ export function MessageAlertOptions() {
             label: t("blockOptions.byLabel"),
           }}
         />
-        {(s.resolved_order === "label" || issue?.field === "resolved_order_label") && (
+        <ConditionalOptions
+          show={s.resolved_order === "label"}
+          invalid={issue?.field === "resolved_order_label"}
+        >
           <TextSetting name="resolved_order_label" label={t("blockOptions.resolvedLabel")} />
-        )}
+        </ConditionalOptions>
         <Choice
           name="resolved_style"
           label={t("blockOptions.resolvedStyle")}

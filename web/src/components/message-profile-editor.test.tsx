@@ -214,6 +214,14 @@ for (const owner of ["profile", "route", "profile with preview Route"]) {
     { key: "order", thread: false, hidden: "block" },
     { key: "resolved_order", thread: false, hidden: "block" },
     { key: "resolved_order", thread: false, hidden: "block and resolved" },
+    { key: "order", thread: true, hidden: "block" },
+    { key: "resolved_order", thread: true, hidden: "block" },
+    { key: "resolved_order", thread: true, hidden: "block and resolved" },
+    { key: "order", thread: false, hidden: "selector" },
+    { key: "resolved_order", thread: false, hidden: "selector" },
+    { key: "order", thread: true, hidden: "selector" },
+    { key: "resolved_order", thread: true, hidden: "selector" },
+    { key: "resolved_order", thread: true, hidden: "all" },
   ])(
     owner + " review returns a missing $key label to Telegram (Thread $thread, hidden $hidden)",
     async ({ key, thread, hidden }) => {
@@ -230,11 +238,14 @@ for (const owner of ["profile", "route", "profile with preview Route"]) {
         },
       };
       const withContext = owner === "profile with preview Route";
+      const switchOrder = hidden === "selector" || hidden === "all";
+      const hideRows = hidden !== "none" && hidden !== "selector";
+      const hideResolved = hidden === "block and resolved" || hidden === "all";
       const settings = {
-        [key]: "label",
+        [key]: switchOrder ? "identifier" : "label",
         [key + "_label"]: "pod",
-        ...(hidden !== "none" && { enabled: false }),
-        ...(hidden === "block and resolved" && { show_resolved: false }),
+        ...(hideRows && { enabled: false }),
+        ...(hideResolved && { show_resolved: false }),
       };
       const telegram = thread ? { thread: settings } : { changes: [{ id: alerts, settings }] };
       const document = { ...profile.document, profile_channels: { telegram } };
@@ -264,13 +275,27 @@ for (const owner of ["profile", "route", "profile with preview Route"]) {
       const label =
         key === "order" ? "Sort firing Alerts by label" : "Sort resolved Alerts by label";
       const panel = page.getByTestId(thread ? "thread-settings" : "block-properties");
-      await panel.getByLabelText(order, { exact: true }).selectOptions("label");
-      if (hidden === "block and resolved")
-        await property("Include resolved Alerts").selectOptions("no");
-      if (hidden !== "none") await property("Show block").selectOptions("no");
+      const selector = panel.getByLabelText(order, { exact: true });
+      const input = panel.getByLabelText(label, { exact: true });
+      await selector.selectOptions("label");
+      // An explicit blank remains invalid even if the user later switches
+      // the order or turns off the Thread's own Alert rows.
+      if ((thread && hideRows) || switchOrder) {
+        await input.fill("zone");
+        await expect.element(save()).toBeEnabled();
+        await input.fill("");
+        await expect.element(input).toHaveAttribute("aria-invalid", "true");
+      }
+      if (switchOrder) await selector.selectOptions("identifier");
+      if (hideResolved)
+        await panel.getByLabelText("Include resolved Alerts", { exact: true }).selectOptions("no");
+      if (hideRows)
+        await panel
+          .getByLabelText(thread ? "Show Alert rows in replies" : "Show block", { exact: true })
+          .selectOptions("no");
       await expect.element(save()).toBeDisabled();
       await channel.selectOptions("mattermost");
-      await expect.element(panel.getByLabelText(label, { exact: true })).not.toBeInTheDocument();
+      await expect.element(input).not.toBeInTheDocument();
       await layer.selectOptions("common");
       // A hidden Root list still supplies the Thread's unpinned sort order.
       await message.selectOptions(thread ? "root" : "thread");
@@ -278,7 +303,6 @@ for (const owner of ["profile", "route", "profile with preview Route"]) {
       await expect.element(layer).toHaveValue("channel");
       await expect.element(channel).toHaveValue("telegram");
       await expect.element(message).toHaveValue(thread ? "thread" : "root");
-      const input = panel.getByLabelText(label, { exact: true });
       await expect.element(input).toHaveFocus();
       await expect.element(input).toHaveAttribute("aria-invalid", "true");
       expect(writes()).toEqual([]);

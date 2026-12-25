@@ -8,7 +8,7 @@ import type { LayerEditor } from "../lib/message-profile-layers";
 import type { EditorDraft, Settings } from "../lib/message-profile-state";
 import type { BlockIssue } from "../lib/message-profile-validation";
 import { MessageAlertOptions } from "./message-alert-options";
-import { Controls, Flag } from "./message-block-controls";
+import { ConditionalOptions, Controls, Flag } from "./message-block-controls";
 import { ThreadLinkOptions } from "./message-link-options";
 import { Button } from "./ui/button";
 import { Label } from "./ui/label";
@@ -108,9 +108,12 @@ export function MessageThreadStyle({
         ) : (
           <p className="text-xs text-muted-foreground">{t("profileLayers.missingLinks")}</p>
         )}
-        {((alerts && thread.settings.enabled !== false) || issue?.thread) && (
+        <ConditionalOptions
+          show={!!alerts && thread.settings.enabled !== false}
+          invalid={!!issue?.thread}
+        >
           <MessageAlertOptions />
-        )}
+        </ConditionalOptions>
       </Controls.Provider>
     </fieldset>
   );
