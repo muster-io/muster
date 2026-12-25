@@ -105,7 +105,7 @@ func TestMessageProfileSizeBudgets(t *testing.T) {
 	// The stored JSON is still a valid object with all four channels.
 	// The effective reader must reject the missing content independently.
 	for _, table := range []string{"alert_group_presentations", "alert_group_presentation_changes"} {
-		h.exec(t, `UPDATE `+table+` p SET document=jsonb_set(p.document,'{channels,mattermost,blocks}','[]'::jsonb)
+		h.fixtureWrite(t, `UPDATE `+table+` p SET document=jsonb_set(p.document,'{channels,mattermost,blocks}','[]'::jsonb)
 		  FROM alert_groups g WHERE p.org_id=g.org_id AND p.alert_group_id=g.id AND g.public_id='`+group+`'`)
 	}
 	c.command(group, "acknowledge")

@@ -40,6 +40,7 @@ files_touched:
   - test/e2e/apply_legacy_message_changes_test.go
   - test/e2e/manage_message_profiles_test.go
   - test/e2e/maintenance_window_timers_test.go
+  - test/e2e/message_profile_size_budgets_test.go
   - test/e2e/message_profile_template_recovery_test.go
   - test/e2e/thread_presentation_test.go
   - web/e2e/statistics.spec.ts
