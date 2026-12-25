@@ -29,8 +29,10 @@ files_touched:
   - internal/bridge/conformance_test.go
   - internal/cli/bridge_test.go
   - internal/delivery/delivery.go
+  - internal/delivery/editwindow.go
   - internal/delivery/query.sql
   - internal/delivery/render.go
+  - internal/delivery/worker.go
   - internal/delivery/profile_integration_test.go
   - internal/delivery/rounds_test.go
   - internal/destinations/query.sql
@@ -38,6 +40,7 @@ files_touched:
   - internal/destinations/testruns_integration_test.go
   - internal/messageprofiles/query.sql
   - internal/messages/message.go
+  - internal/messages/profilealerts.go
   - internal/messages/profiletemplates.go
   - internal/messages/profilepreview.go
   - internal/messages/profilebudget.go
@@ -136,6 +139,12 @@ generation. Compare the spec with the parent using the pinned oasdiff and the CI
   reliably. Check 429 and 403 on info refresh before sending, including a refresh after a hold check. Revoke blocks
   before a post and an edit and check one body. Press the latest reply buttons after replacement and removal in
   `TestThreadReplyEditedButtons`.
+- In `TestBridgeProfileFlags`, compare the label and Alert Group URL for omitted Alerts in the typed block
+  and its fallback on Root messages and Thread replies. Check lowercase wire colors with every flag combination.
+  In `TestBridgeStructuredMessageBlocks`, set a mixed-case Organization color and check the post, edit and test.
+- In `TestBridgeProfileWindowRefresh`, expire the copy of info after publishing a Root message. During the
+  worker's edit window lookup, return one bot-scoped 429 with a seven-second wait. Check that no second read
+  or edit occurs before the deadline, then edit the same Root. A single 403 must be Fatal without an edit.
 - In `TestBridgeProfileInfoFailure` and `TestBridgeInfoGoneKeepsPublication`, check an invalid `gone` from
   `getInfo` with missing and expired snapshots, including a refresh after the hold check. Keep the Root address
   and the Thread anchor. In `TestBridgeInfoGoneAndMessageGone` confirm that an actual edit or reply can still
@@ -150,6 +159,8 @@ None.
 
 ## Notes
 
+- The shared Alerts renderer supplies the visible remainder link. A profile edit needs current info even
+  when the worker first reads the edit window. Preserve the previous lookup for legacy messages.
 - The worker regression uses the delivery round fixtures to check that an `info` failure cannot trigger a new
   Publication. The same failure classification applies before the first snapshot and on a required refresh.
 - The profile preview needs the same Route durations as the Bridge adapter. The fake dispatches button presses

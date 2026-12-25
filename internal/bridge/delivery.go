@@ -198,6 +198,31 @@ func (a *Adapter) EditWindow(ctx context.Context, c delivery.Call) (time.Duratio
 	if fail != nil {
 		return 0, false
 	}
+	return infoEditWindow(i)
+}
+
+// MessageEditWindow preserves a failed refresh for a profile. Treating it
+// as an unlimited window would immediately repeat getInfo in Update.
+func (a *Adapter) MessageEditWindow(ctx context.Context, c delivery.Call, m delivery.Message) (time.Duration, bool, *delivery.Outcome) {
+	if !usesProfileInfo(m) {
+		c.CheckConnectionHold = nil
+		maxAge, ok := a.EditWindow(ctx, c)
+		return maxAge, ok, nil
+	}
+	if c.CheckConnectionHold != nil {
+		if held := c.CheckConnectionHold(ctx); held != nil {
+			return 0, false, held
+		}
+	}
+	_, i, fail := a.prepareMessage(ctx, c, true)
+	if fail != nil {
+		return 0, false, fail
+	}
+	maxAge, ok := infoEditWindow(i)
+	return maxAge, ok, nil
+}
+
+func infoEditWindow(i Info) (time.Duration, bool) {
 	n, err := i.Limits.EditMaxAgeSeconds.Get()
 	if err != nil {
 		return 0, false

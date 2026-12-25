@@ -31,9 +31,18 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 	e.configure(`{"capabilities":` + mustJSON(caps) + "}")
 	e.checkEverywhere()
 	api, dest := e.api, e.destination("profiles", fakebridge.ChannelAlerts)
+	preset := readBuiltinProfiles(t, api)["compact"]
+	if a := putOrganization(api, func(o profileJSON) {
+		o["message_status_styles"].(profileJSON)["firing"].(profileJSON)["color"] = "#AbCdEf"
+	}); a.status != http.StatusOK {
+		t.Fatalf("Organization color %d %s", a.status, a.body)
+	}
+	org := api.json(http.MethodGet, "/api/v1/organization", "", http.StatusOK)
+	if color := org["message_status_styles"].(profileJSON)["firing"].(profileJSON)["color"]; color != "#AbCdEf" {
+		t.Fatalf("stored Organization color %v", color)
+	}
 	path := "/api/v1/destinations/" + dest + "/tests"
 	route := c.routeOf("Bridge profiles", "brprofiles", []string{"alertname"}, []string{dest}, "")
-	preset := readBuiltinProfiles(t, api)["compact"]
 	profile := api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"source_id": preset["id"], "name": "Bridge blocks"}), http.StatusCreated)
 	block := func(i int, kind string, settings profileJSON) profileJSON {
 		return profileJSON{"id": fmt.Sprintf("MB%012d", i), "kind": kind, "settings": settings}
@@ -58,7 +67,8 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 	root := e.all()[0]
 	post := root.Envelope
 	l := post.Layout
-	if post.Title != "BridgeHigh" || post.Status != "firing" || post.Emoji == "" || !strings.Contains(post.Link.Url, "/alert-groups/"+group) ||
+	if post.Title != "BridgeHigh" || post.Status != "firing" || post.Color != "#abcdef" || post.Emoji == "" ||
+		!strings.Contains(post.Link.Url, "/alert-groups/"+group) ||
 		post.ChannelId != fakebridge.ChannelAlerts || len(post.Buttons) == 0 || l == nil || l.Blocks == nil ||
 		l.ShowNumber == nil || *l.ShowNumber || l.ShowStatusWord == nil || *l.ShowStatusWord {
 		t.Fatalf("unexpected Bridge Root %+v", post)
@@ -102,7 +112,7 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 			return false
 		}
 		edit := ms[0].Edits[len(ms[0].Edits)-1]
-		if edit.Status != "firing" || edit.Layout == nil || edit.Layout.Blocks == nil {
+		if edit.Status != "firing" || edit.Color != "#abcdef" || edit.Layout == nil || edit.Layout.Blocks == nil {
 			return false
 		}
 		for _, part := range *edit.Layout.Blocks {
@@ -197,7 +207,7 @@ func TestBridgeStructuredMessageBlocks(t *testing.T) {
 		}
 		test := ms[len(ms)-1]
 		m := test.Envelope
-		if m.Notify || len(m.Mentions) != 0 || len(test.Replies) != 0 || len(m.Buttons) == 0 || m.Title != last.Title ||
+		if m.Notify || len(m.Mentions) != 0 || len(test.Replies) != 0 || len(m.Buttons) == 0 || m.Title != last.Title || m.Color != "#abcdef" ||
 			!strings.HasPrefix(m.Body, messages.TestMark("en")+"\n\nUnsaved quiet") ||
 			!strings.HasSuffix(out["output"].(string), strings.TrimPrefix(m.Body, messages.TestMark("en"))) {
 			t.Fatalf("draft %v, test %+v", out, m)

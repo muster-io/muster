@@ -121,7 +121,7 @@ func visibleRows(rows []messages.ProfileRow, m messages.Message, valuesOnly bool
 
 func visibleBlock(m messages.Message, b messages.ProfileBlock, fallback string) gen.StructuredBlock {
 	rows := visibleRows(b.Rows, m, b.Format == "values")
-	if len(b.Rows) != 0 && rows == nil {
+	if len(b.Rows) != 0 && rows == nil || b.Kind == "alerts" && b.Format == "commonmark" {
 		// Never combine some of the rows with a fallback for all of them.
 		return gen.StructuredBlock{Id: b.ID, Kind: b.Kind, Format: "commonmark", Fallback: fallback}
 	}
@@ -196,6 +196,18 @@ func (t profileTarget) profileContent(m messages.Message, head string) (string, 
 			add(messages.ProfileBlock{ID: b.ID, Kind: "thread_event", Format: "commonmark"}, m.ProfileText(b, format))
 		}
 		if b.Header != nil || b.Kind == "buttons" {
+			continue
+		}
+		if b.Kind == "alerts" && i.structured() {
+			list, text := m.ProfileAlerts(b, format)
+			switch {
+			case len(list.Rows) != len(b.Rows), list.MoreLabel != "" && list.MoreURL == "":
+				// Do not expose an omitted row or lose an unlinked remainder.
+				b = messages.ProfileBlock{ID: b.ID, Kind: b.Kind, Format: "commonmark"}
+			case list.MoreURL != "":
+				b.Links = append(slices.Clip(b.Links), messages.ProfileLink{Name: list.MoreLabel, Href: list.MoreURL})
+			}
+			add(b, text)
 			continue
 		}
 		text := m.ProfileText(b, format)
@@ -276,7 +288,7 @@ func (t profileTarget) render(m messages.Message) (profileEnvelope, messages.Pro
 		}
 	} else {
 		h := m.Blocks[0].Header
-		content := gen.MessageContent{Status: gen.Status(h.Status), Color: h.Color, Emoji: h.Emoji, Title: h.Text,
+		content := gen.MessageContent{Status: gen.Status(h.Status), Color: strings.ToLower(h.Color), Emoji: h.Emoji, Title: h.Text,
 			Link: gen.Link{Url: h.URL, Label: messages.T(m.Language, "link.open", nil)}, Body: body, Buttons: buttonsOf(m, t.info)}
 		if len(blocks) != 0 {
 			content.Layout = &gen.Layout{Blocks: &blocks, ShowNumber: &h.ShowNumber, ShowStatusWord: new(false)}

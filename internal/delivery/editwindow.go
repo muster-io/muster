@@ -117,13 +117,26 @@ func (w *Worker) editWindowed(typ string) (EditWindowed, bool) {
 	return e, ok
 }
 
-// editWindow reads the edit window of the Destination d outside any transaction, in the delivery client class.
-func (w *Worker) editWindow(ctx context.Context, d Destination) *editWindow {
+// A profile can require current capabilities even when the last known
+// window was unlimited. Its lookup can end the attempt before the edit.
+type messageEditWindowed interface {
+	MessageEditWindow(ctx context.Context, c Call, m Message) (time.Duration, bool, *Outcome)
+}
+
+// editWindow reads the window outside any transaction, in the delivery client class.
+func (w *Worker) editWindow(ctx context.Context, org int64, a attempt) (*editWindow, *Outcome) {
 	win := &editWindow{}
-	if e, ok := w.editWindowed(d.Type); ok {
-		win.max, win.ok = e.EditWindow(ctx, Call{Class: outbound.ClassDelivery, Destination: d})
+	c := Call{Class: outbound.ClassDelivery, Destination: a.destination}
+	if e, ok := w.editWindowed(a.destination.Type); ok {
+		if adapter, ok := e.(messageEditWindowed); ok {
+			w.guardBridge(org, &c)
+			var fail *Outcome
+			win.max, win.ok, fail = adapter.MessageEditWindow(ctx, c, a.message)
+			return win, fail
+		}
+		win.max, win.ok = e.EditWindow(ctx, c)
 	}
-	return win
+	return win, nil
 }
 
 // pointerMessage is the pointer reply under a Root message replaced by m's: "This message is no longer updated. The

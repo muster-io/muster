@@ -281,6 +281,12 @@ func bridgeProfileMessage(t *testing.T, reply bool) messages.Message {
 
 func TestBridgeProfileFlags(t *testing.T) {
 	pairs := readProfileCorpus(t).Features
+	withRemainder := func(m messages.Message) messages.Message {
+		limited := messages.ProfileBlock{ID: "limited", Kind: "alerts", Format: "b", Firing: 2, GroupURL: groupPage,
+			Rows: []messages.ProfileRow{{Labels: []messages.ProfileValue{{Key: "pod", Values: []string{"only"}}}}}}
+		m.Blocks = slices.Insert(m.Blocks, len(m.Blocks)-1, limited)
+		return m
+	}
 	for mask := range 8 {
 		expected := pairs[mask&3]
 		blocks, edit, delFlag := expected.Blocks, expected.Edit, mask&4 != 0
@@ -295,7 +301,8 @@ func TestBridgeProfileFlags(t *testing.T) {
 			})
 			c := call(groups.Loud, "post")
 			c.Targets = []mentions.Target{linked("Alice", "u-alice", "Alice")}
-			m := bridgeProfileMessage(t, false)
+			m := withRemainder(bridgeProfileMessage(t, false))
+			m.Blocks[0].Header.Color = "#AbCdEf"
 			ctx := t.Context()
 			post := e.adapter.Publish(ctx, c, m)
 			if post.Kind != delivery.OutcomeOK || post.MessageID != "m1" {
@@ -305,7 +312,7 @@ func TestBridgeProfileFlags(t *testing.T) {
 				t.Fatalf("edit %+v", out)
 			}
 			c.Key = "reply"
-			thread := bridgeProfileMessage(t, true)
+			thread := withRemainder(bridgeProfileMessage(t, true))
 			reply := e.adapter.Reply(ctx, c, delivery.Root{MessageID: post.MessageID, ThreadAnchorID: "thread"}, thread)
 			if reply.Kind != delivery.OutcomeOK || reply.MessageID != "r1" {
 				t.Fatalf("reply %+v", reply)
@@ -330,10 +337,17 @@ func TestBridgeProfileFlags(t *testing.T) {
 			for index, req := range inputs {
 				obj := decode(t, req)
 				schema := []string{"MessageInput", "MessageContent", "ThreadReplyInput", "ThreadReplyEditInput"}[index]
+				if index < 2 && obj["color"] != "#abcdef" {
+					t.Errorf("%s color %v", schema, obj["color"])
+				}
 				if err := bridgeSchema(t, schema).VisitJSON(obj); err != nil {
-					t.Fatalf("%s: %v", schema, err)
+					t.Errorf("%s: %v", schema, err)
 				}
 				body := obj["body"].(string)
+				const more = "[1 more firing](" + groupPage + ")"
+				if strings.Count(body, more) != 1 {
+					t.Fatalf("%s remainder %s", schema, body)
+				}
 				for _, hidden := range []string{"private-fingerprint", "DiskFull", "private-key", "_profile", "\"order\"", "\"number\"", "\"status_word\""} {
 					if strings.Contains(req.Body, hidden) {
 						t.Fatalf("%s leaked %q: %s", schema, hidden, req.Body)
@@ -373,6 +387,13 @@ func TestBridgeProfileFlags(t *testing.T) {
 				for _, b := range parts {
 					ids = append(ids, b.Id)
 					values = append(values, b.Fallback)
+					if b.Id == "limited" {
+						if b.Rows == nil || len(*b.Rows) != 1 || b.FiringCount == nil || *b.FiringCount != 2 ||
+							!strings.HasSuffix(b.Fallback, "\n"+more) || b.Links == nil || len(*b.Links) != 1 ||
+							(*b.Links)[0].Label != "1 more firing" || (*b.Links)[0].Url != groupPage {
+							t.Errorf("%s remainder block %s", schema, raw)
+						}
+					}
 					if b.Id == "alerts" {
 						rows := *b.Rows
 						if *rows[1].ResolvedEmoji != "✅" || (*(*rows[1].Annotations)[0].Values)[0].Value != "finished" ||
@@ -381,7 +402,7 @@ func TestBridgeProfileFlags(t *testing.T) {
 						}
 					}
 				}
-				if !strings.Contains(strings.Join(ids, ","), "one,two,stats,summary,alerts,service") || strings.Join(values, blockBreak) != body {
+				if !strings.Contains(strings.Join(ids, ","), "one,two,stats,summary,alerts,service,limited") || strings.Join(values, blockBreak) != body {
 					t.Fatalf("blocks %s", raw)
 				}
 			}
@@ -779,10 +800,17 @@ func TestBridgeProfilePlainLine(t *testing.T) {
 			t.Fatalf("missing literal identifier for %q: %+v", raw, block)
 		}
 	}
+	b.Firing = 2
+	if got := alerts(); got.Format != "commonmark" || got.Rows != nil || got.Links != nil || got.FiringCount != nil ||
+		!strings.HasSuffix(got.Fallback, "\n1 more firing") {
+		t.Fatalf("unlinked remainder must use the complete fallback: %+v", got)
+	}
+	b.GroupURL = groupPage
 	for _, complex := range []string{"[**x\\_y**](https://example.org/log)", "**bold** and *text*", "*literal", "\\q", "one\ntwo"} {
 		b.Rows[1].Line = complex
 		got := alerts()
-		if got.Rows != nil || got.Format != "commonmark" || !strings.Contains(got.Fallback, complex) ||
+		if got.Rows != nil || got.Links != nil || got.Format != "commonmark" || !strings.Contains(got.Fallback, complex) ||
+			!strings.HasSuffix(got.Fallback, "\n[1 more firing]("+groupPage+")") ||
 			!strings.Contains(got.Fallback, "✅") || !strings.Contains(got.Fallback, runbook) {
 			t.Fatalf("incomplete fallback for %q: %+v", complex, got)
 		}

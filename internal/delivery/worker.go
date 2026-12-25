@@ -1034,7 +1034,22 @@ func (w *Worker) deliver(ctx context.Context, org, id int64) {
 func (w *Worker) startDelivery(ctx context.Context, org, id int64) func(ctx context.Context) {
 	a, ok, logs, err := w.prepare(ctx, org, id, nil)
 	if err == nil && a.needsWindow {
-		a, ok, logs, err = w.prepare(ctx, org, id, w.editWindow(ctx, a.destination))
+		win, fail := w.editWindow(ctx, org, a)
+		switch {
+		case fail == nil:
+			a, ok, logs, err = w.prepare(ctx, org, id, win)
+		case fail.holdErr != nil:
+			err = w.cancelBridgeCall(ctx, org, a, fail.holdErr)
+		default:
+			// Record the failed refresh under the original lease before
+			// another call can repeat it or spend a token on an edit.
+			fail.heldUntil = gateOf(ctx).answered(a.destination, *fail, w.Lease.Clocks.Business.Now())
+			err = w.Store.inTx(ctx, func(q queries) error {
+				logs = nil
+				_, err := w.record(ctx, q, org, a, Call{}, *fail, nil, &logs)
+				return err
+			})
+		}
 	}
 	if err == nil && a.hold {
 		err = w.hold(ctx, org, a.row)
@@ -1151,7 +1166,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 		rule := ruleEdit
 		if _, windowed := w.editWindowed(row.DestinationType); windowed && !unpublished(row) {
 			if win == nil && !row.PastEditWindow && !republishing(row) {
-				a = attempt{row: row, destination: d, needsWindow: true}
+				a = attempt{row: row, destination: d, message: msg, needsWindow: true}
 				return nil
 			}
 			var known editWindow

@@ -3509,6 +3509,119 @@ func (pageKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
 	return make([]byte, 32), "k-0123456789abcdef", nil
 }
 
+// Keep the same versioned copy across rounds, including the stale value
+// returned with a failed refresh.
+type profileWindowTargets struct {
+	bridge.Targets
+	conn   bridge.Conn
+	cache  *bridge.InfoCache
+	stored bridge.Stored
+}
+
+func (p *profileWindowTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: p.conn, ChannelID: fakebridge.ChannelAlerts}, nil
+}
+
+func (p *profileWindowTargets) BridgeInfo(ctx context.Context, c bridge.Conn, class outbound.Class) (bridge.Info, bridge.Result) {
+	return p.cache.Info(ctx, c, class)
+}
+
+func (p *profileWindowTargets) StoredInfo(context.Context, bridge.Conn) (bridge.Stored, bool, error) {
+	return p.stored, !p.stored.ReadAt.IsZero(), nil
+}
+
+func (p *profileWindowTargets) StoreInfo(_ context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+	p.stored = next
+	return true, nil
+}
+
+func TestBridgeProfileWindowRefresh(t *testing.T) {
+	for _, fault := range []fakeserver.Fault{
+		{Status: 429, RetryAfterSeconds: 7, Body: `{"class":"rate_limited","scope":"bot"}`},
+		{Status: 403, Body: `{"class":"forbidden","detail":"refused"}`},
+	} {
+		t.Run(fmt.Sprint(fault.Status), func(t *testing.T) {
+			e, d, _ := pendingBridge(t)
+			f := fakebridge.New()
+			if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = f.Close(context.WithoutCancel(t.Context())) })
+			policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: e.real, Log: e.w.Log},
+				bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: e.business})
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := &profileWindowTargets{conn: bridge.Conn{ID: connID, Version: 1, Client: client}}
+			targets.cache = bridge.NewInfoCache(targets, e.business, 0, e.w.Log)
+			e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
+			root := func(title string) []byte {
+				m := messages.Message{Kind: messages.KindRoot, Language: "en", Colour: messages.ColourFiring,
+					Blocks: []messages.ProfileBlock{
+						{ID: "heading", Kind: "heading", Header: &messages.HeaderBlock{Status: messages.ColourFiring,
+							Text: title, URL: "https://muster.example.org/alert-groups/AGAAAAAAAAAA21", Color: "#abcdef", Emoji: "🔴"}},
+						{ID: "body", Kind: "custom_text", Text: "Disk full"},
+					}}
+				return m.StoredMessage()
+			}
+			d.payload = root("a")
+			e.round(t)
+			if d.state != "delivered" || d.messageID == nil || *d.messageID != "m1" || len(f.Messages()) != 1 ||
+				targets.stored.ReadAt.IsZero() || !targets.stored.Info.Limits.EditMaxAgeSeconds.IsNull() {
+				t.Fatalf("initial Publication %+v, requests %+v", d, f.Requests())
+			}
+			e.business.Advance(bridge.DefaultInfoMaxAge)
+			e.retitled(t, groups.StatusFiring, "b", 2)
+			d.payload = root("b")
+			f.ResetRequests()
+			fault.Path, fault.Times, fault.ContentType = "/v1/info", 1, "application/problem+json"
+			if err := f.SetFault(fault); err != nil {
+				t.Fatal(err)
+			}
+			checkDeferred := func() {
+				t.Helper()
+				req := f.Requests()
+				if len(req) != 1 || req[0].Method != http.MethodGet || req[0].Path != "/v1/info" ||
+					d.state != "pending" || d.messageID == nil || *d.messageID != "m1" || d.publications != 1 || d.attempts != 0 {
+					t.Fatalf("unexpected refresh %+v, requests %+v", d, req)
+				}
+			}
+			e.round(t)
+			checkDeferred()
+			ds := e.db.dests[destMM]
+			if fault.Status == http.StatusForbidden {
+				if ds.health != "broken" || ds.brokenCause == nil || *ds.brokenCause != "fatal" {
+					t.Fatalf("forbidden info %+v", ds)
+				}
+				e.round(t)
+				checkDeferred()
+				return
+			}
+			until := e.business.Now().Add(7 * time.Second)
+			b := e.db.buckets[bucketKey{"connection", connID}]
+			if ds.health != "healthy" || b == nil || !b.refilled.Equal(until) || !d.next.Equal(until.Add(delivery.TokenMargin)) {
+				t.Fatalf("lost bot hold %+v, delivery %+v", b, d)
+			}
+			e.business.Set(until.Add(-time.Nanosecond))
+			e.round(t)
+			checkDeferred()
+			e.business.Set(d.next)
+			e.round(t)
+			req := f.Requests()
+			ms := f.Messages()
+			if len(req) != 3 || req[1].Method != http.MethodGet || req[1].Path != "/v1/info" ||
+				req[2].Method != http.MethodPatch || req[2].Path != "/v1/messages/m1" || d.state != "delivered" ||
+				len(ms) != 1 || len(ms[0].Edits) != 1 || ms[0].Edits[0].Title != "b" {
+				t.Fatalf("unexpected recovery %+v, requests %+v", d, req)
+			}
+		})
+	}
+}
+
 // The Bridge can still have the Root even when getInfo responds with a
 // problem class reserved for a missing message.
 type goneInfoTargets struct{ bridge.Targets }
