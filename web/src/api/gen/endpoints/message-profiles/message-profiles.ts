@@ -780,6 +780,10 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
  * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
  * Without either sample ID the input is the built-in example, even if the Route has recent data.
+ * For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+ * resolved Alerts before computing common and distinct values. A missing key differs from an
+ * empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+ * of its Integration and its fingerprint, and a firing of that Alert by its episode.
  * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
  * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
  * and its RouteMessageLayout remain independent.

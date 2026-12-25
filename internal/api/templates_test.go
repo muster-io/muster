@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
@@ -593,5 +594,29 @@ func TestPreviewSavedProfileFormatErrors(t *testing.T) {
 	post(`"route_channels":{"telegram":`+change+`}`, "/route_channels/telegram/changes/0/settings/format")
 	if len(f.profiles) != 0 {
 		t.Error("rejected changes reached the renderer")
+	}
+}
+
+func TestProfilePreviewPublicRows(t *testing.T) {
+	v := messages.ProfileValue{Key: "pod", Alias: "Host", Values: []string{"a", "b"}, Remaining: 1}
+	row := messages.ProfileRow{AlertID: 91, IntegrationID: "NT0000000000AB", Episode: 3, Fingerprint: "same", Resolved: true,
+		Labels: []messages.ProfileValue{v}, Annotations: []messages.ProfileValue{{Key: "note", Values: []string{""}}}}
+	var section gen.ProfilePreviewSection
+	setProfileContent(&section, messages.ProfileBlock{Kind: "alerts", Rows: []messages.ProfileRow{row, {Fingerprint: "sample"}}, Firing: 2, Resolved: 1})
+	body, err := json.Marshal(section)
+	if err != nil || strings.Contains(string(body), "alert_id") || !strings.Contains(string(body), `"integration_id":"NT0000000000AB"`) ||
+		!strings.Contains(string(body), `"episode":3`) || !strings.Contains(string(body), `"remaining":1`) ||
+		strings.Count(string(body), "integration_id") != 1 || *section.FiringCount != 2 || *section.ResolvedCount != 1 {
+		t.Fatalf("public rows: %s, %v", body, err)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "labels", Source: "aggregate", Items: []messages.ProfileValue{{Key: "zone", Count: 6}}})
+	if section.Labels == nil || section.Labels.Items[0].Values == nil || *section.Labels.Items[0].Count != 6 {
+		t.Errorf("count: %+v", section)
+	}
+	section = gen.ProfilePreviewSection{}
+	setProfileContent(&section, messages.ProfileBlock{Kind: "annotations", Items: []messages.ProfileValue{v}})
+	if section.Annotations == nil || *section.Annotations.Items[0].Alias != "Host" || section.Rows != nil {
+		t.Errorf("annotations: %+v", section)
 	}
 }

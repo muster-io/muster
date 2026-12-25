@@ -9474,7 +9474,17 @@ type MessageBlock struct {
 	// Kind The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs.
 	Kind string `json:"kind"`
 
-	// Settings Values for this block kind in the document's format version.
+	// Settings Values for this block kind in the document's format version. For Labels, source is
+	// group, common, route, aggregate or all (the default). An explicit labels array selects
+	// and orders names, even when empty. Format is inline, lines or values. Set bold_names
+	// to emphasize the names. For differing values choose distinct_values count, unique
+	// (distinct_limit defaults to five) or hidden. For Annotations, annotations lists names
+	// in order. Differences use differences per_alert (default), first, unique or hide.
+	// Both kinds accept caption, aliases (an object from source key to nonempty display
+	// name) and repeat (a boolean to display an already shown pair). Labels and Alerts
+	// accept exclude (additional exact or * patterns), inherit_exclusions (default true)
+	// and allow (local exceptions by original name). Invalid settings return 422 with a
+	// pointer into the supplying layer.
 	Settings map[string]interface{} `json:"settings"`
 }
 
@@ -10730,6 +10740,24 @@ type ProblemError struct {
 	Reason *NotPageableReason `json:"reason,omitempty"`
 }
 
+// ProfileAlertRow One eligible Alert. Only an Alert Group sample has an Integration ID and membership
+// episode. Examples and Stored Snapshots retain their own fingerprints.
+type ProfileAlertRow struct {
+	Annotations *[]ProfileDisplayValue `json:"annotations,omitempty"`
+	Episode     *int64                 `json:"episode,omitempty"`
+	Fingerprint string                 `json:"fingerprint"`
+
+	// IntegrationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	IntegrationId *PublicId              `json:"integration_id,omitempty"`
+	Labels        *[]ProfileDisplayValue `json:"labels,omitempty"`
+	Resolved      bool                   `json:"resolved"`
+}
+
+// ProfileAnnotationBlock Shared, first or unique annotations. Per-Alert annotations are in the section's rows.
+type ProfileAnnotationBlock struct {
+	Items []ProfileDisplayValue `json:"items"`
+}
+
 // ProfileChange Choose exactly one action. change_default takes default_profile_id. assign_route takes route_id
 // and profile_id (null restores inheritance). change_route_owner takes route_id and owning_team_id
 // (null clears the owner). transfer_profile takes profile_id and owning_team_id (null returns the
@@ -10771,6 +10799,17 @@ type ProfileChangeAction string
 // ProfileChannels Overrides keyed by mattermost, slack, telegram or bridge.
 type ProfileChannels map[string]ProfileOverride
 
+// ProfileDisplayValue The source key and visible, unescaped text. Treat as data in the receiving markup.
+// An empty string is present. A count alone has no values. A shortened unique list
+// gives the number left out in remaining.
+type ProfileDisplayValue struct {
+	Alias     *string  `json:"alias,omitempty"`
+	Count     *int64   `json:"count,omitempty"`
+	Key       string   `json:"key"`
+	Remaining *int64   `json:"remaining,omitempty"`
+	Values    []string `json:"values"`
+}
+
 // ProfileImpact defines model for ProfileImpact.
 type ProfileImpact struct {
 	Action  string `json:"action"`
@@ -10803,6 +10842,12 @@ type ProfileImpact struct {
 	Teams    []ImpactRevision `json:"teams"`
 }
 
+// ProfileLabelBlock defines model for ProfileLabelBlock.
+type ProfileLabelBlock struct {
+	Items  []ProfileDisplayValue `json:"items"`
+	Source string                `json:"source"`
+}
+
 // ProfileLayer defines model for ProfileLayer.
 type ProfileLayer string
 
@@ -10820,13 +10865,20 @@ type ProfileOverride struct {
 }
 
 // ProfilePreviewSection One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
+// The bounded rows and exact eligible counts can be inspected before Alert formatting is available.
 type ProfilePreviewSection struct {
-	Diagnostic *string `json:"diagnostic,omitempty"`
+	// Annotations Shared, first or unique annotations. Per-Alert annotations are in the section's rows.
+	Annotations *ProfileAnnotationBlock `json:"annotations,omitempty"`
+	Diagnostic  *string                 `json:"diagnostic,omitempty"`
+	FiringCount *int64                  `json:"firing_count,omitempty"`
 
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
-	Id     PublicId                    `json:"id"`
-	Output string                      `json:"output"`
-	Status ProfilePreviewSectionStatus `json:"status"`
+	Id            PublicId                    `json:"id"`
+	Labels        *ProfileLabelBlock          `json:"labels,omitempty"`
+	Output        string                      `json:"output"`
+	ResolvedCount *int64                      `json:"resolved_count,omitempty"`
+	Rows          *[]ProfileAlertRow          `json:"rows,omitempty"`
+	Status        ProfilePreviewSectionStatus `json:"status"`
 }
 
 // ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
@@ -19255,6 +19307,10 @@ type ClientInterface interface {
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+	// resolved Alerts before computing common and distinct values. A missing key differs from an
+	// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+	// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -19271,6 +19327,10 @@ type ClientInterface interface {
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+	// resolved Alerts before computing common and distinct values. A missing key differs from an
+	// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+	// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -23625,6 +23685,10 @@ func (c *Client) AnalyzeMessageProfileChange(ctx context.Context, params *Analyz
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 // Without either sample ID the input is the built-in example, even if the Route has recent data.
+// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+// resolved Alerts before computing common and distinct values. A missing key differs from an
+// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -23651,6 +23715,10 @@ func (c *Client) PreviewMessageProfileWithBody(ctx context.Context, contentType 
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 // Without either sample ID the input is the built-in example, even if the Route has recent data.
+// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+// resolved Alerts before computing common and distinct values. A missing key differs from an
+// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -39285,6 +39353,10 @@ type ClientWithResponsesInterface interface {
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+	// resolved Alerts before computing common and distinct values. A missing key differs from an
+	// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+	// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -39301,6 +39373,10 @@ type ClientWithResponsesInterface interface {
 	// Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 	// alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 	// Without either sample ID the input is the built-in example, even if the Route has recent data.
+	// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+	// resolved Alerts before computing common and distinct values. A missing key differs from an
+	// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+	// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 	// A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 	// 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 	// and its RouteMessageLayout remain independent.
@@ -62601,6 +62677,10 @@ func (c *ClientWithResponses) AnalyzeMessageProfileChangeWithResponse(ctx contex
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 // Without either sample ID the input is the built-in example, even if the Route has recent data.
+// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+// resolved Alerts before computing common and distinct values. A missing key differs from an
+// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.
@@ -62623,6 +62703,10 @@ func (c *ClientWithResponses) PreviewMessageProfileWithBodyWithResponse(ctx cont
 // Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
 // alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
 // Without either sample ID the input is the built-in example, even if the Route has recent data.
+// For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+// resolved Alerts before computing common and distinct values. A missing key differs from an
+// empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+// of its Integration and its fingerprint, and a firing of that Alert by its episode.
 // A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
 // 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
 // and its RouteMessageLayout remain independent.

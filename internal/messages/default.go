@@ -410,10 +410,13 @@ func keyLabel(src *Source, alerts []SourceAlert, name string) (KeyLabel, bool) {
 	return KeyLabel{Name: Value(name), Count: len(values)}, true
 }
 
-// distinctAlerts are the Alerts of an Alert Group once each, by fingerprint: the episodes of an Alert that resolved
-// and fired again are one Alert, its firing episode or else its latest one. The Alerts come firing first and newest
-// first (ListRenderAlerts), so the first episode of each fingerprint is the one kept.
+// distinctAlerts keeps the original C-38 behaviour for sources without
+// membership IDs. A profile read already selected the last episode and
+// different Integrations can report the same fingerprint.
 func distinctAlerts(alerts []SourceAlert) []SourceAlert {
+	if len(alerts) != 0 && alerts[0].AlertID != 0 {
+		return slices.Clone(alerts)
+	}
 	seen := make(map[string]bool, len(alerts))
 	out := make([]SourceAlert, 0, len(alerts))
 	for _, a := range alerts {

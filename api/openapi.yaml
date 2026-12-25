@@ -8005,6 +8005,10 @@ paths:
         Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
         alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
         Without either sample ID the input is the built-in example, even if the Route has recent data.
+        For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
+        resolved Alerts before computing common and distinct values. A missing key differs from an
+        empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
+        of its Integration and its fingerprint, and a firing of that Alert by its episode.
         A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
         422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
         and its RouteMessageLayout remain independent.
@@ -23150,7 +23154,18 @@ components:
           description: The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs.
         settings:
           type: object
-          description: Values for this block kind in the document's format version.
+          description: |
+            Values for this block kind in the document's format version. For Labels, source is
+            group, common, route, aggregate or all (the default). An explicit labels array selects
+            and orders names, even when empty. Format is inline, lines or values. Set bold_names
+            to emphasize the names. For differing values choose distinct_values count, unique
+            (distinct_limit defaults to five) or hidden. For Annotations, annotations lists names
+            in order. Differences use differences per_alert (default), first, unique or hide.
+            Both kinds accept caption, aliases (an object from source key to nonempty display
+            name) and repeat (a boolean to display an already shown pair). Labels and Alerts
+            accept exclude (additional exact or * patterns), inherit_exclusions (default true)
+            and allow (local exceptions by original name). Invalid settings return 422 with a
+            pointer into the supplying layer.
           additionalProperties: true
     MessageProfileDocument:
       type: object
@@ -23543,10 +23558,77 @@ components:
           $ref: '#/components/schemas/ProfileLayer'
         settings:
           $ref: '#/components/schemas/ProfileSources'
+    ProfileDisplayValue:
+      type: object
+      description: |
+        The source key and visible, unescaped text. Treat as data in the receiving markup.
+        An empty string is present. A count alone has no values. A shortened unique list
+        gives the number left out in remaining.
+      required: [key, values]
+      properties:
+        key:
+          type: string
+        alias:
+          type: string
+        values:
+          type: array
+          items:
+            type: string
+        count:
+          type: integer
+          format: int64
+        remaining:
+          type: integer
+          format: int64
+    ProfileLabelBlock:
+      type: object
+      required: [source, items]
+      properties:
+        source:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileDisplayValue'
+    ProfileAnnotationBlock:
+      type: object
+      description: Shared, first or unique annotations. Per-Alert annotations are in the section's rows.
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileDisplayValue'
+    ProfileAlertRow:
+      type: object
+      description: |
+        One eligible Alert. Only an Alert Group sample has an Integration ID and membership
+        episode. Examples and Stored Snapshots retain their own fingerprints.
+      required: [fingerprint, resolved]
+      properties:
+        integration_id:
+          $ref: '#/components/schemas/PublicId'
+        fingerprint:
+          type: string
+        episode:
+          type: integer
+          format: int64
+        resolved:
+          type: boolean
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileDisplayValue'
+        annotations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileDisplayValue'
     ProfilePreviewSection:
       type: object
       required: [id, status, output]
-      description: One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
+      description: |
+        One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
+        The bounded rows and exact eligible counts can be inspected before Alert formatting is available.
       properties:
         id:
           $ref: '#/components/schemas/PublicId'
@@ -23557,6 +23639,20 @@ components:
           type: string
         diagnostic:
           type: string
+        labels:
+          $ref: '#/components/schemas/ProfileLabelBlock'
+        annotations:
+          $ref: '#/components/schemas/ProfileAnnotationBlock'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileAlertRow'
+        firing_count:
+          type: integer
+          format: int64
+        resolved_count:
+          type: integer
+          format: int64
     MessageProfilePreview:
       type: object
       required: [blocks, sources, thread, thread_sources, sections, sample, format, output]

@@ -1163,3 +1163,13 @@ func TestRepliesUnderLayout(t *testing.T) {
 		t.Errorf("template body %+v, without a layout %+v", body, plain)
 	}
 }
+
+func TestDistinctAlertsWithMembershipIDs(t *testing.T) {
+	alerts := []SourceAlert{{AlertID: 12, Fingerprint: "same", Episode: 3}, {AlertID: 13, Fingerprint: "same", Episode: 1}}
+	if got := distinctAlerts(alerts); len(got) != 2 || got[0].Episode != 3 || got[1].AlertID != 13 {
+		t.Fatalf("different Integrations lost a row: %+v", got)
+	}
+	if got := distinctAlerts([]SourceAlert{{Fingerprint: "same", Firing: true}, {Fingerprint: "same"}}); len(got) != 1 || !got[0].Firing {
+		t.Fatalf("changed the legacy layout: %+v", got)
+	}
+}

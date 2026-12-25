@@ -36,7 +36,7 @@ import (
 // footer names (nil for none).
 type Config struct {
 	OrgID       int64
-	DB          DBTX
+	DB          Pool
 	PublicURL   string
 	Business    clock.Clock
 	Real        clock.Clock
@@ -67,7 +67,7 @@ type Names interface {
 type Renderer struct {
 	pinned    func(context.Context, DBTX, int64) (*Presentation, error)
 	orgID     int64
-	db        DBTX
+	db        Pool
 	publicURL string
 	business  clock.Clock
 	real      clock.Clock
@@ -93,6 +93,7 @@ type queries interface {
 	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (dbgen.GetGroupIDByPublicIDRow,
 		error)
 	ListRenderAlerts(ctx context.Context, arg dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow, error)
+	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)
 	GetReplyEntry(ctx context.Context, arg dbgen.GetReplyEntryParams) (dbgen.GetReplyEntryRow, error)
@@ -131,6 +132,12 @@ func New(cfg Config) *Renderer {
 // DBTX is the pool, connection or transaction the Renderer reads and writes through.
 type DBTX = dbgen.DBTX
 
+// Pool also starts a consistent, read-only snapshot for a Message profile preview.
+type Pool interface {
+	DBTX
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}
+
 // The samples and Routes a preview names that do not exist in the Organization, or a Stored Snapshot past
 // retention.stored_snapshots.
 var (
@@ -139,7 +146,7 @@ var (
 	ErrSnapshotNotFound = errors.New("no such stored snapshot")
 )
 
-// ReadAlerts is the most Alerts of an Alert Group a message reads; the counts of the Alerts section cover them.
+// ReadAlerts caps the C-38 read. Message profiles compare every eligible Alert before limiting the rows.
 const ReadAlerts = 1000
 
 // Source is an Alert Group as its messages show it, read through the transaction of the change, with the
@@ -156,6 +163,7 @@ type Source struct {
 	PublicID          string
 	Number            int64
 	Title             string
+	TitleFromGroupKey bool
 	Summary           string
 	Description       string
 	Status            string
@@ -261,13 +269,17 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
-	Fingerprint  string
-	Labels       map[string]string
-	Annotations  map[string]string
-	StartsAt     time.Time
-	EndsAt       *time.Time
-	GeneratorURL string
-	Firing       bool
+	// Only an Alert Group read for a profile supplies membership identity.
+	AlertID       int64  `json:"alert_id"`
+	IntegrationID string `json:"integration_id"`
+	Episode       int64
+	Fingerprint   string
+	Labels        map[string]string
+	Annotations   map[string]string
+	StartsAt      time.Time  `json:"starts_at"`
+	EndsAt        *time.Time `json:"ended_at"`
+	GeneratorURL  string
+	Firing        bool
 }
 
 // Load reads the Alert Group groupID and its Alerts through db.
@@ -448,7 +460,8 @@ func (r *Renderer) groupSample(ctx context.Context, db DBTX, groupID int64) (*So
 	if err != nil {
 		return nil, fmt.Errorf("read alert group %d for its message: %w", groupID, err)
 	}
-	src := &Source{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title, Summary: g.Summary.String,
+	src := &Source{ID: g.ID, PublicID: g.PublicID, Number: g.Number, Title: g.Title,
+		TitleFromGroupKey: g.TitleFromGroupKey, Summary: g.Summary.String,
 		Description: g.Description.String,
 		Status:      g.Status, SeverityLevel: g.SeverityLevel, Urgent: g.Urgent, KeyLabels: g.GroupKeyLabels,
 		KeyValues: jsonMap(g.GroupKeyValues), CommonLabels: jsonMap(g.CommonLabels),

@@ -155,7 +155,7 @@ type database interface {
 	// MessagesDB is the main pool that previews and dry runs of templates read, and that Mention settings are read
 	// from; the Request log is written through it, outside any transaction of the request it records, and read and
 	// pruned through it. LinksStore serves Lookup tables and Link rules.
-	MessagesDB() messages.DBTX
+	MessagesDB() messages.Pool
 	LinksStore() links.Store
 	MessageProfilesStore() messageprofiles.Store
 	DestinationsStore() destinations.Store
@@ -244,7 +244,7 @@ func (d pgDatabase) TimersStore() timers.Store { return timers.NewStore(d.Pool) 
 
 func (d pgDatabase) DeliveryStore() *delivery.Store { return delivery.NewStore(d.Pool, d.Pool) }
 
-func (d pgDatabase) MessagesDB() messages.DBTX { return d.Pool }
+func (d pgDatabase) MessagesDB() messages.Pool { return d.Pool }
 
 func (d pgDatabase) MessageProfilesStore() messageprofiles.Store {
 	return messageprofiles.NewStore(d.Pool)

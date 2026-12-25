@@ -132,6 +132,8 @@ type PreviewResult struct {
 // and line templates, which a test message with an unsaved layout renders with and a preview replaces with the
 // request's template.
 type settings struct {
+	exclusions     []string
+	styles         []byte
 	route          RouteRef
 	layout         *LayoutSettings
 	tz             string
@@ -421,6 +423,7 @@ func (r *Renderer) settings(ctx context.Context, q queries, publicID string) (se
 		return settings{}, fmt.Errorf("read the settings of a preview: %w", err)
 	}
 	set := settings{tz: s.TimeZone, workdayStart: s.WorkdayStart, weekStart: s.WeekStart,
+		exclusions: s.MessageLabelExclusions, styles: s.MessageStatusStyles,
 		instanceLabels: s.InstanceLabels, severityLabel: s.SeverityLabel, teamLabel: s.TeamLabel,
 		route: RouteRef{Name: s.Name, Language: s.Language, SnoozeDurations: s.SnoozeDurationsSeconds,
 			MessageLabels: routing.MessageLabels(s.MessageLabels, s.GroupKey, s.SeverityLabel, s.TeamLabel)},
@@ -589,8 +592,11 @@ func (r *Renderer) sampleSource(d templates.Data, set settings) *Source {
 	if len(src.CommonLabels) == 0 && len(d.Alerts) > 0 {
 		src.CommonLabels = commonOf(d.Alerts)
 	}
-	src.Title = cmp.Or(d.GroupLabels["alertname"], src.CommonLabels["alertname"],
-		strings.Join(d.GroupLabels.Values(), " "))
+	src.Title = cmp.Or(d.GroupLabels["alertname"], src.CommonLabels["alertname"])
+	if src.Title == "" {
+		src.Title = strings.Join(d.GroupLabels.Values(), " ")
+		src.TitleFromGroupKey = src.Title != ""
+	}
 	for _, a := range d.Alerts {
 		firing := a.Status == templates.StatusFiring
 		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: a.Labels, Annotations: a.Annotations,
@@ -624,7 +630,7 @@ func commonOf(alerts templates.Alerts) templates.KV {
 	out := maps.Clone(alerts[0].Labels)
 	for _, a := range alerts[1:] {
 		for k, v := range out {
-			if a.Labels[k] != v {
+			if other, ok := a.Labels[k]; !ok || other != v {
 				delete(out, k)
 			}
 		}

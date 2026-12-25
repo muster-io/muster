@@ -39,7 +39,11 @@ var errBoom = errors.New("boom")
 // fakeQueries keep one Alert Group, its Route, the Route's Stored Snapshots and its template error in memory, and
 // record the synthetic Stored Snapshots of Internal alerts.
 type fakeQueries struct {
-	group *Source
+	group       *Source
+	profileData *dbgen.GetProfileAlertsRow
+	profileRead dbgen.GetProfileAlertsParams
+	exclusions  []string
+	styles      []byte
 	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
 	layout    []byte
 	snapshots [][]byte
@@ -88,7 +92,7 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 		}
 		return pgtype.Text{String: *p, Valid: true}
 	}
-	row := dbgen.GetRenderGroupRow{ID: s.ID, PublicID: s.PublicID, Number: s.Number, Title: s.Title,
+	row := dbgen.GetRenderGroupRow{ID: s.ID, PublicID: s.PublicID, Number: s.Number, Title: s.Title, TitleFromGroupKey: s.TitleFromGroupKey,
 		Summary:     pgtype.Text{String: s.Summary, Valid: s.Summary != ""},
 		Description: pgtype.Text{String: s.Description, Valid: s.Description != ""}, Status: s.Status,
 		SeverityLevel: s.SeverityLevel, GroupKeyLabels: s.KeyLabels, GroupKeyValues: js(s.KeyValues),
@@ -160,6 +164,24 @@ func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsPa
 	return out, f.err("ListRenderAlerts")
 }
 
+func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error) {
+	f.profileRead = p
+	if f.profileData != nil {
+		return *f.profileData, f.err("GetProfileAlerts")
+	}
+	data := sampleProfileData(f.group.Alerts, p)
+	var pairs []profileAggregate
+	for _, values := range []map[string]profileAggregate{data.labels, data.annotations} {
+		for _, aggregate := range values {
+			pairs = append(pairs, aggregate)
+		}
+	}
+	out := dbgen.GetProfileAlertsRow{Firing: data.firing, Resolved: data.resolved}
+	out.Pairs, _ = json.Marshal(pairs)
+	out.Alerts, _ = json.Marshal(data.rows)
+	return out, f.err("GetProfileAlerts")
+}
+
 func (f *fakeQueries) ListAlertsByFingerprint(_ context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 	[]dbgen.ListAlertsByFingerprintRow, error) {
 	var out []dbgen.ListAlertsByFingerprintRow
@@ -199,6 +221,7 @@ func (f *fakeQueries) GetPreviewRoute(_ context.Context, arg dbgen.GetPreviewRou
 
 func (f *fakeQueries) GetRenderSettings(context.Context, int64) (dbgen.GetRenderSettingsRow, error) {
 	row := dbgen.GetRenderSettingsRow{TimeZone: "UTC", WorkdayStart: "09:00", WeekStart: "monday", Name: "Default",
+		MessageLabelExclusions: f.exclusions, MessageStatusStyles: f.styles,
 		Language: "en", SnoozeDurationsSeconds: []int64{3600}, MessageLayout: f.defaultLayout}
 	if f.group != nil && f.group.WorkdayStart != "" {
 		row.WorkdayStart, row.WeekStart = f.group.WorkdayStart, f.group.WeekStart
@@ -273,10 +296,33 @@ func (*fakeQueries) ListPendingInternalRaises(context.Context, int64) ([][]byte,
 	return nil, nil
 }
 
+// Queries are supplied separately. Expose a transaction so a preview can
+// check that every read uses the same snapshot, including its settings.
+type previewPool struct {
+	DBTX
+	f *fakeQueries
+}
+
+func (p previewPool) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if opts.IsoLevel != pgx.RepeatableRead || opts.AccessMode != pgx.ReadOnly {
+		return nil, fmt.Errorf("unexpected preview transaction: %+v", opts)
+	}
+	return &previewTx{f: p.f}, p.f.err("BeginTx")
+}
+
+type previewTx struct {
+	pgx.Tx
+	f *fakeQueries
+}
+
+func (tx *previewTx) Commit(context.Context) error { return tx.f.err("Commit") }
+func (*previewTx) Rollback(context.Context) error  { return nil }
+
 // withFake is a Renderer over the fake queries.
 func withFake(t *testing.T, f *fakeQueries) *Renderer {
 	t.Helper()
 	r := newRenderer(t)
+	r.db = previewPool{f: f}
 	r.queries = func(DBTX) queries { return f }
 	if f.fail == nil {
 		f.fail = map[string]error{}

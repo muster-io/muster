@@ -4,6 +4,16 @@
  */
 
 /**
- * Values for this block kind in the document's format version.
+ * Values for this block kind in the document's format version. For Labels, source is
+ * group, common, route, aggregate or all (the default). An explicit labels array selects
+ * and orders names, even when empty. Format is inline, lines or values. Set bold_names
+ * to emphasize the names. For differing values choose distinct_values count, unique
+ * (distinct_limit defaults to five) or hidden. For Annotations, annotations lists names
+ * in order. Differences use differences per_alert (default), first, unique or hide.
+ * Both kinds accept caption, aliases (an object from source key to nonempty display
+ * name) and repeat (a boolean to display an already shown pair). Labels and Alerts
+ * accept exclude (additional exact or * patterns), inherit_exclusions (default true)
+ * and allow (local exceptions by original name). Invalid settings return 422 with a
+ * pointer into the supplying layer.
  */
 export type MessageBlockSettings = { [key: string]: unknown };

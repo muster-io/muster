@@ -18,7 +18,7 @@
 -- through the caller's transaction, so that a change the dispatcher made is seen before it commits.
 -- name: GetRenderGroup :one
 SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status, g.severity_level, g.urgent,
-       g.group_key_labels,
+       g.title_from_group_key, g.group_key_labels,
        g.group_key_values, g.common_labels, g.common_annotations, g.firing_alert_count, g.reopen_count,
        g.resolved_by_kind, g.resolve_reason, g.snooze_until, g.snooze_no_end, g.unclaimed, g.created_at,
        r.id AS route_id, r.public_id AS route_public_id, r.name AS route_name, r.language,
@@ -151,6 +151,7 @@ WHERE org_id = @org_id AND public_id = @public_id AND deleted_at IS NULL;
 -- message" and own message layout, for a preview without a Route.
 -- name: GetRenderSettings :one
 SELECT o.time_zone, o.workday_start, o.week_start, o.severity_label, o.team_label, o.instance_labels, r.name,
+       o.message_label_exclusions, o.message_status_styles,
        r.language, r.snooze_durations_seconds, r.group_key, r.message_labels, r.message_layout
 FROM organizations o
 JOIN routes r ON r.org_id = @org_id AND r.is_default AND r.deleted_at IS NULL
@@ -205,3 +206,66 @@ FROM (SELECT l.id
       FOR UPDATE SKIP LOCKED) locked
 WHERE r.org_id = @org_id AND r.id = locked.id
 RETURNING r.public_id;
+
+-- GetProfileAlerts shares a statement snapshot between the exact aggregates
+-- and the separately bounded Alert rows. Filtering before DISTINCT ON would
+-- resurrect an older episode of a moved or hidden Alert.
+-- name: GetProfileAlerts :one
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.ended_at, m.annotations
+    FROM alert_group_alerts m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+    ORDER BY m.alert_id, m.episode DESC
+), eligible AS MATERIALIZED (
+    SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations,
+           m.starts_at, m.ended_at, m.state = 'firing' AS firing,
+           row_number() OVER (ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.alert_id) AS pos
+    FROM latest m
+    JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
+    JOIN integrations i ON i.org_id = @org_id AND i.id = a.integration_id
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
+), pairs AS (
+    SELECT false AS annotation, l.key, l.value, e.pos
+    FROM eligible e CROSS JOIN LATERAL jsonb_each_text(e.labels) AS l(key, value)
+    UNION ALL
+    SELECT true AS annotation, n.key, n.value, e.pos
+    FROM eligible e CROSS JOIN LATERAL jsonb_each_text(e.annotations) AS n(key, value)
+), distinct_pairs AS (
+    -- A NULL array selects all keys, an empty array selects none. Keep exact
+    -- counts for every key without collecting unrequested annotation text.
+    SELECT annotation, key, value, count(*) AS occurrences, min(pos) AS first_pos,
+           (annotation AND (sqlc.narg('unique_annotation_keys')::text[] IS NULL
+                         OR key = ANY(sqlc.narg('unique_annotation_keys')::text[]))) AS collect_unique
+    FROM pairs
+    GROUP BY annotation, key, value
+), ranked AS (
+    -- Numeric runs compare by length and then digits, without a numeric cast
+    -- or a locale-dependent collation. The raw value breaks ties such as 2/02.
+    SELECT d.*, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
+           row_number() OVER (PARTITION BY d.annotation, d.key ORDER BY
+        CASE WHEN (NOT d.annotation AND @label_limit::bigint > 0) OR d.collect_unique
+         THEN (SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
+                   THEN '0' || lpad(length(ltrim(part[1], '0'))::text, 10, '0') || ltrim(part[1], '0')
+                   ELSE part[1] END, '' ORDER BY ord)
+               FROM regexp_matches(d.value, '[0-9]+|[^0-9]+', 'g') WITH ORDINALITY AS tokens(part, ord))
+         END COLLATE "C" NULLS FIRST, d.value COLLATE "C") AS rank
+    FROM distinct_pairs d
+), aggregates AS (
+    SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
+           max(value) FILTER (WHERE first_pos = earliest AND (NOT annotation
+              OR sqlc.narg('annotation_keys')::text[] IS NULL OR key = ANY(sqlc.narg('annotation_keys')::text[]))) AS first_value,
+           array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
+              OR (NOT annotation AND (rank = 1 OR rank <= @label_limit::bigint))) AS samples
+    FROM ranked
+    GROUP BY annotation, key
+), displayed AS (
+    SELECT alert_id, integration_id, fingerprint, episode, labels, annotations, starts_at, ended_at, firing, pos
+    FROM eligible
+    ORDER BY pos
+    LIMIT @lim
+)
+SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
+       count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
+       coalesce((SELECT jsonb_agg(v) FROM aggregates v), '[]'::jsonb)::jsonb AS pairs,
+       coalesce((SELECT jsonb_agg(d ORDER BY d.pos) FROM displayed d), '[]'::jsonb)::jsonb AS alerts
+FROM eligible;

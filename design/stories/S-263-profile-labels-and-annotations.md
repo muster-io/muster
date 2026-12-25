@@ -7,14 +7,29 @@ layer: L2
 depends_on: [S-258, S-125]
 covers: [C-44.FR-9, C-44.FR-33, C-44.AC-9]
 files_touched:
+  - internal/messageprofiles/validate.go
+  - internal/messageprofiles/validate_test.go
+  - internal/messages/profiledata.go
+  - internal/messages/profiledata_test.go
   - internal/messages/profilelabels.go
   - internal/messages/profilelabels_test.go
   - internal/messages/profileannotations.go
   - internal/messages/profileannotations_test.go
   - internal/messages/query.sql
+  - internal/messages/render.go
+  - internal/messages/render_test.go
+  - internal/runtime/runtime.go
+  - internal/runtime/runtime_test.go
+  - internal/messages/preview.go
+  - internal/messages/preview_test.go
   - internal/messages/profilepreview.go
+  - internal/messages/profilepreview_test.go
   - internal/messages/default.go
+  - internal/messages/default_test.go
+  - internal/messages/texts/en.json
+  - internal/messages/texts/ru.json
   - internal/api/messageprofiles.go
+  - internal/api/templates_test.go
   - test/load/profile_test.go
   - api/openapi.yaml
   - api/README.md
@@ -61,7 +76,35 @@ issue: 992
 
 Use `muster dev` with the [development fixtures](README.md#5-verification). Use authenticated `curl` relative to `/api/v1` and `psql` for database observations. Advance the development clock for business time.
 
-In dev ingest two Snapshots into different Integrations with identical fingerprints and one Group key. POST a preview for the resulting Alert Group. Compare alert_id and episode with psql. Add a last differing row beyond 1000 and inspect Common Labels and annotations before limiting.
+In an isolated development database ingest two Snapshots through different Integrations with an identical
+fingerprint, one Group key and different pod and annotation values. POST the draft to
+`/message-profile-previews`. Compare each Integration public ID, fingerprint and episode with the join of
+`integrations`, `alerts` and `alert_group_alerts` in psql. Never expose the internal Alert ID in the API.
+Resolve and fire the first Alert again. Check that only its row changes. Move its last episode and check
+that the earlier one does not reappear. With two firing Alerts and one differing resolved Alert, toggle
+`show_resolved` at limit two. Test missing and empty values separately.
+
+With a difference only on Alert 1001, require exact Common Labels, annotations and distinct counts with
+five rows. Compare the SQL plans with `EXPLAIN (ANALYZE, BUFFERS)` and Go allocations with the old
+`ListRenderAlerts` at `ReadAlerts` on the same data. Keep the full comparison and bounded rows in one
+database snapshot with the Alert Group, its title source, status, Route and Organization settings.
+Commit a second alertname between reading the title and reading the memberships. The in-flight preview
+must show only the old version and the next preview must show the new one. When the heading switches
+to the Group key, verify alias, hidden title and explicit repetition against that key.
+S-264 supplies the configurable row order before the limit.
+
+Run `go test -tags integration -count=1 -v -run '^TestIntegrationProfileReadCost$' ./test/load` in the lab.
+The test creates the same 1001-Alert fixture on PostgreSQL 14 and 17, captures each sqlc statement and
+bindings, and logs its plan, buffers, time and client bytes and allocations per read. Repeat with
+a shared `reason` and 1001 different 8 KiB annotations outside the requested unique selection.
+Check the aggregate payload size, exact counts and explicit empty selection. Keep those figures
+separate from the whole-installation working set measured at S-276.
+
+Check hidden and repeated blocks, aliases, exclusions and a local exception in the example, Stored Snapshot
+and Alert Group paths. Verify the invalid setting pointer. Round-trip a legacy Desired state byte for byte
+and check its hash. Restart with settled deliveries and compare the hashes, versions and fake sends. Round-trip
+the ordered representation with repeated kinds, distinct IDs and all five styles, without editor diagnostics.
+Exercise the existing C-38 preview separately. Keep delivery on the compatibility path until S-276.
 
 **Failure check.** An excluded key does not leak through another alias. A block may opt back in without changing a sibling. A removed block or a count alone never consumes a detailed value.
 
