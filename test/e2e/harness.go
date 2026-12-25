@@ -87,12 +87,34 @@ func Start(t *testing.T, mode Mode) *Harness {
 	switch mode {
 	case DevProcess:
 		h.startDevProcess(replicaCount(t))
+		h.waitForMessageProfiles()
 	case FakesInProcess:
 		h.startFakesInProcess()
 	default:
 		t.Fatalf("unknown harness mode %d", mode)
 	}
 	return h
+}
+
+// The server can answer /health/ready before the background worker commits activation.
+// Only Start with a fresh DevProcess needs this wait. Legacy layouts start in backfill.
+func (h *Harness) waitForMessageProfiles() {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), readyTimeout)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, h.DatabaseURL)
+	if err != nil {
+		h.t.Fatalf("connect to check Message profile activation: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	h.Replicas[0].waitFor(h.t, "Message profile activation", func() bool {
+		var active bool
+		if err := conn.QueryRow(ctx, `SELECT phase = 'active' FROM message_profile_upgrade
+			WHERE org_id = (SELECT id FROM organizations ORDER BY id LIMIT 1)`).Scan(&active); err != nil {
+			h.t.Fatalf("read Message profile activation phase: %v", err)
+		}
+		return active
+	})
 }
 
 // StartUpgrade keeps the fake servers across process replacements. The caller

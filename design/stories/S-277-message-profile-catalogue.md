@@ -33,6 +33,7 @@ files_touched:
   - web/e2e/navigation.spec.ts
   - web/e2e/organization-settings.spec.ts
   - web/e2e/phone-width.spec.ts
+  - test/e2e/harness.go
 acceptance:
   - "[C-44.FR-23, C-44.AC-23] Copying Detailed produces an independent editable entry. Choosing it as default on a clean Organization leaves a Route explicitly set to Compact unchanged. Reload shows persisted styles."
   - "[C-44.FR-30, C-44.FR-35, C-44.AC-23] Protected profiles have no save or delete action. A change requiring dependent resets is held for impact confirmation. A failed save keeps the entered values."
@@ -60,6 +61,7 @@ issue: 1006
 - Follow the [activation and access rules](../../api/README.md#message-profiles). Require `Me.message_profiles_ready` and check Permissions separately. Keep the existing Route layout entry available.
 - Playwright creates Route fixtures with the existing Route operations. Only fixture cleanup uses `analyzeMessageProfileChange` and `applyMessageProfileChange` to remove the temporary profiles.
 - The shared Playwright fixture in `web/e2e/admin-language.ts` signs in as the bootstrap Admin. Extra active Admins would prevent the OIDC test from exercising its last active Admin check. Use `getMe` and `updateMe` to change only the language and restore its original value after each test, including on failure.
+- On a fresh database, `/health/ready` can succeed before the Message profile catalogue activates. In `test/e2e/harness.go`, only `Start(t, DevProcess)` waits up to `readyTimeout` for the Organization's committed `active` phase before returning. Keep the first API assertions, product readiness, mixed-version runs and explicit backfill fixtures unchanged.
 - Use the generated API client, translated text in both locales, accessible controls and the existing query and form conventions.
 
 ## Steps
