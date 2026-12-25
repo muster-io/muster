@@ -3,7 +3,7 @@
 
 // Exercise the same editor from both owners. The fake messengers receive
 // real draft tests and a new Alert Group after the saved order changes.
-import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
+import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type {
   MessageProfile,
@@ -12,14 +12,12 @@ import type {
   MessageProfilePreview,
   Route,
 } from "../src/api/gen/model";
+import { test } from "./admin-language";
 import {
   type Api,
-  TEAM_SPEC_PASSWORD,
   adminApi,
-  ensureLocalUser,
   expectNoHorizontalScroll,
   shot,
-  signIn,
   signInAdmin,
   watchCsp,
 } from "./support";
@@ -109,15 +107,11 @@ test.afterAll(async () => {
 for (const ru of [false, true]) {
   test(
     "selection, scroll and layout at 1280 and 360 in " + (ru ? "Russian" : "English"),
-    async ({ page }) => {
+    async ({ page, signInAdmin: signInWithLanguage }) => {
       const csp = watchCsp(page);
       const language = ru ? "ru" : "en";
-      const login = "mp-visual-" + language;
-      await ensureLocalUser(admin, login, "admin");
-      await signIn(page, login, TEAM_SPEC_PASSWORD);
+      await signInWithLanguage(admin, language);
       if (ru) {
-        await page.goto("/profile");
-        await page.getByLabel(/^(Language|Язык)$/).selectOption("ru");
         await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
       }
       const effects = sideEffects(page);
@@ -498,16 +492,12 @@ async function renameProfile(name: string) {
   await admin.call("PUT", profilePath(), { name }, { "If-Match": etag });
 }
 
-for (const language of ["en", "ru"]) {
+for (const language of ["en", "ru"] as const) {
   test(
     "long profile and Route names fit both save targets at 360 in " + language,
-    async ({ page }) => {
-      const login = "mp-long-" + language;
-      await ensureLocalUser(admin, login, "admin");
-      await signIn(page, login, TEAM_SPEC_PASSWORD);
+    async ({ page, signInAdmin: signInWithLanguage }) => {
+      await signInWithLanguage(admin, language);
       if (language === "ru") {
-        await page.goto("/profile");
-        await page.getByLabel(/^(Language|Язык)$/).selectOption("ru");
         await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
       }
       const effects = sideEffects(page);
