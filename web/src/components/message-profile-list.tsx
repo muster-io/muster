@@ -45,7 +45,7 @@ function ProfileContent({
 }: {
   id: string;
   teams: readonly Team[];
-  onSaved: (profile: MessageProfile) => void;
+  onSaved: (profile: MessageProfile | undefined) => void;
 }) {
   const { t } = useTranslation();
   const writable = useCan("message-profiles:write");
@@ -95,7 +95,7 @@ function ProfileContent({
                   close={() => setAction(undefined)}
                   onApplied={({ profile: updated }) => {
                     setAction(undefined);
-                    if (updated) onSaved(updated);
+                    onSaved(updated);
                   }}
                 />
               )}
@@ -156,9 +156,9 @@ export function MessageProfileList() {
   const owners = canReadTeams ? (profileReadData(teams)?.items ?? []) : [];
   const usage =
     canReadRoutes && routes.isSuccess ? profileUsage(routes.data.items, defaultId) : undefined;
-  const onSaved = (profile: MessageProfile) => {
-    setExpanded(profile.id);
-    setSaved(profile.name);
+  const onSaved = (profile: MessageProfile | undefined) => {
+    setExpanded(profile?.id ?? null);
+    setSaved(profile?.name ?? "");
   };
   return (
     <div className="flex min-w-0 flex-col gap-4">

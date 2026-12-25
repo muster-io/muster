@@ -65,6 +65,10 @@ function stillCompared(impact: ProfileImpact, compared: Props["compared"]) {
   );
 }
 
+function isConfirmationConflict(error: unknown) {
+  return isApiError(error) && (error.status === 409 || error.status === 412);
+}
+
 export function MessageProfileImpact(props: Props) {
   const { t } = useTranslation();
   const [initial] = useState(props.change);
@@ -73,7 +77,6 @@ export function MessageProfileImpact(props: Props) {
   );
   const [proposal, setChange] = useState(initial);
   const [attempt, setAttempt] = useState(0);
-  const [conflict, setConflict] = useState(false);
   const [applied, setApplied] = useState<ProfileImpact>();
   const { action } = proposal;
   const id = useId();
@@ -185,17 +188,14 @@ export function MessageProfileImpact(props: Props) {
       refresh.mutate(saved);
     },
     onError: (error) => {
-      if (isApiError(error) && (error.status === 409 || error.status === 412)) {
-        setConflict(true);
-        review();
-      }
+      if (isConfirmationConflict(error)) review();
     },
   });
+  const conflict = isConfirmationConflict(save.error);
   const pending = save.isPending || refresh.isPending;
   const update = (next: ProfileChange) => {
     if (pending || applied) return;
     save.reset();
-    setConflict(false);
     setAttempt((n) => n + 1);
     setChange(next);
   };

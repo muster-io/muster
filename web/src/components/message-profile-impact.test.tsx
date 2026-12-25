@@ -76,7 +76,10 @@ afterEach(() => {
 });
 
 async function show(
-  options: { status?: number; preview?: (n: number) => Response | Promise<Response> } = {},
+  options: {
+    failures?: (number | "disconnect")[];
+    preview?: (n: number) => Response | Promise<Response>;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedSession(client, PETR, "admin", permissions);
@@ -102,8 +105,9 @@ async function show(
     }
     if (path === changes) {
       commits.push({ body, etag: new Headers(init?.headers).get("If-Match") });
-      if (commits.length === 1 && options.status)
-        return Promise.resolve(reply(options.status, problem(options.status)));
+      const failure = options.failures?.[commits.length - 1];
+      if (failure === "disconnect") return Promise.reject(new TypeError("Failed to fetch"));
+      if (failure) return Promise.resolve(reply(failure, problem(failure)));
       return Promise.resolve(
         reply(200, { ...analysis(previews.length), applied: true, confirmation: undefined }),
       );
@@ -124,7 +128,7 @@ async function show(
 test.each([409, 412])(
   "a %i needs another analysis and a second explicit confirmation",
   async (status) => {
-    const { previews, commits } = await show({ status });
+    const { previews, commits } = await show({ failures: [status] });
     await expect.element(confirm()).toBeEnabled();
     await confirm().click();
     await expect.element(page.getByRole("alert")).toMatchTextContent("Review changes again");
@@ -136,6 +140,57 @@ test.each([409, 412])(
     expect(commits).toEqual(
       [1, 2].map((n) => ({ body: { change, confirmation: "proposal" + n }, etag: '"' + n + '"' })),
     );
+  },
+);
+
+test.each([
+  { conflict: 409, failure: 403, message: "You do not have permission to do this." },
+  { conflict: 412, failure: 503, message: "Something went wrong. Try again." },
+  { conflict: 409, failure: "offline", message: "You’re offline. Try again when connected." },
+  { conflict: 412, failure: "disconnect", message: "Something went wrong. Try again." },
+] as const)(
+  "after $conflict a $failure on the unchanged proposal requires a fresh review",
+  async ({ conflict, failure, message }) => {
+    let finish!: (response: Response) => void;
+    const next = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    // Keep the cached session unchanged even if the server now refuses the write.
+    const { previews, commits } = await show({
+      failures: failure === "offline" ? [conflict] : [conflict, failure],
+      preview: (n) => (n === 3 ? next : reply(200, analysis(n))),
+    });
+    await expect.element(confirm()).toBeEnabled();
+    await confirm().click();
+    const notice = page.getByRole("alert");
+    await expect.element(notice).toMatchTextContent("Review changes again");
+    await expect.element(confirm()).toBeEnabled();
+    expect(previews).toEqual([change, change]);
+    if (failure === "offline") onlineManager.setOnline(false);
+    await confirm().click();
+    await expect.element(notice).toHaveTextContent(message);
+    await expect.element(confirm()).toBeDisabled();
+    onlineManager.setOnline(true);
+    await expect.element(confirm()).toBeDisabled();
+    const attempts = failure === "offline" ? 1 : 2;
+    expect(commits).toEqual(
+      [1, 2].slice(0, attempts).map((n) => ({
+        body: { change, confirmation: "proposal" + n },
+        etag: '"' + n + '"',
+      })),
+    );
+    expect(previews).toEqual([change, change]);
+    await page.getByRole("button", { name: "Review changes", exact: true }).click();
+    await expect.poll(() => previews.length).toBe(3);
+    await expect.element(confirm()).toBeDisabled();
+    finish(reply(200, analysis(3)));
+    await expect.element(confirm()).toBeEnabled();
+    await expect.element(notice).not.toBeInTheDocument();
+    expect(commits).toHaveLength(attempts);
+    await confirm().click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(commits).toHaveLength(attempts + 1);
+    expect(commits.at(-1)).toEqual({ body: { change, confirmation: "proposal3" }, etag: '"3"' });
   },
 );
 

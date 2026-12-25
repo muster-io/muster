@@ -333,6 +333,21 @@ test("a blank Heading, independent copy and persisted defaults keep explicit Rou
     },
   });
   expect(blank.profile.document.blocks).toHaveLength(1);
+  await button(page, "Delete profile").click();
+  const deletion = page.waitForResponse(
+    (res) => res.request().method() === "POST" && new URL(res.url()).pathname === changes,
+  );
+  await button(page, "Confirm changes").click();
+  const deleted = await deletion;
+  expect(deleted.status()).toBe(200);
+  created.delete(blank.profile.id);
+  expect(deleted.request().postDataJSON().change).toEqual({
+    action: "delete_profile",
+    profile_id: blank.profile.id,
+  });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(profileRow(page, "Minimal")).toHaveCount(0);
+  await expect(page.getByText("Saved Minimal.", { exact: true })).toHaveCount(0);
   await openProfile(page, "Detailed");
   await button(page, "Copy").click();
   const copied = await createFromDialog(page, "Operations");
