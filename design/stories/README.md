@@ -1029,9 +1029,9 @@ server prerequisite of the C-46 frontend, including S-292. No product release or
 | [S-277](S-277-message-profile-catalogue.md) | C-44 | Open the Message profile catalogue and select an Organization default (FE) | fe | S-276, S-056, S-218 |
 | [S-278](S-278-visual-message-profile-editor.md) | C-44 | Edit structure beside a live Message profile preview (FE) | fe | S-276, S-277, S-218 |
 | [S-279](S-279-message-block-properties.md) | C-44 | Configure block content, order, visibility and shortening (FE) | fe | S-278 |
-| [S-280](S-280-profile-channel-and-route-overrides.md) | C-44 | Override channel and Route structure and transfer templates (FE) | fe | S-278 |
+| [S-280](S-280-profile-channel-and-route-overrides.md) | C-44 | Override channel and Route structure and transfer templates (FE) | fe | S-278, S-279 |
 | [S-281](S-281-profile-assignment-dialogs.md) | C-44 | Confirm assignment changes and incompatible Team ownership (FE) | fe | S-279, S-280, S-119, S-123 |
-| [S-282](S-282-terraform-message-profiles.md) | C-44 | Manage Message profiles and explicit assignments in Terraform and OpenTofu (BE) — in `muster-io/terraform-provider-muster` | be | S-276, S-182, S-183, S-187 |
+| [S-282](S-282-terraform-message-profiles.md) | C-44 | Manage Message profiles and explicit assignments in Terraform and OpenTofu (BE) — in `muster-io/terraform-provider-muster` | be | S-276, S-281, S-182, S-183, S-187 |
 | [S-283](S-283-message-profile-upgrade-guide.md) | C-44 | Document and verify the change from legacy layouts to Message profiles | docs | S-274, S-275, S-276, S-281, S-282, S-219 |
 
 #### C-45 · [Message previews and editor tests](../prd/l2/C-45-message-previews-and-editor-tests.md)

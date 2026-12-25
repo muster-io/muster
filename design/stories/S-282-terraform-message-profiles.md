@@ -5,7 +5,7 @@ capability: C-44
 kind: be
 layer: L2
 repository: muster-io/terraform-provider-muster
-depends_on: [S-276, S-182, S-183, S-187]
+depends_on: [S-276, S-281, S-182, S-183, S-187]
 covers: [C-44.FR-28, C-44.FR-35, C-44.AC-28]
 files_touched:
   - api/openapi.yaml

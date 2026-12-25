@@ -103,7 +103,15 @@ test("inspect Detailed and review a change from Compact", async ({ page }) => {
       await expect(impacts.filter({ hasText: id })).toContainText(effect);
     }
     await expect(dialog.getByRole("button", { name: "Confirm changes" })).toBeEnabled();
-    await capture(page, guide, "02-change-default", { locator: dialog, replace });
+    await capture(page, guide, "02-change-default", {
+      locator: dialog,
+      replace: [
+        ...replace,
+        [history, "RT000000000001"],
+        [operations, "RT000000000002"],
+        [queues, "RT000000000003"],
+      ],
+    });
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(choice).toHaveValue(detailed.id);
   } finally {

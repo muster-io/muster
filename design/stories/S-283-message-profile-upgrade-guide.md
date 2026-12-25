@@ -7,6 +7,8 @@ layer: L2
 depends_on: [S-274, S-275, S-276, S-281, S-282, S-219]
 covers: [C-44.FR-29, C-44.AC-29]
 files_touched:
+  - design/stories/S-282-terraform-message-profiles.md
+  - design/stories/README.md
   - mkdocs.yml
   - design/prd/l1/reference.md
   - web/src/lib/docs-links.json

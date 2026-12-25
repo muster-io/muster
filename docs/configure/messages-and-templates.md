@@ -11,9 +11,10 @@ Compact starts with a linked heading and one status emoji, Summary, Description 
 the selected Route labels and up to five values of the label that tells the Alerts apart. See the
 [comparison with Detailed](message-profiles.md#choose-a-starting-point).
 
-**Earlier layout.** The following example and preview tabs show the default layout from 0.2.5. Alert Groups
-created before activation keep this presentation, including the status word and the short fields.
-The example shows it in Telegram.
+**Earlier layout.** The following Telegram example and preview tabs show the default layout from 0.2.5.
+Alert Groups created before activation keep their own presentation, including the status word and the
+short fields. After activation, [template failures](#template-failures) follow the same rules for these
+Alert Groups as for new ones.
 
 ```text
 #1287 KubernetesContainerOOMKilled — 🟠 Acknowledged
@@ -101,12 +102,11 @@ longest `body` that the bridge declares, and the same parts go first. The `layou
 parts as its `body`. With a [Message profile](message-profiles.md#change-one-part-of-a-message), the
 priority of each optional block determines what Muster removes first.
 
-In the earlier layout a **Root message** template replaces items 3 to 5, the summary and
-the description, the key labels and the Alerts; an **Alert line** template replaces the value of the label that tells
-the Alerts apart on each line of item 5; the Fallback template, which shows when a template fails, lists every label
-instead of items 3 to 5. The title, the fields, the notices, the footer, the buttons and the links stay Muster's in
-every case, and so does the length rule above. A message with a template of its own, or with the Fallback template, has
-no `layout` through a bridge, since part of its content exists only in the `body`: the preview's Bridge tab says so.
+In the earlier layout a **Root message** template replaces items 3 to 5, the summary and description,
+the key labels and the Alerts. An **Alert line** template replaces the distinguishing label value on
+each line of item 5. Muster supplies the title, fields, notices, footer, buttons and links. A bridge
+receives the complete `body`. The earlier `layout` is omitted when it cannot represent the template's
+output. The Bridge tab of the preview shows which representation is available.
 
 ## Labels in the message
 
@@ -237,8 +237,10 @@ description, the key labels and the Alert list as one body that the template ren
   **Open the template** to its editor;
 - the body takes the place of the first of the Text, Key labels and Alert list blocks in the layout's order;
 - the fields, their order and the other links still follow the layout, and a line template still renders each listed
-  Alert as before;
-- the Fallback template, which shows when a template fails, keeps every label and ignores the layout.
+  Alert as before.
+
+If the Root message template fails after [activation](message-profiles.md#upgrade-from-025), Muster uses
+the Alert Group's pinned profile for that render. See [Template failures](#template-failures).
 
 **Remove the template** removes the Route's Root message template in the same save as the layout, with one Audit log
 row; **Keep the template** undoes the choice before you apply. A template you start from the template editor starts from
@@ -305,7 +307,7 @@ A Route has three templates, under **Routes → a Route → Message**. Each is *
 :   The body of the message: items 3 to 5 of [the default message](#the-default-message), the summary, the
     description, the key labels and the Alerts. The title with the status, the fields, the notices, the footer, the
     buttons and the links always come from Muster, so no template can lose the buttons or the link to the Alert Group.
-    A failure in the earlier renderer can show the Fallback template. See [render errors](#the-template-language).
+    See [Template failures](#template-failures) for what happens if the template cannot render.
 
 **Alert line**
 :   The line of each listed Alert, which then stands on a line of its own instead of the value of the label that tells
@@ -403,18 +405,24 @@ label notifies nobody. Links in messages are `http` or `https` only.
 
     Check both in the preview with a sample that has Alerts before you save.
 
-If a saved template fails on unexpected data, Muster substitutes the failed part. For new Alert Groups a failed
-Route Root message template falls back to the pinned profile, then to a minimum message if necessary.
-The earlier renderer can use the **Fallback template**, which lists the labels under Muster's heading,
-footer and buttons. The Route shows
-**Template error** with the time and the error, the Timeline records that the fallback was used, and the Internal alert
-`MusterTemplateError` fires until the template renders again; see its
-[runbook](../operations/runbooks/MusterTemplateError.md). **Organization → System status** lists the template errors.
+### Template failures
 
-In the earlier renderer, a long message that a template or the Fallback template renders is shortened to the limit of the messenger by cutting the list of Alerts first, then the label sections.
-It always keeps the title, status, footer, buttons and the link. The list shows up to 10 lines of Alerts
-(`message.alerts_listed`); above that it shows the distinct values of each label that differs, and "Full list in
-Muster".
+**After Message profile activation**, the same rules apply to new Alert Groups and those created before
+the upgrade. If a Route's Root message template fails, Muster renders the Alert Group's
+[Pinned presentation](message-profiles.md#open-alert-groups) using its profile, then uses the minimum
+message if necessary. A failure on one Alert line replaces just that line. The other Alerts keep their
+successfully rendered lines. Neither failure switches the message to a list of every label.
+
+**Before activation**, a failed Route template can bring up the **Fallback template**, which lists
+the labels under Muster's heading, footer and buttons. To shorten a long message from a template,
+Muster cuts the Alert list first, then the label sections. The title, status, footer, buttons and link
+stay. The list shows up to 10 lines of Alerts (`message.alerts_listed`). Above that it shows the
+distinct values of each label that differs and "Full list in Muster".
+
+The Route shows **Template error** with the time and the error. The Timeline records that the fallback
+was used. **Organization → System status** lists the template errors. The Internal alert
+`MusterTemplateError` stays active until the last failing part renders successfully or leaves use.
+See its [runbook](../operations/runbooks/MusterTemplateError.md).
 
 ## Whom a message mentions
 

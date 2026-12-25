@@ -184,9 +184,11 @@ To move one, choose **Transfer template** in the Route's profile editor. Compare
 **Proposed message** on the same sample. Save local settings where offered or save an independent profile.
 If assigning a new profile, review and confirm its effects separately. Saving the new settings leaves the
 original template active. Only disable that specific Route template once the comparison looks right.
-Disabling it is a legacy edit and can change open Alert Groups. If a part fails at render time, Muster
-substitutes that part. A failed legacy Root message template falls back to the pinned profile, then to
-the minimum message if necessary.
+Disabling it is a legacy edit and can change open Alert Groups.
+
+After activation, [template failures](messages-and-templates.md#template-failures) follow the same rules
+even for Alert Groups created on 0.2.5. A failed Route Root message template falls back to the pinned
+profile, then to the minimum message if necessary. If one Alert line fails, Muster replaces only that line.
 
 ## Open Alert Groups
 
