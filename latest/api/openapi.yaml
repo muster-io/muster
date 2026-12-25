@@ -7703,6 +7703,56 @@ paths:
           $ref: '#/components/responses/TooManyRequests'
         '501':
           $ref: '#/components/responses/NotImplemented'
+  /message-profile-previews:
+    post:
+      operationId: previewMessageProfile
+      tags:
+      - Message profiles
+      summary: Resolve and preview a Message profile draft
+      description: |
+        Available in development mode during the transition. Nothing is saved, queued or sent.
+        Requires templates:preview and the read permission of each referenced Message profile, Route,
+        Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
+        alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
+        Without either sample ID the input is the built-in example, even if the Route has recent data.
+        A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
+        422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
+        and its RouteMessageLayout remain independent.
+      x-permission: templates:preview
+      x-listener: app
+      security:
+      - sessionCookie: []
+        csrf: []
+      - apiToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MessageProfileDraft'
+      responses:
+        '200':
+          description: The effective blocks, their sources and one result or diagnostic per block.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageProfilePreview'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
   /template-previews:
     post:
       operationId: previewTemplate
@@ -22721,6 +22771,172 @@ components:
             description: Revision of the saved content, independent of the name and owner.
           document:
             $ref: '#/components/schemas/MessageProfileDocument'
+    MessageBlockChange:
+      type: object
+      additionalProperties: false
+      required: [id]
+      description: |
+        A sparse edit by block ID. A present setting pins even an equal value, false, or an empty list.
+        Set enabled to false to hide this occurrence. Reset removes a local setting and takes precedence
+        over a value in this edit. Omit a position to inherit it. For a move, try after first, then before,
+        then the end of the middle area if neither neighbour survives. A move cannot depend on itself.
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        settings:
+          type: object
+          additionalProperties: true
+        reset:
+          type: array
+          items:
+            type: string
+        after:
+          $ref: '#/components/schemas/PublicId'
+        before:
+          $ref: '#/components/schemas/PublicId'
+    ProfileOverride:
+      type: object
+      additionalProperties: false
+      description: |
+        Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained
+        local order. An inherited block absent from this list follows its nearest surviving predecessor
+        in the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves
+        follow this merge. Omit order to keep the parent order. Heading stays first and service and
+        buttons stay last. Thread settings use the same sparse precedence.
+      properties:
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageBlock'
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageBlockChange'
+        order:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicId'
+        thread:
+          type: object
+          additionalProperties: true
+        reset_thread:
+          type: array
+          items:
+            type: string
+    ProfileChannels:
+      type: object
+      description: Overrides keyed by mattermost, slack, telegram or bridge.
+      additionalProperties:
+        $ref: '#/components/schemas/ProfileOverride'
+    MessageProfileDraft:
+      type: object
+      additionalProperties: false
+      required: [channel]
+      description: |
+        Supply document, profile_id or both. A document replaces the common blocks for this preview only.
+        A draft based on a saved profile with changed common blocks must include its profile_etag.
+        A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
+        values returned by the individual reads. Omit event to preview the Root message.
+      properties:
+        channel:
+          type: string
+          enum: [mattermost, slack, telegram, bridge]
+        document:
+          $ref: '#/components/schemas/MessageProfileDocument'
+        profile_id:
+          $ref: '#/components/schemas/PublicId'
+        profile_etag:
+          type: string
+        thread:
+          type: object
+          additionalProperties: true
+        profile_channels:
+          $ref: '#/components/schemas/ProfileChannels'
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        route_etag:
+          type: string
+        route_override:
+          $ref: '#/components/schemas/ProfileOverride'
+        route_channels:
+          $ref: '#/components/schemas/ProfileChannels'
+        language:
+          $ref: '#/components/schemas/Language'
+        alert_group_id:
+          $ref: '#/components/schemas/PublicId'
+        stored_snapshot_id:
+          $ref: '#/components/schemas/PublicId'
+        destination_id:
+          $ref: '#/components/schemas/PublicId'
+        event:
+          $ref: '#/components/schemas/LifecycleEvent'
+    ProfileLayer:
+      type: string
+      enum: [profile, profile_channel, route, route_channel]
+    ProfileSources:
+      type: object
+      additionalProperties:
+        $ref: '#/components/schemas/ProfileLayer'
+    BlockSource:
+      type: object
+      required: [id, presence, position, settings]
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        presence:
+          $ref: '#/components/schemas/ProfileLayer'
+        position:
+          $ref: '#/components/schemas/ProfileLayer'
+        settings:
+          $ref: '#/components/schemas/ProfileSources'
+    ProfilePreviewSection:
+      type: object
+      required: [id, status, output]
+      description: One result per occurrence. An unavailable renderer returns a diagnostic code and no output.
+      properties:
+        id:
+          $ref: '#/components/schemas/PublicId'
+        status:
+          type: string
+          enum: [rendered, hidden, empty, unavailable]
+        output:
+          type: string
+        diagnostic:
+          type: string
+    MessageProfilePreview:
+      type: object
+      required: [blocks, sources, thread, thread_sources, sections, sample, format, output]
+      properties:
+        blocks:
+          type: array
+          items:
+            $ref: '#/components/schemas/MessageBlock'
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/BlockSource'
+        thread:
+          type: object
+          additionalProperties: true
+        thread_sources:
+          $ref: '#/components/schemas/ProfileSources'
+        sections:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfilePreviewSection'
+        sample:
+          type: string
+          enum: [example, alert_group, stored_snapshot]
+        format:
+          type: string
+          enum: [markdown, mrkdwn, html, commonmark]
+        output:
+          type: string
+          description: The available parts in effective order, escaped for this messenger.
+        profile_etag:
+          type: string
+        route_etag:
+          type: string
     TemplateKind:
       type: string
       enum:
