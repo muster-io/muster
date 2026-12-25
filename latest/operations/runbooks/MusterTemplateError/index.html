@@ -3281,8 +3281,7 @@
 <p>A template failed to render. This alert has two sources with the same name, severity <code>warning</code> and this page:</p>
 <ul>
 <li>The <strong>Internal alert</strong>, raised by Muster as an Alert of the built-in "Muster" Integration when a template of a Route
-  or of a Destination starts failing, and resolved when that template renders again or, for a Route, when a new
-  template of that kind is saved; for a Destination, also when the Destination is deleted. Its labels are <code>route</code>
+  or of a Destination starts failing. Its labels are <code>route</code>
   and <code>route_name</code> for a template of a Route — the Root message, the Alert line or the Ack timeout notice (<code>template</code>
   is <code>root_message</code>, <code>line</code> or <code>ack_timeout_notice</code>) — or <code>destination</code> and <code>destination_name</code> for a request template
   of an outgoing webhook (<code>template</code> is <code>webhook_request</code>).</li>
@@ -3295,9 +3294,15 @@ counter also counts the URL templates of Link rules (<code>template="link_rule"<
 the chart rule can fire where the Internal alert does not.</p>
 </li>
 </ul>
+<p>After Message profile activation a Route stays marked until its last failing part renders successfully or
+leaves use. Inspect <code>profile_template_failures</code> on <code>GET /api/v1/system-status</code> with the Route, Alert Group
+and Message profile read permissions. Each cause identifies a pinned revision, channel and slot. A
+successful substitute or preview leaves the cause active.</p>
 <h2 id="impact">Impact<a class="headerlink" href="#impact" title="Permanent link">&para;</a></h2>
 <ul>
-<li>A Route template that fails: the message is rendered with the <strong>Fallback template</strong> instead — every label under
+<li>An active Message profile substitutes only the failed part. A broken Root message template uses the pinned
+  profile once, with an independent minimum if that document cannot be read.</li>
+<li>Before activation, a Route template that fails: the message is rendered with the <strong>Fallback template</strong> instead — every label under
   Muster's heading, with the footer and the buttons. People still see and act on the Alert Group, in a plainer
   format.</li>
 <li>A request template of an outgoing webhook that fails: that request is not sent; the delivery or the Thread reply
@@ -3309,11 +3314,12 @@ the chart rule can fire where the Internal alert does not.</p>
 <ol>
 <li>Open <strong>System status</strong> (<code>/admin/system-status</code>): <strong>Template errors</strong> lists every Route and Destination whose
    template fails, with the kind — Root message, Alert line, Ack timeout notice, Link rule or Request template.</li>
-<li>Open the Route page (<code>/routes/&lt;id&gt;</code>): the banner says "Template error since HH:MM: {error}." with the line and
-   column that failed. The Route list marks the Route with "Template error".</li>
+<li>Open the Route page (<code>/routes/&lt;id&gt;</code>). The banner shows the oldest active error. A profile reports a
+   diagnostic code. Earlier Route templates may include the line and column. The Route list marks the
+   Route with "Template error".</li>
 <li>Read the log lines:<ul>
-<li><code>fallback_template_used</code> (<code>route</code>, <code>group</code>, <code>template</code>, <code>error</code>): a Route template failed and the message used
-  the Fallback template.</li>
+<li><code>fallback_template_used</code> (<code>route</code>, <code>group</code>, <code>template</code>, <code>error</code>): a Route template failed. A profile
+  identifies the channel, block and slot in <code>error</code>.</li>
 <li><code>webhook_template_failed</code> (<code>destination</code>, <code>group</code>, <code>request</code>, <code>error</code>): a request template of an outgoing
   webhook failed.</li>
 <li><code>link_rule_failed</code> (<code>link_rule</code>, <code>route</code>, <code>group</code>, <code>error</code>): the URL template of a Link rule failed.</li>
@@ -3327,9 +3333,10 @@ the chart rule can fire where the Internal alert does not.</p>
 <li>Correct the template so that it handles the missing or unexpected value, and check it with the preview before you
   save it. For outgoing webhooks, see <a href="../../../outgoing-webhooks/templates/#template-errors">Template errors</a>.</li>
 <li>For a Link rule, correct its URL template under Organization → <strong>Link rules</strong> (<code>/admin/organization/link-rules</code>).</li>
-<li>The Internal alert resolves when the next message of the Route renders with the template (logged as
-  <code>template_recovered</code>) or when a new template of that kind is saved on the Route, and when the next request of the
-  Destination renders or the Destination is deleted. Deleting a Route does not resolve it. The chart rule resolves
+<li>After profile activation, confirm recovery on a live render of each failing part or when it leaves
+  use. A save alone cannot clear the warning. The last recovery is logged as <code>template_recovered</code>.</li>
+<li>Before activation a successful render or replacement of that Route template clears the warning.
+  For a Destination, a successful request render or deletion resolves it. The chart rule resolves
   15 minutes after the last failure.</li>
 </ul>
 

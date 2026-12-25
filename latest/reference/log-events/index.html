@@ -4251,6 +4251,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#profile_result_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>profile_result_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#public_url_insecure" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6203,6 +6214,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#profile_result_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>profile_result_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#public_url_insecure" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6884,7 +6906,7 @@ the event.</p>
 <p>A run of an Escalation chain stopped before its last step: group is the public_id of the Alert Group, chain that of the chain, empty once it was deleted, run that of the run and command acknowledge, snooze, resolve or started_over.</p>
 <h3 id="fallback_template_used"><code>fallback_template_used</code><a class="headerlink" href="#fallback_template_used" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>route</code>, <code>group</code>, <code>template</code>, <code>error</code> · C-12</p>
-<p>A template of a Route failed while rendering a message, so the message used the Fallback template — every label under Muster's heading, footer and buttons: route is the public_id of the Route, group the public_id of the Alert Group, template the kind of template and error what failed, with its line and column. The Route shows a template error and MusterTemplateError fires until the template renders again. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.</p>
+<p>A template of a Route failed. An active Message profile substitutes only the failed part and reports its channel, block and slot in error. Earlier messages use the Fallback template and may report a line and column. The route and group fields hold public IDs. The template field holds a compatible kind. The Route shows a template error and MusterTemplateError fires until the last failure recovers or retires. With template message_layout, the Route's stored message layout no longer reads — a layout of a later version — so the Root message renders in Muster's default layout, without a template error or MusterTemplateError, and error says why. Logged once the change committed.</p>
 <h3 id="gateway_acknowledge_refused"><code>gateway_acknowledge_refused</code><a class="headerlink" href="#gateway_acknowledge_refused" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>call</code>, <code>connection</code>, <code>reason</code> · C-30</p>
 <p>A notification_acknowledged event of a Notification gateway ran no Command, and was answered so: call is the public_id of the call its action data names, empty when the data names none, connection the public_id of the Connection that reported it, and reason not_verified for data that is not Muster's signature of a call, expired for data signed with a key that left the Keyring, unknown_call for a call that is not one of this Connection, not_accepted for a call the gateway never accepted, notification_mismatch for an event whose notification_id is not the one the gateway accepted the call under, stale_call for a call that ended more than twice bridge.event_max_age ago by the business clock, disabled or deleted for a person the call was for who is disabled or deleted. Refusals of the Commands themselves are logged as command_refused.</p>
@@ -7062,6 +7084,9 @@ the event.</p>
 <h3 id="process_stopped"><code>process_stopped</code><a class="headerlink" href="#process_stopped" title="Permanent link">&para;</a></h3>
 <p>INFO · no fields · C-02</p>
 <p>The server process stopped after a graceful shutdown.</p>
+<h3 id="profile_result_failed"><code>profile_result_failed</code><a class="headerlink" href="#profile_result_failed" title="Permanent link">&para;</a></h3>
+<p>WARN · no fields · C-44</p>
+<p>A Message profile result could not be applied. The next batch retries the committed result.</p>
 <h3 id="public_url_insecure"><code>public_url_insecure</code><a class="headerlink" href="#public_url_insecure" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>host</code> · C-03</p>
 <p>MUSTER_PUBLIC_URL is a plain http:// address on a host other than localhost, a name under .localhost, 127.0.0.0/8 or ::1. The session cookie is Secure, so browsers drop it there and every sign-in returns to the sign-in page. Serve Muster over HTTPS through a reverse proxy or an Ingress, or open it through an SSH tunnel to localhost (ssh -L 8080:localhost:8080 to the host, then http://localhost:8080), and set MUSTER_PUBLIC_URL to that https:// or http://localhost:port address so that the warning stops. host is the host and port of MUSTER_PUBLIC_URL.</p>
@@ -7178,7 +7203,7 @@ the event.</p>
 <p>A Telegram Connection was saved in the webhook update mode and setWebhook set its webhook, with a new secret token, at MUSTER_INGEST_URL: connection is the public_id of the Connection, host the host of the webhook's URL.</p>
 <h3 id="template_recovered"><code>template_recovered</code><a class="headerlink" href="#template_recovered" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>route</code>, <code>template</code> · C-12</p>
-<p>A template of a Route that kept failing rendered again: route is the public_id of the Route and template the kind of template. The Route's template error is cleared and MusterTemplateError resolves. Logged once the change committed.</p>
+<p>The last failing part of a Route recovered or left use. The route field holds the public ID and template the previous kind. The Route warning clears and MusterTemplateError resolves. Logged once the change committed.</p>
 <h3 id="timer_failed"><code>timer_failed</code><a class="headerlink" href="#timer_failed" title="Permanent link">&para;</a></h3>
 <p>WARN · fields: <code>kind</code>, <code>error</code> · C-09</p>
 <p>A timer could not fire: kind is the timer kind and error what failed. The timer fires again on any replica once its lease runs out.</p>

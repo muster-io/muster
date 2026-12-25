@@ -4705,7 +4705,7 @@ metric is exported only by the replica that is the Leader. The capability is the
 </ul>
 <h3 id="muster_template_errors_total"><code>muster_template_errors_total</code><a class="headerlink" href="#muster_template_errors_total" title="Permanent link">&para;</a></h3>
 <p>counter · labels: <code>route</code>, <code>destination</code>, <code>template</code> · C-12 · exported by every replica</p>
-<p>Templates that failed while rendering, by the Route or the Destination that owns the template (the other label empty) and the kind of template; a message falls back to the Fallback template, a Link rule yields no link and is left out of the links, an outgoing webhook request is not sent.</p>
+<p>Templates that failed while rendering, by the Route or the Destination that owns the template (the other label empty) and the kind of template. Profile parts count once per failed slot and channel under the corresponding Route kind. A failed Link rule yields no link and a failed outgoing webhook request is not sent.</p>
 <ul>
 <li><code>route</code> (entity): the public_id of the route</li>
 <li><code>destination</code> (entity): the public_id of the destination</li>

@@ -453,7 +453,7 @@ Always 1, one series per Team that is not deleted; the labels carry its public_i
 
 counter · labels: `route`, `destination`, `template` · C-12 · exported by every replica
 
-Templates that failed while rendering, by the Route or the Destination that owns the template (the other label empty) and the kind of template; a message falls back to the Fallback template, a Link rule yields no link and is left out of the links, an outgoing webhook request is not sent.
+Templates that failed while rendering, by the Route or the Destination that owns the template (the other label empty) and the kind of template. Profile parts count once per failed slot and channel under the corresponding Route kind. A failed Link rule yields no link and a failed outgoing webhook request is not sent.
 
 - `route` (entity): the public_id of the route
 - `destination` (entity): the public_id of the destination

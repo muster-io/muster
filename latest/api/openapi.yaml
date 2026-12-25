@@ -23775,6 +23775,15 @@ components:
           type: integer
         label:
           type: string
+    TemplateBlock:
+      type: object
+      description: Result of one sandbox slot. A substitute never counts as a successful render.
+      required: [slot, substituted]
+      properties:
+        slot:
+          type: string
+        substituted:
+          type: boolean
     ProfilePreviewSection:
       type: object
       required: [id, status, output]
@@ -23792,6 +23801,8 @@ components:
           type: string
         diagnostic:
           type: string
+        template:
+          $ref: '#/components/schemas/TemplateBlock'
         heading:
           $ref: '#/components/schemas/HeaderBlock'
         text:
@@ -24861,6 +24872,36 @@ components:
           type:
           - string
           - 'null'
+    ProfileTemplateFailure:
+      type: object
+      description: One active cause on an Alert Group. Legacy slots can have no block.
+      required: [route_id, alert_group_id, profile_id, content_revision, legacy, revision, channel, slot, diagnostic, since]
+      properties:
+        route_id:
+          $ref: '#/components/schemas/PublicId'
+        alert_group_id:
+          $ref: '#/components/schemas/PublicId'
+        profile_id:
+          type: string
+        content_revision:
+          type: integer
+          format: int64
+        legacy:
+          type: boolean
+        revision:
+          type: integer
+          format: int64
+        channel:
+          type: string
+        block_id:
+          $ref: '#/components/schemas/PublicId'
+        slot:
+          type: string
+        diagnostic:
+          type: string
+        since:
+          type: string
+          format: date-time
     SystemStatus:
       type: object
       description: Read-only status for Admins.
@@ -24875,6 +24916,11 @@ components:
       - active_storms
       - outgoing_heartbeat
       properties:
+        profile_template_failures:
+          type: array
+          description: Active causes, visible with routes:read, alert-groups:read and message-profiles:read in addition to system-status:read.
+          items:
+            $ref: '#/components/schemas/ProfileTemplateFailure'
         version:
           type: string
         commit:

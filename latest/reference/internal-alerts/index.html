@@ -3375,7 +3375,7 @@ joined by <code>/</code>; the annotations some carry besides are listed with the
 <p>Raised while: An Integration has a truncated groupKey: Alertmanager cut a Snapshot with max_alerts, so Muster keeps the unlisted Alerts alive and cannot resolve them by absence. It resolves with the next untruncated Snapshot of every truncated groupKey.</p>
 <h3 id="mustertemplateerror"><code>MusterTemplateError</code><a class="headerlink" href="#mustertemplateerror" title="Permanent link">&para;</a></h3>
 <p>warning · labels: <code>route</code>, <code>route_name</code>, <code>destination</code>, <code>destination_name</code>, <code>template</code> · C-12 · runbook: <a href="../../operations/runbooks/MusterTemplateError/"><code>operations/runbooks/MusterTemplateError/</code></a></p>
-<p>Raised while: A template of a Route failed while rendering a message, so its messages use the Fallback template; or a request template of an outgoing webhook Destination failed, so that request was not sent. It resolves when the template renders again or, for a Route, a new template is saved.</p>
+<p>Raised while: A Route template failed and a substitute was used, or a request template failed and the outgoing webhook was not sent. Active Message profiles keep the warning until the last failing part recovers or retires. Earlier Routes clear it on a successful render or replacement of the failing template.</p>
 
 
 
