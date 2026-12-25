@@ -5,6 +5,7 @@ package messages
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"slices"
 	"strconv"
 	"strings"
@@ -206,6 +207,66 @@ func TestProfileBudgetTwoFailures(t *testing.T) {
 		t.Fatalf("unsafe minimum: %s, %v", wire, err)
 	}
 	mustKeep(t, minimum.Message.Text(), "Ivan (ops)", "+1 more", T("en", "notice.unclaimed", nil), T("en", "profile.fallback", nil))
+}
+
+func TestProfileBudgetTelegramLineURL(t *testing.T) {
+	const raw = "https://prom.example/graph?g0.expr=up&g0.tab=1"
+	const want = `<a href="https://prom.example/graph?g0.expr=up&amp;g0.tab=1">Source</a>`
+	const summary = "Check the service"
+	g := linkSample()
+	g.Alerts = g.Alerts[:1]
+	g.FiringCount, g.TotalAlerts = 1, 1
+	g.Alerts[0].GeneratorURL = raw
+	g.Alerts[0].Annotations["summary"] = summary
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML},
+		Blocks: []messageprofiles.Block{
+			{ID: "head", Kind: "heading"},
+			{ID: "summary", Kind: "summary", Settings: map[string]any{"priority": "low"}},
+			{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": `<a href="{{ .GeneratorURL }}">Source</a>`}},
+		}}
+	r, f := threadFixture(t, g, messageprofiles.Channel{Blocks: in.Blocks})
+	check := func(t *testing.T, got ProfilePreview) {
+		t.Helper()
+		list := got.Sections[2].Alerts
+		if !got.Budget.Fits || got.Budget.Minimum || len(got.Diagnostics) != 0 || list == nil ||
+			len(list.Rows) != 1 || list.MoreFiring != 0 || list.MoreResolved != 0 || list.MoreURL != "" ||
+			list.Rows[0].Output != want || strings.Count(got.Output, want) != 1 {
+			t.Fatalf("lost Source link: %+v %+v %+v %s", got.Budget, got.Diagnostics, list, got.Output)
+		}
+		var a struct {
+			Href string `xml:"href,attr"`
+		}
+		if err := xml.Unmarshal([]byte(list.Rows[0].Output), &a); err != nil || a.Href != raw {
+			t.Fatalf("decoded href %q, %v", a.Href, err)
+		}
+	}
+	t.Run("root", func(t *testing.T) {
+		got := mustLinkPreview(t, r, in)
+		check(t, got)
+		mustKeep(t, got.Output, summary)
+		attempt := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+		root, err := r.ProfileRoot(t.Context(), nil, attempt, MarkupHTML)
+		if err != nil || root.Message.Body == nil {
+			t.Fatalf("Root body: %+v %v", root, err)
+		}
+		mustKeep(t, root.Message.Body.Text, summary, want)
+	})
+	t.Run(EventAlertsAdded, func(t *testing.T) {
+		e := captured(EventAlertsAdded, 8, g.Alerts[0])
+		if _, err := r.CaptureThread(t.Context(), nil, g, &e, MarkupHTML); err != nil {
+			t.Fatal(err)
+		}
+		q := queuedEvents(t, e)
+		f.thread.Seq, f.thread.EventData, f.thread.RetentionAlertDetailsDays = e.Seq, q.EventData, 90
+		g.Alerts[0].GeneratorURL = "https://prom.example/later"
+		in.Event, in.TimelineEntryID = EventAlertsAdded, threadEntry
+		got := mustLinkPreview(t, r, in)
+		check(t, got)
+		reply, err := r.Reply(t.Context(), nil, g.ID, q)
+		if err != nil || reply.Body == nil || reply.Body.Text != got.Output {
+			t.Fatalf("Thread body: %+v %v, preview %q", reply, err, got.Output)
+		}
+	})
 }
 
 func TestProfileBudgetThread(t *testing.T) {
