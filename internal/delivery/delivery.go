@@ -569,8 +569,10 @@ func (s *Store) inTxWith(ctx context.Context, f func(tx dbgen.DBTX, q queries) e
 
 // Config is what a Service needs.
 type Config struct {
-	OrgID int64
-	Store *Store
+	// ProfileTarget supplies the native size of a Destination's visible envelope.
+	ProfileTarget func(Destination) messages.ProfileRequest
+	OrgID         int64
+	Store         *Store
 	// Business is the business clock: due times, windows and the time of delivery events.
 	Business clock.Clock
 	// Renderer renders Root messages and Storm summaries (C-12).
@@ -598,16 +600,17 @@ type Config struct {
 // delivery events, the end of a Broken state, the calm check of Storms, the hooks of Routes and Destinations that
 // change their Destinations, and the Leader tasks of delivery.
 type Service struct {
-	orgID    int64
-	store    *Store
-	clock    clock.Clock
-	renderer Renderer
-	log      *logging.Logger
-	internal *internalalerts.Raiser
-	real     clock.Clock
-	bodies   EventBodies
-	mentions Mentioner
-	requests Requests
+	profileTarget func(Destination) messages.ProfileRequest
+	orgID         int64
+	store         *Store
+	clock         clock.Clock
+	renderer      Renderer
+	log           *logging.Logger
+	internal      *internalalerts.Raiser
+	real          clock.Clock
+	bodies        EventBodies
+	mentions      Mentioner
+	requests      Requests
 	// teamMentions are the Team mentions a page_team step Pages by.
 	teamMentions        mentions.TeamMentions
 	bridgePageOmissions func(int, []mentions.Target) []string
@@ -619,7 +622,7 @@ func New(cfg Config) *Service {
 	if cfg.Real != nil {
 		realClock = cfg.Real
 	}
-	return &Service{orgID: cfg.OrgID, store: cfg.Store, clock: cfg.Business, renderer: cfg.Renderer, log: cfg.Log,
+	return &Service{profileTarget: cfg.ProfileTarget, orgID: cfg.OrgID, store: cfg.Store, clock: cfg.Business, renderer: cfg.Renderer, log: cfg.Log,
 		internal: internalalerts.NewRaiser(cfg.OrgID, cfg.RunbookBase), real: realClock, bodies: cfg.Bodies,
 		mentions: cfg.Mentions, requests: cfg.Requests, teamMentions: cfg.TeamMentions,
 		bridgePageOmissions: cfg.BridgePageOmissions}

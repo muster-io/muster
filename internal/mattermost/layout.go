@@ -85,6 +85,8 @@ type look struct {
 // counted, is shortened first (C-12.FR-11). The attachment's fallback, which push and desktop notifications show and
 // the channel does not (F-115), is the summary line, without Mentions.
 func rootPost(m messages.Message, l look, mentions []string) post {
+	// A stored C-38 message may already have blocks. Without a private
+	// profile they mirror the body and notices, which still need fitting.
 	p, _ := rootPostFit(m, l, mentions)
 	return p
 }
@@ -345,4 +347,54 @@ func cutMiddle(head, tail string, limit int) string {
 		return cutEnd(tail, limit)
 	}
 	return string([]rune(head)[:min(room, utf8.RuneCountInString(head))]) + ellipsis + "\n" + tail
+}
+
+// The attachment grid always follows the text. Put the selected fields in
+// the text at their exact positions instead. The title is already plain
+// text, linked by title_link, and the status word stays machine-readable.
+func profilePost(m messages.Message, l look, mentions []string) post {
+	linked := l.withFooter(m)
+	text := templates.ReplaceTokens(linked.ProfileBody(l.markup), tokenText)
+	line := m.MentionLine(mentions, " ", messages.Escaper(l.markup))
+	if linked.FooterMention != "" && utf8.RuneCountInString(joinLines(line, text)) > l.limit {
+		// A long handle may push an otherwise complete post over the limit.
+		// Keep the person's display name before reducing their Service item.
+		named := templates.ReplaceTokens(m.ProfileBody(l.markup), tokenText)
+		if utf8.RuneCountInString(joinLines(line, named)) <= l.limit {
+			text = named
+		}
+	}
+	a := attachment{Color: messages.StatusColour(m.Colour), Actions: actions(m.Buttons, l), Text: text}
+	if m.Kind == messages.KindReply {
+		if len(m.Buttons) == 0 {
+			return post{Message: joinLines(line, text)}
+		}
+		return post{Message: line, Props: &props{Attachments: []attachment{a}}}
+	}
+	h := m.Blocks[0].Header
+	a.Text = joinLines(line, text)
+	a.Title = messages.Neutralize(templates.StripTokens(h.Emoji + " " + h.Text))
+	a.Fallback, a.TitleLink, a.Color = a.Title, h.URL, h.Color
+	a.Footer, a.FooterIcon = l.footer, l.icon
+	return post{Props: &props{Attachments: []attachment{a}}}
+}
+
+// At the protected minimum reserve the actual text, the separating newline
+// and the escaped Lead. A reply with buttons has its own limit for the line
+// because its text goes in a separate attachment.
+func minimumProfilePost(m messages.Message, l look, names []string) post {
+	p := profilePost(m, l, nil)
+	body := &p.Message
+	if m.Kind != messages.KindReply {
+		body = &p.Props.Attachments[0].Text
+	}
+	escape := messages.Escaper(l.markup)
+	room := l.limit - utf8.RuneCountInString(m.MentionLine([]string{""}, " ", escape))
+	if *body != "" {
+		room -= utf8.RuneCountInString(*body) + 1
+	}
+	if kept := fitMentions(names, room); kept != "" {
+		*body = joinLines(m.MentionLine([]string{kept}, " ", escape), *body)
+	}
+	return p
 }

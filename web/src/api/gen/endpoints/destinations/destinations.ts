@@ -621,7 +621,7 @@ export const useCheckDestination = <TError = UnauthorizedResponse | ForbiddenRes
 }
 
 /**
- * One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+ * One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
  * @summary Send a test message
  */
 export const testDestination = async (destinationId: string,
@@ -656,7 +656,7 @@ return apiFetch<DestinationTestResult>(getTestDestinationUrl(destinationId),
 
 export const getTestDestinationMutationKey = () => ['testDestination'] as const;
 
-export const getTestDestinationMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const getTestDestinationMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testDestination>>, TError,TestDestinationMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof testDestination>>, TError,TestDestinationMutationVariables, TContext> => {
 
@@ -685,13 +685,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type TestDestinationMutationResult = NonNullable<Awaited<ReturnType<typeof testDestination>>>
     export type TestDestinationMutationBody = DestinationTestRequest
-    export type TestDestinationMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type TestDestinationMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
     export type TestDestinationMutationVariables = {destinationId: string;data: DestinationTestRequest}
 
     /**
  * @summary Send a test message
  */
-export const useTestDestination = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const useTestDestination = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof testDestination>>, TError,TestDestinationMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof testDestination>>,

@@ -8,11 +8,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/clock"
@@ -20,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 )
 
@@ -388,4 +391,186 @@ func TestTestPublisherEdits(t *testing.T) {
 		t.Error("a test publisher edits")
 	}
 	(&mattermost.PressWaits{}).Arrived("unknown")
+}
+func TestMattermostProfileTest(t *testing.T) {
+	e := newTester(t)
+	m := e.tester.Renderer.TestRoot(e.src, messages.MarkupMarkdown, destA.PublicID).Message
+	m.Blocks = []messages.ProfileBlock{
+		{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Disk", Emoji: "🔴", Color: "#d32f2f", URL: "https://muster.test/alert-groups/AGAAAAAAAAAAA7"}},
+		{ID: "a", Kind: "custom_text", Text: "before"},
+		{ID: "labels", Kind: "labels", Items: []messages.ProfileValue{{Key: "pod", Values: []string{"worker"}}}},
+		{ID: "z", Kind: "custom_text", Text: "after"},
+		{ID: "links", Kind: "links", Links: []messages.ProfileLink{{Kind: "rule", Name: "Playbook", Href: "https://guide.example.org/docs"}}},
+	}
+	checks := 0
+	draft := &delivery.ProfileTest{Message: m, Chat: fakemattermost.ChannelAlerts, ConnectionID: connID, Check: func(context.Context) error { checks++; return nil }}
+	run := func() ([]delivery.TestStep, error) {
+		return e.tester.Test(t.Context(), delivery.TestInput{Destination: destA, Profile: draft})
+	}
+	steps, err := run()
+	if err != nil || checks != 2 || len(steps) != 2 || !steps[0].OK() || !steps[1].OK() {
+		t.Fatalf("profile test %+v %d %v", steps, checks, err)
+	}
+	att := attachmentOf(t, e.fake.Posts()[0])
+	if att["title"] != "🧪 Test message · 🔴 #7 Disk" || att["title_link"] != m.Blocks[0].Header.URL || att["fields"] != nil || att["text"] != m.ProfileBody(messages.MarkupMarkdown) {
+		t.Fatalf("post %+v", att)
+	}
+	action := att["actions"].([]any)[0].(map[string]any)["integration"].(map[string]any)["context"].(map[string]any)
+	decoded, err := buttons.Verify(e.keys, action["action"].(string), action["key_id"].(string))
+	if err != nil || decoded.Subject != buttons.SubjectTest || decoded.PublicID != destA.PublicID {
+		t.Fatalf("test control %+v %v", decoded, err)
+	}
+	draft.Message.Buttons = nil
+	if got, err := run(); err != nil || len(got) != 1 || !got[0].OK() || checks != 3 {
+		t.Fatalf("hidden controls %+v %v", got, err)
+	}
+	draft.Chat = "changed"
+	if _, err := run(); err == nil || len(e.fake.Posts()) != 2 {
+		t.Fatal("published to changed target")
+	}
+	draft.Chat = fakemattermost.ChannelAlerts
+	draft.Check = func(context.Context) error { return errors.New("revoked") }
+	if _, err := run(); err == nil || len(e.fake.Posts()) != 2 {
+		t.Fatal("published after revocation")
+	}
+}
+
+// One teams_from_label entry may expand to all 250 groups. The optional
+// text must go before any of their Mentions, also after a restart.
+func TestMattermostProfileLoudMentions(t *testing.T) {
+	const input = `{"kind":"root","language":"en","heading":{"number":7,"title":"Fire","url":"https://example.org/7"},
+ "buttons":[{"command":"acknowledge","label":"Ack","action_id":"test-button","key_id":"test-key"}],
+ "blocks":[{"id":"h","kind":"heading","heading":{"text":"#7 Fire","url":"https://example.org/7","show_number":true,"show_title":true}},
+ {"id":"text","kind":"custom_text","text":"details"}],"_profile":{"Version":1,"Format":"markdown","Number":7,"Steps":[[{"ID":"text"}]],"Checksum":1012762836}}`
+	m, err := messages.ReadStoredMessage([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := messages.T("en", "notice.unclaimed", nil)
+	m.Notices = []string{notice}
+	native := mattermost.DeliveryProfilePayload("v1.2.3", "http://localhost:8080", "mattermost:3")
+	shown, _, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: native})
+	if err != nil || shown.Body == nil || !strings.Contains(shown.Body.Text, "details") {
+		t.Fatalf("initial profile: %v", err)
+	}
+	stored, err := messages.ReadStoredMessage(shown.StoredMessage())
+	if err != nil || !stored.HasProfile() {
+		t.Fatalf("restore: %v", err)
+	}
+	const full = 250*66 - 1
+	room := mattermost.LengthLimit - 1 - utf8.RuneCountInString(notice)
+	for _, tc := range []struct {
+		name       string
+		size, keep int
+	}{
+		{"expanded", full, 247},
+		{"exact", room, 250},
+		{"one_over", room + 1, 249},
+	} {
+		var targets []mentions.Target
+		var names []string
+		for i := range 250 {
+			digits := 63
+			if i < full-tc.size {
+				digits--
+			}
+			group := fmt.Sprintf("g%0*d", digits, i)
+			targets = append(targets, mentions.Target{Kind: mentions.TargetGroup, Group: group})
+			names = append(names, "@"+group)
+		}
+		if got := utf8.RuneCountInString(strings.Join(names, " ")); got != tc.size {
+			t.Fatalf("%s: Mentions line has %d characters, want %d", tc.name, got, tc.size)
+		}
+		want := strings.Join(names[:tc.keep], " ") + "\n" + notice
+		for stage, message := range map[string]messages.Message{"publication": shown, "restart": stored} {
+			t.Run(tc.name+"/"+stage, func(t *testing.T) {
+				e := newAdapter(t)
+				out := e.adapter.Publish(t.Context(), loud(targets...), message)
+				req, posts := e.fake.Requests(), e.fake.Posts()
+				if out.Kind != delivery.OutcomeOK || out.NotSent || len(req) != 1 || req[0].Method != http.MethodPost ||
+					req[0].Path != "/api/v4/posts" || len(posts) != 1 || posts[0].Message != "" {
+					t.Fatalf("publish %+v, %d requests, %d posts", out, len(req), len(posts))
+				}
+				a := attachmentOf(t, posts[0])
+				text, _ := a["text"].(string)
+				title, _ := a["title"].(string)
+				actions, _ := a["actions"].([]any)
+				if text != want || utf8.RuneCountInString(text) > mattermost.LengthLimit || !strings.Contains(title, "#7") ||
+					a["title_link"] != "https://example.org/7" || len(actions) != 1 || actions[0].(map[string]any)["id"] != "ack" {
+					t.Fatalf("got %d characters, want %d whole Mentions and the protected content", utf8.RuneCountInString(text), tc.keep)
+				}
+			})
+		}
+	}
+}
+
+// Stored profile fixtures contain only signed-frame data and the reusable
+// blocks. The same input can be published and edited on different servers.
+func TestMattermostProfileAccountLinks(t *testing.T) {
+	const start = `{"kind":"root","language":"en","blocks":[{"id":"h","kind":"heading","heading":{"text":"#7 Fire","url":"https://example.org/7"}},
+ {"id":"s","kind":"service","service":{"items":[`
+	const owner = start + `{"field":"owner","text":"Acknowledged by Ada"}]}}],
+ "_profile":{"Version":1,"Format":"markdown","Number":7,"Checksum":2954035366}}`
+	const assignees = start + `{"field":"assignees","text":"Assignees: Ada (ops), Bob"}]}}],
+ "_profile":{"Version":1,"Format":"markdown","Number":7,"Checksum":2927959651}}`
+	for _, input := range []string{owner, assignees} {
+		e := newAdapter(t)
+		other := e.targets.byID[1]
+		other.ConnectionID, other.ChannelID = 4, fakemattermost.ChannelAlertsProd
+		e.targets.byID[2] = other
+		m, err := messages.ReadStoredMessage([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Footers = map[string]string{}
+		m.FooterUsers = map[string]messages.FooterUser{}
+		m.FooterPeople = map[string][]messages.FooterUser{}
+		for space, handle := range map[string]string{"mattermost:3": "ada_red", "mattermost:4": "ada_blue"} {
+			u := messages.FooterUser{Name: "Ada", Username: handle}
+			if input == owner {
+				m.Footers[space] = "Acknowledged by " + messages.FooterToken(0)
+				m.FooterUsers[space] = u
+			} else {
+				m.Footers[space] = "Assignees: " + messages.FooterToken(0) + " (ops), Bob"
+				m.FooterPeople[space] = []messages.FooterUser{u, {}}
+			}
+		}
+		for id, want := range map[int64]string{1: "@ada_red", 2: "@ada_blue"} {
+			c := call(id)
+			space := mentions.IdentitySpace(delivery.TypeMattermost, new(e.targets.byID[id].ConnectionID))
+			native := mattermost.DeliveryProfilePayload("v1.2.3", "http://localhost:8080", space)
+			shown, _, err := m.ProjectProfile(messages.ProfileRequest{NativePayload: native})
+			if err != nil {
+				t.Fatal(err)
+			}
+			measured := native(messages.ProfilePreview{Message: shown})
+			if strings.Count(measured.Body, "@") != 1 || !strings.Contains(measured.Body, want) {
+				t.Fatalf("selected %q for %s", measured.Body, space)
+			}
+			pub := e.adapter.Publish(t.Context(), c, shown)
+			if pub.Kind != delivery.OutcomeOK {
+				t.Fatalf("publish %+v", pub)
+			}
+			check := func() {
+				t.Helper()
+				att := attachmentOf(t, postByID(t, e.fake, pub.MessageID))
+				if att["text"] != measured.Body {
+					t.Fatalf("got %q, expected %q", att["text"], measured.Body)
+				}
+			}
+			check()
+			m, err = messages.ReadStoredMessage(shown.StoredMessage())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := e.adapter.Update(t.Context(), c, pub.MessageID, m); out.Kind != delivery.OutcomeOK {
+				t.Fatalf("edit %+v", out)
+			}
+			check()
+			draft := mattermost.ProfilePayload("v1.2.3", "http://localhost:8080", "ch-alerts", true)(messages.ProfilePreview{Message: m})
+			if strings.Contains(string(draft.Request), "@ada_") || !strings.Contains(draft.Body, "Ada") {
+				t.Fatalf("test message mentioned a linked user: %q", draft.Body)
+			}
+		}
+	}
 }

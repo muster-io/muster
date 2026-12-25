@@ -10,8 +10,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/destinations/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages"
@@ -44,6 +47,7 @@ const (
 // Route that the editor's preview offers, rendered as if that Route had taken it. A nil Layout renders with the
 // source's own, and RouteID is not read.
 type Source struct {
+	Profile      *delivery.ProfileTest
 	Kind         string
 	AlertGroupID string
 	Layout       *routing.MessageLayout
@@ -108,7 +112,7 @@ func (s *Service) Test(ctx context.Context, r Requester, publicID string, src So
 	}
 	out := TestResult{Steps: steps, Health: d.Health, Run: run}
 	if passed(steps) && d.Health.State == healthBroken {
-		if err := s.healthy(ctx, d.ID); err != nil {
+		if err := s.testHealthy(ctx, d, src.Profile); err != nil {
 			return TestResult{}, err
 		}
 		after, err := s.Get(ctx, publicID)
@@ -118,6 +122,34 @@ func (s *Service) Test(ctx context.Context, r Requester, publicID string, src So
 		out.Health = after.Health
 	}
 	return out, nil
+}
+
+// Check and recover within the same transaction. The old test continues
+// to use the original health hook. A changed binding is a different test.
+func (s *Service) testHealthy(ctx context.Context, d Destination, p *delivery.ProfileTest) error {
+	if p == nil {
+		return s.healthy(ctx, d.ID)
+	}
+	var after func(context.Context)
+	err := s.writer.Writer.InTx(ctx, func(q TxQueries) error {
+		after = nil
+		id, err := q.LockTestBinding(ctx, dbgen.LockTestBindingParams{
+			OrgID: s.orgID, DestinationID: d.ID, DestinationVersion: p.DestinationVersion,
+			ConnectionID: p.ConnectionID, ConnectionVersion: p.ConnectionVersion, Chat: p.Chat,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check the tested Destination: %w", err)
+		}
+		after, err = s.writer.TestHealthy(ctx, q.DB(), id)
+		return err
+	})
+	if err == nil && after != nil {
+		after(ctx)
+	}
+	return err
 }
 
 // passed reports whether a test had steps and each succeeded.
@@ -154,6 +186,14 @@ func (s *Service) input(ctx context.Context, d Destination, src Source) (deliver
 	set := d.EffectiveButtons()
 	in := delivery.TestInput{Destination: delivery.Destination{ID: d.ID, PublicID: d.PublicID, Name: d.Name,
 		Type: d.Type, Buttons: &set}}
+	if p := src.Profile; p != nil {
+		if d.Type != TypeMattermost || d.ID != p.DestinationID || d.Version != p.DestinationVersion ||
+			d.MattermostChannelID == nil || *d.MattermostChannelID != p.Chat || p.Check == nil {
+			return delivery.TestInput{}, ErrVersionMismatch
+		}
+		in.Profile = p
+		return in, nil
+	}
 	switch src.Kind {
 	case SourceExample:
 		in.Source, err = s.writer.Samples.TestExample(ctx)

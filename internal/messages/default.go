@@ -686,6 +686,11 @@ func (r *Renderer) TestAs(ctx context.Context, src *Source, publicID string, lay
 func (r *Renderer) TestRoot(src *Source, markup Markup, destination string) Rendered {
 	out := r.root(src, markup, false)
 	out.Message = ShownButtons(maintenanceMarked(src, out.Message), src.Buttons, src.Route.SnoozeDurations)
+	return r.signTest(out, destination)
+}
+
+// signTest never reuses a live action. Every control names the tested Destination.
+func (r *Renderer) signTest(out Rendered, destination string) Rendered {
 	if destination == "" || r.keys == nil {
 		return out
 	}

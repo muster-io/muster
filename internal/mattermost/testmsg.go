@@ -17,6 +17,7 @@ import (
 
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -173,8 +174,20 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	}
 	d.Connection = &tg.ConnectionID
 	nonce := newNonce()
-	p := testPost(t.Renderer.TestRoot(in.Source, messages.MarkupMarkdown, d.PublicID).Message,
-		t.Adapter.look(delivery.Call{}, tg), nonce)
+	var p post
+	l := t.Adapter.look(delivery.Call{}, tg)
+	if draft := in.Profile; draft != nil {
+		if draft.ConnectionID != tg.ConnectionID || draft.Chat != tg.ChannelID {
+			return nil, messageprofiles.ErrVersionMismatch
+		}
+		guarded := *t
+		guarded.Path = draft.Guard(t.Path)
+		t = &guarded
+		p = testProfilePost(draft.Message, l, nonce)
+	} else {
+		p = testPost(t.Renderer.TestRoot(in.Source, messages.MarkupMarkdown, d.PublicID).Message, l, nonce)
+	}
+
 	p.ChannelID = tg.ChannelID
 	pub := &testPublisher{client: tg.Client, post: p}
 	start := t.real().Now()
@@ -196,6 +209,9 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 	}
 	press, _, err := t.press(ctx, d, tg, pub.answer.ID, actions[0].ID, nonce)
 	if err != nil {
+		if in.Profile != nil {
+			return append(steps, delivery.TestStep{Name: StepPress, ErrorClass: string(delivery.OutcomeUnknown), Error: "The test press could not be verified."}), nil
+		}
 		return nil, err
 	}
 	return append(steps, press), nil
@@ -311,13 +327,23 @@ func (t *Tester) Preview(ctx context.Context, in delivery.TestInput) ([]delivery
 // testPost lays out the test message m: the Root message of its source, Quiet, with its message empty, the mark of a
 // test before its attachment's title and its fallback, and the nonce of the test in the context of its buttons.
 func testPost(m messages.Message, l look, nonce string) post {
-	p := rootPost(m, l, nil)
-	mark := messages.TestMark(m.Language)
+	return markTest(rootPost(m, l, nil), m.Language, l.limit, nonce)
+}
+
+// Only an explicit draft uses the native block layout. It was fitted with
+// this marker and must display names even on a linked Connection.
+func testProfilePost(m messages.Message, l look, nonce string) post {
+	l.space = ""
+	return markTest(profilePost(m, l, nil), m.Language, l.limit, nonce)
+}
+
+func markTest(p post, language string, limit int, nonce string) post {
+	mark := messages.TestMark(language)
 	for i := range p.Props.Attachments {
 		a := &p.Props.Attachments[i]
 		if i == 0 && a.Title != "" {
 			a.Title = mark + " · " + a.Title
-			a.Fallback = cutEnd(mark+" · "+a.Fallback, l.limit)
+			a.Fallback = cutEnd(mark+" · "+a.Fallback, limit)
 		}
 		for j := range a.Actions {
 			a.Actions[j].Integration.Context.Test = nonce

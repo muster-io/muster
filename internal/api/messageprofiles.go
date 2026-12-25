@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/bridge"
+	"github.com/muster-io/muster/internal/buildinfo"
+	"github.com/muster-io/muster/internal/destinations"
+	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/publicid"
@@ -22,6 +26,7 @@ import (
 // MessageProfiles is the Organization's catalogue. A nil service keeps these
 // operations unavailable outside development mode until the transition.
 type MessageProfiles interface {
+	CheckDraft(context.Context, messageprofiles.DraftAccess) error
 	ChangeProfile(context.Context, messageprofiles.ImpactRequest) (messageprofiles.Impact, error)
 	Create(context.Context, messageprofiles.Requester, messageprofiles.Creation) (messageprofiles.Profile, error)
 	Update(context.Context, messageprofiles.Requester, string, *int64, messageprofiles.Input) (messageprofiles.Profile, error)
@@ -240,104 +245,11 @@ func (s *Server) UpdateMessageProfile(ctx context.Context, req gen.UpdateMessage
 // referenced object. No read uses the permissions of a token's owner instead.
 func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessageProfileRequestObject) (
 	gen.PreviewMessageProfileResponseObject, error) {
-	if s.messageProfiles == nil {
-		return nil, errNotImplemented
-	}
-	b := req.Body
-	if b == nil {
-		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
-	}
-	id, err := identity(ctx)
+	draft, err := s.renderDraft(ctx, req.Body, "")
 	if err != nil {
 		return nil, err
 	}
-	realSample := b.AlertGroupId != nil || b.StoredSnapshotId != nil
-	for _, check := range []struct {
-		needed     bool
-		permission gen.Permission
-	}{
-		{true, gen.TemplatesPreview},
-		{b.ProfileId != nil, gen.MessageProfilesRead},
-		{b.RouteId != nil, gen.RoutesRead},
-		{b.DestinationId != nil || (b.TimelineEntryId != nil && string(draftValue(b.Event)) == messages.EventPaged), gen.DestinationsRead},
-		{realSample, gen.AlertGroupsRead},
-		{realSample, gen.AlertsRead},
-		{b.StoredSnapshotId != nil, gen.StoredSnapshotsRead},
-	} {
-		if check.needed && !id.Can(auth.Permission(check.permission)) {
-			return nil, forbidden(check.permission)
-		}
-	}
-	if b.AlertGroupId != nil && b.StoredSnapshotId != nil {
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat, "Choose a single sample.")
-	}
-	event := string(draftValue(b.Event))
-	if draftValue(b.Republication) {
-		if b.Event != nil || b.TimelineEntryId != nil {
-			return nil, fieldProblem(http.StatusUnprocessableEntity, "/republication", fieldInvalidFormat, "Choose a pointer or a lifecycle event.")
-		}
-		event = messages.Republication
-	}
-	var entry string
-	if b.TimelineEntryId != nil {
-		entry, err = publicid.Parse(publicid.TimelineEntry, *b.TimelineEntryId)
-		if b.AlertGroupId == nil || b.Event == nil || !messages.ThreadSupported(event) || err != nil {
-			return nil, fieldProblem(http.StatusUnprocessableEntity, "/timeline_entry_id", fieldInvalidFormat, "Select an Alert Group and its Timeline entry.")
-		}
-	}
-	var out gen.MessageProfilePreview
-	draft, err := s.profileDraft(ctx, b, &out)
-	if err != nil {
-		return nil, err
-	}
-	resolved, err := messageprofiles.Resolve(draft, string(b.Channel))
-	if err != nil {
-		return nil, err
-	}
-	rules := draft.RuleIDs()
-	if len(rules) > 0 && !id.Can(auth.Permission(gen.LinkRulesRead)) {
-		return nil, forbidden(gen.LinkRulesRead)
-	}
-	for _, rule := range rules {
-		if _, err := s.links.GetRule(ctx, rule); err != nil {
-			return nil, err
-		}
-	}
-	target, err := s.previewTarget(ctx, deref(b.DestinationId), b.Channel == "bridge")
-	if err != nil {
-		return nil, err
-	}
-	format := map[gen.MessageProfileDraftChannel]messages.Markup{
-		"telegram": messages.MarkupHTML, "mattermost": messages.MarkupMarkdown,
-		"slack": messages.MarkupMrkdwn, "bridge": messages.MarkupCommonMark,
-	}[b.Channel]
-	input := messages.ProfileRequest{
-		BridgeLimit: bridge.PreviewBodyLimit(target.info),
-		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
-			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
-		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(deref(b.DestinationId)), Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
-	}
-	preview, err := s.templates.PreviewProfile(ctx, input)
-	if errors.Is(err, messages.ErrThreadDestination) {
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select one Destination for this Page.")
-	}
-	if errors.Is(err, templates.ErrNotWebhook) {
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat,
-			"The Stored Snapshot is not an Alertmanager webhook.")
-	}
-	if err != nil {
-		return nil, previewError(err)
-	}
-	// The Route's settings are read again by the renderer. Never tag a mixed result.
-	if b.RouteId != nil {
-		rt, err := s.routes.Get(ctx, *b.RouteId)
-		if err != nil {
-			return nil, err
-		}
-		if etag(rt.Version) != *out.RouteEtag {
-			return nil, errPreconditionFailed
-		}
-	}
+	out, resolved, preview, format := draft.out, draft.resolved, draft.preview, draft.format
 	out.Output, out.Format, out.Sample = preview.Output, gen.MessageProfilePreviewFormat(format), gen.MessageProfilePreviewSample(preview.Sample)
 	budget := preview.Budget
 	out.Budget = gen.ProfileRenderBudget{Basis: budget.Basis, Limit: budget.Limit, Used: budget.Used, Unit: budget.Unit,
@@ -389,6 +301,169 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		out.Sections = append(out.Sections, item)
 	}
 	return gen.PreviewMessageProfile200JSONResponse(out), nil
+}
+
+type renderedDraft struct {
+	out      gen.MessageProfilePreview
+	resolved messageprofiles.Resolved
+	preview  messages.ProfilePreview
+	format   messages.Markup
+	access   messageprofiles.DraftAccess
+}
+
+// renderDraft shares the reference checks, samples, layer resolution and
+// renderer. Only a test binds the preview to a specific posting address.
+func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, sendTo string) (*renderedDraft, error) {
+	if s.messageProfiles == nil {
+		return nil, errNotImplemented
+	}
+	if b == nil {
+		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
+	}
+	id, err := identity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	send := sendTo != ""
+	access := messageprofiles.DraftAccess{Actor: id.Actor(), SessionID: id.Session.ID, Channel: string(b.Channel),
+		AlertGroup: publicid.Normalize(deref(b.AlertGroupId)), Snapshot: publicid.Normalize(deref(b.StoredSnapshotId)), Rules: map[string]int64{}}
+	realSample := b.AlertGroupId != nil || b.StoredSnapshotId != nil
+	for _, check := range []struct {
+		needed     bool
+		permission gen.Permission
+	}{
+		{true, gen.TemplatesPreview},
+		{send, gen.DestinationsTest},
+		{b.ProfileId != nil, gen.MessageProfilesRead},
+		{b.RouteId != nil, gen.RoutesRead},
+		{send || b.DestinationId != nil || (b.TimelineEntryId != nil && string(draftValue(b.Event)) == messages.EventPaged), gen.DestinationsRead},
+		{realSample, gen.AlertGroupsRead},
+		{realSample, gen.AlertsRead},
+		{b.StoredSnapshotId != nil, gen.StoredSnapshotsRead},
+	} {
+		if !check.needed {
+			continue
+		}
+		access.Required = append(access.Required, string(check.permission))
+		if !id.Can(auth.Permission(check.permission)) {
+			return nil, forbidden(check.permission)
+		}
+	}
+	if send {
+		if b.Event != nil || b.TimelineEntryId != nil || b.Republication != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "", fieldInvalidFormat, "Only a Root message can be tested.")
+		}
+		if b.DestinationId != nil && publicid.Normalize(*b.DestinationId) != publicid.Normalize(sendTo) {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select the Destination in the request path.")
+		}
+		if b.Channel != "mattermost" {
+			return nil, errNoTester
+		}
+	}
+	if b.AlertGroupId != nil && b.StoredSnapshotId != nil {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat, "Choose a single sample.")
+	}
+	event := string(draftValue(b.Event))
+	if draftValue(b.Republication) {
+		if b.Event != nil || b.TimelineEntryId != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/republication", fieldInvalidFormat, "Choose a pointer or a lifecycle event.")
+		}
+		event = messages.Republication
+	}
+	var entry string
+	if b.TimelineEntryId != nil {
+		entry, err = publicid.Parse(publicid.TimelineEntry, *b.TimelineEntryId)
+		if b.AlertGroupId == nil || b.Event == nil || !messages.ThreadSupported(event) || err != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/timeline_entry_id", fieldInvalidFormat, "Select an Alert Group and its Timeline entry.")
+		}
+	}
+	var out gen.MessageProfilePreview
+	draft, err := s.profileDraft(ctx, b, &out, &access)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := messageprofiles.Resolve(draft, string(b.Channel))
+	if err != nil {
+		return nil, err
+	}
+	rules := draft.RuleIDs()
+	if len(rules) > 0 && !id.Can(auth.Permission(gen.LinkRulesRead)) {
+		return nil, forbidden(gen.LinkRulesRead)
+	}
+	if len(rules) > 0 {
+		access.Required = append(access.Required, string(gen.LinkRulesRead))
+	}
+	for _, rule := range rules {
+		current, err := s.links.GetRule(ctx, rule)
+		if err != nil {
+			return nil, err
+		}
+		access.Rules[rule] = current.Version
+	}
+	destination := deref(b.DestinationId)
+	if send {
+		destination = sendTo
+		organization, err := s.organization.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		access.OrganizationVersion = organization.Version
+	}
+	target, err := s.previewTarget(ctx, destination, b.Channel == "bridge")
+	if err != nil {
+		return nil, err
+	}
+	format := map[gen.MessageProfileDraftChannel]messages.Markup{
+		"telegram": messages.MarkupHTML, "mattermost": messages.MarkupMarkdown,
+		"slack": messages.MarkupMrkdwn, "bridge": messages.MarkupCommonMark,
+	}[b.Channel]
+	input := messages.ProfileRequest{
+		BridgeLimit: bridge.PreviewBodyLimit(target.info),
+		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
+			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
+		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(destination), Test: send, Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
+	}
+	d := target.destination
+	if send {
+		if d.Type != access.Channel || d.Connection == nil || d.MattermostChannelID == nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/channel", fieldInvalidFormat, "Select a matching messenger Destination.")
+		}
+		if access.Route != "" && !slices.ContainsFunc(d.Routes, func(r destinations.RouteRef) bool { return r.PublicID == access.Route }) {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/route_id", fieldUnknownID, "No such Route of this Destination.")
+		}
+		connection, err := s.connections.Get(ctx, *d.Connection)
+		if err != nil {
+			return nil, err
+		}
+		access.ConnectionID, access.ConnectionVersion = connection.ID, connection.Version
+		access.DestinationID, access.DestinationVersion, access.Chat = d.ID, d.Version, *d.MattermostChannelID
+	}
+	if b.Channel == "mattermost" && event == "" {
+		input.NativePayload = mattermost.ProfilePayload(buildinfo.Version, s.publicURL, deref(d.MattermostChannelID), send)
+	}
+	preview, err := s.templates.PreviewProfile(ctx, input)
+	if errors.Is(err, messages.ErrThreadDestination) {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select one Destination for this Page.")
+	}
+	if errors.Is(err, templates.ErrNotWebhook) {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/stored_snapshot_id", fieldInvalidFormat,
+			"The Stored Snapshot is not an Alertmanager webhook.")
+	}
+	if err != nil {
+		return nil, previewError(err)
+	}
+	// The Route's settings are read again by the renderer. Never tag a mixed result.
+	if b.RouteId != nil {
+		rt, err := s.routes.Get(ctx, *b.RouteId)
+		if err != nil {
+			return nil, err
+		}
+		if etag(rt.Version) != *out.RouteEtag {
+			return nil, errPreconditionFailed
+		}
+	}
+
+	return &renderedDraft{out, resolved, preview, format, access}, nil
 }
 
 func profileLinkBlock(set *messages.ProfileLinkBlock) *gen.ProfileLinkBlock {
@@ -501,7 +576,7 @@ func profileValues(in []messages.ProfileValue) []gen.ProfileDisplayValue {
 
 // profileDraft reads only explicit parents. Their validators remain independent
 // of each other and of the draft.
-func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, out *gen.MessageProfilePreview) (messageprofiles.Draft, error) {
+func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, out *gen.MessageProfilePreview, access *messageprofiles.DraftAccess) (messageprofiles.Draft, error) {
 	d := messageprofiles.Draft{Thread: draftValue(b.Thread), Route: profileOverride(draftValue(b.RouteOverride)),
 		ProfileChannels: profileChannels(b.ProfileChannels), RouteChannels: profileChannels(b.RouteChannels)}
 	switch {
@@ -523,6 +598,7 @@ func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, o
 		if b.ProfileEtag != nil && *b.ProfileEtag != tag {
 			return d, errPreconditionFailed
 		}
+		access.Profile, access.ProfileVersion = p.PublicID, p.Version
 		out.ProfileEtag = &tag
 		d.Document = p.Document
 	}
@@ -535,6 +611,7 @@ func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, o
 		if b.RouteEtag != nil && *b.RouteEtag != tag {
 			return d, errPreconditionFailed
 		}
+		access.Route, access.RouteVersion = rt.PublicID, rt.Version
 		out.RouteEtag = &tag
 	}
 	if b.Document != nil {

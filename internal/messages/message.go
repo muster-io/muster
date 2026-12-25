@@ -81,6 +81,8 @@ const (
 // name of who acknowledged an acknowledged Alert Group, made safe, set only in CommonMark for the `owner` of a
 // bridge's layout (C-29.FR-8), so that the Desired states of the other markups keep their hashes too.
 type Message struct {
+	// Only the private storage codec writes the optional reduction plan.
+	plan *profilePlan
 	// direct retains field boundaries only while fitting a private Page.
 	// It never enters the Desired state of a Root message or a bridge payload.
 	direct *directText
@@ -1050,7 +1052,7 @@ func T(lang, key string, args Args) string {
 		}
 	}
 	// One pass, so that a value that holds a placeholder is never filled in turn.
-	pairs := make([]string, 0, 2*len(args))
+	pairs := make([]string, 0, len(args))
 	for name, v := range args {
 		pairs = append(pairs, "{"+name+"}", v)
 	}

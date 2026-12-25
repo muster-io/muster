@@ -276,6 +276,27 @@ visible blocks. Only `payload` denotes a measurement of the complete outgoing re
 The request cannot override a channel limit. The same read permissions apply, including
 `destinations:read` for a selected Destination. Preview never contacts a messenger.
 
+### Send a draft to a Destination
+
+`DestinationTestRequest` has two closed variants. In the generated Go client use
+`FromDestinationSourceTest` for the existing source and optional layout, or
+`FromDestinationProfileTest` for a draft. Existing clients can keep sending the original JSON.
+
+Send `POST /destinations/{destination_id}/tests` with the body
+`{"profile_draft":{"channel":"mattermost","profile_id":"MP0000000000AA"}}`, substituting a real profile ID.
+The nested object accepts the same Root message sample, document, differences and parent ETags as
+`POST /message-profile-previews`. Omit `source` and both outer layout fields. A server that still
+requires `source` rejects this request without posting. The original `source` form still needs only
+`destinations:test`. During the transition only development mode enables the new form, initially on
+Mattermost. An unavailable adapter returns 501.
+
+In addition to `destinations:test`, provide `destinations:read`, `templates:preview` and every read permission
+the preview needs. If present, the draft Destination must match the path and a selected Route must use it.
+A Thread input or a mismatched Destination or channel returns 422. A stale revision returns 412.
+The server checks current access and the actual Connection and chat after waiting for the limiter.
+The result uses the same masked steps as the original test. A visible button makes Mattermost check
+the callback. Every test button is inert. A test never saves a draft or updates an Alert Group.
+
 ### Links in a draft
 
 Use `{"rules":"all","placement":"beside_alert"}` for the defaults. Select individual rules with

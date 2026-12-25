@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/mattermost"
+	"github.com/muster-io/muster/internal/messages"
 )
 
 // mm drives one Muster replica and the fake Alertmanager and Mattermost servers of a harness: an Admin's Personal
@@ -392,9 +393,27 @@ func (e *mm) post(id string) mmPost {
 func (e *mm) roots(n int) []mmPost {
 	e.t.Helper()
 	var out []mmPost
+	var link string
 	for _, p := range e.posts() {
-		if p.RootID == "" && strings.HasPrefix(p.title()+" ", fmt.Sprintf("#%d ", n)) {
-			out = append(out, p)
+		if p.RootID != "" || len(p.Attachments) == 0 || strings.HasPrefix(p.title(), messages.TestMark("en")) || strings.HasPrefix(p.title(), messages.TestMark("ru")) {
+			continue
+		}
+		if strings.HasPrefix(p.title(), "#") {
+			if strings.HasPrefix(p.title()+" ", fmt.Sprintf("#%d ", n)) {
+				out = append(out, p)
+			}
+			continue
+		}
+		// A profile can prefix the number with an emoji or omit it. Its
+		// heading always links to the Alert Group, even after deletion.
+		if url := p.Attachments[0].TitleLink; strings.Contains(url, "/alert-groups/") {
+			if link == "" {
+				id := e.h.text(e.t, fmt.Sprintf("SELECT coalesce(max(public_id), '') FROM alert_groups WHERE number = %d", n))
+				link = "/alert-groups/" + id
+			}
+			if link != "/alert-groups/" && strings.HasSuffix(url, link) {
+				out = append(out, p)
+			}
 		}
 	}
 	return out
@@ -1068,10 +1087,13 @@ func TestMattermostMessages(t *testing.T) {
 		e.group("t1", "Templated")
 		e.alert("t1", "t1", `{"team":"tpl","cluster":"tpl","private_detail":"must-not-leak"}`, "")
 		e.notify("t1", "first notification")
-		root := e.root(e.number(e.groupOf("tpl")))
-		if text := root.attachment(t).Text; !strings.Contains(text, "Muster could not render the configured message") || strings.Contains(text, "every label") ||
-			strings.Contains(text, "must-not-leak") || strings.Contains(text, "private_detail") || !strings.Contains(text, "Open in Muster") {
-			t.Errorf("fallback post %q", text)
+		g := e.groupOf("tpl")
+		att := e.root(e.number(g)).attachment(t)
+		if strings.Count(att.Text, "Muster could not render the configured message") != 1 || strings.Contains(att.Text, "every label") ||
+			strings.Contains(att.Text, "must-not-leak") || strings.Contains(att.Text, "private_detail") ||
+			att.TitleLink != devmode.PublicURL+"/alert-groups/"+g || strings.Contains(att.Text, "Open in Muster") ||
+			!strings.Contains(att.Text, "cluster: tpl · team: tpl") {
+			t.Errorf("profile fallback post %+v", att)
 		}
 		eventually(t, "MusterTemplateError", func() bool { return slices.Contains(e.internalAlerts(), "MusterTemplateError") })
 		if te := e.api.json(http.MethodGet, "/api/v1/routes/"+route, "", http.StatusOK)["template_error"]; te == nil {

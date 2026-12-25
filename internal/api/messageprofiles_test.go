@@ -25,6 +25,7 @@ const (
 )
 
 type fakeProfiles struct {
+	access       *messageprofiles.DraftAccess
 	change       *messageprofiles.ImpactRequest
 	created      []messageprofiles.Creation
 	updated      []messageprofiles.Input
@@ -499,4 +500,9 @@ func TestMessageProfileBudgetPreviewAPI(t *testing.T) {
 	if a := preview(strings.Replace(request, "bridge", "telegram", 1)); a.status != http.StatusOK || f.profiles[1].BridgeLimit != 0 {
 		t.Fatalf("non-Bridge request: %d %s", a.status, a.body)
 	}
+}
+
+func (f *fakeProfiles) CheckDraft(_ context.Context, a messageprofiles.DraftAccess) error {
+	f.access = &a
+	return f.writeErr
 }

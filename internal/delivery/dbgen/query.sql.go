@@ -2593,7 +2593,7 @@ func (q *Queries) GetLeasedDelivery(ctx context.Context, arg GetLeasedDeliveryPa
 
 const getLeasedReply = `-- name: GetLeasedReply :one
 SELECT r.id, r.delivery_id, r.alert_group_id, r.event, r.event_seqs, r.loudness, r.mentions, r.fingerprints,
-       r.event_data, o.retention_alert_details_days,
+       r.event_data, o.retention_alert_details_days, r.created_at, ds.version AS destination_version,
        r.attempts, d.message_id, d.thread_state, d.thread_anchor_id, d.thread_chain_last_id, d.republished_after_delete,
        d.publication_started_at, d.published_at, d.desired_payload, d.response_values, d.thread_opened,
        ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
@@ -2628,6 +2628,8 @@ type GetLeasedReplyRow struct {
 	Fingerprints              []string
 	EventData                 []byte
 	RetentionAlertDetailsDays int64
+	CreatedAt                 time.Time
+	DestinationVersion        int64
 	Attempts                  int64
 	MessageID                 pgtype.Text
 	ThreadState               string
@@ -2682,6 +2684,8 @@ func (q *Queries) GetLeasedReply(ctx context.Context, arg GetLeasedReplyParams) 
 		&i.Fingerprints,
 		&i.EventData,
 		&i.RetentionAlertDetailsDays,
+		&i.CreatedAt,
+		&i.DestinationVersion,
 		&i.Attempts,
 		&i.MessageID,
 		&i.ThreadState,
@@ -6654,6 +6658,24 @@ func (q *Queries) ProbeBrokenNow(ctx context.Context, arg ProbeBrokenNowParams) 
 	return result.RowsAffected(), nil
 }
 
+const profileConnectionLimit = `-- name: ProfileConnectionLimit :one
+SELECT coalesce((bridge_info->'limits'->>'max_body_length')::bigint, 0)::bigint AS max_body_length
+FROM connections
+WHERE org_id = $1 AND id = $2
+`
+
+type ProfileConnectionLimitParams struct {
+	OrgID int64
+	ID    int64
+}
+
+func (q *Queries) ProfileConnectionLimit(ctx context.Context, arg ProfileConnectionLimitParams) (int64, error) {
+	row := q.db.QueryRow(ctx, profileConnectionLimit, arg.OrgID, arg.ID)
+	var max_body_length int64
+	err := row.Scan(&max_body_length)
+	return max_body_length, err
+}
+
 const prunePostCopies = `-- name: PrunePostCopies :execrows
 WITH doomed AS MATERIALIZED (
     SELECT c.connection_id, c.channel_chat_id, c.channel_message_id
@@ -9189,6 +9211,38 @@ func (q *Queries) StartStorm(ctx context.Context, arg StartStormParams) (StartSt
 		&i.UrgentCount,
 	)
 	return i, err
+}
+
+const storeReplyProfile = `-- name: StoreReplyProfile :execrows
+UPDATE thread_replies
+SET event_data = jsonb_set(coalesce(event_data, '{}'::jsonb), '{_profile}', $1::jsonb)
+WHERE org_id = $2 AND id = $3 AND lease_owner = $4::text
+  AND lease_until > $5::timestamptz AND event_seqs = $6::bigint[]
+`
+
+type StoreReplyProfileParams struct {
+	Payload []byte
+	OrgID   int64
+	ID      int64
+	Owner   string
+	Now     time.Time
+	Seqs    []int64
+}
+
+// Keep the numeric event keys intact for mixed workers and Timeline previews.
+func (q *Queries) StoreReplyProfile(ctx context.Context, arg StoreReplyProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, storeReplyProfile,
+		arg.Payload,
+		arg.OrgID,
+		arg.ID,
+		arg.Owner,
+		arg.Now,
+		arg.Seqs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const takeTokens = `-- name: TakeTokens :one

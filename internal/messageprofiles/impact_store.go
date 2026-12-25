@@ -25,6 +25,7 @@ import (
 )
 
 type impactQueries interface {
+	CheckDraftReferences(context.Context, dbgen.CheckDraftReferencesParams) (bool, error)
 	ImpactOrganization(context.Context, int64) (dbgen.ImpactOrganizationRow, error)
 	ImpactPermissions(context.Context, dbgen.ImpactPermissionsParams) ([]string, error)
 	ImpactTeams(context.Context, int64) ([]dbgen.ImpactTeamsRow, error)
@@ -387,4 +388,55 @@ func (s *Service) applySubject(ctx context.Context, q Queries, p *plan, now time
 	}
 	return entry, rowChanged(q.ApplyProfileChange(ctx, dbgen.ApplyProfileChangeParams{OrgID: s.orgID, Expected: before.Version,
 		PublicID: before.PublicID, OwningTeamID: dbID(p.graph.teams[p.nextOwner].ID), Document: data, ManagedBy: managedby.Text(next.ManagedBy), Now: now}))
+}
+
+// DraftAccess records the credential and revisions that authorized one
+// render. It contains neither a bearer token nor the rendered message.
+type DraftAccess struct {
+	Actor                                audit.Actor
+	SessionID                            int64
+	Required                             []string
+	OrganizationVersion                  int64
+	DestinationID, DestinationVersion    int64
+	ConnectionID, ConnectionVersion      int64
+	Channel, Chat                        string
+	Profile, Route, AlertGroup, Snapshot string
+	ProfileVersion, RouteVersion         int64
+	Rules                                map[string]int64
+}
+
+// CheckDraft repeats every permission at the end of a limiter wait. The
+// permission query also checks expiry, the owner and the credential itself.
+// Release the transaction before the messenger call.
+func (s *Service) CheckDraft(ctx context.Context, a DraftAccess) error {
+	return s.store.InTx(ctx, func(q Queries) error {
+		now := s.business.Now().UTC()
+		rights, err := q.ImpactPermissions(ctx, dbgen.ImpactPermissionsParams{OrgID: s.orgID, ActorID: a.Actor.ID, ActorPublicID: a.Actor.PublicID, TokenID: a.Actor.TokenID, SessionID: a.SessionID, Now: now})
+		if err != nil {
+			return fmt.Errorf("check Message profile test access: %w", err)
+		}
+		for _, p := range a.Required {
+			if !slices.Contains(rights, p) {
+				return Denied(p)
+			}
+		}
+		if a.Rules == nil {
+			a.Rules = map[string]int64{}
+		}
+		rules, _ := json.Marshal(a.Rules)
+		current, err := q.CheckDraftReferences(ctx, dbgen.CheckDraftReferencesParams{
+			OrgID: s.orgID, Now: now, OrganizationVersion: a.OrganizationVersion,
+			DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
+			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Channel: a.Channel, Chat: a.Chat,
+			Profile: a.Profile, ProfileVersion: a.ProfileVersion, Route: a.Route, RouteVersion: a.RouteVersion,
+			AlertGroup: a.AlertGroup, Snapshot: a.Snapshot, Rules: rules,
+		})
+		if err != nil {
+			return fmt.Errorf("check Message profile test references: %w", err)
+		}
+		if !current {
+			return ErrVersionMismatch
+		}
+		return nil
+	})
 }

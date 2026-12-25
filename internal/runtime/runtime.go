@@ -1081,6 +1081,13 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// outgoing webhook in the template mode — and queues the events of outgoing webhooks (ADR-0005).
 	p.delivery = delivery.New(delivery.Config{OrgID: orgID, Store: p.db.DeliveryStore(), Business: p.clocks.Business,
 		Renderer: delivery.MessageRenderer{Renderer: p.renderer}, Log: p.log,
+		ProfileTarget: func(d delivery.Destination) messages.ProfileRequest {
+			var in messages.ProfileRequest
+			if p.opts.Development && d.Type == delivery.TypeMattermost {
+				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
+			}
+			return in
+		},
 		RunbookBase: p.cfg.RunbookBaseURL.String(), Real: p.clocks.Real, Bodies: p.webhooks, Mentions: p.mentions,
 		Requests: p.requests, TeamMentions: p.teams, BridgePageOmissions: bridge.PageOmissions})
 	p.groups.SetRerender(p.delivery.Enqueue)
@@ -1215,6 +1222,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 			return p.delivery.DestinationRenamed(ctx, tx, publicID, name)
 		},
 		Mentions: p.mentions, Mattermost: conns, Telegram: conns, Bridge: conns, Slack: conns,
+		TestHealthy: func(ctx context.Context, tx destinationsdb.DBTX, id int64) (func(context.Context), error) {
+			return p.delivery.MarkHealthy(ctx, tx, id)
+		},
 		Healthy: p.delivery.EndBroken, Probe: p.delivery.ProbeNow, Keyring: p.keyring, Templates: p.sandbox,
 		// Destination tests and previews of every type go through the interactive path (C-16).
 		Samples: p.renderer, Log: p.log, Testers: map[string]destinations.Tester{

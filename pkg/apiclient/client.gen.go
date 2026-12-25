@@ -7743,6 +7743,14 @@ type DestinationPreviewRequest struct {
 	Source TestSource `json:"source"`
 }
 
+// DestinationProfileTest defines model for DestinationProfileTest.
+type DestinationProfileTest struct {
+	// ProfileDraft Unsaved Root message input as in previewMessageProfile. Omit event, timeline_entry_id
+	// and republication. If supplied, destination_id must match the path. The same sample
+	// and parent ETag checks apply. Incompatible input returns 422.
+	ProfileDraft MessageProfileDraft `json:"profile_draft"`
+}
+
 // DestinationReadFields defines model for DestinationReadFields.
 type DestinationReadFields struct {
 	CreatedAt time.Time `json:"created_at"`
@@ -7801,6 +7809,16 @@ type DestinationSecretList struct {
 	Items []DestinationSecret `json:"items"`
 }
 
+// DestinationSourceTest defines model for DestinationSourceTest.
+type DestinationSourceTest struct {
+	// MessageLayout The unsaved message layout of the Route `route_id` that the message layout editor sends a test message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the Alert Group's Route, or Muster's default for the example, whatever the Default route saved (C-38.FR-7). It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message mentions nobody and changes no Desired state and no Route; the Audit log entry `destination.tested` records the layout as given, with the Route, and it is stored nowhere else. An outgoing webhook ignores the layout and runs its steps as before.
+	MessageLayout nullable.Nullable[RouteMessageLayout] `json:"message_layout,omitempty"`
+
+	// RouteId The Route the `message_layout` belongs to, one of the Destination's Routes; required with `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination's is refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.
+	RouteId nullable.Nullable[NullablePublicId] `json:"route_id,omitempty"`
+	Source  TestSource                          `json:"source"`
+}
+
 // DestinationTestPress A press on a button of a Test message of the run that reached Muster, or a Text command in the Thread of a Bridge run's Test message (C-42.FR-5). It changed nothing and was answered privately "This is a test message; nothing was changed".
 type DestinationTestPress struct {
 	// Action The Command of the button pressed, or of the Text command.
@@ -7822,14 +7840,12 @@ type DestinationTestPress struct {
 // DestinationTestPressAction The Command of the button pressed, or of the Text command.
 type DestinationTestPressAction string
 
-// DestinationTestRequest defines model for DestinationTestRequest.
+// DestinationTestRequest Supply exactly one of source and profile_draft (400 otherwise). With a draft omit the
+// outer route_id and message_layout, including null. The original source variant keeps
+// its permissions and semantics. Sending a draft without source prevents an earlier
+// server from accidentally sending an ordinary test.
 type DestinationTestRequest struct {
-	// MessageLayout The unsaved message layout of the Route `route_id` that the message layout editor sends a test message with (C-38.FR-17); null or absent renders with the saved layout of the source — the layout of the Alert Group's Route, or Muster's default for the example, whatever the Default route saved (C-38.FR-7). It is checked as a save of the Route checks it, with `422` at its pointers under `/message_layout` (C-38.FR-4). With it, the source may be an Alert Group of any Route, rendered as if the Route `route_id` had taken it, as the preview renders it (C-38.FR-10) — its status, Alerts, Owner or Assignees, notices and links, with the Route's language, templates, Snooze durations, "Labels in the message" and this layout. The test message mentions nobody and changes no Desired state and no Route; the Audit log entry `destination.tested` records the layout as given, with the Route, and it is stored nowhere else. An outgoing webhook ignores the layout and runs its steps as before.
-	MessageLayout nullable.Nullable[RouteMessageLayout] `json:"message_layout,omitempty"`
-
-	// RouteId The Route the `message_layout` belongs to, one of the Destination's Routes; required with `message_layout` (`422` `required` at `/route_id`), and a Route that is not one of the Destination's is refused with `422` `unknown_id` at `/route_id`. Ignored without `message_layout`.
-	RouteId nullable.Nullable[NullablePublicId] `json:"route_id,omitempty"`
-	Source  TestSource                          `json:"source"`
+	union json.RawMessage
 }
 
 // DestinationTestResult defines model for DestinationTestResult.
@@ -17742,6 +17758,68 @@ func (t *DestinationInput) UnmarshalJSON(b []byte) error {
 	return err
 }
 
+// AsDestinationSourceTest returns the union data inside the DestinationTestRequest as a DestinationSourceTest
+func (t DestinationTestRequest) AsDestinationSourceTest() (DestinationSourceTest, error) {
+	var body DestinationSourceTest
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDestinationSourceTest overwrites any union data inside the DestinationTestRequest as the provided DestinationSourceTest
+func (t *DestinationTestRequest) FromDestinationSourceTest(v DestinationSourceTest) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDestinationSourceTest performs a merge with any union data inside the DestinationTestRequest, using the provided DestinationSourceTest
+func (t *DestinationTestRequest) MergeDestinationSourceTest(v DestinationSourceTest) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsDestinationProfileTest returns the union data inside the DestinationTestRequest as a DestinationProfileTest
+func (t DestinationTestRequest) AsDestinationProfileTest() (DestinationProfileTest, error) {
+	var body DestinationProfileTest
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromDestinationProfileTest overwrites any union data inside the DestinationTestRequest as the provided DestinationProfileTest
+func (t *DestinationTestRequest) FromDestinationProfileTest(v DestinationProfileTest) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeDestinationProfileTest performs a merge with any union data inside the DestinationTestRequest, using the provided DestinationProfileTest
+func (t *DestinationTestRequest) MergeDestinationProfileTest(v DestinationProfileTest) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t DestinationTestRequest) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *DestinationTestRequest) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
 // AsTimelineStatusEntry returns the union data inside the TimelineEntry as a TimelineStatusEntry
 func (t TimelineEntry) AsTimelineStatusEntry() (TimelineStatusEntry, error) {
 	var body TimelineStatusEntry
@@ -18687,7 +18765,7 @@ type ClientInterface interface {
 
 	// TestDestinationWithBody Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -18696,7 +18774,7 @@ type ClientInterface interface {
 
 	// TestDestination Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -21973,7 +22051,7 @@ func (c *Client) CreateDestinationTestRunStep(ctx context.Context, destinationId
 
 // TestDestinationWithBody Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes any type of body and a specified content type.
 //
@@ -21992,7 +22070,7 @@ func (c *Client) TestDestinationWithBody(ctx context.Context, destinationId Dest
 
 // TestDestination Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -38697,7 +38775,7 @@ type ClientWithResponsesInterface interface {
 
 	// TestDestinationWithBodyWithResponse Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38706,7 +38784,7 @@ type ClientWithResponsesInterface interface {
 
 	// TestDestinationWithResponse Send a test message
 	//
-	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+	// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -45625,6 +45703,8 @@ type TestDestinationResponse struct {
 	ApplicationproblemJSON403 *Forbidden
 	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
 	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
 	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
 	ApplicationproblemJSON422 *Unprocessable
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
@@ -45658,6 +45738,11 @@ func (r TestDestinationResponse) GetApplicationproblemJSON403() *Forbidden {
 // GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
 func (r TestDestinationResponse) GetApplicationproblemJSON404() *NotFound {
 	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r TestDestinationResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
 }
 
 // GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
@@ -61377,7 +61462,7 @@ func (c *ClientWithResponses) CreateDestinationTestRunStepWithResponse(ctx conte
 
 // TestDestinationWithBodyWithResponse Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -61392,7 +61477,7 @@ func (c *ClientWithResponses) TestDestinationWithBodyWithResponse(ctx context.Co
 
 // TestDestinationWithResponse Send a test message
 //
-// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17).
+// One "create" request marked "Test message", built from a recent Alert Group of one of the Destination's Routes or from a built-in example, through the interactive path. An outgoing webhook sends the `test` event in events mode and the "create" request in template mode, both when it uses both. Secrets and the Signing secret are masked in the result. Test messages are never reconciled and change no Alert Group. A successful test of a Broken Destination ends the Broken state. Audited. A step that could not get a limiter token in time ends with `error_class` `limited`. A Bridge Destination posts one test message of the kind `test` with `postMessage`. A Slack Destination posts one test message with `chat.postMessage`, the step `message` alone; a bot cannot press its own button, so the test cannot show that presses reach Muster. The test message shows the layout of the source's Route, or Muster's default for the example (C-38.FR-7); the message layout editor sends the unsaved `message_layout` of a Route with the Alert Group its preview shows, of any Route (C-38.FR-17). Alternatively send only `profile_draft` (C-44.FR-16) for a Root message. In addition to destinations:test this requires destinations:read and all permissions of previewMessageProfile, including templates:preview. The draft is never saved or copied to the Audit log. The channel must match the path Destination. A selected Route must name that Destination. Profile tests are available only in development during the transition and only for ready adapters (501). A stale parent or changed binding returns 412 before dispatch. A successful test restores health only for the tested binding. Mattermost checks a press only when buttons are visible.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -69306,6 +69391,13 @@ func ParseTestDestinationResponse(rsp *http.Response) (*TestDestinationResponse,
 			return nil, err
 		}
 		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest Unprocessable

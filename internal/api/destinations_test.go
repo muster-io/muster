@@ -17,10 +17,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	spec "github.com/muster-io/muster/api"
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
+	"github.com/muster-io/muster/internal/connections"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/escalation"
@@ -30,6 +34,7 @@ import (
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
 	"github.com/muster-io/muster/internal/webhooks"
+	"github.com/muster-io/muster/pkg/apiclient"
 )
 
 const (
@@ -2303,5 +2308,100 @@ func TestDestinationChainPlaysAPI(t *testing.T) {
 	}
 	if len(fp.ins) != 0 {
 		t.Errorf("a refused request reached the domain: %+v", fp.ins)
+	}
+}
+func TestDestinationProfileDraftAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	fd.test.Health.State = "healthy"
+	tokens := x.srv.tokens.(*fakeTokens)
+	endpoint := "/api/v1/destinations/" + mattermostID + "/tests"
+	post := func(body string) answer { return x.as(t, fullToken, http.MethodPost, endpoint, body) }
+	const request = `{"profile_draft":{"channel":"mattermost","document":{"blocks":[{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"buttons","settings":{}}]}}}`
+	const legacy = `{"source":{"kind":"example"}}`
+	tokens.idents[fullToken].Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	if a := post(request); a.status != 501 {
+		t.Fatalf("inactive %d %s", a.status, a.body)
+	}
+	render := &budgetProfileRenderer{}
+	profiles := &fakeProfiles{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = render, profiles, newFakeOrganization()
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 7, Version: 8, PublicID: "CNAAAAAAAAAAA1", Type: connections.TypeMattermost}}}
+	for _, c := range []struct {
+		body   string
+		status int
+	}{
+		{"{}", 400}, {legacy[:len(legacy)-1] + "," + request[1:], 400}, {`{"message_layout":null,` + request[1:], 400},
+		{strings.Replace(request, `"channel"`, `"event":"ack_timeout","channel"`, 1), 422},
+		{strings.Replace(request, `"channel"`, `"destination_id":"`+telegramID+`","channel"`, 1), 422},
+		{strings.Replace(request, "mattermost", "telegram", 1), 501},
+	} {
+		if a := post(c.body); a.status != c.status {
+			t.Errorf("%s returned %d %s", c.body, a.status, a.body)
+		}
+	}
+	for _, missing := range []auth.Permission{"destinations:read", "destinations:test", "templates:preview", "alert-groups:read", "alerts:read", "stored-snapshots:read", "routes:read", "message-profiles:read"} {
+		rights := []auth.Permission{"destinations:read", "destinations:test", "templates:preview", "alert-groups:read", "alerts:read", "stored-snapshots:read", "routes:read", "message-profiles:read"}
+		tokens.idents[fullToken].Permissions = slices.DeleteFunc(rights, func(p auth.Permission) bool { return p == missing })
+		body := strings.Replace(request, `"channel"`, `"stored_snapshot_id":"SSAAAAAAAAAAA1","profile_id":"MP0000000000AA","route_id":"RTAAAAAAAAAAA1","channel"`, 1)
+		if a := post(body); a.status != 403 {
+			t.Errorf("missing %s: %d %s", missing, a.status, a.body)
+		}
+	}
+	if len(fd.sources) != 0 || len(render.profiles) != 0 {
+		t.Fatal("invalid inputs reached the renderer or tester")
+	}
+	tokens.idents[fullToken].Permissions = []auth.Permission{"destinations:test", "destinations:read"}
+	if a := post(legacy); a.status != 200 {
+		t.Fatalf("original permissions %d %s", a.status, a.body)
+	}
+	tokens.idents[fullToken].Permissions = append(tokens.idents[fullToken].Permissions, "templates:preview")
+	if a := post(request); a.status != 200 || len(fd.sources) != 2 || len(render.profiles) != 1 {
+		t.Fatalf("draft %d %s", a.status, a.body)
+	}
+	p := fd.sources[1].Profile
+	in := render.profiles[0]
+	if p == nil || p.DestinationVersion != 2 || p.ConnectionID != 7 || p.ConnectionVersion != 8 || p.Chat != "chan" || !in.Test || in.NativePayload == nil || in.DestinationID != mattermostID {
+		t.Fatalf("binding %+v %+v", p, in)
+	}
+	if err := p.Check(t.Context()); err != nil || profiles.access == nil || len(profiles.access.Required) != 3 || len(profiles.created)+len(profiles.updated) > 0 {
+		t.Fatalf("access %+v %v", profiles.access, err)
+	}
+}
+func TestDestinationTestSchema(t *testing.T) {
+	doc, err := openapi3.NewLoader().LoadFromData(spec.Spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := doc.Components.Schemas["DestinationTestRequest"].Value
+	const legacy = `{"source":{"kind":"example"}}`
+	const draft = `{"profile_draft":{"channel":"mattermost","profile_id":"MP0000000000AA"}}`
+	for _, tc := range []struct {
+		body  string
+		valid bool
+	}{
+		{legacy, true}, {draft, true}, {`{}`, false}, {legacy[:len(legacy)-1] + "," + draft[1:], false},
+		{`{"source":{"kind":"example"},"message_layout":null,"route_id":null}`, true},
+		{`{"route_id":null,` + draft[1:], false},
+	} {
+		var value any
+		if err := json.Unmarshal([]byte(tc.body), &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.VisitJSON(value); (err == nil) != tc.valid {
+			t.Errorf("schema %s: %v", tc.body, err)
+		}
+	}
+	var req apiclient.DestinationTestRequest
+	if err := req.FromDestinationSourceTest(apiclient.DestinationSourceTest{Source: apiclient.TestSource{Kind: "example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if wire, err := json.Marshal(req); err != nil || string(wire) != legacy {
+		t.Fatalf("old client: %s %v", wire, err)
+	}
+	if err := req.FromDestinationProfileTest(apiclient.DestinationProfileTest{ProfileDraft: apiclient.MessageProfileDraft{Channel: "mattermost", ProfileId: new("MP0000000000AA")}}); err != nil {
+		t.Fatal(err)
+	}
+	if wire, err := json.Marshal(req); err != nil || string(wire) != draft {
+		t.Fatalf("draft: %s %v", wire, err)
 	}
 }

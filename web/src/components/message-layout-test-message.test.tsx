@@ -20,6 +20,7 @@ import type {
   DestinationTestResult,
   Permission,
 } from "../api/gen/model";
+import { TestDestinationBody } from "../api/gen/zod/destinations/destinations.zod";
 import i18n from "../i18n";
 import { LAYOUT_ROUTE_ID, routeMessageLayout } from "../test/fixtures/message-layout";
 import { OLGA, problem, reply, seedSession } from "../test/fixtures/schedules";
@@ -37,6 +38,18 @@ const DESTINATIONS: DestinationRef[] = [
 ];
 
 const LAYOUT = routeMessageLayout({ order: ["alerts", "fields", "text", "labels"] });
+
+test("the generated request schema requires exactly one source or profile draft", () => {
+  const legacy = { source: { kind: "example" } };
+  const draft = { profile_draft: { channel: "mattermost", profile_id: "MP0000000000AA" } };
+  const nullable = { ...legacy, message_layout: null, route_id: null };
+  expect(TestDestinationBody.parse(legacy)).toEqual(legacy);
+  expect(TestDestinationBody.parse(nullable)).toEqual(nullable);
+  expect(TestDestinationBody.parse(draft)).toEqual(draft);
+  expect(TestDestinationBody.safeParse({}).success).toBe(false);
+  expect(TestDestinationBody.safeParse({ ...legacy, ...draft }).success).toBe(false);
+  expect(TestDestinationBody.safeParse({ ...draft, route_id: null }).success).toBe(false);
+});
 
 function passed(): DestinationTestResult {
   return {
@@ -137,8 +150,10 @@ describe("testMessageRequest", () => {
       message_layout: LAYOUT,
       route_id: "RT1",
     });
-    expect(testMessageRequest("RT1", LAYOUT, { kind: "example" }).source).toEqual({
-      kind: "example",
+    expect(testMessageRequest("RT1", LAYOUT, { kind: "example" })).toEqual({
+      source: { kind: "example" },
+      message_layout: LAYOUT,
+      route_id: "RT1",
     });
   });
 });

@@ -1185,14 +1185,15 @@ func attachReply(e groups.Event) bool {
 // without one either, since the hash covers the footer, so neither is read.
 func (s *Service) storedNeeds(ctx context.Context, q queries, id int64, d Destination, msg encoded) (due, refresh bool,
 	err error) {
-	if sendsRequests(d.Type) || !msg.footer {
+	// A private plan can also change under an unchanged visible hash.
+	if sendsRequests(d.Type) || (!msg.footer && !msg.profile) {
 		return false, false, nil
 	}
 	stored, err := q.GetDesiredMessage(ctx, dbgen.GetDesiredMessageParams{OrgID: s.orgID, ID: id})
 	if err != nil {
 		return false, false, err
 	}
-	due, refresh = storedNeeds(stored, msg)
+	due, refresh = s.compareStored(stored, msg, d)
 	return due, refresh, nil
 }
 

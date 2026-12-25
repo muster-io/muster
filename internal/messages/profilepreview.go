@@ -19,6 +19,8 @@ import (
 // ProfileRequest selects the same explicit samples as previewTemplate. A draft
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
+	Test        bool
+	prepare     bool
 	BridgeLimit int
 	// NativePayload, when supplied by an adapter, measures the whole
 	// envelope. The preview without it measures the visible sections.
@@ -132,8 +134,16 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	// A profile owns its body and never executes a saved Route template.
 	m, _ := r.frame(src, src.Route.Language, false, LayoutSettings{})
 	m = ShownButtons(m, in.Buttons, src.Route.SnoozeDurations)
-	if src.AttachedTo != nil {
+	if src.AttachedTo != nil || !profileButtons(messageprofiles.Channel{Blocks: in.Blocks}) {
 		m.Buttons = nil
+	}
+	if in.Test {
+		m = r.signTest(Rendered{Message: m}, in.DestinationID).Message
+		for _, b := range m.Buttons {
+			if b.ActionID == "" {
+				return ProfilePreview{}, fmt.Errorf("could not sign the Destination test controls")
+			}
+		}
 	}
 	if len(set.styles) != 0 {
 		if err := json.Unmarshal(set.styles, &m.StatusStyles); err != nil {
@@ -145,7 +155,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 
 func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequest, data profileData, set settings, m Message) ProfilePreview {
 	in.Blocks = slices.Clone(in.Blocks)
-	res.Message = Message{Kind: KindRoot, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
+	res.Message = Message{Kind: KindRoot, Buttons: m.Buttons, Heading: m.Heading, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
 	sample := *src
 	sample.Alerts = data.rows
 	for i, b := range in.Blocks {
@@ -353,4 +363,97 @@ func (s *ProfileSection) rendered(text string) {
 	if text == "" {
 		s.Status = "empty"
 	}
+}
+
+// ProfileText encodes an already selected block. No template, sample or
+// editor information is consulted at this point.
+func (m Message) ProfileText(b ProfileBlock, format Markup) string {
+	resolved := Message{Colour: ColourResolved, StatusStyles: m.StatusStyles}.profileEmoji()
+	switch {
+	case b.Header != nil:
+		return b.Header.output(format)
+	case b.Information != nil:
+		return b.Information.output(format)
+	case b.BodyText != nil:
+		return profileTextOutput(b, format, resolved)
+	case b.Kind == "labels" || b.Kind == "annotations":
+		return profileItemsText(b, m.Language, format, resolved)
+	case b.Kind == "alerts":
+		_, text := profileAlertText(b, m.Language, format, resolved)
+		return text
+	case b.Service != nil:
+		return m.profileServiceText(*b.Service, format)
+	case b.Kind == "links":
+		return namedProfileLinks(b.Links, format)
+	case b.Format != "" && b.Format == string(format):
+		return b.Text
+	default:
+		return Escaper(format)(b.Text)
+	}
+}
+
+// Only a Service item naming the same people as the trusted frame can
+// carry their native Mentions. Never search a Team, title or template for
+// display names. An omitted or shortened line cannot restore the full list.
+func (m Message) profileServiceText(service ServiceBlock, format Markup) string {
+	if m.FooterMention == "" {
+		return service.output(format)
+	}
+	esc := Escaper(format)
+	var lines []string
+	for _, item := range service.Items {
+		line := esc(profileWithIcon(item.Icon, item.Text))
+		person := m
+		suffix := ""
+		switch item.Field {
+		case "owner":
+			// The profile has a separate field for stopped Escalation chains.
+			person.Footer = T(m.Language, "footer.acknowledged", Args{"user": FooterToken(0)})
+		case "snooze":
+			if item.Text != person.FooterNamed() {
+				person.Footer = T(m.Language, "service.snoozedBy", Args{"user": FooterToken(0)})
+			}
+		case "resolution":
+			// Only the reason can follow the localized footer.
+			if rest, ok := strings.CutPrefix(item.Text, person.FooterNamed()); ok && strings.HasPrefix(rest, " · ") {
+				suffix = rest
+			}
+		case "assignees":
+		default:
+			lines = append(lines, line)
+			continue
+		}
+		if person.FooterNamed()+suffix == item.Text {
+			line = profileWithIcon(esc(item.Icon), person.FooterText(esc)+esc(suffix))
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// ProfileBody is the ordered text between the linked heading and the
+// Destination's controls. Notices added at call time stay at the end.
+func (m Message) ProfileBody(format Markup) string {
+	var lines []string
+	add := func(line string) {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	for _, b := range m.Blocks {
+		if b.Header != nil || b.Kind == "buttons" {
+			continue
+		}
+		add(m.ProfileText(b, format))
+		if b.Kind == "thread_event" && len(b.Links) > 0 {
+			add(namedProfileLinks(b.Links, format))
+		}
+	}
+	if m.RequiredService != nil {
+		add(m.profileServiceText(*m.RequiredService, format))
+	}
+	for _, n := range m.Notices {
+		add(Escaper(format)(n))
+	}
+	return strings.Join(lines, "\n")
 }
