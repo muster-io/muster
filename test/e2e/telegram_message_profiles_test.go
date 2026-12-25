@@ -154,8 +154,13 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	}
 	unchanged("test press")
 	blocks[4]["settings"] = profileJSON{"enabled": false}
-	if hidden := compare(draft, true); len(hidden.ReplyMarkup) != 0 {
-		t.Fatalf("unexpected controls %s", hidden.ReplyMarkup)
+	const quoteOpen = "<blockquote expandable>" + open
+	const quoteEnd = endTags + "</blockquote>"
+	blocks[2]["settings"].(profileJSON)["template"] = quoteOpen + "{{ .Labels.pod }}\nsecond" + quoteEnd
+	const quoted = "<s>" + quoteOpen + "finished" + quoteEnd + "</s>\n<s>" + quoteOpen + "second" + quoteEnd + "</s>"
+	if hidden := compare(draft, true); len(hidden.ReplyMarkup) != 0 || !strings.Contains(hidden.Text, quoted) ||
+		!strings.Contains(hidden.Text, quoteOpen+"worker\nsecond"+quoteEnd) {
+		t.Fatalf("expandable quote with hidden controls %q %s", hidden.Text, hidden.ReplyMarkup)
 	}
 	// Fill only the resolved row. Keep both lines and the actual link,
 	// even with the extra test marker and after Telegram decodes entities.
@@ -168,7 +173,7 @@ func TestTelegramMessageProfiles(t *testing.T) {
 		t.Fatalf("long message %+v %s", b, clipped.Text)
 	}
 	// The HTML consumed exactly 4096 units. The retry must spend the
-	// extra units for the pinned emoji without splitting the entry.
+	// extra units for the group URL and pinned emoji without splitting the entry.
 	tg.fake(http.MethodPost, tg.ftg+"/faults", draftJSON(t, profileJSON{
 		"path": "/bot*/sendMessage", "status": 400, "times": 1,
 		"body": `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unsupported start tag"}`,
@@ -182,6 +187,7 @@ func TestTelegramMessageProfiles(t *testing.T) {
 	plainBudget := messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: messages.EscapeHTML(plain.Text)})
 	if !plainBudget.Fits || plainBudget.Used != 4096 || plain.ParseMode != "" || !plain.DisableNotification ||
 		!strings.HasPrefix(plain.Text, messages.TestMark("en")+"\n") ||
+		!strings.Contains(plain.Text, "/alert-groups/"+group+"\n") || strings.Contains(plain.Text, "<") ||
 		!strings.Contains(plain.Text, "\nworker\nsecond\n"+messages.StatusEmoji(messages.ColourResolved)+" xxx") ||
 		!strings.HasSuffix(plain.Text, "…\nsecond") {
 		t.Fatalf("plain retry %+v %q", plainBudget, plain.Text)

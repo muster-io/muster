@@ -4,15 +4,64 @@
 package messages
 
 import (
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/muster-io/muster/internal/templates"
 )
+
+// Telegram accepts this one valueless attribute (C-14.FR-16). Mask it
+// with the same number of bytes so InputOffset still addresses the original
+// tags and escaped attributes. Keep strict XML parsing everywhere else.
+func telegramDecoder(text string) *xml.Decoder {
+	const quote = "<blockquote expandable>"
+	if strings.Contains(text, quote) {
+		text = strings.ReplaceAll(text, quote, "<blockquote"+strings.Repeat(" ", len(" expandable"))+">")
+	}
+	return xml.NewDecoder(strings.NewReader(text))
+}
+
+// Telegram decodes numeric references in visible text. Only the reference
+// for @ needs replacement. Preserve all other entities and template tokens.
+var telegramAt = regexp.MustCompile(`&#(0*64|x0*40);`)
+
+func neutralizeProfileTemplate(text string, format Markup) string {
+	if format != MarkupHTML || !strings.ContainsAny(text, "<&") {
+		return Neutralize(text)
+	}
+	if !strings.Contains(text, "@") && !strings.Contains(text, "&#") {
+		return text
+	}
+	d := telegramDecoder(text)
+	var out strings.Builder
+	var copied int64
+	for {
+		start := d.InputOffset()
+		token, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			if copied == 0 {
+				return text
+			}
+			out.WriteString(text[copied:])
+			return out.String()
+		}
+		if err != nil {
+			return Neutralize(text)
+		}
+		if data, ok := token.(xml.CharData); ok && bytes.IndexByte(data, '@') >= 0 {
+			out.WriteString(text[copied:start])
+			copied = d.InputOffset()
+			visible := telegramAt.ReplaceAllString(text[start:copied], "@")
+			out.WriteString(Neutralize(visible))
+		}
+	}
+}
 
 // Telegram strike must start and end within one line. Close nested
 // elements before the break and reopen their original tags (including
@@ -22,7 +71,7 @@ func telegramLine(text string, limit int) string {
 	type tag struct{ open, close string }
 	var stack []tag
 	var out strings.Builder
-	d := xml.NewDecoder(strings.NewReader(text))
+	d := telegramDecoder(text)
 	for {
 		start := d.InputOffset()
 		token, err := d.Token()

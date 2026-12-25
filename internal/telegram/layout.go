@@ -430,7 +430,11 @@ func keyboard(bs []messages.Button) *inlineKeyboard {
 // may link real people only on delivery. Keep all HTML processing before
 // plain fallback, so entities are decoded just once.
 func profileMessage(m messages.Message, w writer, mentioned string, test, live bool) outgoing {
+	heading := messages.MarkupHTML
 	if w.plain {
+		// The plain link includes the URL. Stripping its HTML would leave
+		// only the title when the number and keyboard are hidden.
+		heading = messages.MarkupPlain
 		// Add the pinned emoji before stripping HTML. A template may
 		// itself contain a strike, including on a firing Alert.
 		m.Blocks = slices.Clone(m.Blocks)
@@ -446,7 +450,7 @@ func profileMessage(m messages.Message, w writer, mentioned string, test, live b
 		lines = append(lines, w.esc(messages.TestMark(m.Language)))
 	}
 	if len(m.Blocks) > 0 && m.Blocks[0].Header != nil {
-		lines = append(lines, w.output(m.ProfileText(m.Blocks[0], messages.MarkupHTML), messages.MarkupHTML))
+		lines = append(lines, w.output(m.ProfileText(m.Blocks[0], heading), heading))
 	}
 	if mentioned != "" {
 		lines = append(lines, m.MentionLine([]string{mentioned}, " ", w.esc))

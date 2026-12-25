@@ -50,6 +50,7 @@ files_touched:
   - internal/messages/profilethread_test.go
   - internal/messages/profilehtml.go
   - internal/messages/profilebudget.go
+  - internal/messages/profilebudget_test.go
   - internal/messages/profileprojection.go
   - internal/messages/profileprojection_test.go
   - internal/messages/profiletemplates.go
@@ -151,7 +152,15 @@ changed address without spending the failure budget. A post that cannot be verif
 Check a Fatal result against a concurrent save and assert both the lack of a deadlock and the health
 of the replacement. A late failure must not replace the current reason when already Broken.
 Reject HTML for a message containing firing and resolved Alerts. Check that plain fallback uses
-the pinned resolved emoji only for the resolved entries and still fits. Verify real comments in S-276.
+the pinned resolved emoji only for resolved entries. Keep the Alert Group URL even with the number
+and keyboard hidden. Check that the retry has no HTML and fits 4,096 UTF-16 units, including the URL.
+Verify real comments in S-276.
+
+Compare preview and C-38 for an expandable blockquote containing a bold link across two lines.
+Close and reopen nested tags for each resolved line. Count only visible text. Reject other bare
+attributes and malformed nesting. In `TestProfileBudgetTelegramLineURL` check that a generator URL
+with `@` and `&` decodes exactly in the Root message and Thread reply, including `ProfileBody`.
+Keep visible text that resembles a Mention inert.
 
 **Failure check.** A long resolved entry shortens without losing its strike or link. A mismatched discussion target never becomes a posting address. No forum topic support is introduced.
 

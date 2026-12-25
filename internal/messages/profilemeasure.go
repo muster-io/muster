@@ -83,7 +83,7 @@ func telegramUnits(body string) (int, bool) {
 	if !strings.ContainsAny(body, "<&") {
 		return MessengerLength(body, MarkupHTML), true
 	}
-	d := xml.NewDecoder(strings.NewReader(body))
+	d := telegramDecoder(body)
 	units := 0
 	for {
 		token, err := d.Token()

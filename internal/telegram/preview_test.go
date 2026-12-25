@@ -91,3 +91,25 @@ func TestTelegramProfileParsedBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestTelegramProfileExpandableQuote(t *testing.T) {
+	const quote = "<blockquote expandable><b>one</b></blockquote>"
+	m := messages.Message{Kind: messages.KindRoot, Language: "en",
+		Blocks: []messages.ProfileBlock{{Kind: "custom_text", Format: "html", Text: quote}}}
+	for _, test := range []bool{false, true} {
+		p := ProfilePayload("-100", test)(messages.ProfilePreview{Message: m})
+		want, units := quote, 3
+		if test {
+			want = messages.TestMark("en") + "\n" + quote
+			units += length(messages.TestMark("en")) + 1
+		}
+		if b := messages.MeasureProfile(messages.MarkupHTML, 0, p); p.Body != want || !b.Fits || b.Used != units {
+			t.Fatalf("test %v: %+v %q", test, b, p.Body)
+		}
+	}
+	for _, bad := range []string{"<b expandable>one</b>", "<blockquote other>one</blockquote>", "<blockquote expandable><b>one</blockquote></b>"} {
+		if messages.MeasureProfile(messages.MarkupHTML, 0, messages.ProfilePayload{Body: bad}).Fits {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

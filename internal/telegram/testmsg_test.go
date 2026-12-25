@@ -284,7 +284,8 @@ func TestTelegramProfileTest(t *testing.T) {
 		t.Fatalf("retry %+v %v checks %d", steps, err, checks)
 	}
 	plain := e.fake.Messages(faketelegram.ChannelID)[1]
-	if plain.ParseMode != "" || plain.Text != messages.TestMark("en")+"\n🔥 #7 Fire\nfirst & second" {
+	if plain.ParseMode != "" || length(plain.Text) > LengthLimit ||
+		plain.Text != messages.TestMark("en")+"\n🔥 #7 Fire https://example.org/7\nfirst & second" {
 		t.Fatalf("plain %q", plain.Text)
 	}
 }
@@ -294,7 +295,7 @@ func TestTelegramProfileMixedPlainRetry(t *testing.T) {
 	m := messages.Message{Kind: messages.KindRoot, Language: "en",
 		StatusStyles: &messageprofiles.Styles{Resolved: messageprofiles.StatusStyle{Emoji: "🟪"}},
 		Blocks: []messages.ProfileBlock{
-			{ID: "title", Kind: "heading", Header: &messages.HeaderBlock{Text: "#7 Mixed", URL: groupPage, Emoji: "🔥"}},
+			{ID: "title", Kind: "heading", Header: &messages.HeaderBlock{Text: "Mixed", URL: groupPage, Emoji: "🔥"}},
 			{ID: "rows", Kind: "alerts", Format: "d", ResolvedStyle: "strike", Firing: 1, Resolved: 1, Rows: []messages.ProfileRow{
 				{Line: "<s>running</s>"},
 				{Resolved: true, Line: "<b>done &amp; gone</b>\nsecond"},
@@ -313,10 +314,12 @@ func TestTelegramProfileMixedPlainRetry(t *testing.T) {
 		t.Fatalf("retry %+v %v checks %d", steps, err, checks)
 	}
 	got := only(t, e.fake)
-	if got.Text != messages.TestMark("en")+"\n🔥 #7 Mixed\nrunning\n🟪 done & gone\nsecond" || !got.DisableNotification || got.ParseMode != "" {
+	const want = "🔥 Mixed " + groupPage + "\nrunning\n🟪 done & gone\nsecond"
+	if got.Text != messages.TestMark("en")+"\n"+want || !got.DisableNotification || got.ParseMode != "" ||
+		length(got.Text) > LengthLimit || len(got.ReplyMarkup) != 0 {
 		t.Fatalf("plain %q", got.Text)
 	}
-	if live := profileMessage(m, writer{plain: true}, "", false, true); live.Text != "🔥 #7 Mixed\nrunning\n🟪 done & gone\nsecond" {
+	if live := profileMessage(m, writer{plain: true}, "", false, true); live.Text != want || live.ParseMode != "" {
 		t.Fatalf("delivery %q", live.Text)
 	}
 	if retained := profileMessage(m, writer{}, "", true, false); retained.Text != original.Text {

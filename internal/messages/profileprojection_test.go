@@ -260,12 +260,17 @@ func TestProfileProjectionPeople(t *testing.T) {
 }
 
 func TestTelegramResolvedNestedLine(t *testing.T) {
-	const open = `<b><a href="https://example.org/?q=1&amp;b=2">`
-	const endTags = "</a></b>"
-	text := profileResolved(open+"é &amp; 🧑‍🚒\nsecond"+endTags, "strike", "✅", MarkupHTML)
-	expected := "<s>" + open + "é &amp; 🧑‍🚒" + endTags + "</s>\n<s>" + open + "second" + endTags + "</s>"
-	if text != expected {
-		t.Fatalf("nested resolution got %s, want %s", text, expected)
+	for _, quote := range []bool{false, true} {
+		open := `<b><a href="https://example.org/?q=1&amp;b=2">`
+		endTags := "</a></b>"
+		if quote {
+			open, endTags = "<blockquote expandable>"+open, endTags+"</blockquote>"
+		}
+		text := profileResolved(open+"é &amp; 🧑‍🚒\nsecond"+endTags, "strike", "✅", MarkupHTML)
+		expected := "<s>" + open + "é &amp; 🧑‍🚒" + endTags + "</s>\n<s>" + open + "second" + endTags + "</s>"
+		if text != expected {
+			t.Fatalf("nested resolution got %s, want %s", text, expected)
+		}
 	}
 }
 
