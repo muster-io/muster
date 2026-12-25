@@ -385,3 +385,189 @@ func TestTelegramProfileDraftRetryBudget(t *testing.T) {
 		t.Fatalf("plain %v %+v %.150s", err, b, body)
 	}
 }
+
+func TestSlackProfileTemplateLinks(t *testing.T) {
+	const raw = "https://prom.example/graph?owner=@ops&g0.tab=1"
+	const link = "<https://prom.example/graph?owner=@ops&amp;g0.tab=1|"
+	const sourceLink = link + "Source @\u200bops>"
+	const custom = "<{{ (index .Alerts 0).GeneratorURL }}|Details @ops>"
+	const details = link + "Details @\u200bops>"
+	for _, tc := range []struct {
+		name, line, description, want string
+	}{
+		{"line", "<{{ .GeneratorURL }}|Source @ops>", "", "~" + sourceLink + "~"},
+		{"lf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
+		{"crlf", "<{{ .GeneratorURL }}|{{ .Annotations.description }}>", "first\r\nsecond", "~" + link + "first>~\n~" + link + "second>~"},
+		{"mention", `{{ mention "group" "ops__prod" }}`, "", "~@\u200bops_\u200b_\u200bprod~"},
+		{"mention_caption", `<https://example.org/log|{{ mention "group" "ops" }} db__prod>`, "", "~<https://example.org/log|@\u200bops db__prod>~"},
+		{"mention_suffix", `{{ mention "group" "ops" }}_east`, "", "~@\u200bops_east~"},
+		{"mention_dot", `{{ mention "group" "ops." }}_east`, "", "~@\u200bops.east~"},
+		{"mention_escaped", `{{ mention "group" "ops_" }}_east`, "", "~@\u200bops_\u200b_east~"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := source(ColourResolved, 1)
+			g.Alerts[0].Firing = false
+			g.Alerts[0].GeneratorURL = raw
+			g.Alerts[0].Annotations["description"] = tc.description
+			blocks := []messageprofiles.Block{
+				{ID: "heading", Kind: "heading"},
+				{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "show_resolved": true, "template": tc.line}},
+			}
+			if tc.name == "line" {
+				blocks = append(blocks, messageprofiles.Block{ID: "info", Kind: "custom_text", Settings: map[string]any{"format": "mrkdwn", "template": custom}})
+			}
+			g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"slack": {Blocks: blocks}}})
+			r := withFake(t, &fakeQueries{group: g})
+			in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn, AlertGroupID: g.PublicID}, Blocks: blocks}
+			check := func(text string) {
+				t.Helper()
+				mustKeep(t, text, tc.want)
+				if tc.name == "line" {
+					mustKeep(t, text, details)
+				}
+			}
+			preview := mustLinkPreview(t, r, in)
+			check(preview.Output)
+			in.Test, in.DestinationID = true, "DS0000000000T1"
+			in.NativePayload = func(p ProfilePreview) ProfilePayload {
+				return ProfilePayload{Sections: []string{p.Message.ProfileBody(MarkupMrkdwn)}}
+			}
+			draft := mustLinkPreview(t, r, in)
+			check(draft.Message.ProfileBody(MarkupMrkdwn))
+			a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+			root, err := r.ProfileRoot(t.Context(), nil, a, MarkupMrkdwn)
+			if err != nil || root.Message.Body == nil {
+				t.Fatalf("Root %v %+v", err, root)
+			}
+			m := restoreProfile(t, root.Message)
+			for _, body := range []string{root.Message.Body.Text, m.ProfileBody(MarkupMrkdwn)} {
+				if strings.HasPrefix(tc.name, "mention") {
+					group := "ops"
+					switch tc.name {
+					case "mention":
+						group = "ops__prod"
+					case "mention_dot":
+						group = "ops."
+					case "mention_escaped":
+						group = "ops_"
+					}
+					if !slices.Equal(templates.Tokens(body), []templates.Token{{Name: templates.MentionGroup, Group: group}}) {
+						t.Fatalf("changed group in stored Line %q", body)
+					}
+				}
+				check(profilePreviewTokens(body, MarkupMrkdwn, true))
+			}
+		})
+	}
+	t.Run("ack_timeout", func(t *testing.T) {
+		g := source(ColourFiring, 1)
+		g.Alerts[0].GeneratorURL = raw
+		r := withFake(t, &fakeQueries{group: g})
+		in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn}, AckTimeoutNotice: new(custom)}
+		for range 2 {
+			s := r.profileNotice(g, in, "thread_event")
+			if s.Output != details || s.Block.Text != details {
+				t.Fatalf("Ack Timeout %+v", s)
+			}
+			in.attempt = &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+		}
+	})
+}
+
+// The two fields together exceed one section's text limit, yet each field
+// and the accessible notification fit. Preserve both across a restart.
+func TestSlackProfileFieldProjection(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Teams = []string{strings.Repeat("t", 1580)}
+	g.Route.Name = strings.Repeat("r", 1580)
+	blocks := []messageprofiles.Block{
+		{ID: "h", Kind: "heading"},
+		{ID: "fields", Kind: "information", Settings: map[string]any{"fields": []string{"teams", "route"}}},
+		{ID: "rows", Kind: "alerts", Settings: map[string]any{"format": "d", "template": "visible {{ .Labels.pod }}"}},
+		{ID: "buttons", Kind: "buttons", Settings: map[string]any{"enabled": false}},
+	}
+	g.usePresentation(&Presentation{Language: "en", Channels: map[string]messageprofiles.Channel{"slack": {Blocks: blocks}}})
+	r := withFake(t, &fakeQueries{group: g})
+	a := &ProfileAttempt{src: g, results: map[templatePart]templateResult{}}
+	rd, err := r.ProfileRoot(t.Context(), nil, a, MarkupMrkdwn)
+	if err != nil || !rd.Message.HasProfile() {
+		t.Fatalf("render: %v %+v", err, rd)
+	}
+	in := ProfileRequest{NativePayload: func(p ProfilePreview) ProfilePayload {
+		wire := ProfilePayload{StoredTextBytes: len(p.Output)}
+		for _, part := range p.Message.Blocks {
+			if info := part.Information; info != nil {
+				caption, fields := info.Parts(MarkupMrkdwn)
+				wire.Sections = append(wire.Sections, caption)
+				wire.Fields = append(wire.Fields, fields...)
+			} else {
+				wire.Sections = append(wire.Sections, p.Message.ProfileText(part, MarkupMrkdwn))
+			}
+		}
+		return wire
+	}}
+	m := rd.Message
+	for range 2 {
+		shown, budget, err := m.ProjectProfile(in)
+		if err != nil || !budget.Fits || len(shown.Buttons) != 0 || shown.Body == nil ||
+			!strings.Contains(shown.Body.Text, g.Route.Name) || !strings.Contains(shown.Body.Text, g.Teams[0]) ||
+			!strings.Contains(shown.Body.Text, "visible") {
+			t.Fatalf("projection: %v %+v %+v", err, budget, shown.Body)
+		}
+		m = restoreProfile(t, shown)
+	}
+}
+
+func TestSlackProfileDraftRetryBudget(t *testing.T) {
+	g := source(ColourFiring, 1)
+	g.Route.SnoozeDurations = make([]int64, 120)
+	visible := &buttons.Set{Items: []buttons.Item{
+		{Button: buttons.ItemSnoozePreset, Preset: buttons.PresetTomorrow},
+		{Button: buttons.ItemSnoozePreset, Preset: buttons.PresetWeekStart},
+	}}
+	for i := range g.Route.SnoozeDurations {
+		seconds := int64(i+1) * 60
+		g.Route.SnoozeDurations[i] = seconds
+		if i > 1 {
+			visible.Items = append(visible.Items, buttons.Item{Button: buttons.ItemSnooze, SnoozeSeconds: seconds})
+		}
+	}
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: MarkupMrkdwn, AlertGroupID: g.PublicID, Buttons: visible},
+		DestinationID: "DS0000000000T1", Blocks: []messageprofiles.Block{
+			{ID: "h", Kind: "heading"},
+			optionalText("pad", "low", strings.Repeat("я", 1500)),
+			{ID: "line", Kind: "alerts", Settings: map[string]any{"format": "d", "template": "keep {{ .Labels.pod }}"}},
+			{ID: "controls", Kind: "buttons"},
+		},
+	}
+	preview := mustLinkPreview(t, r, in)
+	items := preview.Sections[3].Block.Buttons.Items
+	if len(items) != 100 || items[0].Argument != 2 || items[97].Argument != 99 ||
+		items[98].Argument != buttons.ArgumentTomorrow || items[99].Argument != buttons.ArgumentWeekStart {
+		t.Fatalf("visible preview options %+v", items)
+	}
+	in.Test = true
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		return ProfilePayload{StoredTextBytes: len(p.Message.ProfileBody(MarkupMrkdwn))}
+	}
+	test := mustLinkPreview(t, r, in)
+	m := test.Message
+	if !m.HasProfile() || !test.Budget.Fits || len(m.Buttons) != len(items) || !strings.Contains(m.Body.Text, "яя") {
+		t.Fatalf("draft %+v, %d buttons", test.Budget, len(m.Buttons))
+	}
+	for i, b := range m.Buttons {
+		if b.Argument != items[i].Argument || b.ActionID == "" {
+			t.Fatalf("draft button %d: %+v", i, b)
+		}
+	}
+	g.Alerts = nil
+	in.NativePayload = func(p ProfilePreview) ProfilePayload {
+		return ProfilePayload{Slack: &SlackControls{PlainTextBytes: len(p.Message.ProfileBody(MarkupMrkdwn))}}
+	}
+	retry, budget, err := m.ProjectProfile(in)
+	if err != nil || !budget.Fits || strings.Contains(retry.Body.Text, "я") || !strings.Contains(retry.Body.Text, "keep p1") ||
+		!slices.Equal(retry.Buttons, m.Buttons) {
+		t.Fatalf("retry %v %+v %+v", err, budget, retry.Body)
+	}
+}

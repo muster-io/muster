@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,8 +88,8 @@ func slackCall(dest int64) delivery.Call {
 		PublicID: "DS0000000000D1", Type: delivery.TypeSlack}}
 }
 
-func loudCall(dest int64, ts ...mentions.Target) delivery.Call {
-	c := slackCall(dest)
+func loudCall(ts ...mentions.Target) delivery.Call {
+	c := slackCall(destAlerts)
 	c.Loudness, c.Targets = groups.Loud, ts
 	return c
 }
@@ -188,7 +190,7 @@ func TestPublishUpdateReply(t *testing.T) {
 		t.Fatalf("messages %+v", ms)
 	}
 
-	up := e.adapter.Update(ctx, loudCall(destAlerts, hereTarget), pub.MessageID, e.root(t, messages.ColourAcknowledged))
+	up := e.adapter.Update(ctx, loudCall(hereTarget), pub.MessageID, e.root(t, messages.ColourAcknowledged))
 	if up.Kind != delivery.OutcomeOK || up.MessageID != pub.MessageID || up.MessageURL != pub.MessageURL {
 		t.Fatalf("update = %+v", up)
 	}
@@ -250,7 +252,7 @@ func TestMessageURL(t *testing.T) {
 func TestLoudPublish(t *testing.T) {
 	e := newAdapterEnv(t)
 	ctx := t.Context()
-	o := e.adapter.Publish(ctx, loudCall(destAlerts, hereTarget, aliceTarget), e.root(t, messages.ColourFiring))
+	o := e.adapter.Publish(ctx, loudCall(hereTarget, aliceTarget), e.root(t, messages.ColourFiring))
 	if o.Kind != delivery.OutcomeOK {
 		t.Fatalf("publish = %+v", o)
 	}
@@ -260,7 +262,7 @@ func TestLoudPublish(t *testing.T) {
 		t.Fatalf("loud root %+v", m)
 	}
 	quiet := e.adapter.Reply(ctx, slackCall(destAlerts), delivery.Root{MessageID: o.MessageID}, newAlertsReply())
-	loud := e.adapter.Reply(ctx, loudCall(destAlerts, hereTarget), delivery.Root{MessageID: o.MessageID},
+	loud := e.adapter.Reply(ctx, loudCall(hereTarget), delivery.Root{MessageID: o.MessageID},
 		newAlertsReply())
 	replies := e.messages()[0].Replies
 	if quiet.Kind != delivery.OutcomeOK || loud.Kind != delivery.OutcomeOK || len(replies) != 2 ||
@@ -613,4 +615,160 @@ func TestGoldensReachTheFake(t *testing.T) {
 func goldenRoot(t *testing.T) messages.Message {
 	t.Helper()
 	return newLayoutEnv(t).root(t, layoutSource(messages.ColourFiring))
+}
+
+// A stored version-one candidate with optional block removals in order.
+// Use the same JSON boundary that a worker starting after publication reads.
+func storedSlack(t *testing.T, m messages.Message, drop ...string) messages.Message {
+	t.Helper()
+	plan := struct {
+		Version  int
+		Format   messages.Markup
+		Number   int64
+		Steps    [][]map[string]string `json:",omitempty"`
+		Checksum uint32
+	}{Version: 1, Format: messages.MarkupMrkdwn, Number: 7}
+	for _, id := range drop {
+		plan.Steps = append(plan.Steps, []map[string]string{{"ID": id}})
+	}
+	dict, err := json.Marshal(struct {
+		Plan     any
+		Blocks   []messages.ProfileBlock
+		Required *messages.ServiceBlock
+	}{plan, m.Blocks, m.RequiredService})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Checksum = crc32.ChecksumIEEE(dict)
+	data, err := json.Marshal(struct {
+		messages.Message
+		Plan any `json:"_profile"`
+	}{m, plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := messages.ReadStoredMessage(data)
+	if err != nil || !got.HasProfile() {
+		t.Fatalf("stored Slack message %v", err)
+	}
+	return got
+}
+
+func TestSlackProfileDelivery(t *testing.T) {
+	e := newAdapterEnv(t)
+	m := storedSlack(t, slackProfile())
+	m.Buttons = e.root(t, messages.ColourFiring).Buttons
+	c := loudCall(hereTarget)
+	out := e.adapter.Publish(t.Context(), c, m)
+	if out.Kind != delivery.OutcomeOK || len(e.messages()) != 1 {
+		t.Fatalf("publish %+v", out)
+	}
+	post := e.messages()[0]
+	if !strings.Contains(post.Text, "<!here>") || !strings.Contains(post.Text, "~second line~") ||
+		!strings.Contains(string(post.Attachments), blockActions) || strings.Contains(string(post.Attachments), "_profile") {
+		t.Fatalf("post %+v", post)
+	}
+	m.Buttons = nil
+	m.Notices = []string{"late & changed"}
+	update := e.adapter.Update(t.Context(), c, out.MessageID, m)
+	edited := e.messages()[0]
+	expected := DeliveryProfilePayload(e.adapter.Version, "")(messages.ProfilePreview{Message: m})
+	if update.Kind != delivery.OutcomeOK || update.MessageID != post.TS || len(edited.Edits) != 1 ||
+		edited.Text != expected.Body || !strings.Contains(edited.Text, "late &amp; changed") ||
+		strings.Contains(edited.Text, "<!here>") || strings.Contains(string(edited.Attachments), blockActions) {
+		t.Fatalf("edit %+v %+v", update, edited)
+	}
+	reply := storedSlack(t, messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{
+		{ID: "thread_event", Kind: "thread_event", Source: messages.EventAckTimeout, Text: "reply",
+			Links: []messages.ProfileLink{{Name: "Open", Href: "https://example.org/7"}}},
+	}})
+	sent := e.adapter.Reply(t.Context(), c, delivery.Root{MessageID: out.MessageID}, reply)
+	replies := e.messages()[0].Replies
+	if sent.Kind != delivery.OutcomeOK || len(replies) != 1 || replies[0].Text != "<!here>\nreply\n<https://example.org/7|Open>" ||
+		len(e.messages()) != 1 || e.bodies(t, "chat.postMessage")[1]["thread_ts"] != post.TS {
+		t.Fatalf("reply %+v %+v", sent, replies)
+	}
+	c.Plain = true
+	if retry := e.adapter.Update(t.Context(), c, post.TS, m); retry.Kind != delivery.OutcomeOK {
+		t.Fatalf("plain retry %+v", retry)
+	}
+	plain := e.messages()[0]
+	if len(plain.Edits) != 2 || plain.Text != edited.Text || string(plain.Blocks) != "[]" || string(plain.Attachments) != "[]" {
+		t.Fatalf("plain retry %+v", plain)
+	}
+}
+
+func TestSlackProfileMentionBudget(t *testing.T) {
+	e := newAdapterEnv(t)
+	m := storedSlack(t, slackProfile())
+	var users []mentions.Target
+	for i := range 100 {
+		id := strings.Repeat("x", 43) + strconv.Itoa(i)
+		users = append(users, mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: id, PublicID: id}})
+	}
+	result := e.adapter.Publish(t.Context(), loudCall(users...), m)
+	if result.Kind != delivery.OutcomeOK || len(result.LeftOut) == 0 || len(result.LeftOut) >= len(users) {
+		t.Fatalf("Loud post %+v", result)
+	}
+	got := e.messages()[0]
+	if !strings.Contains(got.Text, users[0].User.Name) || strings.Contains(got.Text, result.LeftOut[0]) ||
+		strings.Count(got.Text, strings.Repeat("x", 43))+len(result.LeftOut) != len(users) {
+		t.Fatalf("cut through a Mention %q", got.Text)
+	}
+	m.Notices = []string{strings.Repeat("x", 4001)}
+	if fail := e.adapter.Publish(t.Context(), slackCall(destAlerts), m); !fail.NotSent || fail.Kind == delivery.OutcomeFatal || len(e.messages()) != 1 {
+		t.Fatalf("local failure %+v", fail)
+	}
+}
+
+func TestSlackProfileReminder(t *testing.T) {
+	e := newAdapterEnv(t)
+	post := e.adapter.Publish(t.Context(), slackCall(destAlerts), storedSlack(t, slackProfile()))
+	if post.Kind != delivery.OutcomeOK {
+		t.Fatalf("publish %+v", post)
+	}
+	owner := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice Smith"}}
+	linked := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice Smith", ExternalID: "U0FAKEALICE"}}
+	other := mentions.Target{Kind: mentions.TargetUser, User: &mentions.User{Name: "Alice"}}
+	for _, lang := range []string{"en", "ru"} {
+		m := e.render.reminder(t, lang)
+		notice := m.Lines[0]
+		messages.StructureThread(&m, messages.EventReminder)
+		m = storedSlack(t, m)
+		for _, tc := range []struct {
+			call   delivery.Call
+			prefix string
+		}{
+			{loudCall(owner), ""},
+			{loudCall(linked), "<@U0FAKEALICE>\n"},
+			{loudCall(owner, hereTarget, other), "<!here> Alice\n"},
+			{slackCall(destAlerts), ""},
+		} {
+			for _, plain := range []bool{false, true} {
+				c := tc.call
+				c.Plain = plain
+				sent := e.adapter.Reply(t.Context(), c, delivery.Root{MessageID: post.MessageID}, m)
+				if sent.Kind != delivery.OutcomeOK {
+					t.Fatalf("reply %+v", sent)
+				}
+				replies := e.messages()[0].Replies
+				got := replies[len(replies)-1]
+				want := tc.prefix + notice
+				var blocks []block
+				if err := json.Unmarshal(got.Blocks, &blocks); err != nil {
+					t.Fatal(err)
+				}
+				if !plain {
+					want += "\n" + m.Buttons[0].Label + " · " + m.Buttons[1].Label
+					if len(blocks) != 2+strings.Count(tc.prefix, "\n") || blocks[len(blocks)-1].BlockID != blockActions ||
+						blocks[len(blocks)-2].Text.Text != notice || tc.prefix != "" && blocks[0].Text.Text+"\n" != tc.prefix {
+						t.Fatalf("Reminder blocks %s", got.Blocks)
+					}
+				}
+				if got.Text != want || plain && len(blocks) != 0 {
+					t.Fatalf("Reminder text %q, want %q, blocks %s", got.Text, want, got.Blocks)
+				}
+			}
+		}
+	}
 }

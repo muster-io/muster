@@ -1083,10 +1083,16 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Renderer: delivery.MessageRenderer{Renderer: p.renderer}, Log: p.log,
 		ProfileTarget: func(d delivery.Destination) messages.ProfileRequest {
 			var in messages.ProfileRequest
-			if p.opts.Development && d.Type == delivery.TypeMattermost {
+			if !p.opts.Development {
+				return in
+			}
+			switch d.Type {
+			case delivery.TypeMattermost:
 				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
-			} else if p.opts.Development && d.Type == delivery.TypeTelegram {
+			case delivery.TypeTelegram:
 				in.NativePayload = telegram.DeliveryProfilePayload
+			case delivery.TypeSlack:
+				in.NativePayload = slack.DeliveryProfilePayload(buildinfo.Version, mentions.IdentitySpace(d.Type, d.Connection))
 			}
 			return in
 		},

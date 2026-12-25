@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,37 @@ func (in ProfileRequest) result(section *ProfileSection, block, slot, source str
 		section.Diagnostic = "template_execution_failed"
 	}
 	in.attempt.record(templatePart{channelName(in.Format), block, slot}, source, failed)
+}
+
+// Match a complete Slack link, with only the destination in the capture.
+// A caption may contain line breaks. Alert data have already been escaped.
+var slackProfileLink = regexp.MustCompile(`<((?i:https?)://[^<>|\s]+)(?:\|[^<>]*)?>`)
+
+func neutralizeProfileTemplate(text string, format Markup) string {
+	if format == MarkupHTML {
+		return neutralizeTelegramTemplate(text)
+	}
+	if format != MarkupMrkdwn || !strings.Contains(text, "@") || !strings.Contains(text, "<") {
+		return Neutralize(text)
+	}
+	// A literal @ in a URL is data, including in a query parameter.
+	// Neutralize the caption and surrounding text, never the destination.
+	var out strings.Builder
+	start := 0
+	for _, match := range slackProfileLink.FindAllStringSubmatchIndex(text, -1) {
+		url := text[match[2]:match[3]]
+		if !strings.Contains(url, "@") || SafeURL(url) == "" {
+			continue
+		}
+		out.WriteString(Neutralize(text[start:match[2]]))
+		out.WriteString(url)
+		start = match[3]
+	}
+	if start == 0 {
+		return Neutralize(text)
+	}
+	out.WriteString(Neutralize(text[start:]))
+	return out.String()
 }
 
 // Render a single occurrence. Escape plain values only at composition time.
@@ -114,6 +146,20 @@ func (r *Renderer) profileTemplate(src *Source, m Message, in *ProfileRequest, i
 	return section
 }
 
+// The Slack adapter writes a trusted token as escaped, inert text on
+// Quiet posts. Previews and draft tests have no separate Mention line.
+func profilePreviewTokens(text string, format Markup, line bool) string {
+	if format == MarkupMrkdwn {
+		return NeutralizeMrkdwnMentions(templates.ReplaceTokens(text, func(t templates.Token) string {
+			return EscapeMrkdwn(tokenText(t))
+		}))
+	}
+	if format == MarkupHTML || line && format == MarkupMarkdown {
+		return templates.ReplaceTokens(text, tokenText)
+	}
+	return templates.StripTokens(text)
+}
+
 // Execute the Line slot per visible row. A failure leaves just that row's
 // safe built-in labels in place. A subsequent good row cannot mask it.
 func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequest, data profileData) {
@@ -151,11 +197,7 @@ func (r *Renderer) profileLines(out *ProfilePreview, src *Source, in ProfileRequ
 			// tokens produced by the sandbox for the live adapter, which
 			// decides whether the post is Loud or Quiet.
 			if in.attempt == nil {
-				if in.Format == MarkupMarkdown || in.Format == MarkupHTML {
-					text = templates.ReplaceTokens(text, tokenText)
-				} else {
-					text = templates.StripTokens(text)
-				}
+				text = profilePreviewTokens(text, in.Format, true)
 			}
 			line := neutralizeProfileTemplate(text, in.Format)
 			if section.lines == nil {
@@ -197,11 +239,7 @@ func (r *Renderer) profileNotice(src *Source, in ProfileRequest, id string) Prof
 		text = Escaper(in.Format)(T(src.Route.Language, "link.open", nil))
 	}
 	if in.attempt == nil {
-		if in.Format == MarkupHTML {
-			text = templates.ReplaceTokens(text, tokenText)
-		} else {
-			text = templates.StripTokens(text)
-		}
+		text = profilePreviewTokens(text, in.Format, false)
 	}
 	text = neutralizeProfileTemplate(text, in.Format)
 	section := ProfileSection{ID: id, Block: ProfileBlock{ID: id, Kind: "custom_text", Text: text, Format: string(in.Format)}}

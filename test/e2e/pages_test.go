@@ -645,19 +645,33 @@ func TestPages(t *testing.T) {
 			st.RequestID+`","code":"`+code+`"}`, http.StatusCreated)
 		slackChain := chain("slack", td, `[{"kind":"page_people","user_ids":["`+bob+`"]}]`)
 		route("Slack", "slack", []map[string]string{{"destination_id": sd, "severity_condition": "any"}}, slackChain)
-		fire("p6", "SlackPage", `{"category":"slack","system":"s","cluster":"p6a"}`)
+		group := fire("p6", "SlackPage", `{"category":"slack","system":"s","cluster":"p6a"}`)
+		s := &slk{mm: e.on(t), fs: fs, conn: sl, dest: sd}
+		root := s.root(s.number(group), "SlackPage")
 		eventually(t, "the Page in the Slack Thread", func() bool {
-			var raw []fakeslack.Message
-			decode(t, call(t, http.MethodGet, fs+"/messages?app=b&channel="+fakeslack.ChannelAlerts, ""), &raw)
-			for _, m := range raw {
-				for _, rp := range m.Replies {
-					if rp.Text == "Step 1: <@"+fakeslack.UserBob+">, you are needed" {
-						return true
-					}
-				}
-			}
-			return false
+			return len(s.message(root.TS).Replies) > 0
 		})
+		posts := s.messages()
+		if len(posts) != 1 || posts[0].TS != root.TS || len(posts[0].Replies) != 1 {
+			t.Fatalf("expected one Page under SlackPage %s, got %+v", root.TS, posts)
+		}
+		reply := posts[0].Replies[0]
+		const lead = "Step 1: <@" + fakeslack.UserBob + ">, you are needed"
+		detail := "Chain of the Route Slack · @" + zeroWidth + "bobslack · normal"
+		if reply.ThreadTS != root.TS || reply.ReplyBroadcast || string(reply.Attachments) != "[]" ||
+			reply.Text != lead+"\n"+detail || slackMentionCount(t, reply.Blocks) != 1 {
+			t.Fatalf("unexpected Slack Page %+v", reply)
+		}
+		var blocks []slackBlock
+		if err := json.Unmarshal(reply.Blocks, &blocks); err != nil || len(blocks) != 2 {
+			t.Fatalf("Slack Page sections %s, error %v", reply.Blocks, err)
+		}
+		for i, want := range []string{lead, detail} {
+			b := blocks[i]
+			if b.Type != "section" || b.Text == nil || b.Text.Type != "mrkdwn" || b.Text.Text != want {
+				t.Fatalf("Slack Page section %d = %+v, want %q", i, b, want)
+			}
+		}
 	})
 
 	t.Run("Pages in Telegram, through Bridges and to outgoing webhooks", func(t *testing.T) {

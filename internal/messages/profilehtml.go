@@ -31,8 +31,8 @@ func telegramDecoder(text string) *xml.Decoder {
 // for @ needs replacement. Preserve all other entities and template tokens.
 var telegramAt = regexp.MustCompile(`&#(0*64|x0*40);`)
 
-func neutralizeProfileTemplate(text string, format Markup) string {
-	if format != MarkupHTML || !strings.ContainsAny(text, "<&") {
+func neutralizeTelegramTemplate(text string) string {
+	if !strings.ContainsAny(text, "<&") {
 		return Neutralize(text)
 	}
 	if !strings.Contains(text, "@") && !strings.Contains(text, "&#") {

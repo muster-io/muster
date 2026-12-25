@@ -1290,3 +1290,61 @@ func TestAttachedTitleLimit(t *testing.T) {
 		t.Errorf("attached block %.140s, text %q", block, o.Text)
 	}
 }
+
+func slackProfile() messages.Message {
+	return messages.Message{Kind: messages.KindRoot, Language: "en", Colour: messages.ColourFiring,
+		Blocks: []messages.ProfileBlock{
+			{ID: "h", Kind: "heading", Header: &messages.HeaderBlock{Text: "Fire", URL: "https://example.org/7", Emoji: "🔥", Color: "#123456"}},
+			{ID: "before", Kind: "custom_text", Text: "first & second"},
+			{ID: "info", Kind: "information", Information: &messages.InformationBlock{Caption: "Important", Fields: []messages.ProfileInformationField{
+				{Caption: "Team", Value: "ops\nwest"}, {Caption: "Group", Value: "<!subteam^S0FAKEPAYTEAM>"},
+			}}},
+			{ID: "rows", Kind: "alerts", Format: "d", Resolved: 1, ResolvedStyle: "strike", Rows: []messages.ProfileRow{
+				{Resolved: true, Line: "<https://example.org/pod|pod>\nsecond line"},
+			}},
+			{ID: "raw", Kind: "custom_text", Format: "mrkdwn", Text: "<!channel> <@U0FAKEALICE>"},
+			{ID: "links", Kind: "links", Links: []messages.ProfileLink{{Name: "Runbook", Href: "https://example.org/run?a=1&b=2"}}},
+		}}
+}
+
+func TestSlackProfileOrder(t *testing.T) {
+	m := slackProfile()
+	m.Notices = []string{"late & changed"}
+	m.RequiredService = &messages.ServiceBlock{Items: []messages.ProfileNotice{{Field: "warning", Text: "Warning", Required: true}}}
+	m.Buttons = []messages.Button{{Command: buttons.CommandAcknowledge, Label: "Ack", ActionID: strings.Repeat("v", 2000)},
+		{Command: buttons.CommandSnooze, Label: "later", ActionID: strings.Repeat("я", 150)}}
+	m.SnoozeSeconds = []int64{3600}
+	o := profileRequest(m, look{version: "1.2.3"})
+	p := measuredProfile(o)
+	if !messages.MeasureProfile(messages.MarkupMrkdwn, 0, p).Fits || len(o.Blocks) != 1 || len(o.Attachments) != 1 || o.Attachments[0].Color != "#123456" ||
+		len(p.Fields) != 2 || p.Fields[0] != "Team: ops\nwest" || len(p.Slack.ActionIDs) != 1 || len(p.Slack.OptionValues) != 1 ||
+		len(p.ButtonValues) != 1 || p.ButtonValues[0] != m.Buttons[0].ActionID {
+		t.Fatalf("incorrect blocks or controls: %s", p.Request)
+	}
+	rest := o.Text
+	for _, part := range []string{"🔥 <https://example.org/7|Fire>", "first &amp; second", "Important", "Team: ops\nwest", "&lt;!subteam",
+		"~<https://example.org/pod|pod>~\n~second line~", "&lt;!channel", "&lt;@", "<https://example.org/run?a=1&amp;b=2|Runbook>",
+		"Warning", "late &amp; changed", "Muster v1.2.3", "Ack", "1h"} {
+		next := strings.Index(rest, part)
+		if next == -1 {
+			t.Fatalf("missing or misplaced %q in %q", part, o.Text)
+		}
+		rest = rest[next+len(part):]
+	}
+	if strings.Contains(o.Text, "<!") || strings.Contains(o.Text, "<@") || strings.Contains(o.Text, "#7") || strings.Count(o.Text, "🔥") != 1 {
+		t.Fatalf("notification %q", o.Text)
+	}
+	preview := ProfilePayload("v1.2.3", "", false)(messages.ProfilePreview{Message: m})
+	if preview.Body != o.Text || preview.Blocks != p.Blocks || bytes.Contains(preview.Request, []byte(m.Buttons[0].ActionID)) {
+		t.Fatalf("unsigned preview %s", preview.Request)
+	}
+	m.Buttons = nil
+	plain := profileRequest(m, look{plain: true, version: "1.2.3"})
+	if len(plain.Blocks)+len(plain.Attachments) != 0 || plain.Text != profileRequest(m, look{version: "1.2.3"}).Text ||
+		strings.Contains(plain.Text, "Ack") || !strings.Contains(plain.Text, "~second line~") {
+		t.Fatalf("plain retry %+v", plain)
+	}
+	if got := cutRunes(strings.Repeat("a", 73)+"👩‍💻", labelLimit); got != strings.Repeat("a", 73)+"…" {
+		t.Fatalf("split grapheme in button label %q", got)
+	}
+}

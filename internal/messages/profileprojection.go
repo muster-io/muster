@@ -162,6 +162,13 @@ func (f *profileFit) prepareProfile() {
 		payload := ProfilePayload{Body: lowerBound(m.ProfileBody(plan.Format))}
 		if plan.Format == MarkupMrkdwn {
 			for _, s := range v.Sections {
+				if info := s.Block.Information; info != nil {
+					// The caption is section text. Each field has its own limit.
+					caption, fields := info.Parts(plan.Format)
+					payload.Sections = append(payload.Sections, caption)
+					payload.Fields = append(payload.Fields, fields...)
+					continue
+				}
 				if s.Block.Header == nil && s.Block.Buttons == nil && (!linked || s.Block.Service == nil) {
 					payload.Sections = append(payload.Sections, lowerBound(s.Output))
 				}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/messageprofiles"
 )
 
@@ -56,6 +57,47 @@ type ProfilePreview struct {
 	Sample, Output string
 	Sections       []ProfileSection
 	Message        Message
+}
+
+// SlackButtons reserves space for the visible presets in the Snooze menu.
+// Apply it after visibility. A duration keeps its index in the Route even
+// when the Destination hides earlier durations.
+func SlackButtons(visible []Button) []Button {
+	if len(visible) <= SlackOptionLimit {
+		return visible
+	}
+	var options, presets int
+	for _, b := range visible {
+		if b.Command == buttons.CommandSnooze {
+			options++
+			if buttons.IsPreset(b.Argument) {
+				presets++
+			}
+		}
+	}
+	if options <= SlackOptionLimit {
+		return visible
+	}
+	presets = min(presets, SlackOptionLimit)
+	durations := SlackOptionLimit - presets
+	out := make([]Button, 0, len(visible)-options+SlackOptionLimit)
+	for _, b := range visible {
+		if b.Command == buttons.CommandSnooze {
+			if buttons.IsPreset(b.Argument) {
+				if presets == 0 {
+					continue
+				}
+				presets--
+			} else {
+				if durations == 0 {
+					continue
+				}
+				durations--
+			}
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // PreviewProfile uses the read-only C-38 source and the unsigned built-in renderer.
@@ -133,7 +175,13 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	// The frame supplies the same status and unsigned actions as C-38.
 	// A profile owns its body and never executes a saved Route template.
 	m, _ := r.frame(src, src.Route.Language, false, LayoutSettings{})
+	if in.Format == MarkupMrkdwn {
+		m.adapterFields(src, in.Format)
+	}
 	m = ShownButtons(m, in.Buttons, src.Route.SnoozeDurations)
+	if in.Format == MarkupMrkdwn {
+		m.Buttons = SlackButtons(m.Buttons)
+	}
 	if src.AttachedTo != nil || !profileButtons(messageprofiles.Channel{Blocks: in.Blocks}) {
 		m.Buttons = nil
 	}
@@ -155,7 +203,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 
 func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequest, data profileData, set settings, m Message) ProfilePreview {
 	in.Blocks = slices.Clone(in.Blocks)
-	res.Message = Message{Kind: KindRoot, Buttons: m.Buttons, Heading: m.Heading, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
+	res.Message = Message{Kind: KindRoot, Buttons: m.Buttons, SnoozeSeconds: m.SnoozeSeconds, Heading: m.Heading, Language: m.Language, TimeZone: m.TimeZone, Colour: m.Colour, StatusWord: m.StatusWord, StatusStyles: m.StatusStyles}
 	sample := *src
 	sample.Alerts = data.rows
 	for i, b := range in.Blocks {

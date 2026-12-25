@@ -6,9 +6,13 @@ package slack
 import (
 	"context"
 	"errors"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -76,8 +80,16 @@ func (a *Adapter) Publish(ctx context.Context, c delivery.Call, m delivery.Messa
 	if fail != nil {
 		return *fail
 	}
-	p, r := t.Client.postMessage(ctx, c.Class, layout(m, a.look(c, t), callMentions(c, m)))
-	return published(t, r, p)
+	o, prepared := a.prepare(t, c, m, "", "")
+	if prepared.NotSent {
+		return prepared
+	}
+	p, r := t.Client.postMessage(ctx, c.Class, o)
+	out := published(t, r, p)
+	if out.Kind == delivery.OutcomeOK {
+		out.LeftOut, out.LeftOutMentions = prepared.LeftOut, prepared.LeftOutMentions
+	}
+	return out
 }
 
 // Update edits the Root message messageID to m with chat.update, Quiet and without Mentions (C-24.FR-6). An edit
@@ -88,8 +100,10 @@ func (a *Adapter) Update(ctx context.Context, c delivery.Call, messageID string,
 	if fail != nil {
 		return *fail
 	}
-	o := layout(m, a.look(c, t), nil)
-	o.TS = messageID
+	o, prepared := a.prepare(t, c, m, messageID, "")
+	if prepared.NotSent {
+		return prepared
+	}
 	r := t.Client.updateMessage(ctx, c.Class, o)
 	switch {
 	case r.OK():
@@ -109,8 +123,10 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 	if fail != nil {
 		return *fail
 	}
-	o := layout(m, a.look(c, t), callMentions(c, m))
-	o.ThreadTS = root.MessageID
+	o, prepared := a.prepare(t, c, m, "", root.MessageID)
+	if prepared.NotSent {
+		return prepared
+	}
 	p, r := t.Client.postMessage(ctx, c.Class, o)
 	switch {
 	case !r.OK():
@@ -120,7 +136,75 @@ func (a *Adapter) Reply(ctx context.Context, c delivery.Call, root delivery.Root
 	case p.Message.ThreadTS == "":
 		return misplaced(ctx, c, t, p.TS, r)
 	}
-	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: p.TS, Status: r.Status}
+	prepared.Kind, prepared.MessageID, prepared.Status = delivery.OutcomeOK, p.TS, r.Status
+	return prepared
+}
+
+// prepare uses the same native layout for a Quiet edit, a Loud post and a
+// Thread reply. The plain retry drops controls only after selecting the same
+// fitting blocks, so it never brings back omitted alerts or hidden controls.
+func (a *Adapter) prepare(t Target, c delivery.Call, m messages.Message, edit, thread string) (outgoing, delivery.Outcome) {
+	l := a.look(c, t)
+	address := func(o outgoing) outgoing {
+		o.TS, o.ThreadTS = edit, thread
+		return o
+	}
+	if edit != "" {
+		c.Loudness = groups.Quiet
+	}
+	if !m.HasProfile() {
+		return address(layout(m, l, callMentions(c, m))), delivery.Outcome{}
+	}
+	var wire outgoing
+	var last messages.Message
+	var names []string
+	candidate := func(selected []string) messages.ProfilePayload {
+		var measured messages.ProfilePayload
+		full, plain := profileLayout(last, l, selected)
+		wire, measured = profileCandidate(address(full), address(plain), l.plain)
+		return measured
+	}
+	payload := func(p messages.ProfilePreview) messages.ProfilePayload {
+		last = p.Message
+		names = callMentions(c, last)
+		return candidate(names)
+	}
+	_, budget, err := m.ProjectProfile(messages.ProfileRequest{
+		PreviewRequest: messages.PreviewRequest{Format: messages.MarkupMrkdwn}, NativePayload: payload,
+	})
+	var prepared delivery.Outcome
+	if err != nil && budget.Minimum && len(names) > 0 {
+		// Only the required content remains. Fit whole mentions in order.
+		fits := func(n int) bool {
+			return messages.MeasureProfile(messages.MarkupMrkdwn, 0, candidate(names[:n])).Fits
+		}
+		keep := sort.Search(len(names), func(i int) bool { return !fits(i + 1) })
+		if fits(keep) {
+			prepared = omittedMentions(c.Targets, names[keep:])
+			err = nil
+		}
+	}
+	if err != nil {
+		return outgoing{}, delivery.Outcome{Kind: delivery.OutcomeUnknown, NotSent: true,
+			Error: "the Message profile cannot fit this Slack message"}
+	}
+	return wire, prepared
+}
+
+func omittedMentions(targets []mentions.Target, omitted []string) delivery.Outcome {
+	var out delivery.Outcome
+	for _, t := range targets {
+		values := mentionText([]mentions.Target{t}, nil)
+		if len(values) == 0 || !slices.Contains(omitted, values[0]) {
+			continue
+		}
+		if t.User != nil {
+			out.LeftOut = append(out.LeftOut, t.User.PublicID)
+		} else {
+			out.LeftOutMentions = append(out.LeftOutMentions, t)
+		}
+	}
+	return out
 }
 
 // Check runs the Destination check of C-24.FR-3 at once, in the client class of c: one conversations.info, which

@@ -609,3 +609,20 @@ func TestTelegramDraftAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestSlackDraftAddress(t *testing.T) {
+	e := newTestEnv(t)
+	channel := "C0ALERTS"
+	d := Destination{ID: 7, Type: TypeSlack, SlackChannelID: &channel, Version: 3}
+	p := &delivery.ProfileTest{DestinationID: d.ID, DestinationVersion: d.Version, Chat: channel, Check: func(context.Context) error { return nil }}
+	src := Source{Kind: "profile_draft", Profile: p}
+	if in, err := e.s.input(t.Context(), d, src); err != nil || in.Profile != p || in.Source != nil {
+		t.Fatalf("checked channel %+v %v", in, err)
+	}
+	for _, replacement := range []string{"", "C0OTHER"} {
+		channel = replacement
+		if _, err := e.s.input(t.Context(), d, src); !errors.Is(err, ErrVersionMismatch) {
+			t.Fatalf("accepted replacement %q: %v", replacement, err)
+		}
+	}
+}

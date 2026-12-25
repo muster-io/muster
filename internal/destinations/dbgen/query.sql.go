@@ -1735,6 +1735,7 @@ SELECT d.id FROM destinations d
 JOIN tested c ON c.id = d.connection_id
 WHERE d.org_id = $1 AND d.id = $2 AND d.version = $3
   AND d.deleted_at IS NULL AND d.type = $4 AND ((d.type = 'mattermost' AND d.mattermost_channel_id = $5::text)
+           OR (d.type = 'slack' AND d.slack_channel_id = $5)
            OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = $5
                AND d.telegram_discussion_chat_id::text = $6::text))
 FOR NO KEY UPDATE OF d

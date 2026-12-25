@@ -288,7 +288,8 @@ The nested object accepts the same Root message sample, document, differences an
 `POST /message-profile-previews`. Omit `source` and both outer layout fields. A server that still
 requires `source` rejects this request without posting. The original `source` form still needs only
 `destinations:test`. During the transition only development mode enables the new form, on
-Mattermost and Telegram. For Telegram the test posts once to the checked channel. Its automatic
+Mattermost, Telegram and Slack. A Slack test posts one Quiet Root message to the checked channel.
+For Telegram the test posts once to the checked channel. Its automatic
 copy in the linked discussion group is not a second test. An unavailable adapter returns 501.
 
 In addition to `destinations:test`, provide `destinations:read`, `templates:preview` and every read permission
