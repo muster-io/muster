@@ -22,6 +22,7 @@ import {
   ORGANIZATION_NAVIGATION,
   OrganizationNav,
   firstOrganizationPage,
+  organizationDocs,
   organizationEntries,
 } from "./organization-nav";
 
@@ -115,6 +116,14 @@ describe("organization navigation", () => {
     await expect
       .element(nav.getByRole("link", { name: "Audit log" }))
       .toHaveAttribute("href", "/admin/audit-log");
+  });
+
+  test("the catalogue and an individual profile share a guide separate from Alert handling", () => {
+    expect(organizationDocs("/message-profiles")).toBe("page.message_profiles");
+    expect(organizationDocs("/message-profiles/MP000000000001")).toBe("page.message_profiles");
+    expect(organizationDocs("/admin/organization/alert-handling")).toBe(
+      "page.organization.alert_handling",
+    );
   });
 
   test("a Responder sees Lookup tables, Link rules and Message profiles after activation", async () => {

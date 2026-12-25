@@ -43,6 +43,7 @@ import {
   useProfileCatalogue,
 } from "../lib/message-profiles";
 import { NoPermission, useCan } from "./app-shell";
+import { PageTitle } from "./docs-link";
 import { ManagedByBadge, ManagedByWarning } from "./managed-by";
 import { MessageBlockActions } from "./message-block-actions";
 import { MessageBlockProperties } from "./message-block-properties";
@@ -369,6 +370,13 @@ function Editor({
     properties: t("profileEditor.properties"),
     preview: t("profileEditor.preview"),
   };
+  const scope = route
+    ? editable
+      ? t("profileEditor.routeScope", { name: route.name })
+      : t("profileEditor.routeReadOnly", { name: route.name })
+    : editable
+      ? t("profileEditor.profileScope", { name: profile.name })
+      : t("profileEditor.profileReadOnly", { name: profile.name });
   const area = (name: Panel) =>
     cn(
       "min-w-0 overflow-y-auto rounded-xl border bg-card p-4 lg:block",
@@ -398,7 +406,7 @@ function Editor({
             {route ? (
               <h2 className="text-xl font-semibold wrap-anywhere">{profile.name}</h2>
             ) : (
-              <h1 className="text-2xl font-semibold wrap-anywhere">{profile.name}</h1>
+              <PageTitle docs="page.message_profiles">{profile.name}</PageTitle>
             )}
             <ManagedByBadge tool={route ? route.managed_by : profile.managed_by} />
           </div>
@@ -406,9 +414,8 @@ function Editor({
             className="min-w-0 text-sm wrap-anywhere text-muted-foreground"
             data-testid="profile-scope"
           >
-            {route
-              ? t("profileEditor.routeScope", { name: route.name })
-              : t("profileEditor.profileScope", { name: profile.name })}
+            {scope}
+            {!editable && previewAllowed && <> {t("profileEditor.readOnlyPreview")}</>}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

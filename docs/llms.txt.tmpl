@@ -16,7 +16,7 @@
 ### Write a bridge in Go
 
 1. [Write a bridge]({{page "messengers/write-a-bridge.md#the-go-library"}}): The Go library, installed with `{{quote "docs/messengers/write-a-bridge.md" "go get github.com/muster-io/muster-bridge-go"}}`, and [The example bridge]({{page "messengers/write-a-bridge.md#the-example-bridge"}}), which {{quote "docs/messengers/write-a-bridge.md" "is built on the Go library and lives in its repository, in `examples/chat`"}}.
-2. [Render the structured layout]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}): {{quote "docs/messengers/write-a-bridge.md" "A bridge renders either `body` or `layout`, never both."}} {{quote "docs/messengers/write-a-bridge.md" "Render `body` whenever `layout` is absent."}} Go: `bridge.Layout`.
+2. [Render the structured layout]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}). {{quote "docs/messengers/write-a-bridge.md" "Use one representation per message."}} {{quote "docs/messengers/write-a-bridge.md" "Always support the complete `body`."}} For ordered blocks use `bridge.RenderBlocks` in a Go library that supports them.
 3. [Connect a messenger through a bridge]({{page "messengers/bridge.md"}}): the Bridge Connection and its Destinations, and [what Muster posts]({{page "messengers/bridge.md#what-muster-posts"}}).
 4. [Bridge protocol]({{page "reference/bridge-protocol.md"}}) and its specification, [`api/bridge.yaml`]({{spec "api/bridge.yaml"}}).
 5. The repository [muster-io/muster-bridge-go](https://github.com/muster-io/muster-bridge-go): its README is the library's guide, and its [AGENTS.md](https://github.com/muster-io/muster-bridge-go/blob/master/AGENTS.md) that of an agent changing the library.
@@ -25,7 +25,7 @@
 ### Write a bridge in Python
 
 1. [Write a bridge]({{page "messengers/write-a-bridge.md#the-python-library"}}): The Python library, installed in a virtual environment, `{{quote "docs/messengers/write-a-bridge.md" "python3 -m venv .venv && . .venv/bin/activate"}}`, with `{{quote "docs/messengers/write-a-bridge.md" "pip install muster-bridge"}}`. {{quote "docs/messengers/write-a-bridge.md" "Its versions stay `0.x` until Muster 1.0"}}.
-2. [Render the structured layout]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}): Python: `Layout` and `MessageInput`; render `body` whenever `layout` is absent.
+2. [Render the structured layout]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}). Use `Layout` and `MessageInput` in Python. Render `body` when `layout` is absent. For ordered blocks use `render_blocks` in a library that supports them.
 3. [Connect a messenger through a bridge]({{page "messengers/bridge.md"}}): the Bridge Connection and its Destinations, and [what Muster posts]({{page "messengers/bridge.md#what-muster-posts"}}).
 4. [Bridge protocol]({{page "reference/bridge-protocol.md"}}) and its specification, [`api/bridge.yaml`]({{spec "api/bridge.yaml"}}).
 5. The repository [muster-io/muster-bridge-python](https://github.com/muster-io/muster-bridge-python): its README is the library's guide, and its [AGENTS.md](https://github.com/muster-io/muster-bridge-python/blob/master/AGENTS.md) that of an agent changing the library.
@@ -100,6 +100,14 @@
 4. [Undelivered Mentions]({{page "concepts/mentions.md#undelivered-mentions"}}): a person without a linked account is left out, and Muster names them in the Timeline and in the warnings of the Destination.
 5. [Upgrading from 0.1]({{page "concepts/mentions.md#upgrading-from-01"}}): the 0.1 settings become entries with the same effect.
 6. Finished when the Destination page shows no warning for the people you expect to be mentioned, and a new Alert Group of the Team mentions its On-call ([Whom a message mentions]({{page "concepts/mentions.md#teams-and-the-on-call"}})).
+
+### Upgrade from Route layouts to Message profiles
+
+1. [Upgrade from 0.2.5]({{page "configure/message-profiles.md#upgrade-from-025"}}). Back up before the first migration and wait for automatic activation.
+2. [Make Detailed the default]({{page "configure/message-profiles.md#make-detailed-the-default"}}). Keep one Route on Compact and review which Routes will follow, pin or lose settings.
+3. [Open Alert Groups]({{page "configure/message-profiles.md#open-alert-groups"}}). {{quote "docs/configure/message-profiles.md" "Changing a profile, an assignment, the palette or exclusions affects future Alert Groups only."}} Check the [ambiguous legacy write]({{page "configure/message-profiles.md#when-an-old-api-write-is-ambiguous"}}) before changing a Labels block.
+4. Check [Bridge capabilities]({{page "messengers/write-a-bridge.md#render-the-structured-layout"}}) and [Terraform and OpenTofu]({{page "configure/message-profiles.md#terraform-and-opentofu"}}) for clients you use.
+5. Finished when [new Alert Groups]({{page "configure/message-profiles.md#verify-the-result-with-alerts"}}) use the chosen profiles and the earlier Alert Group still uses its own heading and Thread.
 
 ### Automate through the API
 

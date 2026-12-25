@@ -1479,11 +1479,70 @@ test("a Route move uses its displayed inherited order and omits channel addition
   });
 });
 
+test.each(["standalone", "Route"])(
+  "%s readers get one guide next to the page heading",
+  async (entry) => {
+    const route = entry === "Route" ? opsRoute : undefined;
+    await show({ route, directId: route?.id ?? operations.id });
+    await expect.element(tree()).toBeVisible();
+    const title = page.getByTestId("page-title");
+    await expect
+      .element(title.getByRole("heading", { level: 1 }))
+      .toHaveTextContent(route ? "Message layout · Route " + route.name : operations.name);
+    await expect
+      .element(title.getByRole("link", { name: "Guide: Message profiles (opens in a new tab)" }))
+      .toHaveAttribute("data-docs", "page.message_profiles");
+    expect(page.getByRole("link", { name: /^Guide: / }).elements()).toHaveLength(1);
+    await expect.element(save()).not.toBeInTheDocument();
+    const scope = page.getByTestId("profile-scope");
+    await expect
+      .element(scope)
+      .toHaveTextContent(
+        route
+          ? `Message settings on Route ${route.name} are read-only.`
+          : `The ${operations.name} profile is read-only.`,
+      );
+    await expect.element(scope).not.toMatchTextContent(/Save|Preview|test/);
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(scope)
+      .toHaveTextContent(
+        route
+          ? `Настройки сообщений на маршруте «${route.name}» доступны только для чтения.`
+          : `Профиль «${operations.name}» доступен только для чтения.`,
+      );
+    await expect.element(scope).not.toMatchTextContent(/Сохран|предпросмотр|проверку/);
+    expect(writes()).toEqual([]);
+  },
+);
+
+test.each(["before activation", "without permission"])(
+  "a direct Route link %s keeps its heading and explanation",
+  async (state) => {
+    const pending = state === "before activation";
+    await show({
+      route: opsRoute,
+      directId: opsRoute.id,
+      permissions: pending ? readers : ["routes:read"],
+      ready: !pending,
+    });
+    await expect
+      .element(page.getByText(pending ? /Message profiles are unavailable/ : /No access/))
+      .toBeVisible();
+    await expect
+      .element(page.getByTestId("page-title").getByRole("heading", { level: 1 }))
+      .toHaveTextContent("Message layout · Route " + opsRoute.name);
+    await expect.element(page.getByRole("link", { name: /^Guide: / })).not.toBeInTheDocument();
+    expect(calls.map((call) => call.path)).toEqual([routeUrl]);
+  },
+);
+
 test.each([false, null])(
   "ready=%s blocks all profile requests even on a direct link",
   async (ready) => {
     await show({ ready, permissions: testers });
     await expect.element(page.getByText(/Message profiles are unavailable/)).toBeVisible();
+    await expect.element(page.getByTestId("docs-link")).not.toBeInTheDocument();
     expect(calls).toEqual([]);
   },
 );
@@ -1497,6 +1556,7 @@ test("omission on a Route never implies inheritance", async () => {
 test("a direct link still requires profile read access", async () => {
   await show({ permissions: ["templates:preview", "routes:read", "routes:write"] });
   await expect.element(page.getByText("No access")).toBeVisible();
+  await expect.element(page.getByTestId("docs-link")).not.toBeInTheDocument();
   expect(calls).toEqual([]);
 });
 
@@ -1515,6 +1575,11 @@ test("a reader sees sources and fixed positions without preview, sample, save or
 test("read and preview alone allow an example, without a Route, real sample or Destination", async () => {
   await show({ permissions: [read, "templates:preview", "alerts:read", "destinations:test"] });
   await expect.element(page.getByTestId("profile-preview")).toBeVisible();
+  await expect
+    .element(page.getByTestId("profile-scope"))
+    .toHaveTextContent(
+      `The ${operations.name} profile is read-only. Preview shows how the message looks in the selected channel.`,
+    );
   await expect.element(page.getByLabelText("Preview on Route")).not.toBeInTheDocument();
   await expect.element(page.getByLabelText("Alert Group")).not.toBeInTheDocument();
   await expect.element(page.getByLabelText("Destination")).not.toBeInTheDocument();
@@ -1554,6 +1619,11 @@ test("target read access permits a preview, not a send", async () => {
   await page.getByLabelText("Destination").selectOptions(opsTarget.id);
   await expect.poll(() => calls.at(-1)?.body).toMatchObject({ destination_id: opsTarget.id });
   await expect.element(page.getByTestId("profile-preview")).toBeVisible();
+  await expect
+    .element(page.getByTestId("profile-scope"))
+    .toHaveTextContent(
+      `Message settings on Route ${opsRoute.name} are read-only. Preview shows how the message looks in the selected channel.`,
+    );
   await expect.element(sendButton()).not.toBeInTheDocument();
   expect(calls.some(({ path }) => path.includes("alert-groups"))).toBe(false);
   expect(writes()).toEqual([]);

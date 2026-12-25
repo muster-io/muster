@@ -11,7 +11,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useGetRoute } from "../api/gen/endpoints/routes/routes";
-import { RequirePermission } from "../components/app-shell";
+import { RequirePermission, useCan } from "../components/app-shell";
 import { PageTitle } from "../components/docs-link";
 import { MessageLayoutEditor, PAGE_TITLE_ID } from "../components/message-layout-editor";
 import { MessageProfileEditor } from "../components/message-profile-editor";
@@ -19,7 +19,7 @@ import { RouteProfileLink } from "../components/route-policy-message";
 import { Alert, AlertDescription } from "../components/ui/alert";
 import { buttonVariants } from "../components/ui/button";
 import { problemText } from "../lib/api";
-import { profileReadData } from "../lib/message-profiles";
+import { profileReadData, useMessageProfilesReady } from "../lib/message-profiles";
 
 export const Route = createFileRoute("/routes/$routeId_/message-layout")({
   staticData: { shell: true },
@@ -38,6 +38,8 @@ export function MessageLayoutPage({
   const { t } = useTranslation();
   const query = useGetRoute(routeId);
   const route = profile ? profileReadData(query) : query.data;
+  const ready = useMessageProfilesReady();
+  const canReadProfiles = useCan("message-profiles:read");
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex min-w-0 flex-col gap-2">
@@ -54,7 +56,13 @@ export function MessageLayoutPage({
             {route?.name ?? t("routes.edit.title")}
           </span>
         </Link>
-        <PageTitle docs="page.message_layout" id={PAGE_TITLE_ID}>
+        <PageTitle
+          docs={profile ? "page.message_profiles" : "page.message_layout"}
+          showGuide={
+            !profile || (ready === true && canReadProfiles && route?.message_profile !== undefined)
+          }
+          id={PAGE_TITLE_ID}
+        >
           {route === undefined
             ? t("routes.messageLayout.title")
             : t("routes.messageLayout.pageTitle", { name: route.name })}

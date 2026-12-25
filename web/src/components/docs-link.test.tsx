@@ -159,6 +159,8 @@ describe("PageTitle", () => {
     ],
     ["page.destination.webhook_events", "Outgoing webhook events", "События исходящего вебхука"],
     ["page.integrations", "Integrations", "Интеграции"],
+    ["page.message_profiles", "Message profiles", "Профили сообщений"],
+    ["page.message_layout", "Message layout", "Макет сообщения"],
   ] as const)("the Guide of %s is about %s", async (docs, english, russian) => {
     const screen = await renderIn(<PageTitle docs={docs}>Title</PageTitle>, session("latest"));
     await expect
@@ -175,6 +177,22 @@ describe("PageTitle", () => {
         }),
       )
       .toHaveTextContent("Руководство");
+  });
+
+  test("the Message profile and earlier layout guides keep the same release version", async () => {
+    const screen = await renderIn(
+      <>
+        <PageTitle docs="page.message_profiles">Detailed</PageTitle>
+        <PageTitle docs="page.message_layout">Message layout</PageTitle>
+      </>,
+      session("0.2"),
+    );
+    await expect
+      .element(screen.getByRole("link", { name: /^Guide: Message profiles / }))
+      .toHaveAttribute("href", DOCS_SITE + "/0.2/configure/message-profiles/");
+    await expect
+      .element(screen.getByRole("link", { name: /^Guide: Message layout / }))
+      .toHaveAttribute("href", DOCS_SITE + "/0.2/configure/messages-and-templates/#message-layout");
   });
 
   test("renders the h1 with its Guide link beside it", async () => {

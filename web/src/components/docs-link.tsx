@@ -85,6 +85,7 @@ const GUIDE_ABOUT = {
   "page.connection.slack": (t) => t("docs.guides.connection.slack"),
   "page.connection.bridge": (t) => t("docs.guides.connection.bridge"),
   "page.message_layout": (t) => t("docs.guides.messageLayout"),
+  "page.message_profiles": (t) => t("docs.guides.messageProfiles"),
   "page.notification_gateway": (t) => t("docs.guides.notificationGateway"),
   "page.destinations": (t) => t("docs.guides.destinations"),
   "page.destination.mattermost": (t) => t("docs.guides.destination.mattermost"),
@@ -126,10 +127,18 @@ export function PageLearnMore({ to }: { to: PageDocsKey }) {
 export interface PageTitleProps extends ComponentProps<"h1"> {
   /** The entry of docs-links.json of the page's guide; it also names what the guide is about. */
   docs: PageDocsKey;
+  /** Keep the heading when a page can show only its availability or access message. */
+  showGuide?: boolean;
 }
 
 /** The h1 of a page with the Guide link beside it; the link wraps under the title when the line is too narrow. */
-export function PageTitle({ docs, className, children, ...heading }: PageTitleProps) {
+export function PageTitle({
+  docs,
+  showGuide = true,
+  className,
+  children,
+  ...heading
+}: PageTitleProps) {
   const { t } = useTranslation();
   const about = GUIDE_ABOUT[docs](t);
   return (
@@ -140,7 +149,7 @@ export function PageTitle({ docs, className, children, ...heading }: PageTitlePr
       >
         {children}
       </h1>
-      <DocsLink to={docs} kind="guide" about={about} />
+      {showGuide && <DocsLink to={docs} kind="guide" about={about} />}
     </div>
   );
 }

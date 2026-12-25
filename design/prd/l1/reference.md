@@ -269,6 +269,8 @@ enrolment of a limited session, the page about a missing Permission, and empty s
 | Integrations, New Integration, an Integration and its edit form | `page.integrations` | `integrations/alertmanager.md` | S-108 |
 | Stored Snapshot | `page.stored_snapshot` | `concepts/snapshot-semantics.md` | S-108 |
 | Routes, New Route, a Route | `page.routes` | `concepts/routes-and-group-keys.md` | S-108 |
+| Organization → Message profiles, a Message profile, Route Message profile editor (`?profile=true`) | `page.message_profiles` | `configure/message-profiles.md` | S-283 |
+| Route → Message layout | `page.message_layout` | `configure/messages-and-templates.md#message-layout` | S-283 |
 | Connections, New Connection | `page.connections` | `messengers/index.md` | S-108 |
 | A Mattermost, Telegram, Slack or Bridge Connection | `page.connection.<type>` | `messengers/<type>.md` | S-108 |
 | Destinations, New Destination | `page.destinations` | `messengers/index.md#what-each-destination-type-can-do` | S-108 |

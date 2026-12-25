@@ -16,11 +16,13 @@ import { type Browser, type BrowserContext, type Page, expect, test } from "@pla
 import {
   type Api,
   adminApi,
+  chooseLanguage,
   expectNoHorizontalScroll,
   fakeIntegration,
   fam,
   freshCode,
   notify,
+  shot,
   signIn,
   signInAdmin,
   signInLocally,
@@ -619,3 +621,154 @@ test("no link outside an active, full session: sign-in, password setup, TOTP enr
   await expect(guide(viewer, "Routes")).toBeVisible();
   await viewerContext.close();
 });
+
+for (const language of ["en", "ru"] as const) {
+  test(
+    "the catalogue, both profile editors and the earlier layout open their own guide in " +
+      language,
+    async ({ page, context }) => {
+      test.setTimeout(120_000);
+      const ru = language === "ru";
+      const requests = await answerSite(context);
+      const csp = watchCsp(page);
+      if (ru) {
+        await signIn(page, "docs-admin-ru", "docs-admin-ru-1");
+        await page.goto("/profile");
+        const languageChoice = page.getByLabel(/^(Language|Язык)$/);
+        if ((await languageChoice.inputValue()) !== "ru") await chooseLanguage(page, "ru");
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      } else {
+        await signIn(page, "docs-viewer", "docs-viewer-1");
+      }
+      const profiles = ru ? "Профили сообщений" : "Message profiles";
+      const layout = ru ? "Макет сообщения" : "Message layout";
+      const routeTitle =
+        (ru ? "Макет сообщения · маршрут " : "Message layout · Route ") + "Default";
+      const label = ru ? "Руководство" : "Guide";
+      const suffix = ru ? " (откроется в новой вкладке)" : " (opens in a new tab)";
+      const routePath = "/routes/" + ids.route + "/message-layout";
+      for (const width of [1280, 360]) {
+        await page.setViewportSize({ width, height: 800 });
+        const check = async (name: string, heading: string, earlier = false) => {
+          const about = earlier ? layout : profiles;
+          const target =
+            DOCS +
+            (earlier
+              ? "configure/messages-and-templates/#message-layout"
+              : "configure/message-profiles/");
+          const title = page.getByTestId("page-title");
+          await expect(
+            title.getByRole("heading", { level: 1, name: heading, exact: true }),
+          ).toBeVisible();
+          const link = title.getByRole("link", {
+            name: label + ": " + about + suffix,
+            exact: true,
+          });
+          await expect(link).toHaveText(label);
+          await expect(link).toHaveAttribute("href", target);
+          await expect(link).toHaveAttribute("target", "_blank");
+          await expect(page.getByRole("link", { name: /^(Guide|Руководство): / })).toHaveCount(1);
+          await expectNoHorizontalScroll(page);
+          await shot(page, "guide-" + name + "-" + language + "-" + width);
+          expect(requests).toEqual([]);
+          const opened = context.waitForEvent("page");
+          await link.click();
+          const doc = await opened;
+          await expect(doc).toHaveURL(target);
+          await expect(doc.getByRole("heading", { name: "Documentation" })).toBeVisible();
+          expect(await doc.evaluate(() => window.opener)).toBeNull();
+          expect(requests.splice(0)).toEqual([{ url: target.split("#")[0], referer: undefined }]);
+          await doc.close();
+        };
+
+        await page.goto("/message-profiles");
+        await expect(page.getByRole("button", { name: "Detailed", exact: true })).toBeVisible();
+        await check("catalogue", profiles);
+        await page.getByRole("button", { name: "Detailed", exact: true }).click();
+        await page
+          .getByRole("link", { name: ru ? "Открыть профиль" : "Open profile", exact: true })
+          .click();
+        await expect(page.getByTestId("profile-editor")).toBeVisible();
+        await expect(page.getByTestId("profile-save")).toHaveCount(0);
+        const scope = page.getByTestId("profile-scope");
+        await expect(scope).toHaveText(
+          ru
+            ? "Профиль «Detailed» доступен только для чтения. В предпросмотре видно, как сообщение выглядит в выбранном канале."
+            : "The Detailed profile is read-only.",
+        );
+        await check("profile", "Detailed");
+        await page.goto(routePath + "?profile=true");
+        await expect(page.getByTestId("profile-editor")).toBeVisible();
+        if (ru) {
+          await expect(scope).toContainText(
+            "Сохранение изменит настройки только на маршруте «Default»",
+          );
+        } else {
+          await expect(page.getByTestId("profile-save")).toHaveCount(0);
+          await expect(scope).toHaveText("Message settings on Route Default are read-only.");
+        }
+        await check("route", routeTitle);
+        await page.goto(routePath);
+        await expect(page.getByTestId("layout-source")).toBeVisible();
+        await check("layout", routeTitle, true);
+      }
+      expect(csp).toEqual([]);
+    },
+  );
+}
+
+for (const state of ["before activation", "without profile read access"]) {
+  test(
+    state + " direct profile links explain why and the earlier layout keeps its guide",
+    async ({ page, context }) => {
+      const requests = await answerSite(context);
+      await signInAdmin(page);
+      await page.goto("/message-profiles");
+      await page.getByRole("button", { name: "Detailed", exact: true }).click();
+      const editor = await page
+        .getByRole("link", { name: "Open profile", exact: true })
+        .getAttribute("href");
+      if (!editor) throw new Error("Missing link to Detailed");
+      const pending = state === "before activation";
+      if (pending) {
+        await page.route("**/api/v1/me", async (route) => {
+          const response = await route.fetch();
+          const me: { message_profiles_ready?: boolean } = await response.json();
+          me.message_profiles_ready = false;
+          await route.fulfill({ response, json: me });
+        });
+      } else {
+        // Every built-in Role has profile read access. Narrow just this browser's session.
+        await page.route("**/api/v1/sessions/current", async (route) => {
+          const response = await route.fetch();
+          const session: { permissions: string[] } = await response.json();
+          session.permissions = session.permissions.filter((p) => p !== "message-profiles:read");
+          await route.fulfill({ response, json: session });
+        });
+      }
+      const path = "/routes/" + ids.route + "/message-layout";
+      for (const url of ["/message-profiles", editor, path + "?profile=true"]) {
+        await page.goto(url);
+        await expect(
+          page.getByText(pending ? /Message profiles are unavailable/ : /^No access$/),
+        ).toBeVisible();
+        await expect(guide(page, "Message profiles")).toHaveCount(0);
+      }
+      await expect(
+        page.getByRole("heading", {
+          level: 1,
+          name: "Message layout · Route Default",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await page.goto(path);
+      await expectGuide(
+        page,
+        "Message layout · Route Default",
+        "Message layout",
+        "configure/messages-and-templates/#message-layout",
+      );
+      expect(requests).toEqual([]);
+    },
+  );
+}
