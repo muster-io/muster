@@ -38,7 +38,10 @@ files_touched:
   - internal/fakes/fakeslack/messages.go
   - internal/fakes/fakeslack/fakeslack_test.go
   - test/e2e/mattermost_profile_test.go
+  - test/e2e/mention_kinds_test.go
+  - test/e2e/pages_test.go
   - test/e2e/slack_message_profiles_test.go
+  - test/e2e/slack_test.go
 acceptance:
   - "[C-44.FR-18, C-44.AC-18] A section at 3000 characters and a payload at 50 blocks fit. One unit above either limit triggers explained shortening and still produces a single valid message."
   - "[C-44.FR-30, C-44.FR-34, C-44.AC-18] Text resembling a mention stays literal, a resolved multiline Alert retains each strike, and hidden controls cannot be reintroduced by shortening or fallback."
@@ -98,6 +101,11 @@ Use `muster dev` with the [development fixtures](README.md#5-verification). Use 
    update and draft test. Keep the marker, link and per-line strikes when a lower priority block can be dropped.
    Run `TestSlack/deleted_root` and `TestSlackProfileReminder`. A Reminder names an unlinked Owner once
    in its notice and notification. Keep linked Mentions, different recipients and the Reminder’s controls.
+   In `TestMentionKinds` check that the three Slack Mentions occupy the first section of the Thread reply.
+   The notification starts with that same line, followed by the new Alert count and `handler: b`.
+   Check the exact Mention count in both decoded blocks and notification text.
+   In `TestPages` require one Page in the original Slack Thread with no broadcast. Check both sections
+   and the exact notification. The first line mentions Bob once. The chain line keeps his login inert.
 3. In `TestSlackMessageProfiles` preview and test boundary and over-budget Root drafts on the dev Slack Destination.
    Inspect `/_fake/requests` on port 18097 for the channel, marker, notification, blocks and buttons. Compare
    normalized content, the shortening explanation and a single accepted `chat.postMessage`. Press a test button

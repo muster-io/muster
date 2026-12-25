@@ -315,6 +315,34 @@ func count(events []string, event string) int {
 	return n
 }
 
+// Slack sees decoded strings, including a fallback or a nested field.
+// Counting raw JSON misses a Mention when the encoder escapes < as \u003c.
+func slackMentionCount(t *testing.T, raw json.RawMessage) int {
+	t.Helper()
+	var content any
+	if err := json.Unmarshal(raw, &content); err != nil {
+		t.Fatalf("decode Slack message: %v", err)
+	}
+	var count int
+	var visit func(any)
+	visit = func(value any) {
+		switch v := value.(type) {
+		case string:
+			count += strings.Count(v, "<!") + strings.Count(v, "<@")
+		case []any:
+			for _, item := range v {
+				visit(item)
+			}
+		case map[string]any:
+			for _, item := range v {
+				visit(item)
+			}
+		}
+	}
+	visit(content)
+	return count
+}
+
 // signedStrings are the strings of a JSON value that look like signed action ids.
 func signedStrings(v any) []string {
 	var out []string
