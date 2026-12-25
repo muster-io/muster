@@ -271,9 +271,15 @@ function scopeIssue(
         const context = { code: "compact_inherited", channel, source: source?.settings.format };
         if (field === "differences" && description) {
           const target = sources.find((entry) => entry.id === description.id);
-          if (!canChange(target, field, owner) && canChange(source, "enabled", owner))
+          // Prefer a setting over hiding either block. If the channel owns
+          // all four values, report the conflict without a misleading focus.
+          if (canChange(target, field, owner)) return { ...context, id: description.id, field };
+          if (canChange(source, "format", owner)) return { ...context, ...root };
+          if (canChange(source, "enabled", owner))
             return { ...context, id: alerts.id, field: "enabled" };
-          return { ...context, id: description.id, field };
+          if (canChange(target, "enabled", owner))
+            return { ...context, id: description.id, field: "enabled" };
+          return { ...context, code: "compact", id: "", field: "" };
         }
         return {
           ...context,

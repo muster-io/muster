@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import type { MessageProfileDraft } from "../api/gen/model";
 import { alerts, commonLabels, operations, opsRoute } from "../test/fixtures/message-profiles";
 import { ApiError } from "./api";
-import { editorDraft, moveBlock, type Settings } from "./message-profile-state";
+import { editorDraft, editSettings, moveBlock, type Settings } from "./message-profile-state";
 import { draftIssue, serverIssue, validateBlocks } from "./message-profile-validation";
 
 const id = alerts;
@@ -65,6 +65,64 @@ test("a shared Description is a correction target only if the channel inherits i
     id,
     field: "enabled",
   });
+});
+
+const descriptionId = "MB000000000050";
+const alertPins = [{}, { format: "a" }, { enabled: true }, { format: "a", enabled: true }];
+const textPins = [
+  {},
+  { differences: "per_alert" },
+  { enabled: true },
+  { differences: "per_alert", enabled: true },
+];
+
+test.each(alertPins.flatMap((row) => textPins.map((text) => ({ row, text }))))(
+  "the suggested edit resolves the conflict with Telegram pins %o",
+  ({ row, text }) => {
+    // Each pinned value differs from the common one. All combinations give
+    // Telegram the same effective A and visible per-Alert Description.
+    const blocks = [
+      list({ format: row.format ? "d" : "a", enabled: !row.enabled }),
+      {
+        id: descriptionId,
+        kind: "description",
+        settings: {
+          enabled: !text.enabled,
+          differences: text.differences ? "first" : "per_alert",
+          template: "Queue details",
+        },
+      },
+    ];
+    const changes = [
+      { id, settings: row },
+      { id: descriptionId, settings: text },
+    ];
+    const draft = { document: { blocks, profile_channels: { telegram: { changes } } } };
+    const issue = draftIssue(draft);
+    if (!issue) throw new Error("Missing compact format error");
+    if (row.format && row.enabled && text.differences && text.enabled) {
+      expect(issue).toMatchObject({ id: "", field: "", channel: "telegram", code: "compact" });
+      return;
+    }
+    if (row.format && row.enabled && text.differences)
+      expect(issue).toMatchObject({ id: descriptionId, field: "enabled" });
+    const fixes: Settings = { format: "d", differences: "first", enabled: false };
+    const fixed = editSettings(draft, false, issue.id, { [issue.field]: fixes[issue.field] });
+    expect(draftIssue(fixed)).toBeUndefined();
+  },
+);
+
+test("a Route can override the inherited format when its channel pins Description", () => {
+  const blocks = [
+    list({ format: "a" }),
+    { id: descriptionId, kind: "description", settings: { differences: "first" } },
+  ];
+  const changes = [{ id: descriptionId, settings: { differences: "per_alert", enabled: true } }];
+  const route = { ...opsRoute, message_profile: { route_channels: { telegram: { changes } } } };
+  const draft = { document: { blocks } };
+  expect(draftIssue(draft, route, "route")).toMatchObject({ id, field: "format" });
+  const fixed = editSettings(draft, true, id, { format: "d" });
+  expect(draftIssue(fixed, route, "route")).toBeUndefined();
 });
 
 test("a Thread Line pin redirects correction to format until the Route resets the pin", () => {

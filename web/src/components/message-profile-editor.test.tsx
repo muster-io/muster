@@ -415,6 +415,68 @@ test.each(["profile", "route"])(
 );
 
 test.each([true, false])(
+  "Telegram inherits only Description visibility with preview permission %s",
+  async (canPreview) => {
+    const heading = { id: "MB000000000011", kind: "heading", settings: {} };
+    const row = { id: alerts, kind: "alerts", settings: { format: "d" } };
+    const description = {
+      id: "MB000000000042",
+      kind: "description",
+      settings: { enabled: false, differences: "first", template: "Queue details" },
+    };
+    const blocks = [heading, row, description];
+    const changes = [
+      { id: alerts, settings: { format: "a", enabled: true } },
+      { id: description.id, settings: { differences: "per_alert" } },
+    ];
+    const profile = {
+      ...operations,
+      document: { blocks, profile_channels: { telegram: { changes } } },
+    };
+    const updated = {
+      ...profile.document,
+      blocks: [{ ...heading, settings: { show_number: false } }, row, description],
+    };
+    await show({
+      permissions: canPreview ? testers : editors,
+      profile,
+      respond: (path, method) => {
+        if (path === preview) return reply(200, profilePreview("Queue", blocks));
+        if (method === "PUT") return reply(200, { ...profile, document: updated, etag: '"4"' });
+        return undefined;
+      },
+    });
+    if (canPreview) await expect.element(output()).toBeVisible();
+    await property("Show Alert Group number").selectOptions("no");
+    await tree()
+      .getByRole("button", { name: /^Description/ })
+      .click();
+    const visible = property("Show block");
+    await visible.selectOptions("yes");
+    await expect.element(save()).toBeDisabled();
+    await expect.element(inlineIssue()).toMatchTextContent("Telegram · Profile channel · Format A");
+    await expect.element(property("When values differ")).toHaveValue("first");
+    await expect.element(property("When values differ")).toHaveAttribute("aria-invalid", "false");
+    await expect.element(property("Template")).toHaveValue("Queue details");
+    await alertsButton().click();
+    await page.getByRole("button", { name: "Check Description" }).click();
+    await expect.element(visible).toHaveFocus();
+    await expect.element(visible).toHaveAttribute("aria-invalid", "true");
+    expect(writes()).toEqual([]);
+    await visible.selectOptions("no");
+    await expect.element(visible).toHaveAttribute("aria-invalid", "false");
+    await expect.element(inlineIssue()).not.toBeInTheDocument();
+    if (canPreview) await expect.element(output()).toBeVisible();
+    await save().click();
+    await expect.element(page.getByText("Saved.")).toBeVisible();
+    expect(writes()).toEqual([
+      { method: "PUT", path: profileUrl, match: profile.etag, body: { document: updated } },
+    ]);
+    expect(calls.some((call) => call.path === preview)).toBe(canPreview);
+  },
+);
+
+test.each([true, false])(
   "Thread A prevents an incompatible save with preview permission %s",
   async (canPreview) => {
     const base = profileWithLabels();
