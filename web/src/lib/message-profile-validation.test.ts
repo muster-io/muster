@@ -67,6 +67,33 @@ test("a shared Description is a correction target only if the channel inherits i
   });
 });
 
+test("a Thread Line pin redirects correction to format until the Route resets the pin", () => {
+  const document = { blocks: [list({ format: "b" })] };
+  const local = { thread: { template: "one\ntwo" } };
+  expect(draftIssue({ document, local }, opsRoute, "route")).toMatchObject({
+    id,
+    field: "format",
+    thread: true,
+    source: "route",
+  });
+  const reset = { ...local, reset_thread: ["template"] };
+  expect(draftIssue({ document, local: reset }, opsRoute, "route")).toBeUndefined();
+});
+
+test("a channel priority pin leaves the shared label selection editable", () => {
+  const blocks = [list({ format: "d", labels: "selected", label_priority: ["pod"] })];
+  const settings = { format: "a", label_priority: ["pod", "instance"] };
+  const telegram = { changes: [{ id, settings }] };
+  const document = { blocks, profile_channels: { telegram } };
+  expect(draftIssue({ document })).toMatchObject({ id, field: "labels", channel: "telegram" });
+  const route = { ...opsRoute, message_profile: { route_channels: { telegram } } };
+  expect(draftIssue({ document: { blocks } }, route, "route")).toMatchObject({
+    id,
+    field: "labels",
+    channel: "telegram",
+  });
+});
+
 test("a sparse override can invalidate just one channel", () => {
   const document = { blocks: [list({ labels: ["pod", "instance"] })] };
   const changes = [{ id, settings: { format: "a" } }];

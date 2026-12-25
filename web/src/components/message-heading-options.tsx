@@ -72,11 +72,10 @@ export function MessageHeadingOptions() {
   return (
     <>
       {!custom && (
-        <>
-          <TextSetting name="source" label={t("blockOptions.annotation")} fallback={block.kind} />
-          <Differences />
-        </>
+        <TextSetting name="source" label={t("blockOptions.annotation")} fallback={block.kind} />
       )}
+      {/* Format A checks per-Alert Description even when a template supplies the text. */}
+      {(!custom || block.kind === "description") && <Differences />}
       <Flag name="bold" label={t("blockOptions.bold")} fallback={false} />
       <NumberSetting
         name="limit"

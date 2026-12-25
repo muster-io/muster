@@ -259,6 +259,82 @@ test.each(["profile", "route"])(
   },
 );
 
+for (const canPreview of [true, false]) {
+  test.each([
+    {
+      pin: "Telegram",
+      overrides: {
+        profile_channels: {
+          telegram: { changes: [{ id: alerts, settings: { template: "one\ntwo" } }] },
+        },
+      },
+      field: "Alert format",
+      ignored: "Alert line template",
+      invalid: "a",
+      valid: "d",
+      message: "Telegram · Profile channel · Formats A and B",
+    },
+    {
+      pin: "Thread",
+      overrides: { thread: { format: "a", label_priority: ["pod", "instance"] } },
+      field: "Labels per Alert",
+      ignored: "Preferred label names",
+      invalid: "selected",
+      valid: "distinguishing",
+      message: "Thread · Format A",
+    },
+  ])(
+    "a $pin pin directs focus to $field with preview permission " + canPreview,
+    async ({ overrides, field, ignored, invalid, valid, message }) => {
+      const settings = {
+        format: "d",
+        template: "common",
+        labels: "distinguishing",
+        label_priority: ["pod"],
+      };
+      const blocks = operations.document.blocks.map((block) =>
+        block.id === alerts ? { ...block, settings } : block,
+      );
+      const profile = { ...operations, document: { blocks, ...overrides } };
+      const updated = {
+        ...overrides,
+        blocks: blocks.map((block) =>
+          block.id === alerts ? { ...block, settings: { ...settings, limit: 7 } } : block,
+        ),
+      };
+      await show({
+        permissions: canPreview ? testers : editors,
+        profile,
+        respond: (_path, method) =>
+          method === "PUT" ? reply(200, { ...profile, document: updated, etag: '"4"' }) : undefined,
+      });
+      if (canPreview) await expect.element(output()).toBeVisible();
+      await alertsButton().click();
+      await property("Alert limit").fill("7");
+      await property(field).selectOptions(invalid);
+      await expect.element(inlineIssue()).toMatchTextContent(message);
+      await expect.element(property(ignored)).toHaveAttribute("aria-invalid", "false");
+      await expect.element(property(field)).toHaveAttribute("aria-invalid", "true");
+      await expect.element(output()).not.toBeInTheDocument();
+      await expect.element(save()).toBeDisabled();
+      await tree().getByRole("button", { name: "Heading" }).click();
+      await page.getByRole("button", { name: "Check Alerts" }).click();
+      await expect.element(property(field)).toHaveFocus();
+      expect(writes()).toEqual([]);
+      await property(field).selectOptions(valid);
+      await expect.element(inlineIssue()).not.toBeInTheDocument();
+      await expect.element(property(field)).toHaveAttribute("aria-invalid", "false");
+      if (canPreview) await expect.element(output()).toBeVisible();
+      await save().click();
+      await expect.element(page.getByText("Saved.")).toBeVisible();
+      expect(writes()).toEqual([
+        { method: "PUT", path: profileUrl, match: profile.etag, body: { document: updated } },
+      ]);
+      expect(calls.some((call) => call.path === preview)).toBe(canPreview);
+    },
+  );
+}
+
 test.each(["profile", "route"])(
   "a Telegram-only Description on the %s points back to Show block without preview access",
   async (owner) => {

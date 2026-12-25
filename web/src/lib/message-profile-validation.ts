@@ -9,6 +9,7 @@ import type {
   MessageProfileDraft,
   ProfileLayer,
   ProfileOverride,
+  ProfileSources,
   Route,
 } from "../api/gen/model";
 import { PreviewMessageProfileBody } from "../api/gen/zod/message-profiles/message-profiles.zod";
@@ -235,6 +236,23 @@ function canChange(source: BlockSource | undefined, field: string, owner: Profil
   return owner === "route" ? origin !== "route_channel" : !origin || origin === owner;
 }
 
+// A pinned value ignores edits to the corresponding common input. In that
+// case point to the other side of the conflict, following Thread pins too.
+function alertCorrection(
+  field: string,
+  source: BlockSource | undefined,
+  owner: ProfileLayer,
+  pins?: ProfileSources,
+) {
+  const editable = (key: string) => !pins?.[key] && canChange(source, key, owner);
+  if (editable(field)) return field;
+  if (field === "label_priority" && editable("labels")) return "labels";
+  if (editable("format")) return "format";
+  // A Thread has its own visibility, independent of the Root list.
+  if (!pins && editable("enabled")) return "enabled";
+  return field;
+}
+
 function scopeIssue(
   draft: EditorDraft,
   owner: ProfileLayer,
@@ -250,22 +268,26 @@ function scopeIssue(
       const description = perAlertDescription(blocks);
       const field = compactConflict(alerts.settings, description);
       if (field) {
-        const target = field === "differences" && description ? description : alerts;
-        const conflict = sources.find((entry) => entry.id === target.id);
-        const visibility =
-          !canChange(conflict, field, owner) && canChange(source, "enabled", owner);
+        const context = { code: "compact_inherited", channel, source: source?.settings.format };
+        if (field === "differences" && description) {
+          const target = sources.find((entry) => entry.id === description.id);
+          if (!canChange(target, field, owner) && canChange(source, "enabled", owner))
+            return { ...context, id: alerts.id, field: "enabled" };
+          return { ...context, id: description.id, field };
+        }
         return {
-          id: visibility ? alerts.id : target.id,
-          field: visibility ? "enabled" : field,
-          code: "compact_inherited",
-          channel,
-          source: source?.settings.format,
+          ...context,
+          id: alerts.id,
+          field: alertCorrection(field, source, owner),
         };
       }
     }
-    return channel
+    const correction =
+      root.code === "line" ? alertCorrection(root.field, source, owner) : root.field;
+    return channel || correction !== root.field
       ? {
           ...root,
+          field: correction,
           channel,
           source: sources.find((entry) => entry.id === root.id)?.settings[root.field],
         }
@@ -278,6 +300,10 @@ function scopeIssue(
   if (issue)
     return {
       ...issue,
+      field:
+        issue.code === "line"
+          ? alertCorrection(issue.field, source, owner, thread.sources)
+          : issue.field,
       thread: true,
       channel,
       source: thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field],
@@ -294,7 +320,7 @@ function scopeIssue(
     thread: true,
     channel,
     source: origin,
-    field: inherited ? field : "format",
+    field: inherited ? alertCorrection(field, source, owner, thread.sources) : "format",
     code: inherited ? "compact_inherited" : "compact",
   };
 }

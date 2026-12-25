@@ -432,3 +432,69 @@ for (const explicit of [true, false]) {
     },
   );
 }
+
+test("a Route can correct per-Alert Description without replacing its template", async ({
+  page,
+}) => {
+  const before = await admin.call<MessageProfile>("GET", profilePath());
+  const description = before.document.blocks.find((block) => block.kind === "description");
+  const alerts = before.document.blocks.find((block) => block.kind === "alerts");
+  if (!description || !alerts) throw new Error("Missing Description or Alerts");
+  const template = "Queue details";
+  const settings = { enabled: false, differences: "per_alert", template };
+  const blocks = before.document.blocks.map((block) => {
+    if (block.id === description.id) return { ...block, settings };
+    if (block.id === alerts.id) return { ...block, settings: { format: "a" } };
+    return block;
+  });
+  await admin.call(
+    "PUT",
+    profilePath(),
+    { document: { ...before.document, blocks } },
+    { "If-Match": before.etag },
+  );
+  const profile = await admin.call<MessageProfile>("GET", profilePath());
+  const route = await admin.call<Route>("GET", routePath());
+  const changes = route.message_profile?.route_override?.changes ?? [];
+  const pin = changes.find((change) => change.id === alerts.id);
+  await signInAdmin(page);
+  await open(page, true);
+  const writes = edits(page);
+  await tree(page).getByRole("button", { name: "Alerts" }).click();
+  if (pin?.settings?.format) {
+    await panel(page).getByRole("button", { name: "Reset Alert format" }).click();
+    delete pin.settings.format;
+  }
+  await expect(field(page, "Alert format")).toHaveValue("a");
+  await tree(page).getByRole("button", { name: "Description" }).click();
+  await field(page, "Show block").selectOption("yes");
+  await expect(save(page)).toBeDisabled();
+  await page.getByRole("button", { name: "Check Description" }).click();
+  const differences = field(page, "When values differ");
+  await expect(differences).toBeFocused();
+  await expect(differences).toHaveAttribute("aria-invalid", "true");
+  await expect(differences).toHaveAccessibleDescription(/Format A needs one label/);
+  await expect(field(page, "Template")).toHaveValue(template);
+  expect(writes).toEqual([]);
+  await differences.selectOption("first");
+  await expect(differences).toHaveAttribute("aria-invalid", "false");
+  const rendered = output(page).getByRole("button", { name: "Description", exact: true });
+  await expect(rendered).toHaveText(template);
+  await save(page).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  const expected = [
+    ...changes,
+    { id: description.id, settings: { enabled: true, differences: "first" } },
+  ];
+  expect(writes[0]?.postDataJSON()).toMatchObject({
+    message_profile: { route_override: { changes: expected } },
+  });
+  const saved = await admin.call<Route>("GET", routePath());
+  expect(saved.message_profile?.route_override?.changes).toEqual(expected);
+  expect((await admin.call<MessageProfile>("GET", profilePath())).etag).toBe(profile.etag);
+  await page.reload();
+  await tree(page).getByRole("button", { name: "Description" }).click();
+  await expect(differences).toHaveValue("first");
+  await expect(field(page, "Template")).toHaveValue(template);
+});
