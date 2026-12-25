@@ -17,12 +17,12 @@ export interface MessageProfileUpgradeStatus {
      */
   dirty_sources: number;
   /**
-     * Live replicas without support for this transition.
+     * Live replicas with support below 2, including backfill-only replicas.
      * @minimum 0
      */
   legacy_replicas: number;
   /**
-     * One during the initial or last removed replica's safety interval.
+     * One while waiting for initial support 2 or for the safety interval after an earlier replica.
      * @minimum 0
      * @maximum 1
      */

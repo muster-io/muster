@@ -308,6 +308,13 @@ func TestRouteLegacyEditsAtCommit(t *testing.T) {
 	}
 }
 
+// CanShowProfileFields checks the original Information list before the
+// compatibility view can skip unsupported fields or substitute a fallback.
+func (l MessageLayout) CanShowProfileFields(names []string) bool {
+	l.Fields = layoutFields(names)
+	return len(l.Fields) == len(names) && l.Validate() == nil
+}
+
 func TestProfileInformationLayoutCompatibility(t *testing.T) {
 	ten := []string{"severity", "route", "teams", "started_at", "firing_total", "label:pod", "label:node", "label:zone", "label:app-name", "label:k8s.app"}
 	for _, tc := range []struct {

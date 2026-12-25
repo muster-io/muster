@@ -66,7 +66,7 @@ func (s *Server) GetSystemStatus(ctx context.Context, _ gen.GetSystemStatusReque
 	if err != nil {
 		return nil, err
 	}
-	if s.messageProfiles != nil && id.Can(auth.Permission(gen.RoutesRead)) && id.Can(auth.Permission(gen.MessageProfilesRead)) && id.Can(auth.Permission(gen.AlertGroupsRead)) {
+	if id.Can(auth.Permission(gen.RoutesRead)) && id.Can(auth.Permission(gen.MessageProfilesRead)) && id.Can(auth.Permission(gen.AlertGroupsRead)) && s.requireProfiles(ctx) == nil {
 		failures := []gen.ProfileTemplateFailure{}
 		for _, e := range st.TemplateErrors {
 			for _, f := range e.Failures {

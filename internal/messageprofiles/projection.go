@@ -988,67 +988,6 @@ func compactOrder(r Resolved, ids []string, layer Override) []string {
 	return append(slices.Clip(ids), line.ID)
 }
 
-// CanProjectCompact is the temporary delivery boundary before S-276.
-// The old layout accepts only Compact's blocks and the fields its editor
-// can change. Check the frozen channel, never the availability of a URL.
-func (c Channel) CanProjectCompact(canShowFields func([]string) bool) bool {
-	if len(c.Blocks) != len(compactRoot.Blocks) {
-		return false
-	}
-	// C-38 moves only Information, the text pair, Labels and Alerts.
-	// Its link line always follows all four, including a group rule
-	// when no Alert row has a URL. Disabled Annotations have no output.
-	seenLinks := false
-	for _, b := range c.Blocks {
-		switch b.Kind {
-		case "links":
-			seenLinks = true
-		case "information", "summary", "description", "labels", "alerts":
-			if seenLinks {
-				return false
-			}
-		}
-	}
-	for _, original := range compactRoot.Blocks {
-		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == original.Kind })
-		if i < 0 || original.Kind == "summary" && (i+1 == len(c.Blocks) || c.Blocks[i+1].Kind != "description") {
-			return false
-		}
-		settings := c.Blocks[i].Settings
-		for key, value := range original.Settings {
-			switch (slot{original.Kind, key}) {
-			case slots[fieldsField]:
-				fields, ok := stringList(settings[key])
-				if !ok || !canShowFields(fields) {
-					return false
-				}
-			case slots[limitField], slot{"links", "rules"}, slot{"buttons", "enabled"}:
-				// The pinned limit, selected rule IDs and button flag
-				// are applied independently in the preceding layout.
-			default:
-				if settings[key] != value {
-					return false
-				}
-			}
-		}
-		for key := range settings {
-			if _, ok := original.Settings[key]; !ok && !isLegacySetting(slot{original.Kind, key}) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func isLegacySetting(s slot) bool {
-	for _, editable := range slots {
-		if editable == s {
-			return true
-		}
-	}
-	return false
-}
-
 func (c *Channel) applyOrder(r Resolved, ids []string) error {
 	if c.LinkPosition == nil {
 		// Older pins can still retain their original non-trailing position.

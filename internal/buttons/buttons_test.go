@@ -431,3 +431,37 @@ func TestCallActionData(t *testing.T) {
 		t.Errorf("a Root message's action id %q, %v", root, err)
 	}
 }
+
+func TestRootSnoozeRevision(t *testing.T) {
+	k := active(t, 'a')
+	a := buttons.Action{Subject: buttons.SubjectRoot, PublicID: "AGK7M3QX9P2RTA", Command: buttons.CommandSnooze, Argument: buttons.ArgumentWeekStart}
+	for _, rev := range []uint64{0, 1, 1 << 62} {
+		a.Revision = rev
+		id, key, err := buttons.Sign(k, a)
+		if err != nil || len(id) > buttons.MaxLen || !buttons.LooksSigned(id) || buttons.LooksDirect(id) {
+			t.Fatalf("revision %d length %d: %v", rev, len(id), err)
+		}
+		raw, _ := base64.RawURLEncoding.DecodeString(id)
+		if rev == 0 && (raw[0] != 1 || len(id) != 51) || rev != 0 && (raw[0] != 2 || len(id) != 62) {
+			t.Fatalf("wrong encoding for revision %d", rev)
+		}
+		if got, err := buttons.Verify(k, id, key); err != nil || got != a {
+			t.Fatalf("revision %d round trip: %+v %v", rev, got, err)
+		}
+		if rev != 0 {
+			raw[macAt+7] ^= 1
+			if _, err := buttons.Verify(k, base64.RawURLEncoding.EncodeToString(raw), ""); !errors.Is(err, buttons.ErrInvalid) {
+				t.Fatalf("changed signed revision: %v", err)
+			}
+		}
+	}
+	for _, subject := range []buttons.Subject{buttons.SubjectDirect, buttons.SubjectCall, buttons.SubjectTest, buttons.SubjectReply, buttons.SubjectRoot} {
+		a.Subject = subject
+		if subject == buttons.SubjectRoot {
+			a.Command = buttons.CommandAcknowledge
+		}
+		if _, _, err := buttons.Sign(k, a); !errors.Is(err, buttons.ErrInvalid) {
+			t.Errorf("accepted revision on %+v", a)
+		}
+	}
+}

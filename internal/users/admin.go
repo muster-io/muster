@@ -23,6 +23,7 @@ import (
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/publicid"
 	"github.com/muster-io/muster/internal/users/dbgen"
 )
@@ -124,7 +125,7 @@ type pgAdminStore struct {
 }
 
 func (s pgAdminStore) InTx(ctx context.Context, f func(AdminQueries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(adminQueriesOver(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(adminQueriesOver(tx)) })
 }
 
 // The reasons of the release of an Owner, as OwnerReleaser takes them (C-03.FR-13).

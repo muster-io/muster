@@ -13,8 +13,8 @@ files_touched:
   - internal/api/server_test.go
   - design/db/schema.md
   - internal/db/migrate_test.go
-  - internal/db/migrations/0095_test_destinations.up.sql
-  - internal/db/migrations/0095_test_destinations.down.sql
+  - internal/db/migrations/0096_test_destinations.up.sql
+  - internal/db/migrations/0096_test_destinations.down.sql
   - internal/runtime/runtime.go
   - internal/api/server.go
   - design/prd/l1/defaults.md

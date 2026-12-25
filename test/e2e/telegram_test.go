@@ -140,7 +140,15 @@ func problemDetail(t *testing.T, a answer) string {
 // F-012), the Broken probe (C-14.AC-12), no token anywhere (C-14.AC-7), muster doctor (C-02.FR-14) and the best-effort
 // deleteWebhook of a deleted Connection.
 func TestTelegram(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkTelegram(t, Start(t, DevProcess), true)
+}
+
+func TestTelegramLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkTelegram)
+}
+
+func checkTelegram(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newTGD(t, h, r)
 
@@ -189,12 +197,17 @@ func TestTelegram(t *testing.T) {
 	g := e.groupOf("a")
 	eventually(t, "the channel post", func() bool { return len(e.messages(faketelegram.ChannelID)) == 1 })
 	post := e.messages(faketelegram.ChannelID)[0]
+	layoutOK := strings.Contains(post.Text, "</a></b> — 🔴 Firing\n") &&
+		strings.Contains(post.Text, "\nSeverity: info\nRoute: tg\nStarted: ") &&
+		strings.Contains(post.Text, "\n@\u200bchannel &lt;b&gt;x&lt;/b&gt;\ncluster=a · team=tg\n") &&
+		strings.HasSuffix(post.Text, ">Open in Muster</a>")
+	if active {
+		heading := fmt.Sprintf("🔴 <a href=\"%s/alert-groups/%s\">#%d CertExpiry</a>", devmode.PublicURL, g, e.number(g))
+		layoutOK = post.Text == heading+"\n@\u200bchannel &lt;b&gt;x&lt;/b&gt;\n"+e.compactStarted(g)+"\ncluster: a · team: tg"
+	}
 	if post.ParseMode != "HTML" || strings.Contains(post.Text, "<blockquote") ||
 		strings.Contains(post.Text, "<table") || strings.Contains(post.Text, "<pre>") ||
-		!strings.Contains(post.Text, "</a></b> — 🔴 Firing\n") ||
-		!strings.Contains(post.Text, "\nSeverity: info\nRoute: tg\nStarted: ") ||
-		!strings.Contains(post.Text, "\n@\u200bchannel &lt;b&gt;x&lt;/b&gt;\ncluster=a · team=tg\n") ||
-		post.DisableNotification || !strings.HasSuffix(post.Text, ">Open in Muster</a>") {
+		post.DisableNotification || !layoutOK {
 		t.Errorf("post %+v\n%s", post, post.Text)
 	}
 	t.Logf("keyboard %v", buttons(t, post.ReplyMarkup))

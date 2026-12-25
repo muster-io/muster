@@ -21,6 +21,7 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
+    AND EXISTS (SELECT FROM message_profile_upgrade u WHERE u.org_id = @org_id AND u.phase = 'active')
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = @org_id AND r.deleted_at IS NULL
@@ -48,9 +49,16 @@ SELECT r.id, r.public_id, r.name, r.description, r.position, r.is_default, r.min
 FROM routes r
 JOIN organizations org ON org.id = r.org_id
 LEFT JOIN message_profiles mp ON mp.org_id = r.org_id AND mp.id = coalesce(r.message_profile_id, org.default_message_profile_id)
+    AND EXISTS (SELECT FROM message_profile_upgrade u WHERE u.org_id = @org_id AND u.phase = 'active')
 LEFT JOIN storms s ON s.org_id = r.org_id AND s.route_id = r.id AND s.ended_at IS NULL
 LEFT JOIN teams t ON t.org_id = r.org_id AND t.id = r.owning_team_id
 WHERE r.org_id = @org_id AND r.public_id = @public_id AND r.deleted_at IS NULL;
+
+-- name: LockRoutePresentation :one
+-- Before reading the old fields for an update, order the choice of writer
+-- with activation. The next statement reads the matching Route projection.
+SELECT (phase = 'active')::boolean FROM message_profile_upgrade
+WHERE org_id = @org_id FOR KEY SHARE;
 
 -- LockRoute locks a Route that is not deleted for a change; the lock leaves the key alone, so that routing, whose
 -- foreign key check on alerts.route_id takes a key share lock, never waits for it.

@@ -14,6 +14,16 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles/dbgen"
 )
 
+// Ready reads only the committed phase. It never counts the queue or
+// reveals the upgrade status to an ordinary caller.
+func (s *Service) Ready(ctx context.Context) (bool, error) {
+	ready, err := s.store.ProfilesReady(ctx, s.orgID)
+	if err != nil {
+		return false, fmt.Errorf("read Message profile readiness: %w", err)
+	}
+	return ready, nil
+}
+
 // UpgradeStatus is an operator's view. No source identifiers or contents
 // leave the Organization. Counts alone never authorize activation.
 type UpgradeStatus struct {

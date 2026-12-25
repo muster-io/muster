@@ -107,6 +107,14 @@ func offsetAt(t time.Time, loc *time.Location) int {
 	return off
 }
 
+// SnoozeCalendar is the Organization fallback saved for a group message.
+// The User's current profile time zone still takes precedence.
+type SnoozeCalendar struct {
+	TimeZone     string `json:"time_zone"`
+	WorkdayStart string `json:"workday_start"`
+	WeekStart    string `json:"week_start"`
+}
+
 // PresetEnd is the end a Snooze with the Snooze preset would set now.
 type PresetEnd struct {
 	Preset SnoozePreset
@@ -136,7 +144,7 @@ func (s *Service) SnoozePresets(ctx context.Context, c Caller, timeZone string) 
 		}
 		requested = &timeZone
 	}
-	b, err := s.readPresetBasis(ctx, c, requested)
+	b, err := s.readPresetBasis(ctx, c, requested, nil)
 	if err != nil {
 		return PresetList{}, err
 	}
@@ -157,7 +165,7 @@ func (s *Service) resolveEnd(ctx context.Context, c Caller, e *SnoozeEnd) (*Snoo
 	if e == nil || e.Preset == "" {
 		return e, nil
 	}
-	b, err := s.readPresetBasis(ctx, c, e.TimeZone)
+	b, err := s.readPresetBasis(ctx, c, e.TimeZone, e.Calendar)
 	if err != nil {
 		return nil, err
 	}
@@ -184,10 +192,16 @@ type presetBasis struct {
 // readPresetBasis reads what the Snooze presets of the caller c are computed from (C-10.FR-17): the time zone is
 // timeZone, checked already, when the request names one, else the profile time zone of the User c acts as — a
 // Personal access token acts as its owner — else the Organization's, which a Service account always takes.
-func (s *Service) readPresetBasis(ctx context.Context, c Caller, timeZone *string) (presetBasis, error) {
-	settings, err := s.store.GetListSettings(ctx, s.orgID)
-	if err != nil {
-		return presetBasis{}, fmt.Errorf("read the snooze preset settings: %w", err)
+func (s *Service) readPresetBasis(ctx context.Context, c Caller, timeZone *string, calendar *SnoozeCalendar) (presetBasis, error) {
+	var settings dbgen.GetListSettingsRow
+	var err error
+	if calendar == nil {
+		settings, err = s.store.GetListSettings(ctx, s.orgID)
+		if err != nil {
+			return presetBasis{}, fmt.Errorf("read the snooze preset settings: %w", err)
+		}
+	} else {
+		settings.TimeZone, settings.WorkdayStart, settings.WeekStart = calendar.TimeZone, calendar.WorkdayStart, calendar.WeekStart
 	}
 	var zone string
 	switch {

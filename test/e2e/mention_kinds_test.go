@@ -43,7 +43,15 @@ func (m mentionKind) String() string {
 // bridge declares no group mentions and no here, and its next envelope carries the person alone, with no kind; the
 // Slack app loses usergroups:read, and its next message carries <!here> and no <!subteam^…>.
 func TestMentionKinds(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkMentionKinds(t, Start(t, DevProcess), true)
+}
+
+func TestMentionKindsLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkMentionKinds)
+}
+
+func checkMentionKinds(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := newBRD(t, h, r)
 	conns := map[string]string{}
@@ -105,7 +113,12 @@ func TestMentionKinds(t *testing.T) {
 		decode(t, call(t, http.MethodGet, fsl+"/messages?app="+fakeslack.AppA+"&channel="+fakeslack.ChannelAlerts,
 			""), &all)
 		for _, m := range all {
-			if strings.Contains(m.Text, " "+title+" ") || strings.HasSuffix(m.Text, " "+title) {
+			match := strings.Contains(m.Text, " "+title+" ") || strings.HasSuffix(m.Text, " "+title)
+			if active {
+				first, _, _ := strings.Cut(m.Text, "\n")
+				match = strings.HasSuffix(first, " "+title+">")
+			}
+			if match {
 				return m, true
 			}
 		}
@@ -123,6 +136,13 @@ func TestMentionKinds(t *testing.T) {
 			return ""
 		}
 		return bs[0].Text.Text
+	}
+	compactMentions := func(m fakeslack.Message, cluster, title, mentions string) bool {
+		group := e.groupOf(cluster)
+		top := fmt.Sprintf("🔴 <%s/alert-groups/%s|#%d %s>\n%s", devmode.PublicURL, group, e.number(group), title, mentions)
+		return topText(m.Blocks) == top && strings.HasPrefix(m.Text, top+"\n") &&
+			strings.Count(m.Text, "<!") == strings.Count(mentions, "<!") && !strings.Contains(m.Text, "<@") &&
+			slackMentionCount(t, m.Blocks) == strings.Count(mentions, "<!")
 	}
 	kindsOf := func(raw json.RawMessage) string {
 		var list []mentionKind
@@ -166,12 +186,16 @@ func TestMentionKinds(t *testing.T) {
 			root, ok = slackRoot("QueueBacklog")
 			return ok
 		})
-		if !strings.HasSuffix(root.Text, " QueueBacklog "+slackLine) ||
-			!strings.HasSuffix(topText(root.Blocks), "QueueBacklog\n"+slackLine) {
+		ok := strings.HasSuffix(root.Text, " QueueBacklog "+slackLine) &&
+			strings.HasSuffix(topText(root.Blocks), "QueueBacklog\n"+slackLine)
+		if active {
+			ok = compactMentions(root, "c1", "QueueBacklog", slackLine)
+		}
+		if !ok {
 			t.Errorf("slack root = %q, top %q", root.Text, topText(root.Blocks))
 		}
-		if strings.Contains(string(root.Attachments), "<!") || strings.Contains(root.Text+string(root.Blocks),
-			"<!everyone") {
+		if slackMentionCount(t, root.Attachments) != 0 || slackMentionCount(t, root.Blocks) != 3 ||
+			strings.Contains(root.Text+topText(root.Blocks), "<!everyone") {
 			t.Errorf("slack root mentions elsewhere: %s %s", root.Blocks, root.Attachments)
 		}
 		var m map[string]any
@@ -202,13 +226,17 @@ func TestMentionKinds(t *testing.T) {
 			reply = root.Replies[len(root.Replies)-1]
 			return true
 		})
-		var blocks []slackBlock
-		if err := json.Unmarshal(reply.Blocks, &blocks); err != nil || len(blocks) == 0 || blocks[0].Type != "section" ||
-			blocks[0].Text == nil || blocks[0].Text.Type != "mrkdwn" || blocks[0].Text.Text != slackLine ||
-			!strings.HasPrefix(reply.Text, slackLine+"\nNew alerts (1):\n") ||
-			!strings.Contains(reply.Text, "handler: b") || !strings.Contains(string(reply.Blocks), "handler: b") ||
-			strings.Count(reply.Text, "<!") != 3 || strings.Contains(reply.Text, "<@") || slackMentionCount(t, reply.Blocks) != 3 {
-			t.Errorf("slack reply = %q, blocks %s", reply.Text, reply.Blocks)
+		if active {
+			var blocks []slackBlock
+			if err := json.Unmarshal(reply.Blocks, &blocks); err != nil || len(blocks) == 0 || blocks[0].Type != "section" ||
+				blocks[0].Text == nil || blocks[0].Text.Type != "mrkdwn" || blocks[0].Text.Text != slackLine ||
+				!strings.HasPrefix(reply.Text, slackLine+"\nNew alerts (1):\n") ||
+				!strings.Contains(reply.Text, "handler: b") || !strings.Contains(string(reply.Blocks), "handler: b") ||
+				strings.Count(reply.Text, "<!") != 3 || strings.Contains(reply.Text, "<@") || slackMentionCount(t, reply.Blocks) != 3 {
+				t.Errorf("slack reply = %q, blocks %s", reply.Text, reply.Blocks)
+			}
+		} else if !strings.HasPrefix(topText(reply.Blocks), slackLine+"\n") || !strings.HasSuffix(reply.Text, slackLine) {
+			t.Errorf("slack reply = %q, section %q", reply.Text, topText(reply.Blocks))
 		}
 		var input map[string]any
 		eventually(t, "the bridge thread reply", func() bool {
@@ -261,8 +289,12 @@ func TestMentionKinds(t *testing.T) {
 			root, ok = slackRoot("QueueStuck")
 			return ok
 		})
-		if !strings.HasSuffix(root.Text, " QueueStuck <!here>") ||
-			strings.Contains(root.Text+string(root.Blocks), "<!subteam") {
+		ok := strings.HasSuffix(root.Text, " QueueStuck <!here>")
+		if active {
+			ok = compactMentions(root, "c2", "QueueStuck", "<!here>")
+		}
+		if !ok || slackMentionCount(t, root.Attachments) != 0 || slackMentionCount(t, root.Blocks) != 1 ||
+			strings.Contains(root.Text+topText(root.Blocks), "<!subteam") {
 			t.Errorf("slack root without the scope = %q, %s", root.Text, root.Blocks)
 		}
 	})

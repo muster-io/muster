@@ -477,6 +477,12 @@ func (fakeGroupsStore) LockPresentationBatch(context.Context, int64) (int64, err
 	return 0, pgx.ErrNoRows
 }
 
+func (fakeGroupsStore) BeginPresentationActivation(context.Context) error { return nil }
+
+func (fakeGroupsStore) PresentationCandidate(context.Context, groupsdb.PresentationCandidateParams) (groupsdb.PresentationCandidateRow, error) {
+	return groupsdb.PresentationCandidateRow{Phase: "backfill"}, nil
+}
+
 func (s fakeGroupsStore) InTx(_ context.Context, f func(groups.Queries) error) error { return f(s) }
 
 func (fakeGroupsStore) ClaimOpenGroupUpdate(context.Context, groupsdb.ClaimOpenGroupUpdateParams) (
@@ -535,6 +541,10 @@ func (f *fakeDB) MessagesDB() messages.Pool { return noDB{} }
 func (f *fakeDB) AccountLinksDB() accountlinks.Pool { return noDB{} }
 
 func (f *fakeDB) MessageProfilesStore() messageprofiles.Store { return &f.profiles }
+
+func (*fakeMessageProfilesStore) ProfilesReady(context.Context, int64) (bool, error) {
+	return false, nil
+}
 
 type fakeMessageProfilesStore struct {
 	messageprofiles.Store

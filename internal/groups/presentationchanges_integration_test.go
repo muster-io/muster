@@ -7,6 +7,7 @@ package groups_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/routing"
+	"github.com/muster-io/muster/internal/templates"
 )
 
 func TestIntegrationPresentationChanges(t *testing.T) {
@@ -44,11 +46,15 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		if err := messageprofiles.Ensure(ctx, store, e.orgID, t0); err != nil {
 			t.Fatal(err)
 		}
-		exec(`INSERT INTO message_profile_drain(registered,refreshed_at) VALUES (true,'-infinity')`)
+		registerPresentationReplica(t, e, "current", 2)
+		reconcilePresentations(t, e)
+		if ready, err := e.groups.ActivatePresentations(ctx, "current"); err != nil || !ready {
+			t.Fatalf("fresh activation %v: %v", ready, err)
+		}
 		log := logging.New(e.log, logging.LevelInfo)
 		writer := audit.NewWriter(log, e.clock)
 		e.groups = groups.New(groups.Config{OrgID: e.orgID, Store: groups.NewStore(pool), Business: e.clock, Real: e.real,
-			Log: log, Audit: writer, Development: true, CapturePresentations: true,
+			Log: log, Audit: writer, CapturePresentations: true,
 			Restamp: func(ctx context.Context, tx groups.DBTX, ids []int64, routeID int64) error {
 				return routing.RestampAlerts(ctx, tx, e.orgID, ids, routeID)
 			}})
@@ -88,7 +94,7 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		// The write transaction really conflicts with creation, Reopen,
 		// moves and Resolve. An independent reader cannot see its results.
 		rollback := errors.New("rollback ordered write")
-		err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		err = db.Write(ctx, pool, func(tx pgx.Tx) error {
 			ok, err := e.groups.SaveOrganizationPresentation(ctx, tx, org, after)
 			if err != nil || !ok {
 				t.Fatalf("capture %t %v", ok, err)
@@ -138,8 +144,10 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		assert(other, 0, "en")
 
 		q := dbgen.New(pool)
-		claims, err := q.ClaimOpenGroupUpdate(ctx, dbgen.ClaimOpenGroupUpdateParams{OrgID: e.orgID, Kinds: []string{groups.KindRouteMessageSettings},
-			Owner: "lost", Now: e.real.Now(), LeaseUntil: e.real.Now().Add(groups.UpdateLease)})
+		claims, err := db.WriteOne(ctx, pool, func(tx pgx.Tx) ([]dbgen.ClaimOpenGroupUpdateRow, error) {
+			return dbgen.New(tx).ClaimOpenGroupUpdate(ctx, dbgen.ClaimOpenGroupUpdateParams{OrgID: e.orgID, Kinds: []string{groups.KindRouteMessageSettings},
+				Owner: "lost", Now: e.real.Now(), LeaseUntil: e.real.Now().Add(groups.UpdateLease)})
+		})
 		if err != nil || len(claims) != 1 || !claims[0].PresentationWork {
 			t.Fatalf("claim %+v %v", claims, err)
 		}
@@ -149,7 +157,9 @@ func TestIntegrationPresentationChanges(t *testing.T) {
 		if err := save(); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := q.FinishPresentationChange(ctx, dbgen.FinishPresentationChangeParams{OrgID: e.orgID, RouteID: r.ID, AlertGroupID: first, Revision: 1}); err != nil || n != 0 {
+		if n, err := db.WriteOne(ctx, pool, func(tx pgx.Tx) (int64, error) {
+			return dbgen.New(tx).FinishPresentationChange(ctx, dbgen.FinishPresentationChangeParams{OrgID: e.orgID, RouteID: r.ID, AlertGroupID: first, Revision: 1})
+		}); err != nil || n != 0 {
 			t.Fatalf("stale claim acknowledged revision 1: %d %v", n, err)
 		}
 		if e.count(t, "SELECT count(*) FROM open_group_updates") != 1 ||
@@ -222,6 +232,32 @@ func TestIntegrationPresentationLegacyRead(t *testing.T) {
 		e.process(t, gk, alert("firing", "2026-10-07T11:00:00Z", "alertname", "DiskFull", "team", "db", "pod", "a"))
 		reconcilePresentations(t, e)
 		id := e.count(t, "SELECT id FROM alert_group_presentations p JOIN alert_groups g ON g.id=p.alert_group_id WHERE p.org_id=$1 AND p.legacy AND p.route_id=$2", e.orgID, r.ID)
+		e.route(t, "cache", "cache", "alertname")
+		e.process(t, gk, alert("firing", "2026-10-07T11:01:00Z", "alertname", "CacheFull", "team", "cache", "pod", "b"))
+		reconcilePresentations(t, e)
+		sample := e.count(t, "SELECT id FROM alert_groups WHERE org_id=$1 AND public_id=$2", e.orgID, e.groupOf(t, "b"))
+		renderer := messages.New(messages.Config{OrgID: e.orgID, DB: pool, Business: e.clock, Real: e.real, PublicURL: "https://muster.example.org"})
+		renderer.SetPinnedPresentations(func(ctx context.Context, db messages.DBTX, id int64) (*messages.Presentation, error) {
+			pin, _, err := groups.ReadPresentation(ctx, db, e.orgID, id)
+			return pin, err
+		})
+		render := func(active bool) string {
+			t.Helper()
+			src, err := renderer.Load(ctx, pool, sample)
+			if err != nil || src.HasPresentation() != active {
+				t.Fatalf("visible pin %t: %v", active, err)
+			}
+			got, err := renderer.RootWithoutAttempt(ctx, pool, src, messages.MarkupMarkdown)
+			if err != nil || got.Message.HasProfile() || len(got.Message.Blocks) != 0 {
+				t.Fatalf("legacy Root: %v", err)
+			}
+			raw, err := json.Marshal(got.Message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(raw)
+		}
+		before := render(false)
 		// An old writer commits while the next sweep is paused.
 		if _, err := pool.Exec(ctx, "UPDATE routes SET template_root_message='replacement',version=version+1 WHERE org_id=$1 AND id=$2", e.orgID, r.ID); err != nil {
 			t.Fatal(err)
@@ -236,6 +272,9 @@ func TestIntegrationPresentationLegacyRead(t *testing.T) {
 		p, rev, err := groups.ReadPresentation(ctx, pool, e.orgID, id)
 		if err != nil || p == nil || !p.Legacy || rev != 0 || p.Root != "replacement" || len(p.DocumentHash) != 32 {
 			t.Fatalf("published legacy pin: %+v %v", p, err)
+		}
+		if after := render(true); after != before {
+			t.Fatalf("activation changed legacy Desired state: %s -> %s", before, after)
 		}
 	})
 }
@@ -261,6 +300,7 @@ func TestIntegrationPresentationDelayedResult(t *testing.T) {
 		exec("UPDATE alert_groups SET created_at=$2 WHERE org_id=$1", e.orgID, old)
 		exec(`UPDATE alert_group_presentations SET legacy=false,
         document=document || '{"template_root_message":"{{ index .Alerts 90 }}"}'::jsonb WHERE org_id=$1`, e.orgID)
+		exec("UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", e.orgID)
 		e.clock.Set(old)
 		r := messages.New(messages.Config{OrgID: e.orgID, DB: pool, Log: logging.New(e.log, logging.LevelInfo), Business: e.clock, Real: e.real, PublicURL: "https://muster.example.org"})
 		r.SetPinnedPresentations(func(ctx context.Context, db messages.DBTX, id int64) (*messages.Presentation, error) {
@@ -279,9 +319,14 @@ func TestIntegrationPresentationDelayedResult(t *testing.T) {
 			if _, err = r.ProfileRoot(ctx, pool, attempt, messages.MarkupMarkdown); err != nil {
 				t.Fatal(err)
 			}
-			if err = r.QueueProfileAttempt(ctx, pool, attempt); err != nil {
+			if err = db.Write(ctx, pool, func(tx pgx.Tx) error {
+				return r.QueueProfileAttempt(ctx, tx, attempt)
+			}); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if _, err := pool.Exec(ctx, "DELETE FROM profile_template_results WHERE org_id=$1", e.orgID); !presentationConstraint(err, "message_profile_writer_check") {
+			t.Fatalf("old worker discarded delayed results: %v", err)
 		}
 		e.clock.Set(t0)
 		exec("DROP TABLE timeline_entries_p202310")
@@ -303,6 +348,171 @@ func TestIntegrationPresentationDelayedResult(t *testing.T) {
 			e.count(t, "SELECT count(*) FROM timeline_entries WHERE org_id=$1 AND system_event='fallback_template_used' AND at=$2", e.orgID, t0) != 2 ||
 			e.count(t, "SELECT count(*) FROM profile_template_failures WHERE org_id=$1 AND since=$2", e.orgID, old) != 2 {
 			t.Fatalf("lost original failure time or delayed Timeline: %d %v", n, err)
+		}
+		if _, err := pool.Exec(ctx, "DELETE FROM profile_template_failures WHERE org_id=$1", e.orgID); !presentationConstraint(err, "message_profile_writer_check") {
+			t.Fatalf("old worker removed failure evidence: %v", err)
+		}
+	})
+}
+
+// The language save commits while A is closed. A reopens before any
+// recipient is claimed. Both later edits must still apply independently.
+func TestIntegrationPresentationLayers(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx, e := t.Context(), setup(t, server)
+		pool := e.d.Pool
+		store := messageprofiles.NewStore(pool)
+		if err := messageprofiles.Ensure(ctx, store, e.orgID, t0); err != nil {
+			t.Fatal(err)
+		}
+		registerPresentationReplica(t, e, "current", 2)
+		reconcilePresentations(t, e)
+		if ready, err := e.groups.ActivatePresentations(ctx, "current"); err != nil || !ready {
+			t.Fatalf("activation %t %v", ready, err)
+		}
+		log := logging.New(e.log, logging.LevelInfo)
+		writer := audit.NewWriter(log, e.clock)
+		e.groups = groups.New(groups.Config{OrgID: e.orgID, Store: groups.NewStore(pool), Business: e.clock, Real: e.real,
+			Log: log, Audit: writer, CapturePresentations: true})
+		e.sink = ingest.Chain(e.router, e.groups)
+		profiles := messageprofiles.New(e.orgID, store).WithWrites(writer, e.clock, templates.New(e.clock, e.real))
+		e.routes.SetMessageProfiles(profiles)
+		e.routes.SetPresentationChanges(e.groups.SaveRoutePresentation)
+		page, err := profiles.List(ctx, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actor := messageprofiles.Requester{Actor: by.Actor, Transport: by.Transport}
+		profile, err := profiles.Create(ctx, actor, messageprofiles.Creation{Input: messageprofiles.Input{Name: new("Copy")}, SourceID: page.DefaultID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := func(limit int) {
+			t.Helper()
+			doc := profile.Document
+			for _, block := range doc.Blocks {
+				if block.Kind == "alerts" {
+					block.Settings["limit"] = limit
+				}
+			}
+			profile, err = profiles.Update(ctx, actor, profile.PublicID, &profile.Version, messageprofiles.Input{Document: &doc})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		parent(3)
+		rt := e.route(t, "limits", "limits", "alertname", "pod")
+		in := routing.Input{Name: rt.Name, Matchers: rt.Matchers, GroupKey: rt.GroupKey, Policy: rt.Policy}
+		save := func() {
+			t.Helper()
+			rt, err = e.routes.Update(ctx, by, rt.PublicID, &rt.Version, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		in.MessageProfile = &routing.MessageProfileInput{ProfileID: &profile.PublicID}
+		save()
+		in.MessageProfile = nil
+		input := func(pod, state, start string) string {
+			return alert(state, start, "team", "limits", "pod", pod, "alertname", "Disk")
+		}
+		const start = "2026-10-07T11:00:00Z"
+		e.process(t, gk, input("a", "firing", start))
+		id := func(pod string) int64 {
+			return e.count(t, "SELECT id FROM alert_groups WHERE org_id=$1 AND public_id=$2", e.orgID, e.groupOf(t, pod))
+		}
+		a := id("a")
+		// A is an unmodified copy of Compact except for a representable
+		// limit. It must still prepare the full post-template input.
+		renderer := messages.New(messages.Config{OrgID: e.orgID, DB: pool, Business: e.clock, Real: e.real,
+			PublicURL: "https://muster.example.org"})
+		renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
+			pin, _, err := groups.ReadPresentation(ctx, tx, e.orgID, id)
+			return pin, err
+		})
+		src, err := renderer.Load(ctx, pool, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mk := range []messages.Markup{messages.MarkupMarkdown, messages.MarkupHTML, messages.MarkupMrkdwn, messages.MarkupCommonMark} {
+			got, err := renderer.RootWithoutAttempt(ctx, pool, src, mk)
+			if err != nil || !got.Message.HasProfile() || len(got.Message.Blocks) == 0 || got.Message.Blocks[0].Kind != "heading" {
+				t.Fatalf("Compact bypassed profile delivery on %s: %v", mk, err)
+			}
+		}
+		e.clock.Advance(time.Minute)
+		e.process(t, gk, input("a", "resolved", start))
+		parent(10)
+		bAlert := input("b", "firing", start)
+		e.process(t, gk, bAlert)
+		b := id("b")
+		if a == b || e.count(t, "SELECT count(*) FROM open_group_updates WHERE org_id=$1", e.orgID) != 0 {
+			t.Fatal("a profile edit enqueued work or merged the groups")
+		}
+		in.Policy.Language = "ru"
+		save()
+		e.clock.Advance(time.Minute)
+		e.process(t, gk, bAlert, input("a", "firing", "2026-10-07T11:02:00Z"))
+		if id("a") != a || e.count(t, "SELECT reopen_count FROM alert_groups WHERE org_id=$1 AND id=$2", e.orgID, a) != 1 {
+			t.Fatal("the original group did not reopen")
+		}
+		check := func(id, rev int64, lang string, limit int, ownLabels bool) {
+			t.Helper()
+			pin, n, err := groups.ReadPresentation(ctx, pool, e.orgID, id)
+			if err != nil || pin == nil || pin.Legacy || n != rev || pin.Language != lang || pin.OwnLabels != ownLabels || len(pin.Channels) != 4 {
+				t.Fatalf("group %d expected revision %d language %s: %+v %v", id, rev, lang, pin, err)
+			}
+			for ch, channel := range pin.Channels {
+				if pin.Layouts[ch].AlertsListed != limit || channel.Thread["limit"] != float64(limit) ||
+					ownLabels && len(channel.LegacyLabels([]string{"unexpected"})) != 0 {
+					t.Fatalf("group %d channel %s at revision %d expected limit %d: %+v", id, ch, n, limit, channel)
+				}
+			}
+		}
+		check(a, 0, "en", 3, false)
+		check(b, 1, "ru", 10, false)
+		in.Policy.Language = "en"
+		save()
+		check(a, 1, "en", 3, false)
+		check(b, 2, "en", 10, false)
+
+		// One legacy label edit and one layout edit are separate. On
+		// reset ignore a bogus echo and bind to the current parent's 10.
+		in.OwnMessageLabels, in.MessageLabels = new(true), []string{}
+		layout := rt.CompatibilityView().MessageLayout
+		layout.AlertsListed = 6
+		in.OwnMessageLayout, in.MessageLayout = new(true), &layout
+		save()
+		check(a, 2, "en", 6, true)
+		check(b, 3, "en", 6, true)
+		in.OwnMessageLayout = new(false)
+		layout.AlertsListed = 14
+		save()
+		parent(12)
+		check(a, 3, "en", 10, true)
+		check(b, 4, "en", 10, true)
+		in.OwnMessageLabels = new(false)
+		in.MessageLabels = []string{"ignored"}
+		save()
+		check(a, 4, "en", 10, false)
+		check(b, 5, "en", 10, false)
+		if e.count(t, `SELECT count(*) FROM open_group_updates WHERE org_id=$1 AND presentation_work`, e.orgID) != 1 {
+			t.Fatal("pending updates lost their shared Route wake-up")
+		}
+		rendered := map[int64]int{}
+		e.groups.SetRerender(func(_ context.Context, _ groups.DBTX, r groups.Rendering) error {
+			rendered[r.Group.ID]++
+			r.Changed()
+			return nil
+		})
+		worker := &groups.UpdateWorker{Service: e.groups, Batch: 1, Log: log, Lease: db.Lease{Owner: "current", Duration: groups.UpdateLease, Clocks: clock.Clocks{Business: e.clock, Real: e.real}}}
+		for range 3 {
+			if _, err := worker.Round(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rendered[a] != 1 || rendered[b] != 1 || len(rendered) != 2 || e.count(t, "SELECT count(*) FROM open_group_updates WHERE org_id=$1", e.orgID) != 0 {
+			t.Fatalf("repeat claims changed recipients: %v", rendered)
 		}
 	})
 }

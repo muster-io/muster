@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/keyring"
 )
 
 // TestLeaderFailover is C-02.AC-3: replica A reaches the database through a proxy and leads; replica B reaches it
@@ -95,8 +97,8 @@ func TestDowntimeAfterAFullStop(t *testing.T) {
 	}
 	// A third replica started just now and refreshed its record before the new Leader takes over: it did not run
 	// across the gap, so it must not hide the downtime.
-	if _, err := conn.Exec(t.Context(), `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at)
-		VALUES ('just-started', 'test', '{}', clock_timestamp(), clock_timestamp())`); err != nil {
+	if _, err := conn.Exec(t.Context(), `INSERT INTO replicas (replica_id, version, key_ids, started_at, refreshed_at, message_profile_phase)
+		VALUES ('just-started', 'test', '{}', clock_timestamp(), clock_timestamp(), $1)`, keyring.MessageProfilePhase); err != nil {
 		t.Fatal(err)
 	}
 

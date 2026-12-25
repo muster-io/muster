@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,8 @@ import (
 	"github.com/muster-io/muster/internal/delivery/dbgen"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/metrics"
 )
 
@@ -45,6 +49,7 @@ const hintRoute = "route"
 
 // stormQueries are the queries of Storms.
 type stormQueries interface {
+	GetStormStyle(context.Context, int64) ([]byte, error)
 	CountRecentGroups(ctx context.Context, arg dbgen.CountRecentGroupsParams) (int64, error)
 	JoinStorm(ctx context.Context, arg dbgen.JoinStormParams) (dbgen.JoinStormRow, error)
 	StartStorm(ctx context.Context, arg dbgen.StartStormParams) (dbgen.StartStormRow, error)
@@ -185,11 +190,37 @@ func (s *Service) withSummaries(ctx context.Context, q queries, st *storm, dests
 	return out, nil
 }
 
+// A Storm has no group pin. Read only its own style once per change. Keep
+// the old bytes when the configured style still matches the old palette.
+func (s *Service) styleStorm(ctx context.Context, q stormQueries, m *Message) error {
+	raw, err := q.GetStormStyle(ctx, s.orgID)
+	if err != nil || len(raw) == 0 {
+		return err
+	}
+	var style messageprofiles.StatusStyle
+	if err := json.Unmarshal(raw, &style); err != nil {
+		return fmt.Errorf("read Storm status style: %w", err)
+	}
+	if style == messageprofiles.PreviousStyles().Storm {
+		return nil
+	}
+	m.StatusStyles = &messageprofiles.Styles{Storm: style}
+	if len(m.Lines) > 0 {
+		if text, ok := strings.CutPrefix(m.Lines[0], messages.StatusEmoji(messages.ColourStorm)); ok {
+			m.Lines[0] = style.Emoji + text
+		}
+	}
+	return nil
+}
+
 // renderSummaries sets the Desired state of the Storm summary of st in each Destination of dests, creating the
 // summaries a new Storm or a Destination new to it needs; an update of what it shows is a Quiet edit.
 func (s *Service) renderSummaries(ctx context.Context, q queries, st *storm, route stormRoute, dests []stormDest,
 	now time.Time) error {
 	m := s.renderer.Storm(route.publicID, route.name, route.language, st.count, st.urgent)
+	if err := s.styleStorm(ctx, q, &m); err != nil {
+		return err
+	}
 	for _, d := range dests {
 		row, err := q.EnsureStormSummary(ctx, dbgen.EnsureStormSummaryParams{OrgID: s.orgID, DestinationID: d.id,
 			StormID: pgtype.Int8{Int64: st.id, Valid: true}, Now: now})
@@ -322,6 +353,9 @@ func (s *Service) endStorm(ctx context.Context, q queries, st dbgen.LockStormRow
 		return nil, fmt.Errorf("read the route of the storm %d: %w", st.ID, err)
 	}
 	m := s.renderer.StormOver(st.RoutePublicID, route.Language, open)
+	if err := s.styleStorm(ctx, q, &m); err != nil {
+		return nil, err
+	}
 	if err := q.QuietStormSummaries(ctx, dbgen.QuietStormSummariesParams{OrgID: s.orgID, StormID: st.ID,
 		Now: now}); err != nil {
 		return nil, fmt.Errorf("make the unpublished summaries of the storm %d quiet: %w", st.ID, err)

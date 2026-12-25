@@ -747,6 +747,18 @@ func (q *Queries) LockProfileTeam(ctx context.Context, arg LockProfileTeamParams
 	return id, err
 }
 
+const profilesReady = `-- name: ProfilesReady :one
+SELECT (phase = 'active')::boolean FROM message_profile_upgrade WHERE org_id = $1
+`
+
+// Availability is safe to expose without any operator information.
+func (q *Queries) ProfilesReady(ctx context.Context, orgID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, profilesReady, orgID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const readProfileUpgrade = `-- name: ReadProfileUpgrade :one
 WITH live AS (
     SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > $2::timestamptz
@@ -766,10 +778,12 @@ WITH live AS (
 )
 SELECT u.phase, progress.total, progress.missing,
        (SELECT count(*) FROM message_profile_dirty d WHERE d.org_id = $1) AS dirty_sources,
-       (SELECT count(*) FROM live WHERE message_profile_phase = 0) AS legacy_replicas,
-       (NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= $2::timestamptz))::integer AS draining,
+       (SELECT count(*) FROM live WHERE message_profile_phase < 2) AS legacy_replicas,
+       (u.writer_since IS NULL OR u.writer_since > $2::timestamptz OR NOT EXISTS (
+           SELECT FROM message_profile_drain drain
+           WHERE drain.registered AND drain.refreshed_at <= $2::timestamptz))::integer AS draining,
        (SELECT count(*) FROM claims c WHERE NOT EXISTS
-          (SELECT FROM live r WHERE r.message_profile_phase >= 1
+          (SELECT FROM live r WHERE r.message_profile_phase >= 2 AND r.replica_id <> ''
              AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan')))) AS legacy_leases
 FROM message_profile_upgrade u CROSS JOIN progress
 WHERE u.org_id = $1

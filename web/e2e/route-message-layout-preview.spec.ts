@@ -36,13 +36,14 @@ import {
   fam,
   fbr,
   notify,
+  postEdits,
   removeNamed,
   resetFakeBridge,
   seedRouting,
   shot,
   signIn,
   signInAdmin,
-  sql,
+  fixtureWrite,
   watchCsp,
   type RoutingSeed,
 } from "./support";
@@ -97,6 +98,7 @@ const groups: Record<"oom" | "disk" | "cert" | "pay", Group> = {
 interface MattermostPost {
   id: string;
   channel_id: string;
+  root_id?: string;
   message?: string;
   props?: {
     attachments?: { text?: string; fields?: { title: string; value: string }[] }[];
@@ -112,11 +114,19 @@ async function posts(): Promise<MattermostPost[]> {
 
 const isTest = (p: MattermostPost) => JSON.stringify(p).includes("Test message");
 
-/** The Root message of an Alert Group in the channel of the Route's Mattermost Destination. */
-async function rootPost(title: string): Promise<MattermostPost | undefined> {
-  return (await posts()).find(
-    (p) => p.channel_id === CHANNEL && !isTest(p) && JSON.stringify(p.props ?? {}).includes(title),
+/** Root messages of an Alert Group in the channel of the Route's Mattermost Destination. */
+async function rootPosts(title: string): Promise<MattermostPost[]> {
+  return (await posts()).filter(
+    (p) =>
+      p.channel_id === CHANNEL &&
+      !p.root_id &&
+      !isTest(p) &&
+      JSON.stringify(p.props ?? {}).includes(title),
   );
+}
+
+async function rootPost(title: string): Promise<MattermostPost | undefined> {
+  return (await rootPosts(title))[0];
 }
 
 /** The test messages of an Alert Group in that channel. */
@@ -124,15 +134,6 @@ async function testPosts(title: string): Promise<MattermostPost[]> {
   return (await posts()).filter(
     (p) => p.channel_id === CHANNEL && isTest(p) && JSON.stringify(p).includes(title),
   );
-}
-
-/** The edits of posts the fake Mattermost server received. */
-async function postEdits(): Promise<number> {
-  const res = await fetch(`${FMM}/requests`);
-  expect(res.ok).toBe(true);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fake's own log of requests
-  const requests = (await res.json()) as { method: string; path: string }[];
-  return requests.filter((r) => r.method === "PUT" && r.path.startsWith("/api/v4/posts/")).length;
 }
 
 interface RouteRead {
@@ -511,28 +512,37 @@ test("the Admin previews the draft on real Alert Groups in the four messengers, 
   await expect.poll(async () => (await testPosts(groups.oom.title)).length).toBe(before + 1);
   const sent = (await testPosts(groups.oom.title)).at(-1);
   expect(JSON.stringify(sent)).toContain("🧪");
-  expect(sent?.props?.attachments?.[0]?.fields?.map((f) => f.title)).toEqual(
-    expect.arrayContaining(["Firing / total", "cluster"]),
+  expect(sent?.props?.attachments?.[0]?.fields?.map((f) => `${f.title}=${f.value}`)).toEqual(
+    expect.arrayContaining(["Firing / total=3 / 3", "cluster=prod"]),
   );
   expect(await postEdits()).toBe(edits);
   expect(await readRoute()).toEqual(saved);
   await shot(page, "preview-test-message");
 
   // 7. "Apply to the Route": the open Root message in the fake Mattermost server takes the layout.
-  expect(
-    ((await rootPost(groups.oom.title))?.props?.attachments?.[0]?.fields ?? []).map((f) => f.title),
-  ).not.toContain("Firing / total");
+  const original = await rootPost(groups.oom.title);
+  const rootId = original?.id ?? "";
+  expect(rootId).not.toBe("");
+  const patches = await postEdits(rootId);
+  const old = original?.props?.attachments?.[0];
+  expect(old?.text).not.toContain("Firing / total");
+  expect((old?.fields ?? []).map((f) => f.title)).not.toContain("Firing / total");
   await page.getByTestId("layout-apply").click();
   await expect(page.getByTestId("layout-unsaved")).toHaveCount(0);
+  // The original test request uses the field grid. The active Compact
+  // renders the selected information in order within its attachment text.
   await expect
-    .poll(
-      async () =>
-        ((await rootPost(groups.oom.title))?.props?.attachments?.[0]?.fields ?? []).map(
-          (f) => `${f.title}=${f.value}`,
-        ),
-      { timeout: 20_000 },
-    )
-    .toEqual(expect.arrayContaining(["Firing / total=3 / 3", "cluster=prod"]));
+    .poll(async () => (await rootPost(groups.oom.title))?.props?.attachments?.[0]?.text, {
+      timeout: 20_000,
+    })
+    .toContain("Firing / total: 3 / 3\ncluster: prod");
+  const roots = await rootPosts(groups.oom.title);
+  expect(roots.map((post) => post.id)).toEqual([rootId]);
+  expect(await postEdits(rootId)).toBe(patches + 1);
+  const attachment = roots[0]?.props?.attachments?.[0];
+  expect(attachment?.fields ?? []).toHaveLength(0);
+  expect(attachment?.text?.match(/Firing \/ total: 3 \/ 3/g)).toHaveLength(1);
+  expect(attachment?.text?.match(/cluster: prod/g)).toHaveLength(1);
   expect((await readRoute()).own_message_layout).toBe(true);
   await shot(page, "preview-applied");
 
@@ -676,7 +686,7 @@ test("in Russian at 1280 and 360 px: the preview follows the draft, applies, and
 
 test("a resolved Alert Group past retention.alert_details is offered no more", async ({ page }) => {
   // The resolved Alert Group as 91 days old, past retention.alert_details (90 days).
-  await sql(
+  await fixtureWrite(
     `UPDATE alert_groups SET created_at = created_at - interval '91 days',
        resolved_at = resolved_at - interval '91 days', last_changed_at = last_changed_at - interval '91 days'
      WHERE public_id = $1`,

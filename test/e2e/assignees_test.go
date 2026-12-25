@@ -139,7 +139,15 @@ func (e *mm) rootText(g, channel string) string {
 // step replaces them; a chain that ran out keeps its Assignees on an Unclaimed Alert Group (C-32.AC-10); Snooze and
 // Resolve clear them.
 func TestAssignees(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkAssignees(t, Start(t, DevProcess), true)
+}
+
+func TestAssigneesLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkAssignees)
+}
+
+func checkAssignees(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	rep := h.Replicas[len(h.Replicas)-1]
 	e := newMM(t, h, h.Replicas[0])
 	r := &runs{mm: e}
@@ -266,6 +274,12 @@ func TestAssignees(t *testing.T) {
 	h.exec(t, `INSERT INTO account_links (org_id, public_id, user_id, messenger, connection_id, external_id,
 		display_name, created_at) SELECT 1, 'AK0000000000JV', u.id, 'bridge', c.id, '`+fakebridge.BobID+`', u.name, now()
 		FROM users u, connections c WHERE u.login = 'ivan' AND c.public_id = '`+b.conn+`'`)
+	if active {
+		caps := fakebridge.DefaultConfig().Capabilities
+		caps.StructuredBlocks = new(true)
+		b.configure(`{"capabilities":` + mustJSON(caps) + "}")
+		b.checkEverywhere()
+	}
 	bridgeDest := b.destination("assignees-bridge", fakebridge.ChannelAlerts)
 	a := api.do(http.MethodGet, "/api/v1/routes/"+infra, "")
 	var rt map[string]any
@@ -278,30 +292,16 @@ func TestAssignees(t *testing.T) {
 		"matchers": rt["matchers"], "urgent": rt["urgent"]})
 	api.json(http.MethodPut, "/api/v1/routes/"+infra, string(body), http.StatusOK, "If-Match", a.header.Get("ETag"))
 	root := b.waitIn(fakebridge.ChannelAlerts, "KubernetesContainerOOMKilled")
-	l := root.Envelope.Layout
-	if l == nil || len(l.Assignees) != 2 {
-		t.Fatalf("the bridge layout %+v", l)
-	}
-	refs := map[string]string{}
-	for _, p := range l.Assignees {
-		ref, err := p.Ref.Get()
-		if err != nil {
-			ref = "null"
+	if active {
+		list := root.Envelope.Mentions
+		if len(list) != 1 || list[0].ExternalId != fakebridge.BobID || list[0].DisplayName != "ivan" || list[0].Ref != "m1" {
+			t.Fatalf("expected only ivan's linked account: %+v", list)
 		}
-		team := ""
-		if p.Team != nil {
-			team = p.Team.Name
-		}
-		refs[p.Name+"/"+team] = ref
+		checkAssigneeService(t, root.Envelope.Layout, root.Envelope.Body,
+			"Assignees: [@ivan](muster-mention:m1) (devops), petr (payments)")
+	} else {
+		checkAssigneeLayout(t, root)
 	}
-	i := slices.IndexFunc(root.Envelope.Mentions, func(m gen.Mention) bool { return m.ExternalId == fakebridge.BobID })
-	if i < 0 || refs["ivan/devops"] != root.Envelope.Mentions[i].Ref || refs["petr/payments"] != "null" ||
-		ownerOf(t, l) != "null" || slices.ContainsFunc(l.Notices, func(n string) bool {
-		return strings.Contains(n, "Assignees")
-	}) {
-		t.Errorf("the bridge layout: assignees %v, mentions %+v, notices %q", refs, root.Envelope.Mentions, l.Notices)
-	}
-	t.Logf("bridge layout assignees: %v", refs)
 
 	// A Service account is no Assignee.
 	sa := api.json(http.MethodPost, "/api/v1/service-accounts", `{"name":"assignees","role":"viewer"}`,
@@ -318,6 +318,16 @@ func TestAssignees(t *testing.T) {
 	}
 	e.waitAssignees(g)
 	stopped := "Acknowledged by @ivan · Escalation chains stopped"
+	if active {
+		stopped = "Acknowledged by @ivan\nEscalation chains stopped"
+		eventually(t, "the edited Bridge Service block", func() bool {
+			m := b.waitIn(fakebridge.ChannelAlerts, "KubernetesContainerOOMKilled")
+			return m.ID == root.ID && len(m.Edits) > 0 && m.Edits[len(m.Edits)-1].Status == "acknowledged"
+		})
+		edits := b.waitIn(fakebridge.ChannelAlerts, "KubernetesContainerOOMKilled").Edits
+		edit := edits[len(edits)-1]
+		checkAssigneeService(t, edit.Layout, edit.Body, "Acknowledged by ivan\nEscalation chains stopped")
+	}
 	eventually(t, "the acknowledgement in the Root message", func() bool {
 		return strings.Contains(e.rootText(g, "ch-payments-notice"), stopped)
 	})
@@ -419,4 +429,51 @@ func TestAssignees(t *testing.T) {
 			}
 		}
 	})
+}
+
+func checkAssigneeLayout(t *testing.T, root fakebridge.Message) {
+	t.Helper()
+	l := root.Envelope.Layout
+	if l == nil || len(l.Assignees) != 2 {
+		t.Fatalf("the bridge layout %+v", l)
+	}
+	refs := map[string]string{}
+	for _, p := range l.Assignees {
+		ref, err := p.Ref.Get()
+		if err != nil {
+			ref = "null"
+		}
+		team := ""
+		if p.Team != nil {
+			team = p.Team.Name
+		}
+		refs[p.Name+"/"+team] = ref
+	}
+	i := slices.IndexFunc(root.Envelope.Mentions, func(m gen.Mention) bool { return m.ExternalId == fakebridge.BobID })
+	if i < 0 || refs["ivan/devops"] != root.Envelope.Mentions[i].Ref || refs["petr/payments"] != "null" ||
+		ownerOf(t, l) != "null" || slices.ContainsFunc(l.Notices, func(n string) bool {
+		return strings.Contains(n, "Assignees")
+	}) {
+		t.Errorf("the bridge layout: assignees %v, mentions %+v, notices %q", refs, root.Envelope.Mentions, l.Notices)
+	}
+	t.Logf("bridge layout assignees: %v", refs)
+}
+
+func checkAssigneeService(t *testing.T, layout *gen.Layout, body, want string) {
+	t.Helper()
+	if layout == nil || layout.Blocks == nil || len(*layout.Blocks) == 0 {
+		t.Fatalf("missing Bridge blocks: %+v, body %q", layout, body)
+	}
+	blocks := *layout.Blocks
+	service := blocks[len(blocks)-1]
+	var lines []string
+	for _, b := range blocks {
+		lines = append(lines, b.Fallback)
+	}
+	if service.Kind != "service" || service.Format != "commonmark" || service.Fallback != want ||
+		body != strings.Join(lines, "\n\n") || strings.Count(body, "Assignees:") != strings.Count(want, "Assignees:") ||
+		strings.Count(body, "muster-mention:") != strings.Count(want, "muster-mention:") ||
+		strings.Count(body, "Acknowledged by") != strings.Count(want, "Acknowledged by") {
+		t.Errorf("Bridge blocks %+v, body %q, want Service %q", blocks, body, want)
+	}
 }

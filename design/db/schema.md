@@ -243,13 +243,17 @@
   [`0089_route_message_profiles`](../../internal/db/migrations/0089_route_message_profiles.up.sql)
   (the Message profile selection and differences on a Route, C-44.FR-4),
   [`0090_group_presentations`](../../internal/db/migrations/0090_group_presentations.up.sql)
-  (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32), and
+  (the presentation of each Alert Group and the upgrade boundary, C-44.FR-7 and FR-32),
   [`0091_presentation_changes`](../../internal/db/migrations/0091_presentation_changes.up.sql)
   (legacy edits for the open Alert Groups at commit, C-44.FR-8),
   [`0092_profile_template_failures`](../../internal/db/migrations/0092_profile_template_failures.up.sql)
-  (template outcomes, C-44.FR-12) and
+  (template outcomes, C-44.FR-12),
   [`0093_thread_presentation_data`](../../internal/db/migrations/0093_thread_presentation_data.up.sql)
-  (Thread event values, C-44.FR-14), in
+  (Thread event values, C-44.FR-14),
+  [`0094_telegram_publications`](../../internal/db/migrations/0094_telegram_publications.up.sql)
+  (the original Telegram channel and discussion, C-44.AC-17) and
+  [`0095_profile_activation`](../../internal/db/migrations/0095_profile_activation.up.sql)
+  (replica drain and the switch to the saved presentation, C-44.FR-22 and FR-32), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -1551,16 +1555,15 @@ is absent from the rendered message and the Desired state hash.
 During `backfill`, an existing Alert Group has a provisional `legacy` document with the computed or
 explicit 0.2.5 layout, both independent flags and the old palette and heading semantics. Links keep
 their shared line after all four movable parts, even when Text follows Alerts. Only provisional
-rows are reconciled. An isolated development installation can already pin its new profiles.
-The previous production reader, delivery queue, leases and operation keys remain unchanged.
+rows are reconciled. The old columns remain authoritative for reads and compatible writes during
+this phase. The delivery queue, leases, cursors and operation keys retain their previous meaning.
 
 - Each source write, Alert Group transition and relevant queue mutation takes a transaction-scoped
   key-share lock on the Organization's `message_profile_upgrade` row. The unique key includes
-  `phase` so publishing a new phase conflicts with those locks. During preparation a groups writer
-  sets the transaction-local `muster.message_profile_writer` to 1. Both generations record new groups
+  `phase` so publishing a new phase conflicts with those locks. The preparation release sets
+  transaction-local `muster.message_profile_writer` to 1. Both generations record new groups
   so a concurrent sweep cannot miss an uncommitted provisional creation.
-  A future `active` phase requires writer 2 and replica support 2. No worker publishes it
-  during preparation.
+  The `active` phase requires writer 2 and replica support 2.
 - A trigger creates a `message_profile_dirty` sweep for a changed Organization, Route or Alert Group.
   Profile and Link rule mutations, including deletion, invalidate common inputs. A moved group gets
   its own sweep. The first sweep covers the existing Organization. Each replica can take a batch
@@ -1568,7 +1571,7 @@ The previous production reader, delivery queue, leases and operation keys remain
   `after_group_id` or deletes the completed sweep in the same transaction. A concurrent invalidation
   increments the sweep revision and resets its cursor. The earlier checkpoint cannot consume it.
 - `replicas.message_profile_phase` defaults to 0 for the preceding binary. Registration, refresh and
-  re-registration write 1 for preparation, independently of the displayed version. The singleton
+  re-registration write 1 for preparation and 2 for activation, independently of the displayed version. The singleton
   `message_profile_drain` retains the greatest earlier refresh, including a deletion before initial
   registration. The first registration with a pre-existing Organization or Alert Groups also
   starts a safety interval, even when a retiring replica has yet to commit its first Alert Group.
@@ -1577,8 +1580,61 @@ The previous production reader, delivery queue, leases and operation keys remain
   `/stale-scan` on `ingest_claims` alone. Neither deleting a replica record nor observing zero
   counts activates delivery.
 
+Migration 0095 extends the fence without updating any Alert Group or working queue.
+Every existing `message_profile_upgrade` row starts with `writer_since` null, even if the
+preparation release created the Organization. The first real registration or refresh with
+support 2 records its real timestamp. A removed preparation replica could have been missed
+before the migration. Allow a full live interval after this timestamp. An Organization first
+created on the new schema starts with `-infinity` for this check alone. This value stays in SQL.
+Removing or replacing a replica with earlier support preserves the greatest old refresh in
+`message_profile_drain`. Deletion participates in the same ordering as registration. A new
+Organization cannot shorten that drain or release a claim.
+
+The current writer sets `muster.message_profile_writer` to 2 locally in each protected transaction.
+This includes single claims, renewals, cleanup and bootstrap. The guard also protects the
+results, failure records and Route projections of 0092. A phase-dependent writer locks the
+phase before relying on it. Both commit and rollback release the setting and locks.
+
+An in-flight Publication can still own its lease when resolution or removal moves it to
+`withheld` or `retired`. During preparation, the same guard advances
+`message_profile_upgrade.claim_revision` when a write adds, changes or removes a retained
+lease outside the ordinary pending states of either queue. Capture this revision before scanning
+the historical rows without the exclusive lock. Group outstanding leases by owner and keep
+the last real deadline. Retry on an unsupported owner or a changed revision. Recheck the
+deadlines and owners with the live registrations under the phase lock. Ordinary pending rows
+use the queue indexes directly. This avoids building indexes over the history under a migration
+write lock. Once active, the existing guard checks the writer without maintaining the revision.
+
+Any replica may attempt the switch after a completed sweep. Check the retained summaries for
+holes outside the exclusive phase lock and return missing work to the normal batch loop.
+Creation, movement, source changes and deletion of a pin for a retained summary invalidate the
+check through `message_profile_dirty`. Once a worker has found no untracked hole, every later
+group insertion or move either has a complete pin or leaves a group checkpoint. Deleting a
+retained pin also leaves a checkpoint. A common change restarts its own ordinary sweep. The
+worker can therefore retry a short final batch without scanning all retained summaries for
+each new group. Retained lease evidence has its own validity check against `claim_revision`.
+The worker forgets its scans on restart, uncertain results and clock regression.
+
+Queue for the exclusive phase lock with a local lock timeout of 250 ms. Roll back on timeout.
+Under that lock reconcile at most four individual group checkpoints by ID. Leave a larger tail
+or common changes to the normal batches. A separate statement with a fresh snapshot rechecks
+the dirty records, the current replica, all earlier readers, both drains, the outstanding
+legacy settings walks and live claims. The last checkpoints and the phase can commit together.
+No enqueue, edit, owner change or acknowledgement of a Publication follows from the switch.
+Keep the C-11 retry evidence of uncertain requests. Only after commit can a new request use
+the new API and delivery reader.
+
+Root Snooze actions read the effective document in the same snapshot as the current message
+binding. An optional private `snooze_button_revisions` object in that document maps a changed
+duration index or preset argument to the revision that changed its meaning. An absent entry
+preserves the original signed action. Replacing a value, or adding it back after removal,
+requires a new signed revision. No presentation supplies an identity or a permission. A Page
+continues to use its separately confirmed offer. A reset recorded in the changes row for
+`/message_labels` selects the resolved channel values even on a legacy group. Untouched
+computed legacy labels still follow later changes to their display inputs.
+
 Migration 0091 adds the optional result of legacy changes alongside the immutable presentation.
-In isolated development a settings transaction locks the relevant Routes against opening, reopening
+After activation a settings transaction locks the relevant Routes against opening, reopening
 and moving groups. It locks open Alert Groups by ID against resolution and writes the cumulative
 effective document, the changed fields with their values, reset flags and revisions, and the desired
 revision for each recipient. A later event reads this result immediately. Neither deletion of a
@@ -1598,7 +1654,7 @@ that wake-up keep their own revisions. Every marked batch takes the exclusive Te
 before the presentation work lock. A Snapshot can therefore finish its Route work before the batch
 lists recipients, even when the wake-up predated the Team label edit. Older rows keep their original
 cursor and lease semantics.
-Production and a mixed installation keep using the preceding path until activation.
+All replicas use the preceding path until activation.
 
 Serves C-09, C-10, C-17; [ADR-0004](../adr/0004-alert-group-state-machine.md),
 [ADR-0016](../adr/0016-flat-domain-packages-command-layer-and-architecture-lints.md). Written only by `groups`, through
@@ -1961,7 +2017,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
 
 - **`deliveries`** — the desired state per Alert Group × Destination (or Storm summary × Destination: exactly one of
   `alert_group_id`, `storm_id`), the main delivery table:
-  - A Message profile on the development reader can add a private `_profile` object, version 1, to
+  - A Message profile after activation can add a private `_profile` object, version 1, to
     `desired_payload`. The outer fields keep the selected blocks and the existing footer data by
     identity space. The adapter renders Account links only in the selected Service items, using the
     Connection at send time. A change in another space refreshes retry data without editing a post.
@@ -2138,7 +2194,7 @@ Serves C-11 – C-16, C-17.FR-4, C-20.FR-6–7, C-23; [ADR-0005](../adr/0005-del
   Mention carries its Destination's display values separately from the delivery targets. A draft
   selects the public Timeline entry ID. The event numbers never leave the internal reader.
   The same limit applies to captured details while a pending reply outlives normal retention.
-  On the development reader, the reserved nonnumeric key `_profile` can hold a version 1 rendered reply and
+  After activation, the reserved nonnumeric key `_profile` can hold a version 1 rendered reply and
   its private reductions after the first attempt under lease. It is reusable only for the same Organization,
   group, Destination and revision, channel, event, ordered event numbers and Page Mention mode, within
   detail retention. The worker resolves current Mention targets again. The numeric values remain untouched
@@ -2940,7 +2996,8 @@ as in 0025 and 0046.
 ### 4.21 Profile template failures
 
 Expansion 0092 adds `profile_template_failures` and the monotonic sequence
-`profile_template_attempt`. Only the isolated candidate settles profile renders before activation.
+`profile_template_attempt`. The delivery reader records results for pinned renders after activation.
+The shared worker settles committed results even when another replica performed the render.
 The primary key identifies the Organization, pinned Alert Group, channel, block and template slot.
 An empty block ID reserves a slot outside the ordered document. The profile public ID, content
 revision, legacy flag and effective overlay revision identify the source. A source digest preserves

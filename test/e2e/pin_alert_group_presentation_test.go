@@ -14,9 +14,43 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/muster-io/muster/internal/db"
 )
 
 const profileProgress = "/api/v1/message-profile-upgrade"
+
+// Only writes preparing test data use a current writer transaction. Leave
+// h.exec, ordinary reads and the previous executable's connections alone.
+func (h *Harness) changeFixture(t *testing.T, change func(pgx.Tx) error) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	if err := db.Write(ctx, conn, change); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (h *Harness) fixtureWrite(t *testing.T, query string) {
+	t.Helper()
+	h.changeFixture(t, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), query)
+		return err
+	})
+}
+
+func (h *Harness) fixtureChangeCount(t *testing.T, query string) int64 {
+	t.Helper()
+	var n int64
+	h.changeFixture(t, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), query).Scan(&n)
+	})
+	return n
+}
 
 func TestPresentationStatusScopes(t *testing.T) {
 	h := Start(t, DevProcess)
@@ -29,14 +63,18 @@ func TestPresentationStatusScopes(t *testing.T) {
 		body := draftJSON(t, profileJSON{"name": permission, "permissions": []string{permission}})
 		return patClient{t: t, base: r.App, token: admin.json(http.MethodPost, "/api/v1/me/personal-access-tokens", body, http.StatusCreated)["value"].(string)}
 	}
-	for _, denied := range []patClient{token("message-profiles:read"), saToken(t, r, "status-viewer", "viewer")} {
+	limited := token("message-profiles:read")
+	if me := limited.json(http.MethodGet, "/api/v1/me", "", http.StatusOK); me["message_profiles_ready"] != true {
+		t.Fatal("profile reader cannot tell whether profiles are active")
+	}
+	for _, denied := range []patClient{limited, saToken(t, r, "status-viewer", "viewer")} {
 		if a := denied.do(http.MethodGet, profileProgress, ""); a.status != http.StatusForbidden {
 			t.Fatalf("status read: %d", a.status)
 		}
 	}
 	reader := token("system-status:read")
 	status := reader.json(http.MethodGet, profileProgress, "", http.StatusOK)
-	if len(status) != 7 || status["phase"] != "backfill" || status["legacy_replicas"] != float64(0) ||
+	if len(status) != 7 || status["phase"] != "active" || status["legacy_replicas"] != float64(0) ||
 		status["missing_presentations"] != float64(0) || status["draining"] != float64(0) {
 		t.Fatalf("status %+v", status)
 	}

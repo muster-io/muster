@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/internalalerts"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messages/dbgen"
@@ -287,6 +288,9 @@ func (r *Renderer) ApplyProfileResults(ctx context.Context, limit int, record Pr
 		var attempt int64
 		var after func(context.Context)
 		err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if err := db.MarkWriter(ctx, tx); err != nil {
+				return err
+			}
 			q := dbgen.New(tx)
 			result, err := q.ClaimProfileAttempt(ctx, params)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -494,6 +498,9 @@ func (r *Renderer) ExpireProfileAttempts(ctx context.Context, now time.Time) err
 		var after func(context.Context)
 		var work bool
 		err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			if err := db.MarkWriter(ctx, tx); err != nil {
+				return err
+			}
 			q := dbgen.New(tx)
 			id, err := q.ExpiredProfileRoute(ctx, dbgen.ExpiredProfileRouteParams{OrgID: r.orgID, ClockTime: now})
 			if errors.Is(err, pgx.ErrNoRows) {

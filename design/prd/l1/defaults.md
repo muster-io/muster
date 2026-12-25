@@ -167,8 +167,9 @@ Other lifecycle values:
 
 ## Message profiles
 
-Proposed for the 0.2.x releases of C-44 through C-46. The previous layout settings continue to describe the old
-API and pre-transition presentation. All values below are product settings or built-in behaviour.
+The C-44 defaults apply to new Alert Groups after Message profile activation. Existing groups retain
+their presentation. The previous layout settings continue to describe the old API and pre-transition
+presentation. The C-45 and C-46 settings below are proposed for later releases.
 
 | Name | Default | Set on | Capability | Status |
 |---|---|---|---|---|

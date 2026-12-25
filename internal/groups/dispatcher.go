@@ -187,8 +187,14 @@ type pgStore struct {
 	custom Queries
 }
 
+func (s pgStore) DeleteExpiredGroups(ctx context.Context, arg dbgen.DeleteExpiredGroupsParams) (int64, error) {
+	return db.WriteOne(ctx, s.pool, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).DeleteExpiredGroups(ctx, arg)
+	})
+}
+
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(newQueries(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(newQueries(tx)) })
 }
 
 func (s pgStore) CustomPlans() Queries { return s.custom }

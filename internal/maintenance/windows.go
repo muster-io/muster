@@ -255,8 +255,15 @@ type pgStore struct {
 	pool Pool
 }
 
+// Window retention can cascade to timers and open group updates.
+func (s pgStore) DeleteEndedWindows(ctx context.Context, arg dbgen.DeleteEndedWindowsParams) (int64, error) {
+	return db.WriteOne(ctx, s.pool, func(tx pgx.Tx) (int64, error) {
+		return dbgen.New(tx).DeleteEndedWindows(ctx, arg)
+	})
+}
+
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
 }
 
 func (pgStore) On(tx DBTX) Queries { return queriesOver(tx) }

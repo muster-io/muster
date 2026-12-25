@@ -166,7 +166,7 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 	if got := h.count(t, `SELECT count(*) FROM maintenance_windows`); got != 5 {
 		t.Fatalf("%d windows before the pruning, want the 5 ended ones", got)
 	}
-	h.exec(t, `INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at, leased_by,
+	h.fixtureWrite(t, `INSERT INTO open_group_updates (org_id, kind, maintenance_window_id, cause, requested_at, leased_by,
 		lease_until) SELECT org_id, 'maintenance_window_release', id, 'window_ended', ends_at, 'gone',
 		now() + interval '1 hour' FROM maintenance_windows WHERE public_id = '`+p+`'`)
 	advance(t, r, 367*24*3600)
@@ -176,7 +176,7 @@ func TestMaintenanceWindowTimers(t *testing.T) {
 	if got := workRows(p); got != release+"window_ended" {
 		t.Errorf("the window whose rows wait: %q", got)
 	}
-	h.exec(t, `DELETE FROM open_group_updates WHERE maintenance_window_id IS NOT NULL`)
+	h.fixtureWrite(t, `DELETE FROM open_group_updates WHERE maintenance_window_id IS NOT NULL`)
 	advance(t, r, 60)
 	eventually(t, "the pruning of the window once its rows are done", func() bool {
 		return h.count(t, `SELECT count(*) FROM maintenance_windows`) == 0

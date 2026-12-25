@@ -69,12 +69,14 @@ func profileLayout(m messages.Message, l look, names []string) (outgoing, outgoi
 	line := m.MentionLine(names, " ", messages.EscapeMrkdwn)
 	var blocks []block
 	var text []string
-	var colour string
+	var colour, fallback string
 	root := len(m.Blocks) > 0 && m.Blocks[0].Header != nil
 	if root {
 		header := m.Blocks[0]
 		colour = header.Header.Color
-		heading := joinLines(l.mark, m.ProfileText(header, messages.MarkupMrkdwn), line)
+		// Loud Mentions belong to text and the top section only (C-24.FR-4).
+		fallback = joinLines(l.mark, m.ProfileText(header, messages.MarkupMrkdwn))
+		heading := joinLines(fallback, line)
 		o.Blocks = append(o.Blocks, section(blockHeading, heading))
 		text = append(text, heading)
 	} else if line != "" {
@@ -141,7 +143,7 @@ func profileLayout(m messages.Message, l look, names []string) (outgoing, outgoi
 		o.Text = joinLines(o.Text, actionText(actions))
 	}
 	if root && len(blocks) > 0 {
-		o.Attachments = append(o.Attachments, attachment{Color: colour, Fallback: text[0], Blocks: blocks})
+		o.Attachments = append(o.Attachments, attachment{Color: colour, Fallback: fallback, Blocks: blocks})
 	} else {
 		o.Blocks = append(o.Blocks, blocks...)
 	}

@@ -13,8 +13,8 @@ files_touched:
   - internal/api/server_test.go
   - design/db/schema.md
   - internal/db/migrate_test.go
-  - internal/db/migrations/0097_profile_history.up.sql
-  - internal/db/migrations/0097_profile_history.down.sql
+  - internal/db/migrations/0098_profile_history.up.sql
+  - internal/db/migrations/0098_profile_history.down.sql
   - internal/api/messageprofiles.go
   - internal/api/messageprofiles_test.go
   - internal/messageprofiles/profiles.go

@@ -307,7 +307,7 @@ type pgStore struct {
 }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
 }
 
 // Config is what a Service needs: the Organization, the Store, the Audit log writer and the business clock, which

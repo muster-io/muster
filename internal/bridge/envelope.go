@@ -68,8 +68,9 @@ const markerScheme = "muster-mention:"
 // test message — before its body, and for a Root message of the compact default content its layout, whose people have
 // no reference; a Root message of a Route's own template or of the Fallback template has none (messages.HasLayout).
 func content(m messages.Message, i Info, head []string) gen.MessageContent {
-	c := gen.MessageContent{Status: gen.Status(m.Colour), Color: messages.StatusColour(m.Colour),
-		Emoji: messages.StatusEmoji(m.Colour), Buttons: buttonsOf(m, i)}
+	style := m.StatusStyle()
+	c := gen.MessageContent{Status: gen.Status(m.Colour), Color: strings.ToLower(style.Color),
+		Emoji: style.Emoji, Buttons: buttonsOf(m, i)}
 	rest := m
 	if h := m.Heading; h != nil {
 		c.Title = templates.StripTokens(h.Title)

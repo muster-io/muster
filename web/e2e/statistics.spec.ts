@@ -27,7 +27,7 @@ import {
   shot,
   signIn,
   signInAdmin,
-  sql,
+  fixtureWrite,
   watchCsp,
 } from "./support";
 
@@ -695,9 +695,10 @@ test.describe("By team and By people", () => {
   test("shows the row Unknown last, whatever the sort", async ({ page }) => {
     await signInAdmin(page);
     // An Alert Group acknowledged before Muster recorded who acknowledged first.
-    await sql("UPDATE alert_groups SET first_acknowledged_by_user_id = NULL WHERE public_id = $1", [
-      people.groups.sp4,
-    ]);
+    await fixtureWrite(
+      "UPDATE alert_groups SET first_acknowledged_by_user_id = NULL WHERE public_id = $1",
+      [people.groups.sp4],
+    );
     try {
       await page.goto(statsUrl(sp));
       await expect(page.getByTestId("people-name")).toHaveText([
@@ -724,7 +725,7 @@ test.describe("By team and By people", () => {
       await expect(page.getByTestId("people-name")).toHaveText([P.alice, P.bob]);
       expect(await personRow(page, P.bob)).toEqual(["0", "2", "—", "—"]);
     } finally {
-      await sql(
+      await fixtureWrite(
         "UPDATE alert_groups SET first_acknowledged_by_user_id = (SELECT id FROM users WHERE public_id = $1) WHERE public_id = $2",
         [people.bobId, people.groups.sp4],
       );

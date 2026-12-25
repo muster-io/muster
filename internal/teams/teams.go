@@ -401,7 +401,7 @@ type pgStore struct {
 func (pgStore) On(tx dbgen.DBTX) Queries { return newQueries(tx) }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		return f(newQueries(tx))
 	})
 }

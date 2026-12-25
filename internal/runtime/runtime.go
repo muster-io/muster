@@ -1042,8 +1042,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	p.chains = escalation.New(escalation.Config{OrgID: orgID, Store: escalation.NewStore(p.db.AccountLinksDB()),
 		Audit: w, Business: p.clocks.Business})
 	p.groups = groups.New(groups.Config{OrgID: orgID, Store: p.db.GroupsStore(), Audit: w,
-		CapturePresentations: true, Development: p.opts.Development,
-		Business: p.clocks.Business, Real: p.clocks.Real, Log: p.log,
+		CapturePresentations: true,
+		Business:             p.clocks.Business, Real: p.clocks.Real, Log: p.log,
 		Restamp: func(ctx context.Context, tx groups.DBTX, alertIDs []int64, routeID int64) error {
 			return routing.RestampAlerts(ctx, tx, orgID, alertIDs, routeID)
 		}})
@@ -1083,9 +1083,6 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Renderer: delivery.MessageRenderer{Renderer: p.renderer}, Log: p.log,
 		ProfileTarget: func(d delivery.Destination) messages.ProfileRequest {
 			var in messages.ProfileRequest
-			if !p.opts.Development {
-				return in
-			}
 			switch d.Type {
 			case delivery.TypeMattermost:
 				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
@@ -1313,23 +1310,16 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// A change of the outbound address policy applies on this replica as soon as it commits.
 	settings := organization.NewService(orgID, p.db.SettingsStore(), w, p.clocks.Business).WithKeyring(p.keyring).
 		WithLog(p.log).WithOutboundPolicyChanged(p.policies.Invalidate)
-	// Keep the candidate catalogue private to development until profile delivery is activated.
-	var profiles api.MessageProfiles
-	status := messageprofiles.New(orgID, p.db.MessageProfilesStore())
-	if p.opts.Development {
-		candidate := status.WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
-		p.routes.SetMessageProfiles(candidate)
-		p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
-		settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
-		p.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
-			pin, revision, err := groups.ReadPresentation(ctx, tx, orgID, id)
-			if pin != nil {
-				pin.Revision = revision
-			}
-			return pin, err
-		})
-		profiles = candidate
-	}
+	// Every replica has both paths before registration. Each request or
+	// transaction follows the committed phase of its Organization.
+	profiles := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
+	p.routes.SetMessageProfiles(profiles)
+	p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
+	settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
+	p.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
+		pin, _, err := groups.ReadPresentation(ctx, tx, orgID, id)
+		return pin, err
+	})
 	return api.New(api.Config{
 		Sessions:     sessions,
 		Users:        users.NewService(orgID, p.db.UsersStore(), w, p.clocks.Business),
@@ -1357,7 +1347,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Templates:       p.renderer,
 		Links:           linkService,
 		MessageProfiles: profiles,
-		ProfileUpgrade:  status,
+		ProfileUpgrade:  profiles,
 		AccountLinks:    p.links,
 		GatewayContacts: p.gatewayContacts,
 		// The Notification rules are kept in the main pool, as the contacts they call are (C-31).
@@ -1391,7 +1381,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 // the ended calls through Notification gateways whose Alert Groups it deleted (C-09.FR-16, C-30.FR-4). It returns
 // what the Alert Group retention and the retention of deliveries deleted; the calls follow it, unlogged.
 func (p *process) alertGroupRetention(ctx context.Context, orgID int64, now time.Time) (int64, int64, error) {
-	if p.opts.Development && p.renderer != nil && orgID == p.orgID {
+	if p.renderer != nil && orgID == p.orgID {
 		if err := p.renderer.ExpireProfileAttempts(ctx, now); err != nil {
 			return 0, 0, err
 		}
@@ -1715,7 +1705,7 @@ func (p *process) startWork(ctx context.Context) func(context.Context) {
 	presentationTicks, stopPresentationTicks := every(time.Second)
 	wg.Go(func() {
 		defer stopPresentationTicks()
-		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer)
+		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer, p.replica.ID())
 	})
 	wg.Go(func() { p.deliverer.Run(ctx) })
 	wg.Go(func() { p.gatewaySender.Run(ctx) })

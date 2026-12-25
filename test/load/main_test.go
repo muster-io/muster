@@ -5,13 +5,102 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/muster-io/muster/internal/fakes/fakealertmanager"
+	"github.com/muster-io/muster/pkg/apiclient"
 )
+
+func TestLoadMessageProfile(t *testing.T) {
+	for _, args := range [][]string{{"-message-profile="}, {"-message-profile=other"}, {"-message-profile=detailed", "-scenario=l2"}} {
+		if _, code := parse(args, io.Discard); code != 2 {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	for _, tc := range []struct {
+		key, id  string
+		ready    *bool
+		mismatch bool
+	}{
+		{},
+		{key: "compact", id: "MP0000000000AA", ready: new(true)},
+		{key: "detailed", id: "MP0000000000BB", ready: new(true)},
+		{key: "detailed", id: "MP0000000000BB", ready: new(true), mismatch: true},
+	} {
+		var args []string
+		if tc.key != "" {
+			args = append(args, "-message-profile="+tc.key)
+		}
+		o, code := parse(args, io.Discard)
+		if code != -1 || o.messageProfile != tc.key || o.groups != 1000 || o.alerts != 10_000 || o.rate != 50 || o.webhooks() != 3000 {
+			t.Fatalf("changed workload for %v", args)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/message-profiles":
+				if tc.key == "" {
+					t.Error("catalogue read on previous server")
+				}
+				if r.URL.Query().Get("cursor") == "" {
+					_, _ = io.WriteString(w, `{"items":[{"id":"MP0000000000CC","name":"Detailed","system_key":null},{"id":"MP0000000000AA","system_key":"compact"}],"next_cursor":"more"}`)
+				} else {
+					_, _ = io.WriteString(w, `{"items":[{"id":"MP0000000000BB","system_key":"detailed"}],"next_cursor":null}`)
+				}
+			case "/route-profiles":
+				_, _ = io.WriteString(w, `{"items":[{"policy":{}}]}`)
+			case "/routes":
+				var req map[string]json.RawMessage
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				want := ""
+				if tc.id != "" {
+					want = `{"profile_id":"` + tc.id + `"}`
+				}
+				if string(req["message_profile"]) != want || string(req["destination_ids"]) != "[]" {
+					t.Errorf("unexpected Route %s %s", req["message_profile"], req["destination_ids"])
+				}
+				w.WriteHeader(http.StatusCreated)
+				if tc.mismatch {
+					req["message_profile"] = json.RawMessage(`{"profile_id":"MP0000000000AA"}`)
+				}
+				req["id"] = json.RawMessage(`"RT0000000000AA"`)
+				if err := json.NewEncoder(w).Encode(req); err != nil {
+					t.Error(err)
+				}
+			default:
+				t.Errorf("unexpected %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+		api, err := apiclient.NewClientWithResponses(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := setup{api: api, auth: bearer("test")}
+		for _, ready := range []*bool{nil, new(false)} {
+			if _, err := s.selectProfile(t.Context(), "compact", ready); err == nil {
+				t.Fatal("accepted an inactive server")
+			}
+		}
+		s.profileID, err = s.selectProfile(t.Context(), o.messageProfile, tc.ready)
+		if err != nil || s.profileID != tc.id {
+			t.Fatalf("selected %q: %v", s.profileID, err)
+		}
+		if id, err := s.createRoute(t.Context(), o, "load"); (err != nil) != tc.mismatch || !tc.mismatch && id != "RT0000000000AA" {
+			t.Fatalf("Route %q: %v", id, err)
+		}
+	}
+}
 
 // delivered is a delivery latency histogram on the buckets of muster_delivery_latency_seconds: 1000 observations, 80 %
 // of them within 5 s and 99 % within 8 s.

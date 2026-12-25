@@ -6,6 +6,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,12 +15,63 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/muster-io/muster/internal/devmode"
 	"github.com/muster-io/muster/internal/fakes/fakebridge"
 	"github.com/muster-io/muster/internal/fakes/fakemattermost"
 	"github.com/muster-io/muster/internal/fakes/fakeslack"
 	"github.com/muster-io/muster/internal/fakes/faketelegram"
 )
+
+// Keep the original C-29/C-38 layouts observable in a mixed installation.
+// A departed writer supplies a real drain at startup. Hold the shared
+// phase lock afterwards so even a slow scenario cannot outlive its phase.
+func legacyLayouts(t *testing.T) (*Harness, func()) {
+	t.Helper()
+	h := &Harness{t: t, binary: binary(t)}
+	h.DatabaseURL = freshDatabase(t, h.binary)
+	h.exec(t, `INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at,supports_attachments)
+		VALUES ('layout-fixture','0.2.5','{}',clock_timestamp(),clock_timestamp(),true);
+		DELETE FROM replicas WHERE replica_id='layout-fixture'`)
+	h.startDevProcess(replicaCount(t))
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, h.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.WithoutCancel(ctx)) })
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+	var org int64
+	if err := tx.QueryRow(ctx, `SELECT org_id FROM message_profile_upgrade WHERE phase='backfill' FOR KEY SHARE`).Scan(&org); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		for _, r := range h.Replicas {
+			me := newAgentSignedIn(t, r).json(http.MethodGet, "/api/v1/me", "", http.StatusOK)
+			if me["message_profiles_ready"] != false || h.count(t, fmt.Sprintf(
+				"SELECT count(*) FROM message_profile_upgrade WHERE org_id=%d AND phase='backfill'", org)) != 1 {
+				t.Fatal("the legacy layout fixture left backfill")
+			}
+		}
+	}
+	check()
+	return h, check
+}
+
+// Exercise the same commands as the active case and retain the exact
+// historical expectations for the parts of a message that changed.
+func checkLegacyLayout(t *testing.T, run func(*testing.T, *Harness, bool)) {
+	t.Helper()
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
+	run(t, h, false)
+}
 
 // compact are the four messengers of the compact layout test, on one muster dev: the fake Mattermost server, Telegram,
 // Slack (the second app) and the fake bridge, each with a Destination of the Route "Infrastructure".
@@ -165,7 +217,8 @@ func (c *compact) brBody(title string) string {
 // Quietly (C-29.AC-4); the label suggestions answer routes:read and refuse a token without it; and previewTemplate
 // carries the layout with its length against the messenger's limit (C-29.FR-7).
 func TestCompactLayout(t *testing.T) {
-	h := Start(t, DevProcess)
+	h, checkPhase := legacyLayouts(t)
+	defer checkPhase()
 	c, dests := newCompact(t, h, h.Replicas[0])
 	route := c.routeOf("Infrastructure", "infra", []string{"alertname", "system", "team"}, dests, "")
 	infra := func(more map[string]string) map[string]string {

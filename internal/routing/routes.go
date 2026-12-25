@@ -610,8 +610,14 @@ type pgStore struct {
 
 func (pgStore) On(tx dbgen.DBTX) Queries { return newQueries(tx) }
 
+func (s pgStore) EnsureDefaultRoute(ctx context.Context, arg dbgen.EnsureDefaultRouteParams) (string, error) {
+	return db.WriteOne(ctx, s.pool, func(tx pgx.Tx) (string, error) {
+		return dbgen.New(tx).EnsureDefaultRoute(ctx, arg)
+	})
+}
+
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		return f(newQueries(tx))
 	})
 }
@@ -1202,6 +1208,10 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 	}
 	var created Route
 	err := s.store.InTx(ctx, func(q Queries) error {
+		active, err := s.lockPresentation(ctx, q)
+		if err != nil {
+			return err
+		}
 		// The lock of the list serializes the changes of the order, so that a new Route takes the next position.
 		if _, err := q.BumpRouteOrder(ctx, dbgen.BumpRouteOrderParams{OrgID: s.orgID}); err != nil {
 			return fmt.Errorf("bump the route order: %w", err)
@@ -1241,8 +1251,10 @@ func (s *Service) create(ctx context.Context, r Requester, in Input, how creatio
 		if ownLayout != nil {
 			proposed.MessageLayout = *ownLayout
 		}
-		if err := s.savePresentation(ctx, q, Route{}, &proposed, in); err != nil {
-			return err
+		if active {
+			if err := s.savePresentation(ctx, q, Route{}, &proposed, in); err != nil {
+				return err
+			}
 		}
 		id := publicid.New(publicid.Route)
 		p := in.Policy
@@ -1375,7 +1387,11 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 	}
 	var before, updated Route
 	err := s.store.InTx(ctx, func(q Queries) error {
-		if s.profiles != nil {
+		active, err := s.lockPresentation(ctx, q)
+		if err != nil {
+			return err
+		}
+		if active {
 			if err := s.profiles.LockAssignments(ctx, q.DB()); err != nil {
 				return err
 			}
@@ -1455,8 +1471,10 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		if ownLayout != nil {
 			next.MessageLayout = *ownLayout
 		}
-		if err := s.savePresentation(ctx, q, before, &next, in); err != nil {
-			return err
+		if active {
+			if err := s.savePresentation(ctx, q, before, &next, in); err != nil {
+				return err
+			}
 		}
 		// Muster's default is resolved on both sides as it is now, so that only a change of the Route's own layout, or of
 		// the choice, is a change (C-38.FR-15).
@@ -1468,7 +1486,7 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		// Lock the recipients before a membership edit takes its exclusive
 		// locks. An immediate Publication in this transaction sees the edit.
 		captured := false
-		if s.presentationChanged != nil {
+		if active && s.presentationChanged != nil {
 			captured, err = s.presentationChanged(ctx, q.DB(), before, next, s.profiles.PinnedTemplates())
 			if err != nil {
 				return err

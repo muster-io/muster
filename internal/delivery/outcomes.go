@@ -4,6 +4,7 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -323,6 +324,7 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 	duplicate := a.duplicate(out)
 	r, err := q.RecordDelivered(ctx, dbgen.RecordDeliveredParams{OrgID: org, ID: a.row.ID, Owner: w.Lease.Owner,
 		Version: a.row.DesiredVersion, Hash: a.row.DesiredHash, MessageID: nonEmpty(out.MessageID),
+		PublishedProfileHash:  a.publishedHash,
 		TelegramChannelChatID: a.row.TelegramChannelChatID,
 		MessageUrl:            nonEmpty(out.MessageURL), ThreadRef: nonEmpty(out.ThreadRef), Published: a.publication,
 		Replayed: a.replayed(out), PossibleDuplicate: duplicate, ResponseValues: valuesJSON(out.Values),
@@ -332,6 +334,11 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 	}
 	if err != nil {
 		return false, fmt.Errorf("record the delivered message: %w", err)
+	}
+	if out.PublishedProfile != nil && r.PublishedProfilePayload != nil && !bytes.Equal(r.PublishedProfilePayload, a.row.DesiredPayload) {
+		if err := a.refreshPublishedProfile(ctx, q, org, r, *out.PublishedProfile, now); err != nil {
+			return false, err
+		}
 	}
 	if err := hintGroup(ctx, q, org, a.row.AlertGroupPublicID); err != nil {
 		return false, err
@@ -381,6 +388,36 @@ func (w *Worker) delivered(ctx context.Context, q queries, org int64, a attempt,
 		return true, markBoundHealthy(ctx, q, w.raiser(org), org, a.destination, now, logs)
 	}
 	return true, nil
+}
+
+// A plan refreshed before getInfo was stored can now show different
+// buttons. RecordDelivered still holds the row lock. Compare both plans
+// for the same Quiet edit before making a configuration change due.
+func (a attempt) refreshPublishedProfile(ctx context.Context, q queries, org int64, r dbgen.RecordDeliveredRow,
+	target messages.ProfileRequest, now time.Time) error {
+	shown, hash, changed := a.changedPublishedProfile(r.PublishedProfilePayload, target)
+	if !changed {
+		return nil
+	}
+	_, err := q.SetDesired(ctx, dbgen.SetDesiredParams{OrgID: org, ID: a.row.ID, DesiredText: shown.Text(),
+		DesiredPayload: shown.StoredMessage(), DesiredHash: hash, ButtonKeyID: nonEmpty(buttonKeyOf(shown)),
+		Urgent: r.Urgent, Quiet: true, ConfigurationOnly: true, Now: now})
+	if err != nil {
+		return fmt.Errorf("queue the refreshed Bridge profile: %w", err)
+	}
+	return nil
+}
+
+// Only a visible difference warrants an edit. If the refreshed plan
+// cannot be read or projected, keep the successful POST and let the
+// next render reconcile it.
+func (a attempt) changedPublishedProfile(payload []byte, target messages.ProfileRequest) (Message, []byte, bool) {
+	m, err := decode(payload)
+	if err != nil || !m.HasProfile() || m.Kind != messages.KindRoot {
+		return Message{}, nil, false
+	}
+	shown, hash, err := projectProfile(m, target)
+	return shown, hash, err == nil && !bytes.Equal(hash, a.publishedHash)
 }
 
 // buttonKeyLockClass is the first key of the transaction advisory lock of a key that signed buttons (LockButtonKey).

@@ -398,6 +398,18 @@ export async function fmm<T = unknown>(method: string, path: string, body?: unkn
   return parse<T>(text === "" ? "null" : text);
 }
 
+/** Edits of one Mattermost post, or every post when checking a test send. */
+export async function postEdits(id?: string): Promise<number> {
+  const requests = await fmm<{ method: string; path: string }[]>("GET", "/requests");
+  return requests.filter(
+    (r) =>
+      r.method === "PUT" &&
+      (id === undefined
+        ? r.path.startsWith("/api/v4/posts/")
+        : r.path === `/api/v4/posts/${id}/patch`),
+  ).length;
+}
+
 /** Calls the control API of the fake Telegram server and returns its answer, null for none. */
 export async function ftg<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${FTG}${path}`, {
@@ -487,6 +499,25 @@ async function removeConnectionNamed(admin: Api, name: string): Promise<void> {
 
 /** Runs SQL on the database of the run, which the global setup created. */
 export async function sql(query: string, values: unknown[] = []): Promise<QueryResult> {
+  return withClient((client) => client.query(query, values));
+}
+
+/** Only for setup that changes protected rows directly in this test database. */
+export async function fixtureWrite(query: string, values: unknown[]): Promise<void> {
+  await withClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      await client.query("SET LOCAL muster.message_profile_writer = '2'");
+      await client.query(query, values);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  });
+}
+
+async function withClient<T>(run: (client: Client) => Promise<T>): Promise<T> {
   const url = process.env.MUSTER_E2E_WEB_DATABASE_URL;
   if (url === undefined) {
     throw new Error(
@@ -496,7 +527,7 @@ export async function sql(query: string, values: unknown[] = []): Promise<QueryR
   const client = new Client({ connectionString: url });
   await client.connect();
   try {
-    return await client.query(query, values);
+    return await run(client);
   } finally {
     await client.end();
   }

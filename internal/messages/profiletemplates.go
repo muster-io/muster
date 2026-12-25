@@ -301,7 +301,7 @@ func profileButtons(ch messageprofiles.Channel) bool {
 }
 
 // RootWithoutAttempt renders a template-free pin with the same Link rules
-// as a tracked one. The production reader still uses the original Root.
+// as a tracked one. Until activation use the original Root.
 func (r *Renderer) RootWithoutAttempt(ctx context.Context, db DBTX, src *Source, markup Markup) (Rendered, error) {
 	if src.presentation == nil {
 		return r.Root(src, markup), nil
@@ -309,7 +309,7 @@ func (r *Renderer) RootWithoutAttempt(ctx context.Context, db DBTX, src *Source,
 	return r.profileRoot(ctx, db, src, nil, markup)
 }
 
-// ProfileRoot runs only on the isolated reader with tracked templates.
+// ProfileRoot renders the pin together with its tracked templates.
 func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, markup Markup) (Rendered, error) {
 	return r.profileRoot(ctx, db, a.src, a, markup)
 }
@@ -328,14 +328,16 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 	}
 	ch := p.Channels[channel]
 	buttons := profileButtons(ch)
-	layout, ok := p.Layouts[channel]
-	project := p.Legacy || ok && ch.CanProjectCompact(layout.CanShowProfileFields)
 	// Select the layout from the pin alone. Compute links once, after
 	// a successful legacy Root or with the actual displayed rows below.
-	if p.Root != "" || project && p.Line == "" {
+	if p.Root != "" || p.Legacy {
 		rd := r.Root(src, markup)
 		if p.Root != "" {
 			a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
+		} else if line := rd.Message.AlertsLine; p.Line != "" && line != nil && len(line.Lines) > 0 {
+			// No rows means the slot did not run. Leave any cause intact.
+			a.record(templatePart{channel, "", TemplateLine}, p.Line, rd.Failure != nil)
+			rd.Failure = nil // settled with the other pinned parts
 		}
 		if rd.Failure == nil {
 			set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, ch.Blocks, false)
@@ -397,8 +399,7 @@ func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *Pro
 			}
 		}
 	}
-	// Until adapters consume semantic blocks, put the ordered visible middle
-	// sections into the existing markup body, retaining Muster's signed frame.
+	// Keep a complete ordered body for adapters falling back to plain text.
 	var body []string
 	for i, part := range out.Sections {
 		switch in.Blocks[i].Kind {
@@ -451,11 +452,18 @@ func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAtte
 	if heading.Kind != "heading" {
 		return nil
 	}
-	if markup == MarkupCommonMark && heading.Settings["show_number"] == false {
-		m.Heading.HideNumber = true
+	// A custom body replaces only the content between the heading and
+	// the service area. Keep the profile heading even on template success.
+	if !p.Legacy {
+		m.StatusStyles = &p.Styles
+		m.StatusWord = ""
+		m.Heading.HideNumber = heading.Settings["show_number"] == false
 	}
 	if heading.Settings["template"] == nil {
-		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		// The historical frame already contains the original title, including whitespace.
+		if !p.Legacy {
+			applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		}
 		return nil
 	}
 	data, err := r.loadProfileData(ctx, r.q(db), src, ch.Blocks, p.Exclusions)

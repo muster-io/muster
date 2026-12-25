@@ -370,7 +370,15 @@ func signedStrings(v any) []string {
 // (C-24.AC-8), the test message and the preview (C-24.AC-16, C-16.FR-3), a template's literal Mentions neutralized in
 // the mrkdwn preview (C-12.FR-8), and Broken and the probe (C-24.AC-9).
 func TestSlack(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkSlack(t, Start(t, DevProcess), true)
+}
+
+func TestSlackLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkSlack)
+}
+
+func checkSlack(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	s := newSlack(t, h, r)
 	t.Cleanup(func() { restore(t, http.MethodDelete, h.Fakes.Slack+"/_fake/faults", "") })
@@ -389,8 +397,13 @@ func TestSlack(t *testing.T) {
 		n = s.number(g)
 		root = s.root(n, "DiskFull")
 		summary := fmt.Sprintf("🔴 #%d DiskFull", n)
-		if root.Text != summary+" <!here>" || len(root.Top) != 1 || root.Top[0].Type != "section" ||
-			root.Top[0].Text.Text != summary+"\n<!here>" || root.UnfurlLinks == nil || *root.UnfurlLinks ||
+		link := fmt.Sprintf("<%s/alert-groups/%s|#%d DiskFull>", devmode.PublicURL, g, n)
+		top := summary + "\n<!here>"
+		if active {
+			top = "🔴 " + link + "\n<!here>"
+		}
+		if len(root.Top) != 1 || root.Top[0].Type != "section" || root.Top[0].Text == nil ||
+			root.Top[0].Text.Text != top || root.UnfurlLinks == nil || *root.UnfurlLinks ||
 			root.UnfurlMedia == nil || *root.UnfurlMedia {
 			t.Errorf("root message %q, top %s, unfurl %v %v", root.Text, root.Blocks, root.UnfurlLinks, root.UnfurlMedia)
 		}
@@ -402,26 +415,46 @@ func TestSlack(t *testing.T) {
 		for _, b := range att.Blocks {
 			types = append(types, b.Type)
 		}
-		// C-29.FR-4: the heading with the status word, the fields as one section's fields, the description, the key
-		// labels as a context, the links, the version and the buttons.
-		heading := fmt.Sprintf("*<%s/alert-groups/%s|#%d DiskFull>* — Firing", devmode.PublicURL, g, n)
+		// C-29 keeps its heading above the field grid. In Compact the
+		// heading is the link, followed by the ordered blocks. Its
+		// accessibility text includes the visible controls as well.
+		wantTypes := []string{"section", "section", "section", "context", "section", "context", "actions"}
+		heading := "*" + link + "* — Firing"
+		wantFields := []string{"*Severity*", "*Route*", "*Started*"}
+		wantBody := slackEscaped + "\ncluster=a · team=sl\n<" + devmode.PublicURL + "/alert-groups/" + g + "|Open in Muster>"
+		wantText := summary + " <!here>"
+		var ackText string
+		if active {
+			wantTypes = []string{"section", "section", "section", "section", "context", "actions"}
+			heading, wantFields, wantBody = slackEscaped, []string{s.compactStarted(g)}, "cluster: a · team: sl\npod: i1"
+		}
+		if !slices.Equal(types, wantTypes) {
+			t.Fatalf("attachment blocks %v, want %v: %s", types, wantTypes, root.Message.Attachments)
+		}
 		version := att.Blocks[len(att.Blocks)-2]
+		if len(version.Elements) != 1 || version.Elements[0].Type != "plain_text" ||
+			!strings.HasPrefix(version.Elements[0].label(), "Muster v") {
+			t.Fatalf("version %s", root.Message.Attachments)
+		}
 		var fields []string
 		for _, f := range att.Blocks[1].Fields {
 			name, _, _ := strings.Cut(f.Text, "\n")
 			fields = append(fields, name)
 		}
-		if att.Color != "#d32f2f" || !slices.Equal(types, []string{"section", "section", "section", "context", "section",
-			"context", "actions"}) || att.Blocks[0].Text.Text != heading ||
-			!slices.Equal(fields, []string{"*Severity*", "*Route*", "*Started*"}) ||
-			!strings.HasPrefix(version.Elements[0].label(), "Muster v") || version.Elements[0].Type != "plain_text" {
+		if att.Color != "#d32f2f" || att.Blocks[0].Text == nil || att.Blocks[0].Text.Text != heading ||
+			!slices.Equal(fields, wantFields) || active && att.Fallback != "🔴 "+link {
 			t.Errorf("attachment %s", root.Message.Attachments)
 		}
+		if active {
+			info := slackEscaped + "\n" + wantFields[0] + "\n" + wantBody + "\n"
+			menu := " · Resolve · Snooze… (1h, 4h, 24h, Until tomorrow 09:00, Until Monday 09:00)"
+			wantText = top + "\n" + info + version.Elements[0].label() + "\nAck" + menu
+			ackText = "🟠 " + link + "\n" + info + "Acknowledged by admin\n" + version.Elements[0].label() + "\nUnack" + menu
+		}
 		body := root.body(t)
-		if body != slackEscaped+"\ncluster=a · team=sl\n<"+devmode.PublicURL+"/alert-groups/"+g+"|Open in Muster>" ||
-			strings.Contains(body, "<https://evil") ||
-			strings.Contains(string(root.Message.Attachments), "<!here>") {
-			t.Errorf("body %q", body)
+		if root.Text != wantText || body != wantBody || strings.Contains(body, "<https://evil") ||
+			slackMentionCount(t, root.Message.Attachments) != 0 || slackMentionCount(t, root.Blocks) != 1 {
+			t.Errorf("notification %q, want %q, body %q", root.Text, wantText, body)
 		}
 		var got []string
 		for _, el := range root.actions() {
@@ -463,7 +496,11 @@ func TestSlack(t *testing.T) {
 		_ = json.Unmarshal([]byte(s.requests("chat.update")[edits].Body), &edit)
 		_, hasBlocks := edit["blocks"]
 		_, hasAttachments := edit["attachments"]
-		if !hasBlocks || !hasAttachments || edit["ts"] != root.TS || strings.Contains(edit["text"].(string), "<") {
+		editTextOK := !strings.Contains(edit["text"].(string), "<")
+		if active {
+			editTextOK = edit["text"] == ackText
+		}
+		if !hasBlocks || !hasAttachments || edit["ts"] != root.TS || !editTextOK {
 			t.Errorf("the edit %v", edit)
 		}
 		eventually(t, "the acknowledged root message", func() bool {
@@ -634,8 +671,13 @@ func TestSlack(t *testing.T) {
 		g3 := s.groupOf("c")
 		n3 := s.number(g3)
 		plain := s.root(n3, "MemHigh")
-		if len(plain.Top) != 0 || len(plain.Attachments) != 0 || plain.Text == "" || len(plain.Text) > 3000 ||
-			!strings.HasPrefix(plain.Text, fmt.Sprintf("🔴 #%d MemHigh\n<!here>", n3)) {
+		plainOK := strings.HasPrefix(plain.Text, fmt.Sprintf("🔴 #%d MemHigh\n<!here>", n3))
+		if active {
+			top := fmt.Sprintf("🔴 <%s/alert-groups/%s|#%d MemHigh>\n<!here>\n", devmode.PublicURL, g3, n3)
+			version, ok := strings.CutPrefix(plain.Text, top+s.compactStarted(g3)+"\ncluster: c · team: sl\npod: k1\nMuster v")
+			plainOK = ok && version != "" && !strings.ContainsAny(version, "\n<")
+		}
+		if len(plain.Top) != 0 || len(plain.Attachments) != 0 || plain.Text == "" || len(plain.Text) > 3000 || !plainOK {
 			t.Errorf("plain message %+v", plain.Message)
 		}
 		eventually(t, "markup_rejected", func() bool {

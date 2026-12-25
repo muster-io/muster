@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/clock"
@@ -122,6 +123,10 @@ func (q *fakeQueries) NextTimerDeadline(_ context.Context, arg dbgen.NextTimerDe
 type fakeTx struct {
 	pgx.Tx
 	committed bool
+}
+
+func (*fakeTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
 }
 
 func (t *fakeTx) Commit(context.Context) error {

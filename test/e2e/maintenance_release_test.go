@@ -49,9 +49,17 @@ const (
 //     {N} alerts" (C-34.FR-18, FR-19 as revised, AC-12); urgent_passes turned on in an active window releases G11,
 //     critical, with window_changed and the mark without a time, as that window goes on.
 func TestMaintenanceRelease(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkMaintenanceRelease(t, Start(t, DevProcess), true)
+}
+
+func TestMaintenanceReleaseLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkMaintenanceRelease)
+}
+
+func checkMaintenanceRelease(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
-	c, dests := newCompact(t, h, r)
+	c, dests := newMaintenanceCompact(t, h, active)
 	e := c.mm
 	api := e.api
 	critical := e.destination("release-critical", e.connectionNamed("mm"), fakemattermost.ChannelInfraCritical, nil, 50)
@@ -103,19 +111,6 @@ func TestMaintenanceRelease(t *testing.T) {
 			out = string(m.Blocks) + string(m.Message.Attachments)
 		}
 		return out
-	}
-	brLayout := func(m fakebridge.Message) []string {
-		l := m.Envelope.Layout
-		if len(m.Edits) > 0 {
-			l = m.Edits[len(m.Edits)-1].Layout
-		}
-		if l == nil {
-			return nil
-		}
-		return l.Notices
-	}
-	hasPrefix := func(ss []string, prefix string) bool {
-		return slices.ContainsFunc(ss, func(s string) bool { return strings.HasPrefix(s, prefix) })
 	}
 	deliveries := func(g string) []map[string]any {
 		t.Helper()
@@ -205,7 +200,7 @@ func TestMaintenanceRelease(t *testing.T) {
 	eventually(t, "the publication of G1 with its mark in every messenger", func() bool {
 		return strings.Contains(c.root(n1).attachment(t).Text, mark) && strings.Contains(c.tgText(n1), mark) &&
 			strings.Contains(slText(n1, "RelOne"), mark) && len(c.br.posted("RelOne")) == 1 &&
-			hasPrefix(brLayout(c.br.posted("RelOne")[0]), mark)
+			bridgeMaintenanceMark(c.br.posted("RelOne")[0], active, mark)
 	})
 	if m := c.br.posted("RelOne")[0]; !m.Envelope.Notify {
 		t.Errorf("G1 was published Quietly through the bridge %+v", m.Envelope)
@@ -215,8 +210,8 @@ func TestMaintenanceRelease(t *testing.T) {
 	}
 	eventually(t, "the Quiet publication of G4, acknowledged", func() bool {
 		ps := c.br.posted("RelAcked")
-		return len(ps) == 1 && !ps[0].Envelope.Notify && hasPrefix(brLayout(ps[0]), mark) &&
-			strings.Contains(c.root(n4).attachment(t).Title, "Acknowledged")
+		return len(ps) == 1 && !ps[0].Envelope.Notify && ps[0].Envelope.Status == "acknowledged" &&
+			bridgeMaintenanceMark(ps[0], active, mark) && c.root(n4).attachment(t).Title == maintenanceAckTitle(active, n4, "RelAcked")
 	})
 	for _, title := range []string{"RelFive", "RelSix"} {
 		c.br.waitPosted(title, 1)
@@ -240,7 +235,7 @@ func TestMaintenanceRelease(t *testing.T) {
 	eventually(t, "the release of G3", func() bool {
 		ps := c.br.posted("RelBefore")
 		return !strings.Contains(c.root(n3).attachment(t).Text, markOf) && len(ps) == 1 &&
-			len(ps[0].Replies) > 0 && !hasPrefix(brLayout(ps[0]), markOf)
+			len(ps[0].Replies) > 0 && bridgeMaintenanceMark(ps[0], active, "")
 	})
 	want := replyEnded + "2 alerts"
 	count := func(texts []string) int {
@@ -327,7 +322,7 @@ func TestMaintenanceRelease(t *testing.T) {
 	}
 	eventually(t, "the publication of G8 at the early close", func() bool {
 		ps := c.br.posted("RelClosed")
-		return len(ps) == 1 && hasPrefix(brLayout(ps[0]), releasedEnded+closedAt.UTC().Format("15:04"))
+		return len(ps) == 1 && bridgeMaintenanceMark(ps[0], active, releasedEnded+closedAt.UTC().Format("15:04"))
 	})
 
 	// A window that lets Urgent Alert Groups through: G10, published before it, and G9, created during it, rise to
@@ -349,8 +344,7 @@ func TestMaintenanceRelease(t *testing.T) {
 	rise("r10", "g10")
 	eventually(t, "the publication of G9 at once, Loudly, without a time", func() bool {
 		ps := c.br.posted("RelUrgent")
-		return len(ps) == 1 && ps[0].Envelope.Notify && hasPrefix(brLayout(ps[0]), releasedNoTime) &&
-			!hasPrefix(brLayout(ps[0]), releasedEnded)
+		return len(ps) == 1 && ps[0].Envelope.Notify && bridgeMaintenanceMark(ps[0], active, releasedNoTime)
 	})
 	eventually(t, "the reply of the release of G10", func() bool {
 		for _, p := range e.replies(root10.ID) {
@@ -380,7 +374,7 @@ func TestMaintenanceRelease(t *testing.T) {
 		"urgent_passes":true}`, rt, start4, end4.Format(time.RFC3339)), http.StatusOK, "If-Match", `"1"`)
 	eventually(t, "the publication of G11 at once, without a time", func() bool {
 		ps := c.br.posted("RelChanged")
-		return len(ps) == 1 && hasPrefix(brLayout(ps[0]), releasedNoTime) && !hasPrefix(brLayout(ps[0]), releasedEnded)
+		return len(ps) == 1 && bridgeMaintenanceMark(ps[0], active, releasedNoTime)
 	})
 	if w := api.json(http.MethodGet, windows+"/"+w4, "", http.StatusOK); w["state"] != "active" {
 		t.Errorf("the changed window %v", w["state"])

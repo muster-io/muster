@@ -19,9 +19,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/db/dbtest/migrated"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/organization"
@@ -317,5 +319,89 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkOwner(true, 0)
+	})
+}
+
+func TestIntegrationDashboardPresentations(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		pool, err := pgxpool.New(ctx, migrated.NewDatabase(t, server))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+		store := organization.NewStore(pool)
+		if err := organization.Ensure(ctx, store, logging.New(io.Discard, logging.LevelInfo), now); err != nil {
+			t.Fatal(err)
+		}
+		org, err := store.GetOrganization(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := routing.EnsureDefault(ctx, routing.NewStore(pool), org.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := messageprofiles.Ensure(ctx, messageprofiles.NewStore(pool), org.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		s := dashboardSetup{org: org.ID, prefix: "ABC"}
+		if err := db.Write(ctx, pool, func(tx pgx.Tx) error {
+			for i := range s.teams {
+				s.teams[i].name = fmt.Sprintf("team-%d", i)
+				if err := s.teams[i].createRoute(ctx, tx, org.ID, now); err != nil {
+					return err
+				}
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO alert_groups
+				(org_id,public_id,number,route_id,group_key_labels,group_key_values,group_key_sha256,
+				 title,common_labels,common_annotations,integration_ids,status,severity_level,urgent,
+				 firing_alert_count,created_at,last_changed_at)
+				SELECT $1, 'AGABC'||lpad(n::text,9,'0'), n, CASE WHEN n%2=0 THEN $2::bigint ELSE $3::bigint END,
+				       '{cluster}',jsonb_build_object('cluster',n::text),sha256(n::text::bytea),'Pods','{}','{}',
+				       '{}','firing','warning',false,1,$4,$4 FROM generate_series(1,7) n`,
+				org.ID, s.teams[0].route, s.teams[1].route, now)
+			if err != nil {
+				return err
+			}
+			return s.pinSummaries(ctx, tx, 1, 1)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		older := func() string {
+			t.Helper()
+			var row string
+			if err := pool.QueryRow(ctx, `SELECT p.xmin::text || to_jsonb(p)::text FROM alert_group_presentations p
+				JOIN alert_groups g ON g.org_id=p.org_id AND g.id=p.alert_group_id WHERE p.org_id=$1 AND g.number=1`, org.ID).Scan(&row); err != nil {
+				t.Fatal(err)
+			}
+			return row
+		}
+		before := older()
+		save := func(batch dashboardSetup) error {
+			return db.Write(ctx, pool, func(tx pgx.Tx) error { return batch.pinSummaries(ctx, tx, 2, 7) })
+		}
+		foreign := s
+		foreign.prefix = "DEF"
+		if err := save(foreign); err == nil {
+			t.Fatal("accepted the wrong run")
+		}
+		foreign = s
+		foreign.teams[1].route = -1
+		if err := save(foreign); err == nil {
+			t.Fatal("committed an incomplete batch")
+		}
+		if err := save(s); err != nil {
+			t.Fatal(err)
+		}
+		var matched, routes, work int
+		if err := pool.QueryRow(ctx, `SELECT count(*),count(DISTINCT p.route_id),
+			(SELECT count(*) FROM deliveries WHERE org_id=$1)+(SELECT count(*) FROM thread_replies WHERE org_id=$1)
+			FROM alert_group_presentations p JOIN alert_groups g ON g.org_id=p.org_id AND g.id=p.alert_group_id
+			JOIN routes r ON r.org_id=p.org_id AND r.id=g.route_id
+			WHERE p.org_id=$1 AND p.route_id=g.route_id AND p.document->>'route'=r.public_id`, org.ID).Scan(
+			&matched, &routes, &work); err != nil || matched != 7 || routes != 2 || work != 0 || older() != before {
+			t.Fatalf("matched=%d routes=%d work=%d: %v", matched, routes, work, err)
+		}
 	})
 }

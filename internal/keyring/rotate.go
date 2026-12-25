@@ -115,7 +115,7 @@ type pgRotationStore struct {
 }
 
 func (s pgRotationStore) InTx(ctx context.Context, f func(RotationQueries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		return f(pgRotationQueries{Queries: dbgen.New(tx), Store: audit.NewStore(tx), tx: tx})
 	})
 }

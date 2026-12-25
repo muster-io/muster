@@ -52,8 +52,8 @@ func (s *Server) UpdateOrganization(ctx context.Context, req gen.UpdateOrganizat
 	}
 	b := req.Body
 	if b.DefaultMessageProfileId != nil || b.MessageStatusStyles != nil || b.MessageLabelExclusions != nil {
-		if s.messageProfiles == nil {
-			return nil, errNotImplemented
+		if err := s.requireProfiles(ctx); err != nil {
+			return nil, err
 		}
 		id, err := identity(ctx)
 		if err != nil {
@@ -98,7 +98,7 @@ func messageStylesOf(styles organization.MessageStatusStyles) gen.MessageStatusS
 // The basic Organization read remains available without catalogue access.
 func (s *Server) visibleOrganization(ctx context.Context, o organization.Organization) gen.Organization {
 	out := organizationOf(o)
-	if s.messageProfiles != nil && o.DefaultMessageProfileID != "" {
+	if o.DefaultMessageProfileID != "" && s.requireProfiles(ctx) == nil {
 		if id, err := identity(ctx); err == nil && id.Can(auth.Permission(gen.MessageProfilesRead)) {
 			out.DefaultMessageProfileId = &o.DefaultMessageProfileID
 			out.MessageStatusStyles = new(messageStylesOf(o.MessageStatusStyles))

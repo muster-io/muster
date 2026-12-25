@@ -179,3 +179,27 @@ func TestParseSnoozePresetSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestSnoozePinnedCalendar(t *testing.T) {
+	h := newHarness(t)
+	h.people()
+	one, two := h.firing(t, "a"), h.firing(t, "b")
+	h.clock.Set(thursday2am)
+	h.db.timeZone, h.db.workdayStart, h.db.weekStart = "America/New_York", "08:30", "sunday"
+	h.db.zones[owner], h.db.zones[bobID] = "", "Asia/Tokyo"
+	for _, tc := range []struct {
+		id     string
+		caller Caller
+		until  string
+	}{
+		{one.PublicID, alice, "2026-10-12T09:00:00Z"},
+		{two.PublicID, bobToken, "2026-10-12T00:00:00Z"},
+	} {
+		end := SnoozeEnd{Preset: PresetWeekStart, Calendar: &SnoozeCalendar{
+			TimeZone: "UTC", WorkdayStart: "09:00", WeekStart: "monday"}}
+		got, err := h.svc.Snooze(t.Context(), tc.caller, tc.id, end)
+		if err != nil || got.Group.SnoozeUntil == nil || !got.Group.SnoozeUntil.Equal(instant(t, tc.until)) {
+			t.Fatalf("Snooze on %s = %+v, %v, want %s", tc.id, got, err, tc.until)
+		}
+	}
+}

@@ -1933,7 +1933,8 @@ func (q *Queries) EnsureStormSummary(ctx context.Context, arg EnsureStormSummary
 }
 
 const getBridgeReminderBinding = `-- name: GetBridgeReminderBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       NULL::jsonb AS snooze_pin
 FROM destinations ds
 JOIN thread_replies t ON t.org_id = ds.org_id AND t.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = t.org_id AND g.id = t.alert_group_id
@@ -1956,6 +1957,7 @@ type GetBridgeReminderBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeReminderBinding reads what a press on the message message_id of the Bridge Connection is bound to when it is
@@ -1970,17 +1972,41 @@ func (q *Queries) GetBridgeReminderBinding(ctx context.Context, arg GetBridgeRem
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
 
 const getBridgeRootBinding = `-- name: GetBridgeRootBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.message_id = $3::text
 ORDER BY d.id
@@ -1998,6 +2024,7 @@ type GetBridgeRootBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeRootBinding reads what a press on the message message_id of the Bridge Connection is bound to when it is
@@ -2013,17 +2040,34 @@ func (q *Queries) GetBridgeRootBinding(ctx context.Context, arg GetBridgeRootBin
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
 
 const getBridgeSupersededBinding = `-- name: GetBridgeSupersededBinding :one
-SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start
+SELECT g.public_id AS group_public_id, r.language, r.snooze_durations_seconds, o.week_start,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,bridge,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,bridge,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy, -- An older Root has no confirmed payload of its own.
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
 JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'bridge' AND ds.deleted_at IS NULL
   AND d.superseded_message_ids <> '{}' AND d.superseded_message_ids @> ARRAY[$3::text]
 ORDER BY d.id
@@ -2041,6 +2085,7 @@ type GetBridgeSupersededBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	WeekStart              string
+	SnoozePin              []byte
 }
 
 // GetBridgeSupersededBinding is GetBridgeRootBinding for an older Root message that a republication past the bridge's
@@ -2054,6 +2099,7 @@ func (q *Queries) GetBridgeSupersededBinding(ctx context.Context, arg GetBridgeS
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.WeekStart,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -2997,11 +3043,35 @@ func (q *Queries) GetPostDestination(ctx context.Context, arg GetPostDestination
 const getPressBinding = `-- name: GetPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
        coalesce(ds.mattermost_channel_id, '')::text AS channel_id, r.language, r.snooze_durations_seconds,
-       g.id AS alert_group_id
+       g.id AS alert_group_id,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,mattermost,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,mattermost,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'mattermost' AND ds.deleted_at IS NULL
   AND g.public_id = $3 AND d.message_id = $4::text
 ORDER BY d.id
@@ -3023,12 +3093,16 @@ type GetPressBindingRow struct {
 	Language               string
 	SnoozeDurationsSeconds []int64
 	AlertGroupID           int64
+	SnoozePin              []byte
 }
 
 // GetPressBinding reads what a button press on the Root message message_id of the Alert Group group_public_id is bound
 // to (C-13.FR-4): the delivery of that Alert Group to a Mattermost Destination of the Connection that is not deleted
 // and whose Root message is message_id, with the Destination's channel, the Route's language and Snooze durations, and
 // the Alert Group's internal id for the Request log.
+// In each current Root binding, a historical, unversioned Snooze can
+// rely only on this delivery's applied buttons. MarkDelivered can leave
+// unequal versions with equal hashes after an edit with a lost answer.
 func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams) (GetPressBindingRow, error) {
 	row := q.db.QueryRow(ctx, getPressBinding,
 		arg.OrgID,
@@ -3045,6 +3119,7 @@ func (q *Queries) GetPressBinding(ctx context.Context, arg GetPressBindingParams
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
 		&i.AlertGroupID,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -3263,11 +3338,35 @@ func (q *Queries) GetSlackReminderBinding(ctx context.Context, arg GetSlackRemin
 
 const getSlackRootBinding = `-- name: GetSlackRootBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name,
-       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds
+       g.id AS alert_group_id, g.public_id AS group_public_id, r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,slack,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,slack,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM destinations ds
 JOIN deliveries d ON d.org_id = ds.org_id AND d.destination_id = ds.id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE ds.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'slack' AND ds.deleted_at IS NULL
   AND ds.slack_channel_id = $3::text AND d.message_id = $4::text
 ORDER BY d.id
@@ -3288,6 +3387,7 @@ type GetSlackRootBindingRow struct {
 	AlertGroupID           int64
 	GroupPublicID          string
 	SnoozeDurationsSeconds []int64
+	SnoozePin              []byte
 }
 
 // GetSlackRootBinding reads what a press on the message message_id of the channel channel_id of the Slack Connection
@@ -3311,6 +3411,7 @@ func (q *Queries) GetSlackRootBinding(ctx context.Context, arg GetSlackRootBindi
 		&i.AlertGroupID,
 		&i.GroupPublicID,
 		&i.SnoozeDurationsSeconds,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -3402,13 +3503,52 @@ func (q *Queries) GetStormRankTime(ctx context.Context, arg GetStormRankTimePara
 	return created_at, err
 }
 
+const getStormStyle = `-- name: GetStormStyle :one
+SELECT CASE WHEN u.phase = 'active' THEN o.message_status_styles->'storm' END::jsonb AS style
+FROM message_profile_upgrade u
+JOIN organizations o ON o.id = u.org_id
+WHERE u.org_id = $1
+`
+
+// Read once for the batch. A Storm uses only its own palette entry.
+func (q *Queries) GetStormStyle(ctx context.Context, orgID int64) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getStormStyle, orgID)
+	var style []byte
+	err := row.Scan(&style)
+	return style, err
+}
+
 const getTelegramPressBinding = `-- name: GetTelegramPressBinding :one
 SELECT ds.id AS destination_id, ds.public_id AS destination_public_id, ds.name AS destination_name, r.language,
-       r.snooze_durations_seconds
+       r.snooze_durations_seconds,
+       (CASE WHEN u.phase = 'backfill' THEN NULL
+             WHEN p.format_version = 1 THEN jsonb_build_object(
+                  'seconds', coalesce(c.document, p.document)->'snooze_durations_seconds',
+                  'revisions', coalesce(c.document, p.document)->'snooze_button_revisions',
+                  'time_zone', coalesce(c.document, p.document)->'time_zone',
+                  'workday_start', coalesce(c.document, p.document)->'workday_start',
+                  'week_start', coalesce(c.document, p.document)->'week_start',
+                  'visible', coalesce(c.document, p.document)#>'{channels,telegram,blocks}' @> '[{"kind":"buttons"}]'::jsonb
+                       AND NOT (coalesce(c.document, p.document)#>'{channels,telegram,blocks}'
+                                @> '[{"kind":"buttons","settings":{"enabled":false}}]'::jsonb),
+                  'legacy', p.legacy,
+                  'confirmed', CASE WHEN p.legacy AND d.published_at IS NOT NULL
+                       AND d.state = 'delivered' AND NOT d.desired_retire
+                       AND d.actual_version = d.desired_version AND d.actual_hash = d.desired_hash
+                       AND d.actual_button_key_id = d.desired_button_key_id
+                       THEN jsonb_build_object('key_id', d.actual_button_key_id,
+                            'language', d.desired_payload->'language', 'time_zone', d.desired_payload->'time_zone',
+                            'buttons', d.desired_payload->'buttons', 'snooze_seconds', d.desired_payload->'snooze_seconds') END,
+                  'buttons', ds.buttons, 'organization_buttons', o.buttons)
+             ELSE '{}'::jsonb END)::jsonb AS snooze_pin
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
 JOIN alert_groups g ON g.org_id = d.org_id AND g.id = d.alert_group_id
 JOIN routes r ON r.org_id = g.org_id AND r.id = g.route_id
+JOIN organizations o ON o.id = g.org_id
+JOIN message_profile_upgrade u ON u.org_id = $1
+LEFT JOIN alert_group_presentations p ON p.org_id = $1 AND p.alert_group_id = g.id AND u.phase = 'active'
+LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE d.org_id = $1 AND ds.connection_id = $2 AND ds.type = 'telegram' AND ds.deleted_at IS NULL
   AND ds.telegram_channel_chat_id = $3::bigint AND g.public_id = $4
   AND telegram_chat_matches(d.telegram_channel_chat_id, ds.telegram_channel_chat_id,
@@ -3432,6 +3572,7 @@ type GetTelegramPressBindingRow struct {
 	DestinationName        string
 	Language               string
 	SnoozeDurationsSeconds []int64
+	SnoozePin              []byte
 }
 
 // GetTelegramPressBinding reads what a press on the channel post message_id of the chat chat_id that names the Alert
@@ -3453,6 +3594,7 @@ func (q *Queries) GetTelegramPressBinding(ctx context.Context, arg GetTelegramPr
 		&i.DestinationName,
 		&i.Language,
 		&i.SnoozeDurationsSeconds,
+		&i.SnoozePin,
 	)
 	return i, err
 }
@@ -6860,34 +7002,43 @@ func (q *Queries) QuietStormSummaries(ctx context.Context, arg QuietStormSummari
 const recordDelivered = `-- name: RecordDelivered :one
 UPDATE deliveries d
 SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::bigint END,
-    actual_hash         = CASE WHEN $1::boolean THEN NULL ELSE $3::bytea END,
-    actual_status       = CASE WHEN $1::boolean THEN NULL ELSE $4::text END,
-    actual_button_key_id = $5::text,
-    message_id          = coalesce($6::text, d.message_id),
-    telegram_channel_chat_id = coalesce($7::bigint, d.telegram_channel_chat_id),
-    message_url         = coalesce($8::text, d.message_url),
-    thread_anchor_id    = coalesce($9::text, d.thread_anchor_id),
+    actual_hash         = CASE WHEN $1::boolean THEN NULL
+                               ELSE coalesce($3::bytea, $4::bytea) END,
+    -- A Bridge can learn its capabilities between enqueue and the first POST.
+    -- Only that Publication's unchanged Desired state shares the corrected hash.
+    desired_hash        = CASE WHEN $5::boolean AND NOT $1::boolean AND d.publications = 0
+                                   AND NOT f.ended AND NOT d.desired_retire
+                                   AND d.desired_version = $2::bigint AND d.desired_hash = $4::bytea
+                                   AND $3::bytea IS NOT NULL
+                               THEN $3::bytea ELSE d.desired_hash END,
+    actual_status       = CASE WHEN $1::boolean THEN NULL ELSE $6::text END,
+    actual_button_key_id = $7::text,
+    message_id          = coalesce($8::text, d.message_id),
+    telegram_channel_chat_id = coalesce($9::bigint, d.telegram_channel_chat_id),
+    message_url         = coalesce($10::text, d.message_url),
+    thread_anchor_id    = coalesce($11::text, d.thread_anchor_id),
     -- Preserve the existing Telegram Thread on a Root edit. Only a bridge supplies thread_ref.
     telegram_thread_revision = d.telegram_thread_revision + CASE WHEN d.thread_state <> 'none' THEN 1 ELSE 0 END,
     published_at        = CASE
-                              WHEN $10::boolean THEN coalesce(d.published_at,
-                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $11::timestamptz)
+                              WHEN $5::boolean THEN coalesce(d.published_at,
+                                  CASE WHEN $1::boolean THEN d.publication_started_at END, $12::timestamptz)
                               ELSE d.published_at
                           END,
-    possible_duplicate  = d.possible_duplicate OR $12::boolean,
-    publications        = d.publications + CASE WHEN $10::boolean THEN 1 ELSE 0 END,
-    republication_started_at = CASE WHEN $10::boolean THEN NULL ELSE d.republication_started_at END,
+    possible_duplicate  = d.possible_duplicate OR $13::boolean,
+    publications        = d.publications + CASE WHEN $5::boolean THEN 1 ELSE 0 END,
+    republication_started_at = CASE WHEN $5::boolean THEN NULL ELSE d.republication_started_at END,
     response_values     = CASE
-                              WHEN $10::boolean THEN coalesce($13::jsonb, '{}'::jsonb)
+                              WHEN $5::boolean THEN coalesce($14::jsonb, '{}'::jsonb)
                               ELSE d.response_values
                           END,
-    thread_opened       = d.thread_opened AND NOT $10::boolean,
-    last_delivered_at   = $11::timestamptz,
+    thread_opened       = d.thread_opened AND NOT $5::boolean,
+    last_delivered_at   = $12::timestamptz,
     state               = CASE
                               WHEN f.ended AND NOT f.raced THEN d.state
                               WHEN f.raced AND d.storm_id IS NOT NULL THEN 'retired'
                               WHEN f.raced AND f.left_destination THEN 'pending'
                               WHEN d.desired_version = $2::bigint AND NOT d.desired_retire
+                                  AND ($3::bytea IS NULL OR d.desired_hash = $4::bytea)
                                   AND NOT $1::boolean THEN 'delivered'
                               ELSE 'pending'
                           END,
@@ -6896,10 +7047,10 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
                                                     OR d.desired_retire OR $1::boolean),
     desired_retire      = d.desired_retire OR (f.raced AND d.storm_id IS NULL AND f.left_destination),
     desired_received_at = CASE WHEN $1::boolean THEN d.desired_received_at END,
-    held_by_maintenance = d.held_by_maintenance AND NOT $10::boolean,
+    held_by_maintenance = d.held_by_maintenance AND NOT $5::boolean,
     next_attempt_at     = CASE
-                              WHEN d.held_by_maintenance AND NOT $10::boolean THEN d.next_attempt_at
-                              ELSE $11::timestamptz
+                              WHEN d.held_by_maintenance AND NOT $5::boolean THEN d.next_attempt_at
+                              ELSE $12::timestamptz
                           END,
     attempts            = 0,
     first_failed_at     = NULL,
@@ -6907,11 +7058,11 @@ SET actual_version      = CASE WHEN $1::boolean THEN d.actual_version ELSE $2::b
     last_error          = NULL,
     lease_owner         = NULL,
     lease_until         = NULL,
-    updated_at          = $11::timestamptz
+    updated_at          = $12::timestamptz
 FROM (SELECT x.id,
              x.state IN ('withheld', 'retired', 'deleted_in_messenger') AS ended,
              (x.state IN ('withheld', 'retired', 'deleted_in_messenger') AND x.published_at IS NULL
-              AND $10::boolean) AS raced,
+              AND $5::boolean) AS raced,
              (EXISTS (SELECT 1
                       FROM destinations ds
                       WHERE ds.org_id = x.org_id AND ds.id = x.destination_id AND ds.deleted_at IS NOT NULL)
@@ -6928,22 +7079,25 @@ FROM (SELECT x.id,
                                   WHERE g.org_id = x.org_id AND g.id = x.alert_group_id
                                     AND td.destination_id = x.destination_id))) AS left_destination
       FROM deliveries x
-      WHERE x.org_id = $14 AND x.id = $16) AS f
-WHERE d.org_id = $14 AND d.id = f.id AND d.lease_owner = $15::text
-RETURNING d.state, d.published_at
+      WHERE x.org_id = $15 AND x.id = $17) AS f
+WHERE d.org_id = $15 AND d.id = f.id AND d.lease_owner = $16::text
+RETURNING d.state, d.published_at, d.urgent,
+          (CASE WHEN $3::bytea IS NOT NULL AND d.state = 'delivered'
+                THEN d.desired_payload END)::jsonb AS published_profile_payload
 `
 
 type RecordDeliveredParams struct {
 	Replayed              bool
 	Version               int64
+	PublishedProfileHash  []byte
 	Hash                  []byte
+	Published             bool
 	ActualStatus          pgtype.Text
 	ButtonKeyID           pgtype.Text
 	MessageID             pgtype.Text
 	TelegramChannelChatID pgtype.Int8
 	MessageUrl            pgtype.Text
 	ThreadRef             pgtype.Text
-	Published             bool
 	Now                   time.Time
 	PossibleDuplicate     bool
 	ResponseValues        []byte
@@ -6953,8 +7107,10 @@ type RecordDeliveredParams struct {
 }
 
 type RecordDeliveredRow struct {
-	State       string
-	PublishedAt pgtype.Timestamptz
+	State                   string
+	PublishedAt             pgtype.Timestamptz
+	Urgent                  bool
+	PublishedProfilePayload []byte
 }
 
 // RecordDelivered records a successful call that brought the actual message to @version: the delivery is delivered
@@ -6983,18 +7139,21 @@ type RecordDeliveredRow struct {
 // whatever order the window's transaction and this record commit in; a delivery with a Root message is never held. A
 // withheld row that comes back, its Publication having raced the withholding, loses the reason it was withheld for
 // (withheld_reason, C-34.FR-17).
+// RefreshDesiredMessage can replace the profile plan without changing
+// its version or hash. Compare that plan while the outcome holds the lock.
 func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams) (RecordDeliveredRow, error) {
 	row := q.db.QueryRow(ctx, recordDelivered,
 		arg.Replayed,
 		arg.Version,
+		arg.PublishedProfileHash,
 		arg.Hash,
+		arg.Published,
 		arg.ActualStatus,
 		arg.ButtonKeyID,
 		arg.MessageID,
 		arg.TelegramChannelChatID,
 		arg.MessageUrl,
 		arg.ThreadRef,
-		arg.Published,
 		arg.Now,
 		arg.PossibleDuplicate,
 		arg.ResponseValues,
@@ -7003,7 +7162,12 @@ func (q *Queries) RecordDelivered(ctx context.Context, arg RecordDeliveredParams
 		arg.ID,
 	)
 	var i RecordDeliveredRow
-	err := row.Scan(&i.State, &i.PublishedAt)
+	err := row.Scan(
+		&i.State,
+		&i.PublishedAt,
+		&i.Urgent,
+		&i.PublishedProfilePayload,
+	)
 	return i, err
 }
 

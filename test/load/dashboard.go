@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/devmode"
+	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/keyring"
 	keyringdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
@@ -98,7 +100,7 @@ func runDashboard(ctx context.Context, o options, stdout, stderr io.Writer) int 
 	begin := time.Now()
 	var s dashboardSetup
 	var now time.Time
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+	if err := db.Write(ctx, pool, func(tx pgx.Tx) error {
 		if err := checkDevelopment(ctx, keyring.NewStore(tx)); err != nil {
 			return err
 		}
@@ -117,7 +119,7 @@ func runDashboard(ctx context.Context, o options, stdout, stderr io.Writer) int 
 		s.teams[1].name)
 	for lo := 1; lo <= o.summaries; lo += dashboardBatch {
 		hi := min(lo+dashboardBatch-1, o.summaries)
-		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return s.batch(ctx, tx, lo, hi, plan) }); err != nil {
+		if err := db.Write(ctx, pool, func(tx pgx.Tx) error { return s.batch(ctx, tx, lo, hi, plan) }); err != nil {
 			return fail(fmt.Errorf("write summary rows %d to %d: %w", lo, hi, err))
 		}
 		if hi%100_000 == 0 || hi == o.summaries {
@@ -368,6 +370,9 @@ func (s dashboardSetup) batch(ctx context.Context, tx pgx.Tx, lo, hi int, plan d
 		search.route, pay.name, search.name, pay.people, search.people, dashboardPeople); err != nil {
 		return fmt.Errorf("the summary rows: %w", err)
 	}
+	if err := s.pinSummaries(ctx, tx, base+int64(lo), last); err != nil {
+		return fmt.Errorf("the summary presentations: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO alert_group_teams (org_id, alert_group_id, team_id, rule, joined_at)
 		SELECT g.org_id, g.id, t.team, 'label', g.created_at
 		FROM alert_groups g
@@ -382,6 +387,44 @@ func (s dashboardSetup) batch(ctx context.Context, tx pgx.Tx, lo, hi int, plan d
 		return nil
 	}
 	return s.pages(ctx, tx, base+int64(lo), base+int64(hi), base, plan)
+}
+
+// All inputs to a new presentation are the same within one Route in this
+// batch. Resolve only one per Route and copy it to the other new rows.
+func (s dashboardSetup) pinSummaries(ctx context.Context, tx pgx.Tx, from, to int64) error {
+	var pinned int64
+	for _, team := range s.teams {
+		var first int64
+		err := tx.QueryRow(ctx, `SELECT id FROM alert_groups
+			WHERE org_id=$1 AND number BETWEEN $2 AND $3 AND route_id=$4 AND left(public_id,5)=$5
+			ORDER BY number LIMIT 1`, s.org, from, to, team.route, "AG"+s.prefix).Scan(&first)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := groups.PinFixturePresentation(ctx, tx, s.org, first); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO alert_group_presentations
+			(org_id,alert_group_id,legacy,route_id,route_revision,organization_revision,
+			 profile_id,profile_revision,content_revision,format_version,document)
+			SELECT g.org_id,g.id,p.legacy,p.route_id,p.route_revision,p.organization_revision,
+			       p.profile_id,p.profile_revision,p.content_revision,p.format_version,p.document
+			FROM alert_groups g
+			JOIN alert_group_presentations p ON p.org_id=$1 AND p.alert_group_id=$6 AND p.route_id=g.route_id
+			WHERE g.org_id=$1 AND g.number BETWEEN $2 AND $3 AND g.route_id=$4
+			  AND left(g.public_id,5)=$5 AND g.id<>$6`, s.org, from, to, team.route, "AG"+s.prefix, first)
+		if err != nil {
+			return err
+		}
+		pinned += 1 + tag.RowsAffected()
+	}
+	if pinned != to-from+1 {
+		return fmt.Errorf("saved %d presentations for %d summaries", pinned, to-from+1)
+	}
+	return nil
 }
 
 // pages writes, for the summary rows numbered from to to whose row number past base is a multiple of plan.every, the

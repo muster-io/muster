@@ -149,8 +149,26 @@ type pgProcessStore struct {
 // PoolSize is the most connections the main pool opens; processing takes at most half of them (lanesFor).
 func (s pgProcessStore) PoolSize() int { return int(s.pool.Config().MaxConns) }
 
+func (s pgProcessStore) EnsureIngestClaims(ctx context.Context, arg dbgen.EnsureIngestClaimsParams) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
+		return dbgen.New(tx).EnsureIngestClaims(ctx, arg)
+	})
+}
+
+func (s pgProcessStore) ReleaseIngestClaim(ctx context.Context, arg dbgen.ReleaseIngestClaimParams) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
+		return dbgen.New(tx).ReleaseIngestClaim(ctx, arg)
+	})
+}
+
+func (s pgProcessStore) RenewIngestLease(ctx context.Context, arg dbgen.RenewIngestLeaseParams) (dbgen.RenewIngestLeaseRow, error) {
+	return db.WriteOne(ctx, s.pool, func(tx pgx.Tx) (dbgen.RenewIngestLeaseRow, error) {
+		return dbgen.New(tx).RenewIngestLease(ctx, arg)
+	})
+}
+
 func (s pgProcessStore) InTx(ctx context.Context, f func(ProcessQueries, dbgen.DBTX) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		return f(newProcessQueries(tx), tx)
 	})
 }

@@ -57,16 +57,15 @@ func (r *Renderer) frame(src *Source, lang string, sign bool, layout LayoutSetti
 	}
 	keyID := ""
 	for _, b := range buttons.ForStatus(src.Status, len(src.Route.SnoozeDurations)) {
-		var label string
-		if b.Command == buttons.CommandSnooze && buttons.IsPreset(b.Argument) {
-			label = PresetLabel(lang, b.Argument, src.WorkdayStart, src.WeekStart)
-		} else {
-			label = buttonLabel(lang, b, src.Route.SnoozeDurations)
-		}
+		label := RootButtonLabel(lang, b, src.Route.SnoozeDurations, src.WorkdayStart, src.WeekStart)
 		btn := Button{Command: b.Command, Argument: b.Argument, Label: label}
 		if sign && r.keys != nil {
-			id, kid, err := buttons.Sign(r.keys, buttons.Action{Subject: buttons.SubjectRoot, PublicID: src.PublicID,
-				Command: b.Command, Argument: b.Argument})
+			action := buttons.Action{Subject: buttons.SubjectRoot, PublicID: src.PublicID,
+				Command: b.Command, Argument: b.Argument}
+			if b.Command == buttons.CommandSnooze && src.presentation != nil {
+				action.Revision = src.presentation.SnoozeButtonRevisions[b.Argument]
+			}
+			id, kid, err := buttons.Sign(r.keys, action)
 			if err == nil {
 				btn.ActionID, btn.KeyID, keyID = id, kid, kid
 			}
@@ -121,6 +120,15 @@ func linksOf(ls []links.Link, lang string) []Link {
 		out = append(out, Link{Text: text, URL: l.URL})
 	}
 	return out
+}
+
+// RootButtonLabel is also used to check an applied 0.2.5 button against
+// the pinned duration or calendar without parsing translated text.
+func RootButtonLabel(lang string, b buttons.Button, durations []int64, workdayStart, weekStart string) string {
+	if b.Command == buttons.CommandSnooze && buttons.IsPreset(b.Argument) {
+		return PresetLabel(lang, b.Argument, workdayStart, weekStart)
+	}
+	return buttonLabel(lang, b, durations)
 }
 
 // buttonLabel is the label of a button: "Ack", "Resolve", "Snooze 1 h" …
@@ -350,11 +358,8 @@ func (r *Renderer) compactBody(m *Message, src *Source, markup Markup, layout La
 		return nil
 	}
 	line, fail := r.alertsLine(src, markup, false)
-	if fail != nil {
-		return fail
-	}
 	m.AlertsLine = line
-	return nil
+	return fail
 }
 
 // keyLabels are item 4 (C-29.FR-2): each label of the Route's "Labels in the message", in its order, as its value when
@@ -510,16 +515,28 @@ func (r *Renderer) alertsLine(src *Source, markup Markup, always bool) (*AlertsL
 		return out, nil
 	}
 	group, loc := r.groupData(src), location(src.TimeZone)
+	var failure *Failure
 	for _, a := range listed {
 		start := r.real.Now()
 		text, err := r.execute(TemplateLine, *t, SafeLine(alertData(a, loc), group, markup))
 		observe(TemplateLine, r.real.Now().Sub(start))
 		if err != nil {
-			return nil, &Failure{Template: TemplateLine, Error: sandboxError(err)}
+			failure = &Failure{Template: TemplateLine, Error: sandboxError(err)}
+			if always || src.presentation == nil || !src.presentation.Legacy {
+				return nil, failure
+			}
+			// Keep the C-38 position and every successful sibling. The
+			// identifying label passed this channel's exclusion check.
+			replacement := T(language(src.Route.Language), "profile.fallback", nil)
+			if v := a.Labels[label]; label != "" && v != "" {
+				replacement = Value(label) + ": " + Value(v)
+			}
+			out.Lines = append(out.Lines, AlertLine{Text: replacement, Resolved: !a.Firing})
+			continue
 		}
 		out.Lines = append(out.Lines, AlertLine{Text: Neutralize(text), Resolved: !a.Firing, Markup: markup})
 	}
-	return out, nil
+	return out, failure
 }
 
 // distinct are the distinct values of each label, in natural order, at most AlertsListed per label.

@@ -328,8 +328,11 @@ func (p *Presses) dispatch(ctx context.Context, c groups.Caller, a buttons.Actio
 	case buttons.CommandUnsnooze:
 		return p.Commands.Unsnooze(ctx, c, a.PublicID)
 	case buttons.CommandSnooze:
+		if !b.Snooze.Accepts(a, b.SnoozeSeconds) {
+			return groups.Result{}, errUnverifiable
+		}
 		if preset, ok := snoozePresets[a.Argument]; ok && len(b.SnoozeSeconds) > 0 {
-			return p.Commands.Snooze(ctx, c, a.PublicID, groups.SnoozeEnd{Preset: preset})
+			return p.Commands.Snooze(ctx, c, a.PublicID, groups.SnoozeEnd{Preset: preset, Calendar: b.Snooze.Calendar()})
 		}
 		if a.Argument >= len(b.SnoozeSeconds) {
 			return groups.Result{}, errUnverifiable

@@ -285,7 +285,7 @@ export const getCreateMessageProfileUrl = () => {
 }
 
 /**
- * Available in development mode during the transition. Requires message-profiles:write.
+ * Available after activation. Requires message-profiles:write.
  * Supply either an independent document or source_id. Copying additionally requires
  * message-profiles:read and rewrites every internal block ID and reference. A copy starts
  * with its own name, owner, management mark and content revision. An optional source_etag
@@ -481,7 +481,7 @@ export const getUpdateMessageProfileUrl = (profileId: string,) => {
 }
 
 /**
- * Available in development mode during the transition. Requires both message-profiles:write
+ * Available after activation. Requires both message-profiles:write
  * and message-profiles:read because the response includes the saved document even for a rename.
  * Omitted fields are unchanged. A document replaces all saved presentation settings. A content
  * change increments content_revision. A rename or management mark changes only the ETag.
@@ -578,7 +578,7 @@ export const useUpdateMessageProfile = <TError = BadRequestResponse | Unauthoriz
 }
 
 /**
- * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * Available after activation. Requires message-profiles:read, the initiating
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -676,7 +676,7 @@ export const useAnalyzeMessageProfileChange = <TError = BadRequestResponse | Una
 }
 
 /**
- * Available in development mode until activation. Requires message-profiles:read, the initiating
+ * Available after activation. Requires message-profiles:read, the initiating
  * write permission and the write permission of each affected resource that would change. Reading
  * Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
  * default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -775,7 +775,7 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
 }
 
 /**
- * Available in development mode during the transition. Nothing is saved, queued or sent.
+ * Available after activation. Nothing is saved, queued or sent.
  * Requires templates:preview and the read permission of each referenced Message profile, Route,
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
  * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.

@@ -4,6 +4,7 @@
 package messages
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -327,6 +328,165 @@ func TestProfileFallbackNotice(t *testing.T) {
 			text := got.Message.Text()
 			if err != nil || !strings.Contains(text, T(lang, "profile.fallback", nil)) || strings.Contains(text, T(lang, "fallback.notice", nil)) || strings.Contains(text, "every label") || strings.Contains(text, "все метки") {
 				t.Fatalf("profile fallback: %s %v", text, err)
+			}
+		}
+	}
+}
+
+func TestProfileHistoricalLine(t *testing.T) {
+	const line = `{{ if eq .Labels.pod "bad" }}{{ index .Labels.pod 42 }}{{ else }}ok {{ .Labels.pod }}{{ end }}`
+	for _, mk := range []Markup{MarkupMarkdown, MarkupMrkdwn, MarkupHTML, MarkupCommonMark} {
+		src := source("firing", 3)
+		r := withFake(t, &fakeQueries{group: src})
+		layout := routing.DefaultMessageLayout()
+		layout.Order = []string{"alerts", "fields", "text", "labels"}
+		src.Route.Layout, src.Route.Line = new(LayoutSettings(layout)), new(line)
+		before := r.Root(src, mk)
+		if before.Failure != nil || before.Message.AlertsLine == nil {
+			t.Fatalf("previous %s: %+v", mk, before)
+		}
+		name := channelName(mk)
+		src.usePresentation(&Presentation{Legacy: true, Language: "en", TimeZone: src.TimeZone, WorkdayStart: src.WorkdayStart,
+			WeekStart: src.WeekStart, Labels: src.Route.MessageLabels, InstanceLabels: src.InstanceLabels, SnoozeDurations: src.Route.SnoozeDurations,
+			Line: line, Layouts: map[string]routing.MessageLayout{name: layout}, Channels: map[string]messageprofiles.Channel{
+				name: {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "a", Kind: "alerts"}, {ID: "b", Kind: "buttons"}}},
+			}})
+		run := func(ran, failed bool) Message {
+			t.Helper()
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			slot, ok := a.results[templatePart{name, "", TemplateLine}]
+			if err != nil || got.Failure != nil || got.Message.HasProfile() || ok != ran || slot.failed != failed {
+				t.Fatalf("%s slot %+v ran=%v error=%v", mk, slot, ok, err)
+			}
+			return got.Message
+		}
+		unchanged := func() {
+			t.Helper()
+			got := run(true, false)
+			old, _ := json.Marshal(before.Message)
+			after, _ := json.Marshal(got)
+			if string(old) != string(after) || Layout(got, mk) != Layout(before.Message, mk) {
+				t.Fatalf("%s changed presentation or hash input: %s -> %s", mk, old, after)
+			}
+		}
+		unchanged()
+		src.Alerts[1].Labels["pod"] = "bad"
+		m := run(true, true)
+		if rows := m.AlertsLine; rows == nil || len(rows.Lines) != 3 || rows.Lines[0].Text != "ok p1" ||
+			rows.Lines[1].Text != "ok p3" || rows.Lines[2].Text != "pod: bad" || !rows.Lines[2].Resolved {
+			t.Fatalf("lost siblings on %s: %+v", mk, rows)
+		}
+		all := src.Alerts
+		src.Alerts, src.TotalAlerts = all[:1], 1
+		run(false, false)
+		src.Alerts, src.TotalAlerts = all, 3
+		src.Alerts[1].Labels["pod"] = "p2"
+		unchanged()
+	}
+}
+
+func TestProfileRepeatedLabelsOnDelivery(t *testing.T) {
+	for _, allowed := range []string{"first", "second"} {
+		src := source("firing", 2)
+		for _, a := range src.Alerts {
+			a.Labels["private_key"] = "permitted"
+		}
+		blocks := []messageprofiles.Block{{ID: "title", Kind: "heading"}}
+		for _, id := range []string{"first", "second"} {
+			settings := map[string]any{"labels": []string{"private_key", "cluster"}, "repeat": true}
+			if id == allowed {
+				settings["allow"] = []string{"private_key"}
+			}
+			blocks = append(blocks, messageprofiles.Block{ID: id, Kind: "labels", Settings: settings})
+		}
+		src.usePresentation(&Presentation{Language: "en", TimeZone: "UTC", Exclusions: []string{"private_*"},
+			Channels: map[string]messageprofiles.Channel{"mattermost": {Blocks: blocks}}})
+		r := withFake(t, &fakeQueries{group: src})
+		got, err := r.RootWithoutAttempt(t.Context(), nil, src, MarkupMarkdown)
+		if err != nil || !got.Message.HasProfile() {
+			t.Fatalf("missing profile: %v", err)
+		}
+		m, err := ReadStoredMessage(got.Message.StoredMessage())
+		if err != nil {
+			t.Fatal(err)
+		}
+		visible, budget, err := m.ProjectProfile(ProfileRequest{})
+		if err != nil || !budget.Fits || len(visible.Blocks) != 3 {
+			t.Fatalf("missing repeated block after restart: %+v %v", visible.Blocks, err)
+		}
+		for _, b := range visible.Blocks[1:] {
+			raw, _ := json.Marshal(b.Items)
+			if !strings.Contains(string(raw), "prod") || strings.Contains(string(raw), "permitted") != (b.ID == allowed) {
+				t.Fatalf("allowed %s, block %s: %s", allowed, b.ID, raw)
+			}
+		}
+	}
+}
+
+func TestProfileLegacyRootHeading(t *testing.T) {
+	const title = "  Disk\nFull  "
+	for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+		ch := channelName(mk)
+		t.Run(ch, func(t *testing.T) {
+			src := source(ColourFiring, 1)
+			src.Title = title
+			src.usePresentation(&Presentation{Legacy: true, Language: "en", Root: "body", Channels: map[string]messageprofiles.Channel{
+				ch: {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "a", Kind: "alerts"}}},
+			}})
+			r := withFake(t, &fakeQueries{group: src})
+			before := r.Root(src, mk).Message
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := got.Message
+			want, data := before.StoredMessage(), m.StoredMessage()
+			if m.Body == nil || m.Body.Text != "body" || m.Heading == nil || m.Heading.Title != title || !bytes.Equal(data, want) {
+				t.Fatalf("changed historical frame: %s, want %s", data, want)
+			}
+			src.presentation.Legacy = false
+			fresh, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil || fresh.Message.Heading == nil || fresh.Message.Heading.Title != "Disk Full" {
+				t.Fatalf("new profile heading %+v: %v", fresh.Message.Heading, err)
+			}
+		})
+	}
+}
+
+func TestProfileRootTemplateFrame(t *testing.T) {
+	const text = "VisibleTitle"
+	for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+		ch := channelName(mk)
+		for _, legacy := range []bool{true, false} {
+			src := source(ColourFiring, 1)
+			p := &Presentation{Legacy: legacy, Language: "en", Root: "body", Channels: map[string]messageprofiles.Channel{
+				ch: {Blocks: []messageprofiles.Block{
+					{ID: "h", Kind: "heading", Settings: map[string]any{"show_number": false, "template": text}},
+					{ID: "a", Kind: "alerts"},
+				}},
+			}}
+			p.Styles.Firing = messageprofiles.StatusStyle{Emoji: "🔥", Color: "#abcdef"}
+			src.usePresentation(p)
+			r := withFake(t, &fakeQueries{group: src})
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := ReadStoredMessage(got.Message.StoredMessage())
+			if err != nil || m.Heading == nil || m.Heading.Title != text || m.Heading.Number != src.Number ||
+				m.Heading.HideNumber == legacy || m.Body == nil || m.Body.Text != "body" {
+				t.Fatalf("stored %s legacy=%t: %+v %v", ch, legacy, m, err)
+			}
+			line := HeadingLine(m, m.Heading.DisplayTitle(text))
+			if legacy {
+				if !strings.HasPrefix(line, "#") || !strings.Contains(line, "🔴 Firing") || m.StatusStyles != nil {
+					t.Errorf("%s historical heading %q", ch, line)
+				}
+			} else if line != "🔥 "+text || m.StatusStyle() != p.Styles.Firing {
+				t.Errorf("%s heading %q, style %+v", ch, line, m.StatusStyle())
 			}
 		}
 	}

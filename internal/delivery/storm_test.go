@@ -22,11 +22,21 @@ import (
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
 // The queries of Storms over the fake database.
+
+func (f *fakeDB) GetStormStyle(_ context.Context, org int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if org != orgID {
+		return nil, errors.New("wrong organization")
+	}
+	return f.stormStyle, f.call("GetStormStyle")
+}
 
 func (f *fakeDB) activeStorm(route int64) *fakeStorm {
 	for _, st := range f.storms {
@@ -403,6 +413,44 @@ func (e *env) onlyStorm(t *testing.T) *fakeStorm {
 	return nil
 }
 
+type nativeStormRenderer struct{ stubRenderer }
+
+func (nativeStormRenderer) Storm(id, route, lang string, count, urgent int64) delivery.Message {
+	return new(messages.Renderer).Storm(id, route, lang, count, urgent)
+}
+
+func TestStormProfileStyle(t *testing.T) {
+	e := stormEnv(t)
+	e.svc = delivery.New(delivery.Config{OrgID: orgID, Store: e.store, Business: e.business, Log: e.w.Log, Renderer: nativeStormRenderer{}})
+	route := e.db.routes[routeID]
+	route.threshold = 1
+	e.db.routes[routeID] = route
+	e.addGroup(t, 4001, false)
+	e.round(t)
+	e.rec.Reset()
+	e.db.stormStyle = []byte(`{"emoji":"⛈","color":"#6a1b9a"}`)
+	e.addGroup(t, 4002, false)
+	e.round(t)
+	before := e.rec.Calls()
+	if len(before) != 1 || before[0].Message.StatusStyles != nil || !strings.HasPrefix(textOf(before[0]), "⛈") {
+		t.Fatalf("default Storm changed: %+v", before)
+	}
+	e.db.stormStyle = []byte(`{"emoji":"⚡","color":"#123456"}`)
+	e.addGroup(t, 4003, false)
+	e.round(t)
+	calls := e.rec.Calls()
+	want := messageprofiles.StatusStyle{Emoji: "⚡", Color: "#123456"}
+	if len(calls) != 2 || calls[1].Method != deliverytest.MethodUpdate || calls[1].Loudness != groups.Quiet ||
+		calls[1].Message.StatusStyle() != want || !strings.HasPrefix(textOf(calls[1]), "⚡ ") || strings.Contains(textOf(calls[1]), "⛈") {
+		t.Fatalf("styled Storm: %+v", calls)
+	}
+	e.db.stormStyle = []byte("{")
+	e.business.Advance(time.Hour)
+	if _, err := e.svc.CheckStormCalm(t.Context(), nil, e.onlyStorm(t).id); err == nil || !strings.Contains(err.Error(), "Storm status style") {
+		t.Fatalf("damaged style %v", err)
+	}
+}
+
 // calmCheck fires the calm check of the Storm at its deadline, as the timer worker does, and runs what it returns.
 func (e *env) calmCheck(t *testing.T, st *fakeStorm) {
 	t.Helper()
@@ -709,7 +757,7 @@ func TestStormFailures(t *testing.T) {
 		return e
 	}
 	for _, q := range []string{"JoinStorm", "CountRecentGroups", "StartStorm", "SetStormTimer", "NotifyDelivery",
-		"Notify", "EnsureStormSummary", "SetDesired"} {
+		"Notify", "GetStormStyle", "EnsureStormSummary", "SetDesired"} {
 		e := start(t)
 		e.db.fail[q] = errBoom
 		e.db.groups[4002] = &fakeGroup{id: 4002, publicID: "AGAAAAAAAA4002", number: 4002, title: "g",
@@ -725,7 +773,7 @@ func TestStormFailures(t *testing.T) {
 	e.db.before["StartStorm"] = func() { e.db.storms[98] = &fakeStorm{id: 98, route: routeID} }
 	e.addGroupErr(t, 4003)
 	for _, q := range []string{"LockStorm", "GetStormRankTime", "SetStormCalmSince", "SetStormTimer", "CountHeldOpen",
-		"ListStormSummaries", "GetRouteDelivery", "SetDesired", "ReleaseHeldOpen", "WithholdHeldResolved", "EndStorm", "NotifyDelivery",
+		"ListStormSummaries", "GetRouteDelivery", "GetStormStyle", "SetDesired", "ReleaseHeldOpen", "WithholdHeldResolved", "EndStorm", "NotifyDelivery",
 		"Notify"} {
 		e := start(t)
 		e.addGroup(t, 4002, false)

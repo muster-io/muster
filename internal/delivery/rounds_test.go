@@ -4,9 +4,13 @@
 package delivery_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -157,7 +161,7 @@ func TestReplyWithinOneBatchOfABacklog(t *testing.T) {
 	t.Run("Bridge profiles with a held Connection", func(t *testing.T) {
 		const n = 1000
 		e, other, _ := backlog(t, n, 1)
-		f, _ := profileWindowBridge(t, e.env)
+		f, _ := profileWindowBridge(t, e.w, connID)
 		e.db.dests[destMM].typ = delivery.TypeBridge
 		payload := profileWindowRoot("annotated")
 		for _, d := range e.db.deliveries[:n] {
@@ -2307,7 +2311,10 @@ type directLinkWrites struct {
 
 func (w *directLinkWrites) Begin(context.Context) (pgx.Tx, error) { return w, nil }
 
-func (w *directLinkWrites) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
+func (w *directLinkWrites) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql == "SET LOCAL muster.message_profile_writer = '2'" && len(args) == 0 {
+		return pgconn.CommandTag{}, nil
+	}
 	w.args = args
 	if w.fail {
 		return pgconn.CommandTag{}, errBoom
@@ -3548,6 +3555,7 @@ type profileWindowTargets struct {
 	conn   bridge.Conn
 	cache  *bridge.InfoCache
 	stored bridge.Stored
+	save   func(context.Context, bridge.Stored) error
 }
 
 func (p *profileWindowTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
@@ -3562,12 +3570,17 @@ func (p *profileWindowTargets) StoredInfo(context.Context, bridge.Conn) (bridge.
 	return p.stored, !p.stored.ReadAt.IsZero(), nil
 }
 
-func (p *profileWindowTargets) StoreInfo(_ context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+func (p *profileWindowTargets) StoreInfo(ctx context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+	if p.save != nil {
+		if err := p.save(ctx, next); err != nil {
+			return false, err
+		}
+	}
 	p.stored = next
 	return true, nil
 }
 
-func profileWindowBridge(t *testing.T, e *env) (*fakebridge.Fake, *profileWindowTargets) {
+func profileWindowBridge(t *testing.T, w *delivery.Worker, connection int64) (*fakebridge.Fake, *profileWindowTargets) {
 	t.Helper()
 	f := fakebridge.New()
 	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
@@ -3578,14 +3591,15 @@ func profileWindowBridge(t *testing.T, e *env) (*fakebridge.Fake, *profileWindow
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: e.real, Log: e.w.Log},
-		bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: e.business})
+	clocks := w.Lease.Clocks
+	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: clocks.Real, Log: w.Log},
+		bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: clocks.Business})
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := &profileWindowTargets{conn: bridge.Conn{ID: connID, Version: 1, Client: client}}
-	targets.cache = bridge.NewInfoCache(targets, e.business, 0, e.w.Log)
-	e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
+	targets := &profileWindowTargets{conn: bridge.Conn{ID: connection, Version: 1, Client: client}}
+	targets.cache = bridge.NewInfoCache(targets, clocks.Business, 0, w.Log)
+	w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
 	return f, targets
 }
 
@@ -3599,11 +3613,194 @@ func profileWindowRoot(title string) []byte {
 	return m.StoredMessage()
 }
 
+// A stored version-one Root with a reusable plan. Only the frame's
+// buttons change during the info read, so both versions share the plan.
+func storedBridgeRoot(t *testing.T) messages.Message {
+	t.Helper()
+	m, err := messages.ReadStoredMessage(profileWindowRoot("Disk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Buttons = []messages.Button{
+		{Command: buttons.CommandAcknowledge, Label: "Ack", ActionID: "action-ack", KeyID: "key"},
+		{Command: buttons.CommandResolve, Label: "Resolve", ActionID: "action-resolve", KeyID: "key"},
+	}
+	plan := struct {
+		Version  int
+		Format   messages.Markup
+		Number   int64
+		Checksum uint32
+	}{Version: 1, Format: messages.MarkupCommonMark, Number: 7}
+	dict, err := json.Marshal(struct {
+		Plan     any
+		Blocks   []messages.ProfileBlock
+		Required *messages.ServiceBlock
+	}{plan, m.Blocks, m.RequiredService})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Checksum = crc32.ChecksumIEEE(dict)
+	data, err := json.Marshal(struct {
+		messages.Message
+		Plan any `json:"_profile"`
+	}{m, plan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := messages.ReadStoredMessage(data)
+	if err != nil || !root.HasProfile() {
+		t.Fatalf("stored Bridge Root: %v", err)
+	}
+	return root
+}
+
+// Hash the Quiet envelope independently of the worker's comparison.
+func bridgeQuietHash(t *testing.T, m messages.Message, info bridge.Info) []byte {
+	t.Helper()
+	target := bridge.DeliveryProfileRequest(delivery.Destination{Connection: new(int64(connID)), BridgeInfo: string(info.Raw)})
+	wire, err := json.Marshal(target.NativePayload(messages.ProfilePreview{Message: m}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(wire)
+	return hash[:]
+}
+
+func TestBridgeProfileFirstPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		refresh, hidden, broken, fail bool
+	}{
+		{name: "first info"},
+		{name: "visible refresh", refresh: true},
+		{name: "hidden refresh", refresh: true, hidden: true},
+		{name: "unreadable refresh", refresh: true, broken: true},
+		{name: "edit write failure", refresh: true, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d, _ := pendingBridge(t)
+			f, targets := profileWindowBridge(t, e.w, connID)
+			if tc.hidden {
+				config := f.Config()
+				config.Capabilities.Buttons, config.Capabilities.ThreadMessages = nil, nil
+				config.Capabilities.StructuredBlocks = new(true)
+				if err := f.SetConfig(config); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first := storedBridgeRoot(t)
+			cold := bridgeQuietHash(t, first, bridge.Info{})
+			d.payload, d.hash = first.StoredMessage(), cold
+			writes := e.db.calls["SetDesired"]
+			current := first
+			if tc.refresh {
+				current.Buttons = first.Buttons[:1]
+				payload := current.StoredMessage()
+				if tc.broken {
+					payload = []byte(`{"_profile":{"Version":1}}`)
+				}
+				targets.save = func(ctx context.Context, _ bridge.Stored) error {
+					return e.db.RefreshDesiredMessage(ctx, dbgen.RefreshDesiredMessageParams{OrgID: orgID, ID: d.id,
+						DesiredHash: cold, DesiredPayload: payload, DesiredText: current.Text()})
+				}
+			}
+			if tc.fail {
+				e.db.fail["SetDesired"] = errBoom
+			}
+			e.round(t)
+			if tc.fail {
+				if e.db.calls["SetDesired"] != writes+1 || !strings.Contains(e.log.String(), `"event":"delivery_work_failed"`) ||
+					!strings.Contains(e.log.String(), "queue the refreshed Bridge profile: boom") || len(e.db.events) != 0 {
+					t.Fatalf("lost write failure: %s, events %+v", e.log, e.db.events)
+				}
+				return
+			}
+			e.round(t)
+			want, edits := first, 0
+			if tc.refresh && !tc.hidden && !tc.broken {
+				want, edits = current, 1
+			}
+			expected := bridgeQuietHash(t, want, targets.stored.Info)
+			posts := f.Messages()
+			if len(posts) != 1 || len(posts[0].Edits) != edits || len(f.Requests()) != 2+edits ||
+				d.publications != 1 || d.state != "delivered" || d.version != int64(1+edits) || d.actualVersion != d.version ||
+				e.db.calls["SetDesired"] != writes+edits || bytes.Equal(expected, cold) ||
+				!bytes.Equal(d.hash, expected) || !bytes.Equal(d.actualHash, expected) {
+				t.Fatalf("delivery %+v, requests %+v, log %s", d, f.Requests(), e.log)
+			}
+			posted := posts[0].Envelope.Buttons
+			if tc.hidden && len(posted) != 0 || !tc.hidden && (len(posted) != 2 || posted[1].Data != "action-resolve") {
+				t.Fatalf("first POST buttons %+v", posted)
+			}
+			if edits == 1 {
+				edit := posts[0].Edits[0]
+				if len(edit.Buttons) != 1 || edit.Buttons[0].Data != "action-ack" || f.Requests()[2].Method != http.MethodPatch {
+					t.Fatalf("unexpected refresh %+v", edit)
+				}
+			}
+		})
+	}
+}
+
+// A successful Publication stays accepted even if the worker cannot
+// project the stored plan with the target returned by the adapter.
+func TestBridgeProfilePublicationProjectionFailure(t *testing.T) {
+	e, d, _ := pendingBridge(t)
+	m := storedBridgeRoot(t)
+	cold := bridgeQuietHash(t, m, bridge.Info{})
+	d.payload, d.hash = m.StoredMessage(), cold
+	target := bridge.DeliveryProfileRequest(delivery.Destination{})
+	target.Format = messages.MarkupHTML
+	e.rec.Script(deliverytest.MethodPublish, deliverytest.Answer{Outcome: delivery.Outcome{
+		Kind: delivery.OutcomeOK, MessageID: "accepted", PublishedProfile: &target}})
+	e.round(t)
+	e.round(t)
+	if d.state != "delivered" || d.messageID == nil || *d.messageID != "accepted" || d.publications != 1 ||
+		!bytes.Equal(d.actualHash, cold) || !bytes.Equal(d.hash, cold) || callMethods(e.rec.Calls()) != "publish" {
+		t.Fatalf("after projection failure: %+v, calls %+v", d, e.rec.Calls())
+	}
+}
+
+// Lose the record after the fake accepted the first POST. Its replay
+// acknowledges that POST, even though the retry now carries fewer buttons.
+func TestBridgeProfilePublicationReplay(t *testing.T) {
+	e, d, _ := pendingBridge(t)
+	f, targets := profileWindowBridge(t, e.w, connID)
+	m := storedBridgeRoot(t)
+	d.payload, d.hash = m.StoredMessage(), bridgeQuietHash(t, m, bridge.Info{})
+	e.db.fail["RecordDelivered"] = errBoom
+	e.round(t)
+	if d.started == nil || d.messageID != nil || len(f.Messages()) != 1 || len(f.Messages()[0].Envelope.Buttons) != 2 {
+		t.Fatalf("first POST: %+v, delivery %+v", f.Requests(), d)
+	}
+	delete(e.db.fail, "RecordDelivered")
+	m.Buttons = m.Buttons[:1]
+	want := bridgeQuietHash(t, m, targets.stored.Info)
+	if _, err := e.db.SetDesired(t.Context(), dbgen.SetDesiredParams{OrgID: orgID, ID: d.id, Open: true,
+		DesiredPayload: m.StoredMessage(), DesiredHash: want, DesiredText: m.Text(), Now: e.business.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	e.real.Advance(delivery.Lease)
+	e.round(t)
+	if d.state != "pending" || d.actualHash != nil || d.actualVersion != 0 || d.possibleDuplicate ||
+		d.publications != 1 || d.messageID == nil || *d.messageID != "m1" || !bytes.Equal(d.hash, want) {
+		t.Fatalf("replayed POST: %+v, delivery %+v", f.Requests(), d)
+	}
+	e.round(t)
+	req, posts := f.Requests(), f.Messages()
+	if len(req) != 4 || req[1].Method != http.MethodPost || req[2].Method != http.MethodPost ||
+		req[3].Method != http.MethodPatch || req[3].Path != "/v1/messages/m1" || len(posts) != 1 ||
+		len(posts[0].Edits) != 1 || len(posts[0].Edits[0].Buttons) != 1 || posts[0].Edits[0].Buttons[0].Data != "action-ack" ||
+		d.state != "delivered" || d.actualVersion != 2 || !bytes.Equal(d.actualHash, want) {
+		t.Fatalf("after replay: %+v, delivery %+v", req, d)
+	}
+}
+
 func TestBridgeProfileWindowBatch(t *testing.T) {
 	for _, batch := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
 			e, _, _ := backlog(t, 2, batch)
-			f, _ := profileWindowBridge(t, e.env)
+			f, _ := profileWindowBridge(t, e.w, connID)
 			e.db.dests[destMM].typ = delivery.TypeBridge
 			e.db.buckets[bucketKey{"destination", destMM}] = &fakeBucket{tokens: 5, refilled: e.business.Now()}
 			for _, d := range e.db.deliveries[:2] {
@@ -3644,7 +3841,7 @@ func TestBridgeProfileWindowRefresh(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, d, _ := pendingBridge(t)
-			f, targets := profileWindowBridge(t, e)
+			f, targets := profileWindowBridge(t, e.w, connID)
 			d.payload = profileWindowRoot("a")
 			e.round(t)
 			if d.state != "delivered" || d.messageID == nil || *d.messageID != "m1" || len(f.Messages()) != 1 ||

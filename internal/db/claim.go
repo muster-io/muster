@@ -61,7 +61,7 @@ type Beginner interface {
 func Claim[T any](ctx context.Context, b Beginner, l Lease, limit int32,
 	claim func(ctx context.Context, tx pgx.Tx, p ClaimParams) ([]T, error)) ([]T, error) {
 	var rows []T
-	err := pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error {
+	err := Write(ctx, b, func(tx pgx.Tx) error {
 		var err error
 		rows, err = claim(ctx, tx, l.Params(limit))
 		return err

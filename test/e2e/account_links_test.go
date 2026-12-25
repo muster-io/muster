@@ -301,6 +301,16 @@ func retryAfter(t *testing.T, a answer) int {
 	return n
 }
 
+// The legacy link to Muster follows the footer. In Compact that link
+// belongs to the heading and the Owner closes the message.
+func aliceTelegramFooter(text string, active bool) bool {
+	const owner = `Acknowledged by <a href="tg://user?id=7001">Alice Smith</a>`
+	if active {
+		return strings.HasSuffix(text, "\n"+owner) && strings.Count(text, "tg://user?id=7001") == 1
+	}
+	return strings.Contains(text, "\n"+owner+"\n")
+}
+
 // TestAccountLinks is the Verification of S-051 against `muster dev` and the fake Telegram and Mattermost servers,
 // with no link row inserted by hand: the Telegram deep link, `/start` and the `account-links` hint of that User only
 // (C-18.FR-1, FR-2, FR-7, C-14.FR-8); a used, unknown, expired and another Connection's token refused with one answer
@@ -315,7 +325,15 @@ func retryAfter(t *testing.T, a answer) int {
 // unlinking and the removal on user deletion with the Audit log (C-18.FR-9, C-03.FR-13, FR-14); and no token or code
 // in the log.
 func TestAccountLinks(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkAccountLinks(t, Start(t, DevProcess), true)
+}
+
+func TestAccountLinksLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkAccountLinks)
+}
+
+func checkAccountLinks(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	e := &linksEnv{timersEnv: &timersEnv{tgd: newTGD(t, h, r)}}
 	alice := e.person("Alice Smith", "alice", "responder")
@@ -609,7 +627,12 @@ func TestAccountLinks(t *testing.T) {
 	eventually(t, "bob's acknowledgement", func() bool { s, _ := e.ownerOf(g); return s == "acknowledged" })
 	// C-12.FR-12: the footer of the Mattermost Root message mentions him by his linked username.
 	eventually(t, "the mattermost footer mentioning bob", func() bool {
-		return strings.Contains(e.root(e.number(g)).attachment(t).Text, "\nAcknowledged by @bob\n[Open in Muster](")
+		att := e.post(root.ID).attachment(t)
+		if active {
+			return att.TitleLink == devmode.PublicURL+"/alert-groups/"+g &&
+				strings.HasSuffix(att.Text, "\nAcknowledged by @bob") && strings.Count(att.Text, "@bob") == 1
+		}
+		return strings.Contains(att.Text, "\nAcknowledged by @bob\n[Open in Muster](")
 	})
 	if x := e.timeline(g, "")[0]; x.Event != "acknowledged" || x.Actor.Transport != "mattermost" || x.Actor.Name != "bob" {
 		t.Errorf("timeline %+v", x)
@@ -699,7 +722,7 @@ func TestAccountLinks(t *testing.T) {
 	eventually(t, "the telegram footer", func() bool {
 		for _, m := range e.messages(faketelegram.ChannelID) {
 			if m.ID == post2 {
-				return strings.Contains(m.Text, "\n"+`Acknowledged by <a href="tg://user?id=7001">Alice Smith</a>`+"\n")
+				return aliceTelegramFooter(m.Text, active)
 			}
 		}
 		return false
@@ -893,7 +916,15 @@ func (e *bridgeLinksEnv) codeFor(p linker, handle, userID string) (string, strin
 // Connection as text, and the footer naming Alice by her link's name although her link has no username (C-22.AC-20,
 // FR-16); and no token or code in the log.
 func TestBridgeAccountLinks(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkBridgeAccountLinks(t, Start(t, DevProcess), true)
+}
+
+func TestBridgeAccountLinksLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkBridgeAccountLinks)
+}
+
+func checkBridgeAccountLinks(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	b := newBRD(t, h, r)
 	t.Cleanup(func() {
@@ -1063,8 +1094,16 @@ func TestBridgeAccountLinks(t *testing.T) {
 	b.settled()
 	b.fake(http.MethodDelete, b.fb+"/messages/"+b.posted("Mention")[0].ID, "")
 	again := b.waitPosted("Mention", 2)[1]
-	if env := again.Envelope; env.Notify ||
-		!strings.HasSuffix(env.Body, "Acknowledged by [@Alice Smith](muster-mention:m1)") ||
+	footer := "Acknowledged by [@Alice Smith](muster-mention:m1)"
+	if active {
+		notes := deletedNote.FindAllString(again.Envelope.Body, 2)
+		if len(notes) != 1 || again.Envelope.Layout != nil {
+			t.Fatalf("expected the deletion notice once in the unstructured body: %+v", again.Envelope)
+		}
+		footer += "\n\n" + notes[0] + "."
+	}
+	if env := again.Envelope; env.Notify || !strings.HasSuffix(env.Body, footer) ||
+		strings.Count(env.Body, "muster-mention:m1") != 1 ||
 		mustJSON(env.Mentions) != `[{"display_name":"Alice Smith","external_id":"u-alice","ref":"m1"}]` {
 		t.Errorf("the republished Root message: notify %v, mentions %s, body %q", env.Notify, mustJSON(env.Mentions),
 			env.Body)
@@ -1174,7 +1213,15 @@ func slackProblem(t *testing.T, a answer) string {
 // her link's display name (C-24.FR-6, AC-15, C-12.FR-12); a press of Alice's account running as her, and answered "not
 // linked" once she unlinked it; and no code in the log.
 func TestSlackAccountLinks(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkSlackAccountLinks(t, Start(t, DevProcess), true)
+}
+
+func TestSlackAccountLinksLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkSlackAccountLinks)
+}
+
+func checkSlackAccountLinks(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
 	s := newSlack(t, h, r)
 	t.Cleanup(func() {
@@ -1384,17 +1431,28 @@ func TestSlackAccountLinks(t *testing.T) {
 		top = root.Top[0].Text.Text
 	}
 	for _, text := range []string{root.Text, top} {
-		if !strings.Contains(text, "<@"+fakeslack.UserAlice+">") || strings.Contains(text, "Dora D.") ||
-			strings.Contains(text, "<@"+fakeslack.UserDora+">") {
+		if strings.Count(text, "<@"+fakeslack.UserAlice+">") != 1 || strings.Contains(text, "Dora D.") ||
+			strings.Count(text, "<@") != 1 || strings.Contains(text, "<!") {
 			t.Errorf("the mentions in %q", text)
 		}
 	}
-	if strings.Contains(string(root.Message.Attachments), "<@") {
-		t.Errorf("a Mention in the attachment %s", root.Message.Attachments)
+	if slackMentionCount(t, root.Message.Attachments) != 0 || slackMentionCount(t, root.Blocks) != 1 {
+		t.Errorf("expected only the top Mention: %s %s", root.Blocks, root.Message.Attachments)
 	}
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/acknowledge", "", http.StatusOK)
 	eventually(t, "the footer mentioning alice", func() bool {
-		return strings.Contains(s.message(root.TS).body(t), "\nAcknowledged by <@"+fakeslack.UserAlice+">\n")
+		m := s.message(root.TS)
+		owner := "Acknowledged by <@" + fakeslack.UserAlice + ">"
+		if active {
+			if len(m.Attachments) != 1 {
+				return false
+			}
+			blocks := m.Attachments[0].Blocks
+			return len(blocks) >= 3 && blocks[len(blocks)-3].Text != nil && blocks[len(blocks)-3].Text.Text == owner &&
+				blocks[len(blocks)-2].BlockID == "muster_context" && blocks[len(blocks)-1].Type == "actions" &&
+				strings.Contains(m.Text, "\n"+owner+"\nMuster v") && strings.Count(m.Text, "<@") == 1
+		}
+		return strings.Contains(m.body(t), "\n"+owner+"\n")
 	})
 
 	// C-24.AC-14: a press of Alice's account runs as her; once she unlinked it, a press is answered "not linked".

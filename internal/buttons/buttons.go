@@ -12,6 +12,7 @@ package buttons
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -128,11 +129,17 @@ type Action struct {
 	PublicID string
 	Command  string
 	Argument int
+	// Revision is zero for the original action format. Only a Root
+	// Snooze whose meaning changed needs an additional signed field.
+	Revision uint64
 }
 
-// The layout of an action id: version, subject, public_id, Command, argument, key id prefix, MAC.
+// The layout of an action id: version, subject, public_id, Command,
+// argument, key id prefix, optional Snooze revision and MAC.
 const (
 	version       = 1
+	revisedSnooze = 2
+	revisionLen   = 8
 	publicIDLen   = 14
 	keyPrefixLen  = 4
 	macLen        = keyring.MinSignaturePrefix
@@ -180,10 +187,10 @@ func Sign(k Keys, a Action) (id, keyID string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		if string(msg[signedLen-keyPrefixLen:]) == string(prefix) {
+		if string(msg[signedLen-keyPrefixLen:signedLen]) == string(prefix) {
 			return base64.RawURLEncoding.EncodeToString(append(msg, mac[:macLen]...)), kid, nil
 		}
-		copy(msg[signedLen-keyPrefixLen:], prefix)
+		copy(msg[signedLen-keyPrefixLen:signedLen], prefix)
 	}
 	return "", "", errors.New("sign the action id: the active key changed while signing")
 }
@@ -208,7 +215,15 @@ func encode(a Action) ([]byte, error) {
 	msg = append(msg, version, subject)
 	msg = append(msg, a.PublicID...)
 	msg = append(msg, command, byte(a.Argument))
-	return append(msg, make([]byte, keyPrefixLen)...), nil
+	msg = append(msg, make([]byte, keyPrefixLen)...)
+	if a.Revision != 0 {
+		if a.Subject != SubjectRoot || a.Command != CommandSnooze {
+			return nil, ErrInvalid
+		}
+		msg[0] = revisedSnooze
+		msg = binary.BigEndian.AppendUint64(msg, a.Revision)
+	}
+	return msg, nil
 }
 
 // keyPrefix is the first bytes of a key id: its hex digits after "k-", decoded.
@@ -223,15 +238,21 @@ func keyPrefix(keyID string) ([]byte, error) {
 	return b, nil
 }
 
+func actionShape(raw []byte) bool {
+	return len(raw) == actionLen && raw[0] == version ||
+		len(raw) == actionLen+revisionLen && raw[0] == revisedSnooze &&
+			raw[1] == subjectCodes[SubjectRoot] && raw[2+publicIDLen] == commandCodes[CommandSnooze]
+}
+
 // LooksSigned reports whether s has the structure of an action id — its length in the compact form, the version, a
 // known subject and Command, and a public_id of the right alphabet — without its signature, which needs the key: the
 // Request log masks every such string, a forged one too (C-23.FR-3).
 func LooksSigned(s string) bool {
-	if len(s) != base64.RawURLEncoding.EncodedLen(actionLen) {
+	if len(s) != base64.RawURLEncoding.EncodedLen(actionLen) && len(s) != base64.RawURLEncoding.EncodedLen(actionLen+revisionLen) {
 		return false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil || len(raw) != actionLen || raw[0] != version {
+	if err != nil || !actionShape(raw) {
 		return false
 	}
 	subject, command := false, false
@@ -272,11 +293,17 @@ func LooksDirect(s string) bool {
 // Keyring is ErrExpired, with the unverified Action; anything else is ErrInvalid.
 func Verify(k Keys, id, keyID string) (Action, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(id)
-	if err != nil || len(raw) != actionLen || raw[0] != version {
+	if err != nil || !actionShape(raw) {
 		return Action{}, ErrInvalid
 	}
-	msg, mac := raw[:signedLen], raw[signedLen:]
+	msg, mac := raw[:len(raw)-macLen], raw[len(raw)-macLen:]
 	a := Action{PublicID: string(msg[2 : 2+publicIDLen]), Argument: int(msg[signedLen-keyPrefixLen-1])}
+	if raw[0] == revisedSnooze {
+		a.Revision = binary.BigEndian.Uint64(msg[signedLen:])
+		if a.Revision == 0 {
+			return Action{}, ErrInvalid
+		}
+	}
 	for s, c := range subjectCodes {
 		if c == msg[1] {
 			a.Subject = s
@@ -290,7 +317,7 @@ func Verify(k Keys, id, keyID string) (Action, error) {
 	if a.Subject == "" || a.Command == "" {
 		return Action{}, ErrInvalid
 	}
-	prefix := hex.EncodeToString(msg[signedLen-keyPrefixLen:])
+	prefix := hex.EncodeToString(msg[signedLen-keyPrefixLen : signedLen])
 	named := func(kid string) bool { return strings.HasPrefix(kid[min(keyIDHexStart, len(kid)):], prefix) }
 	if keyID != "" && !named(keyID) {
 		return Action{}, ErrInvalid

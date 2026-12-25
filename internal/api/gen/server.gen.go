@@ -9384,6 +9384,9 @@ type MattermostLinkStarted struct {
 
 // Me defines model for Me.
 type Me struct {
+	// MessageProfilesReady True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts.
+	MessageProfilesReady *bool `json:"message_profiles_ready,omitempty"`
+
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
 
@@ -9941,13 +9944,13 @@ type MessageProfileUpgradeStatus struct {
 	// DirtySources Sources with unfinished batches or intervening changes.
 	DirtySources int64 `json:"dirty_sources"`
 
-	// Draining One during the initial or last removed replica's safety interval.
+	// Draining One while waiting for initial support 2 or for the safety interval after an earlier replica.
 	Draining int64 `json:"draining"`
 
 	// LegacyLeases Unexpired claims whose owner has no live supporting registration.
 	LegacyLeases int64 `json:"legacy_leases"`
 
-	// LegacyReplicas Live replicas without support for this transition.
+	// LegacyReplicas Live replicas with support below 2, including backfill-only replicas.
 	LegacyReplicas       int64 `json:"legacy_replicas"`
 	MissingPresentations int64 `json:"missing_presentations"`
 
@@ -11629,8 +11632,8 @@ type Route struct {
 	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout RouteMessageLayout `json:"message_layout"`
 
-	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-	// Until activation other builds omit it and return 501 on writes that include it.
+	// MessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation all servers omit it and return 501 on writes that include it.
 	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -11732,8 +11735,8 @@ type RouteInput struct {
 	// The Audit log records the legacy layout as a whole at `/message_layout`.
 	MessageLayout *RouteMessageLayout `json:"message_layout,omitempty"`
 
-	// MessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-	// Until activation other builds omit it and return 501 on writes that include it.
+	// MessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+	// Until activation all servers omit it and return 501 on writes that include it.
 	// A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 	// A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 	// of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -11836,8 +11839,8 @@ type RouteMessageLayoutField struct {
 // RouteMessageLayoutFieldName A field of the catalogue of a message layout (C-38.FR-2): Severity, Route, Teams (left out when the Alert Group has none), Started, "Firing / total" (`firing_total`, the firing Alerts and all Alerts of the Alert Group) and a label by its name (`label`).
 type RouteMessageLayoutFieldName string
 
-// RouteMessageProfile In development, a Route including the Default route returns this field only with message-profiles:read.
-// Until activation other builds omit it and return 501 on writes that include it.
+// RouteMessageProfile After activation, a Route including the Default route returns this field only with message-profiles:read.
+// Until activation all servers omit it and return 501 on writes that include it.
 // A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
 // A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
 // of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an

@@ -23,15 +23,32 @@ import (
 // worker skips its locked row. Neither writer needs a lock held by this test.
 func pausePresentationClaim(t *testing.T, h *Harness) (wait, resume func()) {
 	t.Helper()
+	return pauseRouteClaim(t, h, true)
+}
+
+func pauseRouteClaim(t *testing.T, h *Harness, active bool) (wait, resume func()) {
+	t.Helper()
 	ctx := t.Context()
+	trigger := "FOR EACH ROW WHEN (NEW.presentation_work AND NEW.leased_by IS NOT NULL)"
+	if !active {
+		// The old Route writer takes FOR UPDATE on its pending item when
+		// coalescing saves. Pause each worker before it can lock that row.
+		trigger = "FOR EACH STATEMENT"
+	}
 	h.exec(t, `CREATE FUNCTION pause_presentation_claim() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
+            IF TG_LEVEL = 'STATEMENT' THEN
+                IF EXISTS (SELECT FROM open_group_updates WHERE NOT presentation_work
+                        AND kind='route_message_settings' AND leased_by IS NULL) THEN
+                    PERFORM pg_advisory_xact_lock_shared(301,1);
+                END IF;
+                RETURN NULL;
+            END IF;
             PERFORM pg_advisory_xact_lock(301,1);
             RETURN NEW;
         END; $$;
         CREATE TRIGGER pause_presentation_claim BEFORE UPDATE OF leased_by ON open_group_updates
-        FOR EACH ROW WHEN (NEW.presentation_work AND NEW.leased_by IS NOT NULL)
-        EXECUTE FUNCTION pause_presentation_claim()`)
+        `+trigger+` EXECUTE FUNCTION pause_presentation_claim()`)
 	conn, err := pgx.Connect(ctx, h.DatabaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -48,9 +65,10 @@ func pausePresentationClaim(t *testing.T, h *Harness) (wait, resume func()) {
 	return func() {
 			t.Helper()
 			eventually(t, "a real claim at the database barrier", func() bool {
-				return h.count(t, fmt.Sprintf(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
+				blocked := h.count(t, fmt.Sprintf(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
                 AND wait_event_type='Lock' AND position('ClaimOpenGroupUpdate' IN query)>0
-                AND %d=ANY(pg_blocking_pids(pid))`, holder)) == 1
+                AND %d=ANY(pg_blocking_pids(pid))`, holder))
+				return blocked == 1 || !active && blocked > 1
 			})
 		}, func() {
 			t.Helper()
@@ -220,7 +238,7 @@ func TestApplyLegacyMessageChanges(t *testing.T) {
 		t.Fatal("pending revisions remained")
 	}
 	before, sent = legacyEffects(t, h), fakes.sends()
-	h.exec(t, fmt.Sprintf(`INSERT INTO open_group_updates(org_id,kind,route_id,requested_at,presentation_work)
+	h.fixtureWrite(t, fmt.Sprintf(`INSERT INTO open_group_updates(org_id,kind,route_id,requested_at,presentation_work)
         SELECT org_id,'route_message_settings',id,updated_at,true FROM routes WHERE public_id='%s';
         NOTIFY muster_open_group_updates`, rt.id))
 	c.settled()
@@ -365,8 +383,9 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 	c.settled()
 	id := c.fire("derived", "Derived", nil, map[string]string{"category": "derived", "system": "old", "cluster": "west", "owner": "ops", "pod": "one"})
 	n := c.number(id)
-	c.root(n)
+	rootID := c.root(n).ID
 	c.tgText(n)
+	tgID := c.tgPost(n).ID
 	c.settled()
 	before := c.edits(n)[n]
 	notified, tgNotified := len(c.notifications()), len(c.tg.notifications())
@@ -457,27 +476,42 @@ func TestLegacyGroupKeyAndTeamLabel(t *testing.T) {
 		return h.count(t, `SELECT count(*) FROM open_group_updates WHERE presentation_work`) == 0 &&
 			h.count(t, `SELECT count(*) FROM deliveries WHERE state='pending'`) == 0
 	})
-	quiet := func() {
+	quiet := func(explicitTeams bool) {
 		t.Helper()
 		after := c.edits(n)[n]
-		if after.mm != before.mm+1 || after.tg != before.tg+1 || len(c.notifications()) != notified || len(c.tg.notifications()) != tgNotified {
-			t.Fatalf("expected one Quiet edit per Root message, before %+v after %+v", before, after)
+		if after.mm != before.mm+1 || after.tg != before.tg+1 || len(c.notifications()) != notified || len(c.tg.notifications()) != tgNotified ||
+			c.root(n).ID != rootID || c.tgPost(n).ID != tgID {
+			t.Fatalf("expected one Quiet edit per original Root message, before %+v after %+v", before, after)
 		}
-		a := c.root(n).attachment(t)
-		for _, body := range []string{a.Text + " " + fieldValues(a), c.tgText(n)} {
-			if !strings.Contains(body, "cluster=west") || !strings.Contains(body, "owner=ops") || !strings.Contains(body, "Operations") || strings.Contains(body, "system=old") {
-				t.Fatalf("intermediate edit: %s", body)
+		if h.count(t, fmt.Sprintf(`SELECT count(*) FROM alert_group_teams a
+			JOIN teams t ON a.org_id=t.org_id AND a.team_id=t.id
+			JOIN alert_groups g ON a.org_id=g.org_id AND a.alert_group_id=g.id
+			WHERE g.public_id='%s' AND a.rule='label' AND t.slug='ops' AND t.name='Operations'`, id)) != 1 {
+			t.Fatal("the Route worker did not join Operations through the changed Team label")
+		}
+		for _, body := range []string{c.root(n).attachment(t).Text, c.tgText(n)} {
+			if strings.Count(body, "cluster: west · owner: ops") != 1 || strings.Contains(body, "system: old") ||
+				!strings.Contains(body, "Начало: ") || strings.Contains(body, "Operations") != explicitTeams ||
+				strings.Contains(body, "Команды: Operations") != explicitTeams {
+				t.Fatalf("explicit Teams %v, intermediate edit: %s", explicitTeams, body)
 			}
 		}
 	}
-	quiet()
+	quiet(false)
 	if h.count(t, `SELECT count(*) FROM open_group_updates WHERE kind='team_evaluation' AND leased_by='paused'`) != 1 {
 		t.Fatal("missing independent evaluation")
 	}
-	h.exec(t, `UPDATE open_group_updates SET leased_by=NULL,lease_until=NULL WHERE kind='team_evaluation'; NOTIFY muster_open_group_updates`)
+	h.fixtureWrite(t, `UPDATE open_group_updates SET leased_by=NULL,lease_until=NULL WHERE kind='team_evaluation'; NOTIFY muster_open_group_updates`)
 	c.settled()
-	quiet()
+	quiet(false)
 	check(3, "owner")
+
+	// The built-in shows only Started. Select Teams explicitly through
+	// the old layout API and check the already joined Team by name.
+	before = c.edits(n)[n]
+	savedProfileRoute(rt, selectTeamField)
+	c.settled()
+	quiet(true)
 }
 
 func TestLegacyPinnedCombinationRefused(t *testing.T) {

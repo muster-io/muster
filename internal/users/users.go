@@ -25,6 +25,7 @@ import (
 
 	"github.com/muster-io/muster/internal/audit"
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/organization"
 	"github.com/muster-io/muster/internal/users/dbgen"
 )
@@ -165,7 +166,7 @@ type pgStore struct {
 }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error {
 		return f(pgQueries{Queries: dbgen.New(tx), Store: audit.NewStore(tx)})
 	})
 }

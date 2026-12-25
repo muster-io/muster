@@ -83,7 +83,7 @@ type pgWriter struct {
 }
 
 func (w pgWriter) InTx(ctx context.Context, f func(TxQueries) error) error {
-	return pgx.BeginFunc(ctx, w.pool, func(tx pgx.Tx) error {
+	return db.Write(ctx, w.pool, func(tx pgx.Tx) error {
 		return f(txQueries{Queries: dbgen.New(tx), Store: audit.NewStore(tx), tx: tx})
 	})
 }

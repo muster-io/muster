@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/clock"
@@ -211,6 +212,7 @@ type fakeDB struct {
 	mu sync.Mutex
 	// orgButtons is the Organization's button set as organizations.buttons stores it, nil for every button.
 	orgButtons []byte
+	stormStyle []byte
 	dests      map[int64]*fakeDest
 	routes     map[int64]fakeRoute
 	routeDests map[int64][]int64
@@ -1087,10 +1089,17 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 	}
 	// A replayed Publication keeps the actual version, leaves actual_hash and actual_status NULL and keeps the
 	// receipt time.
+	sameHash := arg.PublishedProfileHash == nil || bytes.Equal(d.hash, arg.Hash)
 	if arg.Replayed {
 		d.actualHash, d.actualStatus = nil, nil
 	} else {
 		d.actualVersion, d.actualHash, d.receivedAt, d.actualStatus = arg.Version, arg.Hash, nil, strOf(arg.ActualStatus)
+		if arg.PublishedProfileHash != nil {
+			d.actualHash = arg.PublishedProfileHash
+			if arg.Published && d.publications == 0 && !ended && !d.desiredRetire && d.version == arg.Version && sameHash {
+				d.hash = arg.PublishedProfileHash
+			}
+		}
 	}
 	d.actualKey = strOf(arg.ButtonKeyID)
 	if arg.TelegramChannelChatID.Valid {
@@ -1126,7 +1135,7 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.state = "retired"
 	case raced && left:
 		d.state = "pending"
-	case d.version == arg.Version && !d.desiredRetire && !arg.Replayed:
+	case d.version == arg.Version && sameHash && !d.desiredRetire && !arg.Replayed:
 		d.state, d.configOnly = "delivered", false
 	default:
 		d.state = "pending"
@@ -1144,7 +1153,11 @@ func (f *fakeDB) RecordDelivered(_ context.Context, arg dbgen.RecordDeliveredPar
 		d.next, d.attempts, d.errorClass, d.lastError, d.owner, d.until = arg.Now, 0, nil, nil, "", time.Time{}
 	}
 	d.firstFailed = nil
-	return dbgen.RecordDeliveredRow{State: d.state, PublishedAt: tz(d.publishedAt)}, nil
+	r := dbgen.RecordDeliveredRow{State: d.state, PublishedAt: tz(d.publishedAt), Urgent: d.urgent}
+	if arg.PublishedProfileHash != nil && d.state == "delivered" {
+		r.PublishedProfilePayload = d.payload
+	}
+	return r, nil
 }
 
 func (f *fakeDB) RecordRepublished(_ context.Context, arg dbgen.RecordRepublishedParams) (int64, error) {
@@ -2465,6 +2478,10 @@ func (t fakeTx) end() {
 		*t.done = true
 		t.b.open--
 	}
+}
+
+func (fakeTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
 }
 
 func (t fakeTx) Commit(context.Context) error {

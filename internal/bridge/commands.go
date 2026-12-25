@@ -253,9 +253,9 @@ func (tc textCommand) snoozeOn(b delivery.BridgeBinding) (snooze, bool) {
 	case len(b.SnoozeSeconds) == 0:
 		return snooze{}, false
 	case tc.preset == presetTomorrow:
-		return snooze{preset: groups.PresetTomorrow}, true
+		return snooze{calendar: b.Snooze.Calendar(), preset: groups.PresetTomorrow}, true
 	}
-	return snooze{preset: groups.PresetWeekStart}, tc.preset == b.WeekStart
+	return snooze{calendar: b.Snooze.Calendar(), preset: groups.PresetWeekStart}, tc.preset == b.WeekStart
 }
 
 // snoozeDurations is the answer to a Snooze the Route of the message bound as b does not offer (C-22.FR-14): the

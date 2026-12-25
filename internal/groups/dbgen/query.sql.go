@@ -12,6 +12,64 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const activatePresentations = `-- name: ActivatePresentations :execrows
+WITH live AS (
+    SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > $4::timestamptz
+), claims AS (
+    SELECT d.lease_owner, false AS ingest FROM deliveries d
+    WHERE d.org_id = $1 AND d.state = 'pending' AND d.lease_until > $6::timestamptz
+    UNION ALL SELECT t.lease_owner, false FROM thread_replies t
+    WHERE t.org_id = $1 AND t.state IN ('pending','collecting') AND t.lease_until > $6
+    UNION ALL SELECT c.key, false FROM jsonb_each_text($3::jsonb) c WHERE c.value::timestamptz > $6
+    UNION ALL SELECT w.leased_by, false FROM open_group_updates w WHERE w.org_id = $1 AND w.lease_until > $6
+    UNION ALL SELECT m.lease_owner, false FROM timers m WHERE m.org_id = $1 AND m.lease_until > $6
+    UNION ALL SELECT i.lease_owner, true FROM ingest_claims i WHERE i.org_id = $1 AND i.lease_until > $6
+)
+UPDATE message_profile_upgrade u SET phase = 'active'
+WHERE u.org_id = $1 AND u.phase = 'backfill'
+  AND u.claim_revision = $2::bigint
+  AND jsonb_typeof($3::jsonb) = 'object'
+  AND current_setting('muster.message_profile_writer', true) = '2'
+  AND u.writer_since <= $4
+  AND EXISTS (SELECT FROM message_profile_drain d WHERE d.registered AND d.refreshed_at <= $4)
+  AND EXISTS (SELECT FROM live WHERE replica_id = $5::text AND message_profile_phase >= 2)
+  AND NOT EXISTS (SELECT FROM live WHERE message_profile_phase < 2)
+  AND NOT EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = $1)
+  AND NOT EXISTS (SELECT FROM open_group_updates w
+                  WHERE w.org_id = $1 AND NOT w.presentation_work
+                    AND w.kind IN ('route_message_labels', 'route_message_settings', 'organization_message_settings'))
+  AND NOT EXISTS (SELECT FROM claims c WHERE NOT EXISTS (
+      SELECT FROM live r WHERE r.message_profile_phase >= 2 AND r.replica_id <> ''
+        AND (c.lease_owner = r.replica_id OR (c.ingest AND c.lease_owner = r.replica_id || '/stale-scan'))))
+`
+
+type ActivatePresentationsParams struct {
+	OrgID         int64
+	ClaimRevision int64
+	Retained      []byte
+	LiveSince     pgtype.Timestamptz
+	ReplicaID     string
+	RealNow       time.Time
+}
+
+// Registration, removal and every protected write take KEY SHARE before
+// commit. Read pending work through its partial indexes. The retained
+// deadlines still describe all other states only at the same revision.
+func (q *Queries) ActivatePresentations(ctx context.Context, arg ActivatePresentationsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, activatePresentations,
+		arg.OrgID,
+		arg.ClaimRevision,
+		arg.Retained,
+		arg.LiveSince,
+		arg.ReplicaID,
+		arg.RealNow,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const actorStatistics = `-- name: ActorStatistics :many
 WITH selected AS (
     SELECT g.first_acknowledged_by_user_id, g.resolved_by_kind, g.resolved_by_user_id,
@@ -1075,6 +1133,7 @@ func (q *Queries) DeleteTimer(ctx context.Context, arg DeleteTimerParams) error 
 const effectivePresentation = `-- name: EffectivePresentation :one
 SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_revision, 0)::bigint AS revision,
        p.profile_id, p.content_revision, p.legacy, p.format_version,
+       coalesce(c.fields->'/message_labels'->>'reset' = 'true', false)::boolean AS labels_reset,
        (EXISTS (SELECT FROM profile_template_failures f
                 WHERE f.org_id = $1 AND f.alert_group_id = p.alert_group_id
                   AND (f.slot <> 'profile' OR f.since IS NOT NULL))
@@ -1083,10 +1142,8 @@ SELECT coalesce(c.document, p.document)::jsonb AS document, coalesce(c.desired_r
 FROM alert_group_presentations p
 LEFT JOIN alert_group_presentation_changes c ON c.org_id = $1 AND c.alert_group_id = p.alert_group_id
 WHERE p.org_id = $1 AND p.alert_group_id = $2
-  -- A legacy backfill copy can lag a compatible Route edit. Continue using
-  -- the preceding reader until the copy has actually become authoritative.
-  AND (NOT p.legacy OR EXISTS (SELECT FROM message_profile_upgrade u
-       WHERE u.org_id = $1 AND u.phase = 'active'))
+  AND EXISTS (SELECT FROM message_profile_upgrade u
+              WHERE u.org_id = $1 AND u.phase = 'active')
 `
 
 type EffectivePresentationParams struct {
@@ -1101,6 +1158,7 @@ type EffectivePresentationRow struct {
 	ContentRevision int64
 	Legacy          bool
 	FormatVersion   int64
+	LabelsReset     bool
 	Tracked         bool
 }
 
@@ -1114,6 +1172,7 @@ func (q *Queries) EffectivePresentation(ctx context.Context, arg EffectivePresen
 		&i.ContentRevision,
 		&i.Legacy,
 		&i.FormatVersion,
+		&i.LabelsReset,
 		&i.Tracked,
 	)
 	return i, err
@@ -7157,9 +7216,23 @@ func (q *Queries) LockPage(ctx context.Context, arg LockPageParams) (LockPageRow
 	return i, err
 }
 
+const lockPresentationActivation = `-- name: LockPresentationActivation :one
+SELECT org_id FROM message_profile_upgrade WHERE org_id = $1 AND phase = 'backfill'
+FOR UPDATE
+`
+
+// This must be a separate statement from ActivatePresentations. A prior
+// writer can commit after the snapshot taken by this command. Queue
+// behind short writers, with a local lock timeout for a long transaction.
+func (q *Queries) LockPresentationActivation(ctx context.Context, orgID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockPresentationActivation, orgID)
+	var org_id int64
+	err := row.Scan(&org_id)
+	return org_id, err
+}
+
 const lockPresentationBatch = `-- name: LockPresentationBatch :one
 SELECT u.org_id FROM message_profile_upgrade u
-CROSS JOIN (SELECT set_config('muster.message_profile_writer', '1', true)) writer
 WHERE u.org_id = $1 AND u.phase = 'backfill'
   AND EXISTS (SELECT FROM message_profile_dirty d WHERE d.org_id = $1)
 FOR NO KEY UPDATE OF u SKIP LOCKED
@@ -7487,9 +7560,12 @@ func (q *Queries) NextOpenGroupUpdate(ctx context.Context, arg NextOpenGroupUpda
 }
 
 const nextPresentationSource = `-- name: NextPresentationSource :one
-SELECT source, source_id, revision, after_group_id
-FROM message_profile_dirty WHERE org_id = $1
-ORDER BY source, source_id LIMIT 1
+SELECT d.source, d.source_id, d.revision, d.after_group_id
+FROM message_profile_dirty d WHERE d.org_id = $1
+  AND d.source = coalesce((SELECT x.source FROM message_profile_dirty x
+                           WHERE x.org_id = $1 AND x.source IN ('organization', 'route')
+                           ORDER BY x.source LIMIT 1), 'group')
+ORDER BY d.source_id LIMIT 1
 `
 
 type NextPresentationSourceRow struct {
@@ -7499,6 +7575,8 @@ type NextPresentationSourceRow struct {
 	AfterGroupID int64
 }
 
+// Reconcile common inputs even if groups keep arriving. The primary
+// key supplies both the priority and the oldest ID within that source.
 func (q *Queries) NextPresentationSource(ctx context.Context, orgID int64) (NextPresentationSourceRow, error) {
 	row := q.db.QueryRow(ctx, nextPresentationSource, orgID)
 	var i NextPresentationSourceRow
@@ -7739,6 +7817,90 @@ func (q *Queries) PendingPresentationChanges(ctx context.Context, arg PendingPre
 		return nil, err
 	}
 	return items, nil
+}
+
+const presentationActivationTail = `-- name: PresentationActivationTail :many
+SELECT d.source, d.source_id, d.revision, (g.id IS NOT NULL)::boolean AS retained
+FROM message_profile_dirty d
+LEFT JOIN alert_groups g ON g.org_id = $1 AND g.id = d.source_id
+WHERE d.org_id = $1 LIMIT 5
+`
+
+type PresentationActivationTailRow struct {
+	Source   string
+	SourceID int64
+	Revision int64
+	Retained bool
+}
+
+// No source writer can finish while the activation lock is held. Read
+// at most one more ID than the limit. A common source or a larger set
+// always goes through ordinary preparation batches outside this lock.
+func (q *Queries) PresentationActivationTail(ctx context.Context, orgID int64) ([]PresentationActivationTailRow, error) {
+	rows, err := q.db.Query(ctx, presentationActivationTail, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PresentationActivationTailRow{}
+	for rows.Next() {
+		var i PresentationActivationTailRow
+		if err := rows.Scan(
+			&i.Source,
+			&i.SourceID,
+			&i.Revision,
+			&i.Retained,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const presentationCandidate = `-- name: PresentationCandidate :one
+SELECT u.phase, u.claim_revision,
+       (u.phase = 'backfill' AND u.writer_since IS NOT NULL
+        AND u.writer_since <= $1::timestamptz
+        AND EXISTS (SELECT FROM message_profile_drain d
+                    WHERE d.registered AND d.refreshed_at <= $1)
+        AND EXISTS (SELECT FROM replicas r WHERE r.replica_id = $2::text
+                    AND r.message_profile_phase >= 2 AND r.refreshed_at > $1)
+        AND NOT EXISTS (SELECT FROM replicas r
+                        WHERE r.message_profile_phase < 2 AND r.refreshed_at > $1)
+        AND (SELECT count(*) <= 4 AND coalesce(bool_and(t.source = 'group' AND p.alert_group_id IS NOT NULL), true)
+             FROM (SELECT d.source, d.source_id FROM message_profile_dirty d
+                   WHERE d.org_id = $3 LIMIT 5) t
+             LEFT JOIN alert_group_presentations p ON p.org_id = $3 AND p.alert_group_id = t.source_id)
+       )::boolean AS eligible
+FROM message_profile_upgrade u
+WHERE u.org_id = $3
+`
+
+type PresentationCandidateParams struct {
+	LiveSince time.Time
+	ReplicaID string
+	OrgID     int64
+}
+
+type PresentationCandidateRow struct {
+	Phase         string
+	ClaimRevision int64
+	Eligible      bool
+}
+
+// Keep the retained summary scan and exclusive lock out of the normal
+// poll while an earlier reader is live or the safety interval is open.
+// A few newly pinned groups can be reconciled in the final transaction.
+// Sample at most five IDs even on an installation with a large backlog.
+func (q *Queries) PresentationCandidate(ctx context.Context, arg PresentationCandidateParams) (PresentationCandidateRow, error) {
+	row := q.db.QueryRow(ctx, presentationCandidate, arg.LiveSince, arg.ReplicaID, arg.OrgID)
+	var i PresentationCandidateRow
+	err := row.Scan(&i.Phase, &i.ClaimRevision, &i.Eligible)
+	return i, err
 }
 
 const presentationGroups = `-- name: PresentationGroups :many
@@ -8002,6 +8164,36 @@ func (q *Queries) RememberDisplayGroupKey(ctx context.Context, arg RememberDispl
 	return result.RowsAffected(), nil
 }
 
+const repairPresentationGap = `-- name: RepairPresentationGap :execrows
+WITH gap AS (
+    SELECT g.org_id
+    FROM alert_groups g
+    JOIN message_profile_upgrade u ON u.org_id = $1 AND u.phase = 'backfill'
+    WHERE g.org_id = $1 AND NOT EXISTS (
+        SELECT FROM alert_group_presentations p WHERE p.org_id = $1 AND p.alert_group_id = g.id)
+      AND NOT EXISTS (SELECT FROM message_profile_dirty d
+                      WHERE d.org_id = $1 AND d.source = 'group' AND d.source_id = g.id)
+    LIMIT 1 FOR KEY SHARE OF u
+)
+INSERT INTO message_profile_dirty (org_id, source, source_id)
+SELECT $1::bigint, 'organization', $1::bigint FROM gap
+ON CONFLICT (org_id, source, source_id) DO UPDATE
+SET revision = message_profile_dirty.revision + 1, after_group_id = 0
+WHERE message_profile_dirty.org_id = $1
+`
+
+// Do the anti-join without the exclusive phase lock. Every concurrent
+// insertion or removal of a retained group's document leaves either a
+// complete pin or a dirty checkpoint. Repair a pre-existing hole by
+// restarting the bounded sweep, never by copying all groups at once.
+func (q *Queries) RepairPresentationGap(ctx context.Context, orgID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, repairPresentationGap, orgID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resolveMemberships = `-- name: ResolveMemberships :exec
 UPDATE alert_group_alerts m
 SET state = 'resolved', ended_at = $1::timestamptz, resolve_reason = r.reason, resolve_reason_text = r.reason_text
@@ -8028,6 +8220,43 @@ func (q *Queries) ResolveMemberships(ctx context.Context, arg ResolveMemberships
 		arg.ReasonTexts,
 	)
 	return err
+}
+
+const retainedPresentationClaims = `-- name: RetainedPresentationClaims :one
+WITH held AS (
+    SELECT d.lease_owner, d.lease_until FROM deliveries d
+    WHERE d.org_id = $2 AND d.state <> 'pending' AND d.lease_until > $3::timestamptz
+    UNION ALL SELECT t.lease_owner, t.lease_until FROM thread_replies t
+    WHERE t.org_id = $2 AND t.state NOT IN ('pending','collecting') AND t.lease_until > $3
+), owners AS (
+    SELECT coalesce(h.lease_owner, '') AS owner, max(h.lease_until) AS deadline FROM held h GROUP BY h.lease_owner
+)
+SELECT coalesce(jsonb_object_agg(o.owner, o.deadline) FILTER (WHERE r.replica_id IS NOT NULL), '{}')::jsonb AS retained,
+       coalesce(bool_and(r.replica_id IS NOT NULL), true)::boolean AS supported
+FROM owners o LEFT JOIN replicas r ON r.replica_id = o.owner AND o.owner <> ''
+    AND r.refreshed_at > $1::timestamptz AND r.message_profile_phase >= 2
+`
+
+type RetainedPresentationClaimsParams struct {
+	LiveSince time.Time
+	OrgID     int64
+	RealNow   time.Time
+}
+
+type RetainedPresentationClaimsRow struct {
+	Retained  []byte
+	Supported bool
+}
+
+// An outstanding call can have a lease after the row leaves the
+// pending index. Read history before locking the phase. The claim
+// revision was read before this snapshot. Keep at most one
+// deadline per live owner and never take the lock with unknown owners.
+func (q *Queries) RetainedPresentationClaims(ctx context.Context, arg RetainedPresentationClaimsParams) (RetainedPresentationClaimsRow, error) {
+	row := q.db.QueryRow(ctx, retainedPresentationClaims, arg.LiveSince, arg.OrgID, arg.RealNow)
+	var i RetainedPresentationClaimsRow
+	err := row.Scan(&i.Retained, &i.Supported)
+	return i, err
 }
 
 const rollbackGrouping = `-- name: RollbackGrouping :exec
@@ -8648,33 +8877,19 @@ func (q *Queries) ShareUser(ctx context.Context, arg ShareUserParams) ([]int64, 
 }
 
 const startPresentation = `-- name: StartPresentation :one
-SELECT set_config('muster.message_profile_writer', '1', true)::text AS writer,
-       (NOT $1::boolean OR
-        EXISTS (SELECT FROM replicas WHERE message_profile_phase = 0 AND refreshed_at > $2::timestamptz) OR
-        NOT EXISTS (SELECT FROM message_profile_drain drain WHERE drain.registered AND drain.refreshed_at <= $2::timestamptz))::boolean AS legacy
+SELECT (phase = 'backfill')::boolean AS legacy
 FROM message_profile_upgrade
-WHERE org_id = $3 AND phase = 'backfill'
+WHERE org_id = $1
 FOR KEY SHARE
 `
 
-type StartPresentationParams struct {
-	Development bool
-	LiveSince   time.Time
-	OrgID       int64
-}
-
-type StartPresentationRow struct {
-	Writer string
-	Legacy bool
-}
-
-// Every creation runs this in the same transaction as InsertGroup. A missing
-// registration is never evidence that an old writer has finished draining.
-func (q *Queries) StartPresentation(ctx context.Context, arg StartPresentationParams) (StartPresentationRow, error) {
-	row := q.db.QueryRow(ctx, startPresentation, arg.Development, arg.LiveSince, arg.OrgID)
-	var i StartPresentationRow
-	err := row.Scan(&i.Writer, &i.Legacy)
-	return i, err
+// The phase lock precedes the choice of presentation. A transaction that
+// waited for the switch reads the committed phase under READ COMMITTED.
+func (q *Queries) StartPresentation(ctx context.Context, orgID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, startPresentation, orgID)
+	var legacy bool
+	err := row.Scan(&legacy)
+	return legacy, err
 }
 
 const teamStatistics = `-- name: TeamStatistics :many

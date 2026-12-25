@@ -280,7 +280,7 @@ func (q pgQueries) Savepoint(ctx context.Context, f func(Queries) error) error {
 	if !ok {
 		return f(q)
 	}
-	return pgx.BeginFunc(ctx, b, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
+	return db.Write(ctx, b, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
 }
 
 type pgStore struct {
@@ -289,7 +289,7 @@ type pgStore struct {
 }
 
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(queriesOver(tx)) })
 }
 
 // Config is what the Service needs.

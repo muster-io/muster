@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -102,16 +103,20 @@ func (a api) team(t *testing.T, name string) string {
 	return a.request(t, http.MethodPost, "/api/v1/teams", object{"name": name, "slug": name, "own_working_hours": false}, http.StatusCreated).body["id"].(string)
 }
 
-func (f *fixture) destination(a api) string {
-	conn := a.request(f.t, http.MethodPost, "/api/v1/connections", object{"type": "mattermost", "name": "upgrade",
-		"server_url": f.h.Fakes.Mattermost, "bot_token": "mm-dev-token", "proxy": object{"enabled": false},
-		"limiter": object{"limit": 50, "per_seconds": 1}}, http.StatusCreated)
+func noMentions() object {
 	mentions := object{}
 	for _, event := range []string{"new_alert_group", "new_alerts", "reopen", "ack_timeout", "snooze_ended", "rise_to_urgent"} {
 		mentions[event] = object{"everyone": "none", "user_ids": []string{}, "groups": []string{}}
 	}
+	return mentions
+}
+
+func (f *fixture) destination(a api) string {
+	conn := a.request(f.t, http.MethodPost, "/api/v1/connections", object{"type": "mattermost", "name": "upgrade",
+		"server_url": f.h.Fakes.Mattermost, "bot_token": "mm-dev-token", "proxy": object{"enabled": false},
+		"limiter": object{"limit": 50, "per_seconds": 1}}, http.StatusCreated)
 	return a.request(f.t, http.MethodPost, "/api/v1/destinations", object{"type": "mattermost", "name": "upgrade", "team_id": fakemattermost.TeamID,
-		"connection_id": conn.body["id"], "channel_id": fakemattermost.ChannelAlerts, "mentions": mentions, "limiter": object{"limit": 50, "per_seconds": 1}},
+		"connection_id": conn.body["id"], "channel_id": fakemattermost.ChannelAlerts, "mentions": noMentions(), "limiter": object{"limit": 50, "per_seconds": 1}},
 		http.StatusCreated).body["destination"].(object)["id"].(string)
 }
 
@@ -135,13 +140,19 @@ func (a api) route(t *testing.T, team string, destinations ...string) string {
 }
 
 func (f *fixture) notify(name, team string, count int) {
+	f.notifyWithLabels(name, team, count, nil)
+}
+
+func (f *fixture) notifyWithLabels(name, team string, count int, extra map[string]string) {
 	am := f.h.InProcess.Alertmanager
 	if _, err := am.PutGroup(name, fakealertmanager.GroupSpec{Receiver: devmode.IntegrationReceiver, Route: "{}", Labels: map[string]string{"alertname": name}}); err != nil {
 		f.t.Fatal(err)
 	}
 	for i := range count {
 		key := fmt.Sprint(i)
-		if err := am.PutAlert(name, key, fakealertmanager.AlertSpec{Labels: map[string]string{"batch_key": key, "team": team, "severity": "warning"}}); err != nil {
+		labels := map[string]string{"batch_key": key, "team": team, "severity": "warning"}
+		maps.Copy(labels, extra)
+		if err := am.PutAlert(name, key, fakealertmanager.AlertSpec{Labels: labels}); err != nil {
 			f.t.Fatal(err)
 		}
 	}

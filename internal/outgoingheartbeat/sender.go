@@ -88,8 +88,14 @@ type pgStore struct {
 	pool *pgxpool.Pool
 }
 
+func (s pgStore) ClaimOutgoingHeartbeat(ctx context.Context, arg orgdb.ClaimOutgoingHeartbeatParams) (orgdb.ClaimOutgoingHeartbeatRow, error) {
+	return db.WriteOne(ctx, s.pool, func(tx pgx.Tx) (orgdb.ClaimOutgoingHeartbeatRow, error) {
+		return orgdb.New(tx).ClaimOutgoingHeartbeat(ctx, arg)
+	})
+}
+
 func (s pgStore) InTx(ctx context.Context, f func(Queries) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return f(newQueries(tx)) })
+	return db.Write(ctx, s.pool, func(tx pgx.Tx) error { return f(newQueries(tx)) })
 }
 
 // Network is what the outbound client of an Organization needs.

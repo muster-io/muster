@@ -34,11 +34,71 @@ type keptBackRecord struct {
 // markOf is the prefix of the mark of C-34.FR-11 in English.
 const markOf = "In a Maintenance window until "
 
+func newMaintenanceCompact(t *testing.T, h *Harness, active bool) (*compact, []string) {
+	t.Helper()
+	c, dests := newCompact(t, h, h.Replicas[0])
+	if active {
+		caps := fakebridge.DefaultConfig().Capabilities
+		caps.StructuredBlocks = new(true)
+		c.br.configure(`{"capabilities":` + mustJSON(caps) + "}")
+		c.br.checkEverywhere()
+	}
+	return c, dests
+}
+
+// A mark belongs to the Service area of the current layout and to the
+// notices of the historical layout. The CommonMark body must agree.
+func bridgeMaintenanceMark(m fakebridge.Message, active bool, want string) bool {
+	body, layout := m.Envelope.Body, m.Envelope.Layout
+	if len(m.Edits) > 0 {
+		edit := m.Edits[len(m.Edits)-1]
+		body, layout = edit.Body, edit.Layout
+	}
+	if layout == nil {
+		return false
+	}
+	notices := layout.Notices
+	if active {
+		if layout.Blocks == nil {
+			return false
+		}
+		var parts []string
+		notices = nil
+		for _, b := range *layout.Blocks {
+			parts = append(parts, b.Fallback)
+			if b.Kind == "service" && b.Format == "commonmark" {
+				notices = append(notices, strings.Split(b.Fallback, "\n")...)
+			}
+		}
+		if strings.Join(parts, "\n\n") != body {
+			return false
+		}
+	}
+	var marks []string
+	for _, line := range notices {
+		if strings.HasPrefix(line, markOf) || strings.HasPrefix(line, releasedNoTime) {
+			marks = append(marks, line)
+		}
+	}
+	if want == "" {
+		return len(marks) == 0 && !strings.Contains(body, markOf) && !strings.Contains(body, releasedNoTime)
+	}
+	return len(marks) == 1 && strings.HasPrefix(marks[0], want) && strings.Count(body, marks[0]) == 1 &&
+		(want != releasedNoTime || marks[0] == want)
+}
+
+func maintenanceAckTitle(active bool, number int, title string) string {
+	if active {
+		return fmt.Sprintf("🟠 #%d %s", number, title)
+	}
+	return fmt.Sprintf("#%d %s — Acknowledged", number, title)
+}
+
 // TestMaintenanceDelivery is S-192 against `muster dev` and the fake Mattermost, Telegram, Slack and bridge servers
 // with an outgoing webhook in the events mode, all Destinations of one Route on which a Maintenance window opens:
 //   - C-34.AC-9, FR-11, FR-13: the Root messages of G3, published before the window, are edited Quietly at its start
 //     with "In a Maintenance window until {time}" in every messenger, and the `layout` the bridge receives carries the
-//     mark among its notices; an Alert that joins G3 while it is kept back gets no Thread reply anywhere, and a rise of
+//     mark in Service or its historical notices; an Alert that joins G3 while kept back gets no Thread reply, and a rise of
 //     its Severity level records no destination_joined and publishes nothing in the critical Destination
 //     (C-26.FR-5);
 //   - C-34.AC-11, FR-10: Acknowledge pressed on G3's Mattermost Root message during the window acknowledges it,
@@ -52,9 +112,17 @@ const markOf = "In a Maintenance window until "
 //   - C-34.FR-12, AC-3: more Alert Groups than route.storm_threshold created during a window of another Route start no
 //     Storm and post no Storm summary.
 func TestMaintenanceDelivery(t *testing.T) {
-	h := Start(t, DevProcess)
+	checkMaintenanceDelivery(t, Start(t, DevProcess), true)
+}
+
+func TestMaintenanceDeliveryLegacy(t *testing.T) {
+	checkLegacyLayout(t, checkMaintenanceDelivery)
+}
+
+func checkMaintenanceDelivery(t *testing.T, h *Harness, active bool) {
+	t.Helper()
 	r := h.Replicas[0]
-	c, dests := newCompact(t, h, r)
+	c, dests := newMaintenanceCompact(t, h, active)
 	e := c.mm
 	api := e.api
 	hook := e.webhook("maint-hook", "maint", "[]")["id"].(string)
@@ -114,17 +182,6 @@ func TestMaintenanceDelivery(t *testing.T) {
 		}
 		return out
 	}
-	brText := func(m fakebridge.Message) string {
-		body, layout := m.Envelope.Body, m.Envelope.Layout
-		if len(m.Edits) > 0 {
-			body, layout = m.Edits[len(m.Edits)-1].Body, m.Edits[len(m.Edits)-1].Layout
-		}
-		var notices []string
-		if layout != nil {
-			notices = layout.Notices
-		}
-		return body + "\n" + strings.Join(notices, "\n")
-	}
 	slText := func(n int, title string) string {
 		var out string
 		for _, m := range c.sl.roots(n, title) {
@@ -146,16 +203,11 @@ func TestMaintenanceDelivery(t *testing.T) {
 	// The window starts: G3's Root messages are edited Quietly with the mark, the bridge's layout included.
 	w := open(rt, 30*time.Minute)
 	eventually(t, "the mark on G3's Root messages", func() bool {
+		bridge := c.br.posted("PaymentsLatency")[0]
 		return strings.Contains(c.root(n3).attachment(t).Text, markOf) && strings.Contains(c.tgText(n3), markOf) &&
-			strings.Contains(slText(n3, "PaymentsLatency"), markOf) &&
-			strings.Contains(brText(c.br.posted("PaymentsLatency")[0]), markOf)
+			strings.Contains(slText(n3, "PaymentsLatency"), markOf) && len(bridge.Edits) > 0 &&
+			bridgeMaintenanceMark(bridge, active, markOf)
 	})
-	if m := c.br.posted("PaymentsLatency")[0]; len(m.Edits) == 0 || m.Edits[len(m.Edits)-1].Layout == nil ||
-		!slices.ContainsFunc(m.Edits[len(m.Edits)-1].Layout.Notices, func(s string) bool {
-			return strings.HasPrefix(s, markOf)
-		}) {
-		t.Errorf("the bridge's layout without the mark: %+v", m.Edits)
-	}
 	if got := c.root(n3); got.ID != root3.ID || len(c.roots(n3)) != 1 {
 		t.Errorf("the start published again: %+v", c.roots(n3))
 	}
@@ -199,7 +251,7 @@ func TestMaintenanceDelivery(t *testing.T) {
 	}
 	eventually(t, "the acknowledgement on G3's Root message", func() bool {
 		a := c.root(n3).attachment(t)
-		return strings.Contains(a.Title, "Acknowledged") && strings.Contains(a.Text, markOf)
+		return a.Title == maintenanceAckTitle(active, n3, "PaymentsLatency") && a.Color == "#f57c00" && strings.Contains(a.Text, markOf)
 	})
 	if got := e.alertGroup(g3); got["status"] != "acknowledged" || got["kept_back"] != true {
 		t.Errorf("G3 after the press: %v, kept back %v", got["status"], got["kept_back"])
@@ -283,7 +335,7 @@ func TestMaintenanceDelivery(t *testing.T) {
 	})
 	eventually(t, "the publication of G1 at the release", func() bool {
 		ps := c.br.posted("PaymentsAPIDown")
-		return len(ps) == 1 && strings.Contains(brText(ps[0]), "Published after a Maintenance window that ended at")
+		return len(ps) == 1 && bridgeMaintenanceMark(ps[0], active, releasedEnded)
 	})
 
 	// Storms: more Alert Groups than route.storm_threshold created during a window of their Route.

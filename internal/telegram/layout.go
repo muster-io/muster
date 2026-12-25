@@ -96,7 +96,7 @@ func (w writer) text(m messages.Message, mentions string) string {
 	}
 	esc := func(s string) string { return w.esc(templates.StripTokens(s)) }
 	if h := m.Heading; h != nil {
-		title := "#" + strconv.FormatInt(h.Number, 10) + " " + templates.StripTokens(h.Title)
+		title := h.DisplayTitle(templates.StripTokens(h.Title))
 		add(messages.HeadingLine(m, w.tag("b", w.link(title, h.URL))))
 	}
 	add(mentions)
