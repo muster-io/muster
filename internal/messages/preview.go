@@ -470,7 +470,9 @@ func (r *Renderer) previewGroup(ctx context.Context, db DBTX, publicID string) (
 // business clock's now is ErrDetailsRemoved, as the reads of Alert Groups hide its details from then on whether or not
 // the Leader deleted them yet (C-38.FR-11, C-09.FR-16).
 func (r *Renderer) readGroup(ctx context.Context, db DBTX, publicID string, offered bool) (*Source, error) {
-	return r.readGroupWith(ctx, db, publicID, offered, r.Load)
+	return r.readGroupWith(ctx, db, publicID, offered, func(ctx context.Context, db DBTX, id int64) (*Source, error) {
+		return r.withAlerts(ctx, db, id, r.groupSample)
+	})
 }
 
 // readGroupWith shares scope, retention and maintenance checks between the full

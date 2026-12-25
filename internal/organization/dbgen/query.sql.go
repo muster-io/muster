@@ -409,7 +409,7 @@ const insertOrganizationUpdate = `-- name: InsertOrganizationUpdate :exec
 WITH pending AS (
     SELECT u.id
     FROM open_group_updates u
-    WHERE u.org_id = $1 AND u.kind = $2::text AND u.leased_by IS NULL
+    WHERE u.org_id = $1 AND u.kind = $2::text AND NOT u.presentation_work AND u.leased_by IS NULL
       AND $2::text IN ('team_evaluation', 'organization_message_settings')
     FOR UPDATE
 )
@@ -556,6 +556,19 @@ FOR UPDATE
 // LockOutboundPolicy locks the outbound address policy until the transaction ends and returns its version.
 func (q *Queries) LockOutboundPolicy(ctx context.Context, orgID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockOutboundPolicy, orgID)
+	var version int64
+	err := row.Scan(&version)
+	return version, err
+}
+
+const lockPresentationSettings = `-- name: LockPresentationSettings :one
+SELECT version FROM organizations WHERE id = $1 FOR NO KEY UPDATE
+`
+
+// Serialize settings with other profile assignments. Avoid blocking the
+// Organization foreign keys taken by a concurrent resolving command.
+func (q *Queries) LockPresentationSettings(ctx context.Context, orgID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, lockPresentationSettings, orgID)
 	var version int64
 	err := row.Scan(&version)
 	return version, err

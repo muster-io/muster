@@ -43,7 +43,7 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 	case in.AlertGroupID != "":
 		// Load only fields used by the available sections. Full delivery reads
 		// evaluate Link rules and report failures against the real Alert Group.
-		src, err = r.readGroupWith(ctx, r.db, in.AlertGroupID, true, r.loadGroup)
+		src, err = r.readGroupWith(ctx, r.db, in.AlertGroupID, true, r.groupSample)
 		if err == nil && in.RouteID != "" {
 			src.Route = set.route
 		}

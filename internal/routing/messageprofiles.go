@@ -38,6 +38,7 @@ type presentation struct {
 	id     pgtype.Int8
 	raw    []byte
 	parent messageprofiles.Parent
+	edits  []messageprofiles.LegacyChange
 }
 
 // SetMessageProfiles enables development reads and writes before delivery cutover.
@@ -119,6 +120,11 @@ func (r Route) CompatibilityView() Route {
 	if checkMessageLabels(v.Labels) == nil {
 		r.MessageLabels = v.Labels
 	}
+	r.MessageLayout = layoutFromLegacy(v, r.MessageLayout)
+	return r
+}
+
+func layoutFromLegacy(v messageprofiles.Legacy, fallback MessageLayout) MessageLayout {
 	layout := MessageLayout{Order: v.Order, Fields: []LayoutField{}, ShowSummary: v.Summary, ShowDescription: v.Description, ShowLabels: v.ShowLabels, ShowAlerts: v.Alerts, ShowLinks: v.Links, AlertsListed: v.Limit}
 	for _, name := range v.Fields {
 		f := LayoutField{Field: name}
@@ -134,10 +140,9 @@ func (r Route) CompatibilityView() Route {
 		layout.Fields = append(layout.Fields, f)
 	}
 	if layout.Validate() != nil {
-		layout.Fields = r.MessageLayout.Fields
+		layout.Fields = fallback.Fields
 	}
-	r.MessageLayout = layout
-	return r
+	return layout
 }
 
 func profileSelection(before Route, in *MessageProfileInput) (MessageProfile, messageprofiles.Differences, error) {
@@ -246,7 +251,9 @@ func (s *Service) savePresentation(ctx context.Context, q Queries, before Route,
 	if err != nil {
 		return fmt.Errorf("encode Route overrides: %w", err)
 	}
-	state := presentation{parent: parent, raw: raw}
+	// The old storage format takes a whole layout on first ownership. An
+	// existing group receives only the fields the writer actually changed.
+	state := presentation{parent: parent, raw: raw, edits: requested.legacy().Changes(base.legacy(), false, previous.Legacy)}
 	if p.ProfileID != "" {
 		state.id = pgtype.Int8{Int64: parent.ID, Valid: true}
 	}
@@ -278,4 +285,41 @@ func LegacyPresentation(layout []byte, labels, groupKey []string, severity, team
 	l, own := layoutOf(layout)
 	return Route{MessageLayout: l, OwnMessageLayout: own, OwnMessageLabels: labels != nil,
 		MessageLabels: MessageLabels(labels, groupKey, severity, team)}.legacy()
+}
+
+// LegacyEdits binds the submitted old fields to the current presentation.
+// A reset reads the effective settings after the independent reset, with
+// profile-channel differences, before the transaction releases the Route.
+func (r Route) LegacyEdits() (messageprofiles.LegacyEdits, error) {
+	changes := r.presentation.edits
+	if len(changes) == 0 {
+		return nil, nil
+	}
+	current, err := messageprofiles.Freeze(r.presentation.parent.Document, r.MessageProfile.Differences, nil)
+	if err != nil {
+		return nil, messageprofiles.RouteError(err, changes)
+	}
+	var compact *messageprofiles.Differences
+	if r.presentation.parent.Key == messageprofiles.Compact {
+		compact = &r.MessageProfile.Differences
+	}
+	fallback := r.CompatibilityView().legacy()
+	// A channel that resets an explicit selection to inheritance needs the
+	// computed Route list, even if the common profile chose its own labels.
+	fallback.Labels = r.MessageLabels
+	return messageprofiles.ResolveLegacyEdits(current, changes, fallback, compact)
+}
+
+// PinnedLayout keeps the representable C-38 settings while profile-aware
+// rendering is staged.
+func PinnedLayout(c messageprofiles.Channel, name string, previous messageprofiles.Legacy, compact *messageprofiles.Differences) MessageLayout {
+	v := messageprofiles.ProjectChannel(c, name, previous, compact)
+	return layoutFromLegacy(v, layoutFromLegacy(previous, DefaultMessageLayout()))
+}
+
+// WithLegacy applies the same delta to the preceding renderer's four parts.
+func (l MessageLayout) WithLegacy(changes []messageprofiles.LegacyChange) MessageLayout {
+	v := Route{MessageLayout: l}.legacy()
+	v.ApplyValues(changes)
+	return layoutFromLegacy(v, l)
 }

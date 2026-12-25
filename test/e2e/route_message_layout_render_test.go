@@ -280,31 +280,15 @@ func TestRouteMessageLayoutRender(t *testing.T) {
 	twelveRoot := c.root(twelve)
 	before := map[string]int{root.ID: len(c.patches(root.ID)), twelveRoot.ID: len(c.patches(twelveRoot.ID))}
 	tgBefore := map[int]int{n: len(c.tgPost(n).Edits), twelve: len(c.tgPost(twelve).Edits)}
-	tx, err := conn.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM alert_groups WHERE public_id = $1 FOR UPDATE`, g); err != nil {
-		t.Fatal(err)
-	}
-	var holder int64
-	if err := tx.QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
-		t.Fatal(err)
-	}
+	wait, resume := pausePresentationClaim(t, h)
 	final := messageLayout(`"alerts","fields","text","labels"`, acFields, false, true, 3)
 	put(withLayout(messageLayout(`"fields","text","alerts","labels"`, acFields, true, false, 3)))
-	eventually(t, "the re-render to claim the row and wait for the alert group", func() bool {
-		return h.count(t, `SELECT count(*) FROM open_group_updates WHERE leased_by IS NOT NULL`) == 1 &&
-			h.count(t, fmt.Sprintf(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-				AND wait_event_type = 'Lock' AND %d = ANY(pg_blocking_pids(pid))`, holder)) > 0
-	})
+	wait()
 	put(withLayout(messageLayout(`"fields","alerts","text","labels"`, acFields, false, false, 3)))
 	put(withLayout(final))
 	pending := h.count(t, `SELECT count(*) FROM open_group_updates WHERE kind = 'route_message_settings'
 		AND leased_by IS NULL`)
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	resume()
 	if pending != 1 {
 		t.Errorf("three saves left %d pending rows", pending)
 	}

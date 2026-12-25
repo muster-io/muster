@@ -15,6 +15,7 @@ import (
 	"github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/messageprofiles"
+	msg "github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/routing"
 )
 
@@ -32,29 +33,8 @@ type presentationQueries interface {
 	CheckpointPresentation(context.Context, dbgen.CheckpointPresentationParams) error
 }
 
-// Presentation is independent of its sources. The legacy column on the row
-// selects the previous heading, Alert lines and template semantics. A later
-// Destination uses its own channel from the same creation, even after Reopen.
-type Presentation struct {
-	Channels        map[string]messageprofiles.Channel `json:"channels"`
-	Styles          messageprofiles.Styles             `json:"status_styles"`
-	Exclusions      []string                           `json:"label_exclusions"`
-	Route           string                             `json:"route"`
-	Language        string                             `json:"language"`
-	SnoozeDurations []int64                            `json:"snooze_durations_seconds"`
-	Root            string                             `json:"template_root_message"`
-	Line            string                             `json:"template_line"`
-	AckTimeout      string                             `json:"template_ack_timeout_notice"`
-	OwnLabels       bool                               `json:"own_message_labels"`
-	OwnLayout       bool                               `json:"own_message_layout"`
-	Labels          []string                           `json:"message_labels"`
-	TimeZone        string                             `json:"time_zone"`
-	WorkdayStart    string                             `json:"workday_start"`
-	WeekStart       string                             `json:"week_start"`
-	SeverityLabel   string                             `json:"severity_label"`
-	TeamLabel       string                             `json:"team_label"`
-	InstanceLabels  []string                           `json:"instance_labels"`
-}
+// Presentation is the complete document stored by groups at creation.
+type Presentation = msg.Presentation
 
 func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, error) {
 	var doc messageprofiles.Document
@@ -66,7 +46,7 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 		Root: in.TemplateRootMessage.String, Line: in.TemplateLine.String, AckTimeout: in.TemplateAckTimeoutNotice.String,
 		TimeZone: in.TimeZone, WorkdayStart: in.WorkdayStart, WeekStart: in.WeekStart, SeverityLabel: in.SeverityLabel,
 		TeamLabel: in.TeamLabel, InstanceLabels: in.InstanceLabels, Exclusions: in.MessageLabelExclusions,
-		OwnLabels: previous.OwnLabels, OwnLayout: previous.OwnLayout, Labels: previous.Labels}
+		OwnLabels: previous.OwnLabels, OwnLayout: previous.OwnLayout, Labels: previous.Labels, DisplayGroupKey: in.GroupKey}
 	var err error
 	if legacy {
 		p.Styles, p.Exclusions = messageprofiles.PreviousStyles(), []string{}
@@ -89,7 +69,18 @@ func presentationOf(in dbgen.PresentationInputsRow, legacy bool) (Presentation, 
 		}
 	}
 	p.Channels, err = messageprofiles.Freeze(doc, differences, in.RuleIds)
-	return p, err
+	if err != nil {
+		return Presentation{}, err
+	}
+	p.Layouts = make(map[string]routing.MessageLayout, len(p.Channels))
+	var compact *messageprofiles.Differences
+	if in.SystemKey.String == messageprofiles.Compact {
+		compact = &differences
+	}
+	for name, c := range p.Channels {
+		p.Layouts[name] = routing.PinnedLayout(c, name, previous, compact)
+	}
+	return p, nil
 }
 
 func pinPresentation(ctx context.Context, q presentationQueries, orgID, id int64, legacy bool) error {

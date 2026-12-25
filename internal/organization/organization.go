@@ -200,6 +200,7 @@ func (e *FieldError) Error() string { return e.Pointer + ": " + e.Detail }
 
 // SettingsQueries are the queries of the organization resource, with the insert of the Audit log and the hint.
 type SettingsQueries interface {
+	DB() dbgen.DBTX
 	LockDefaultProfile(context.Context, dbgen.LockDefaultProfileParams) (int64, error)
 	HasPresentationOverrides(context.Context, int64) (bool, error)
 	GetSettings(ctx context.Context, orgID int64) (dbgen.GetSettingsRow, error)
@@ -234,12 +235,14 @@ func NewSettingsStore(pool *pgxpool.Pool) SettingsStore {
 type pgSettingsQueries struct {
 	*dbgen.Queries
 	audit.Store
-	exec db.Execer
+	exec dbgen.DBTX
 }
 
 func newSettingsQueries(d dbgen.DBTX) pgSettingsQueries {
 	return pgSettingsQueries{Queries: dbgen.New(d), Store: audit.NewStore(d), exec: d}
 }
+
+func (q pgSettingsQueries) DB() dbgen.DBTX { return q.exec }
 
 func (q pgSettingsQueries) Notify(ctx context.Context, h db.Hint) error {
 	return db.NotifyHint(ctx, q.exec, h)
@@ -271,7 +274,13 @@ type Service struct {
 	keyring *keyring.Keyring
 	log     *logging.Logger
 	// policyChanged runs after a committed change of the outbound address policy.
-	policyChanged func()
+	policyChanged       func()
+	presentationChanged func(context.Context, dbgen.DBTX, Organization, Organization) (bool, error)
+}
+
+// SetPresentationChanges records settings changes in the same transaction.
+func (s *Service) SetPresentationChanges(f func(context.Context, dbgen.DBTX, Organization, Organization) (bool, error)) {
+	s.presentationChanged = f
 }
 
 // WithLog gives the Service the logger of organization_updated and outbound_policy_updated; without one, it logs
@@ -410,7 +419,13 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 	var out Organization
 	var changed []string
 	err := s.store.InTx(ctx, func(q SettingsQueries) error {
-		current, err := q.LockSettings(ctx, s.orgID)
+		lock := q.LockSettings
+		if s.presentationChanged != nil {
+			// A change which must lock Alert Groups cannot also block
+			// their in-flight foreign keys on the Organization row.
+			lock = dbgen.New(q.DB()).LockPresentationSettings
+		}
+		current, err := lock(ctx, s.orgID)
 		if err != nil {
 			return fmt.Errorf("lock the organization: %w", err)
 		}
@@ -424,6 +439,12 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 		after, err := applyInput(before, in)
 		if err != nil {
 			return err
+		}
+		if s.presentationChanged != nil && !messageSettingsChanged(before, after) {
+			// Keep the original ordering of palette changes with creation.
+			if _, err := q.LockSettings(ctx, s.orgID); err != nil {
+				return fmt.Errorf("lock the organization: %w", err)
+			}
 		}
 		var profileID pgtype.Int8
 		if after.DefaultMessageProfileID != before.DefaultMessageProfileID {
@@ -506,6 +527,15 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 		if in.MessageLabelExclusions != nil {
 			exclusions = after.MessageLabelExclusions
 		}
+		// Lock the affected Routes and presentation work before the settings
+		// trigger dirties this source. Backfill takes those locks before it
+		// checkpoints the dirty row. Reversing them could deadlock a save.
+		capture := s.presentationChanged != nil && messageSettingsChanged(before, after)
+		if capture {
+			if err := s.queueSettingsUpdates(ctx, q, before, after, now); err != nil {
+				return err
+			}
+		}
 		if _, err := q.UpdateSettings(ctx, dbgen.UpdateSettingsParams{
 			DefaultMessageProfileID: profileID, MessageStatusStyles: palette, MessageLabelExclusions: exclusions,
 			OrgID:                            s.orgID,
@@ -542,19 +572,9 @@ func (s *Service) Update(ctx context.Context, r audit.Actor, t audit.Transport, 
 		}); err != nil {
 			return fmt.Errorf("change the organization: %w", err)
 		}
-		if !setsEqual(before.Buttons, after.Buttons) {
-			if err := s.requestUpdate(ctx, q, KindOrganizationButtons, now); err != nil {
-				return fmt.Errorf("re-render the root messages of the organization's button set: %w", err)
-			}
-		}
-		if before.TeamLabel != after.TeamLabel {
-			if err := s.requestUpdate(ctx, q, KindTeamEvaluation, now); err != nil {
-				return fmt.Errorf("evaluate the teams of the open alert groups for the team label: %w", err)
-			}
-		}
-		if messageSettingsChanged(before, after) {
-			if err := s.requestUpdate(ctx, q, KindMessageSettings, now); err != nil {
-				return fmt.Errorf("re-render the open root messages for the organization's settings: %w", err)
+		if !capture {
+			if err := s.queueSettingsUpdates(ctx, q, before, after, now); err != nil {
+				return err
 			}
 		}
 		if out, err = s.get(ctx, q); err != nil {
@@ -603,6 +623,37 @@ func (s *Service) requestUpdate(ctx context.Context, q SettingsQueries, kind str
 	}
 	if err := q.NotifyOpenGroupUpdates(ctx, OpenGroupUpdatesChannel); err != nil {
 		return fmt.Errorf("wake the open alert group update workers: %w", err)
+	}
+	return nil
+}
+
+// queueSettingsUpdates keeps Team evaluation ahead of the re-render jobs.
+// All requests become visible with the settings change at commit.
+func (s *Service) queueSettingsUpdates(ctx context.Context, q SettingsQueries, before, after Organization, now time.Time) error {
+	if !setsEqual(before.Buttons, after.Buttons) {
+		if err := s.requestUpdate(ctx, q, KindOrganizationButtons, now); err != nil {
+			return fmt.Errorf("re-render the root messages of the organization's button set: %w", err)
+		}
+	}
+	if before.TeamLabel != after.TeamLabel {
+		if err := s.requestUpdate(ctx, q, KindTeamEvaluation, now); err != nil {
+			return fmt.Errorf("evaluate the teams of the open alert groups for the team label: %w", err)
+		}
+	}
+	if messageSettingsChanged(before, after) {
+		captured := false
+		if s.presentationChanged != nil {
+			var err error
+			captured, err = s.presentationChanged(ctx, q.DB(), before, after)
+			if err != nil {
+				return err
+			}
+		}
+		if !captured {
+			if err := s.requestUpdate(ctx, q, KindMessageSettings, now); err != nil {
+				return fmt.Errorf("re-render the open root messages for the organization's settings: %w", err)
+			}
+		}
 	}
 	return nil
 }

@@ -332,7 +332,8 @@ func TestManagedBy(t *testing.T) {
 	if rt, _ := e.alertGroup(g)["route"].(map[string]any); rt == nil || rt["id"] != tfRoute {
 		t.Errorf("the Alert Group's Route = %v", rt)
 	}
-	if root := e.root(e.number(g)); root.ChannelID != fakemattermost.ChannelAlerts {
+	root := e.root(e.number(g))
+	if root.ChannelID != fakemattermost.ChannelAlerts {
 		t.Errorf("the Root message went to %s", root.ChannelID)
 	}
 
@@ -384,7 +385,8 @@ func TestManagedBy(t *testing.T) {
 		t.Errorf("a save from the web session changed the mark: %v", c)
 	}
 
-	testManagedByConnections(t, managedByEnv{h: h, e: e, web: web, write: write, read: read, update: update,
+	testManagedByConnections(t, managedByEnv{h: h, e: e, web: web, tfRoute: tfRoute, tfRoot: root.ID,
+		write: write, read: read, update: update,
 		markOf: markOf, newestOf: newestOf, lastChange: lastChange, updates: updates, paging: paging,
 		api: func(c patClient) { api = c }})
 }
@@ -395,6 +397,8 @@ type managedByEnv struct {
 	h          *Harness
 	e          *mm
 	web        *agent
+	tfRoute    string
+	tfRoot     string
 	write      func(method, target string, body map[string]any, mark any, header ...string) answer
 	read       func(target string) (map[string]any, string)
 	update     func(target string, body map[string]any, mark any) answer
@@ -631,11 +635,18 @@ func testManagedByConnections(t *testing.T, m managedByEnv) {
 	if a.status != http.StatusCreated {
 		t.Fatalf("create the Route of the marked Destination = %d %s", a.status, a.body)
 	}
+	route := created(a)["id"].(string)
 	e.group("tf180", "Lag180")
 	e.alert("tf180", "a", `{"team":"tf180","cluster":"tf180"}`, "")
 	e.notify("tf180", "first notification")
-	n := e.number(e.groupOf("tf180"))
-	root := e.root(n)
+	group := e.alertGroup(e.groupOf("tf180"))
+	if rt, _ := group["route"].(map[string]any); rt == nil || rt["id"] != route {
+		t.Fatalf("tf180 has Route %v, want %s", rt, route)
+	}
+	root := e.root(int(group["number"].(float64)))
+	if route == m.tfRoute || root.ID == m.tfRoot {
+		t.Fatal("tf1 and tf180 need distinct Routes and Root messages")
+	}
 	if root.ChannelID != fakemattermost.ChannelAlerts {
 		t.Errorf("the Root message of the marked Destination went to %s", root.ChannelID)
 	}
@@ -708,11 +719,35 @@ func testManagedByConnections(t *testing.T, m managedByEnv) {
 		})
 	}
 	settled()
-	// The re-renders of the Organization's settings and the edits of the open Root message, counted from here: the
-	// save of the mark alone below adds none, the change of the time zone after it exactly one each.
-	runs := messageSettingsDone(h, "organization_message_settings")
-	patch := "/api/v4/posts/" + root.ID + "/patch"
-	patches := len(e.calls(http.MethodPut, patch))
+	// Development can use a new presentation during backfill. A legacy one
+	// needs activation before the Organization's edits use Route wake-ups.
+	eventually(t, "both Alert Groups to use Message profiles", func() bool {
+		return h.count(t, `SELECT count(*) FROM alert_group_presentations p
+			JOIN message_profile_upgrade u ON u.org_id = p.org_id
+			WHERE NOT p.legacy OR u.phase = 'active'`) == 2
+	})
+	roots := map[string]string{m.tfRoute: m.tfRoot, route: root.ID}
+	patches := func(id string) int { return len(e.calls(http.MethodPut, "/api/v4/posts/"+id+"/patch")) }
+	before := map[string]int{m.tfRoot: patches(m.tfRoot), root.ID: patches(root.ID)}
+	logged := func() int {
+		t.Helper()
+		seen := map[string]bool{}
+		for _, replica := range h.Replicas {
+			for _, line := range logLines(replica, "open_group_update_done") {
+				if line["kind"] != "organization_message_settings" {
+					continue
+				}
+				rt, _ := line["route"].(string)
+				if roots[rt] == "" || seen[rt] || line["alert_groups"] != 1.0 {
+					t.Fatalf("unexpected settings update for Routes %s and %s: %v", m.tfRoute, route, line)
+				}
+				seen[rt] = true
+			}
+		}
+		return len(seen)
+	}
+	// Keep even a short-lived wake-up visible until both saves have been checked.
+	_, resume := pausePresentationClaim(t, h)
 	for _, s := range singles {
 		if got, _ := m.read(s.path); m.markOf(s.what, got) != nil {
 			t.Errorf("%s: starts marked %v", s.what, got["managed_by"])
@@ -745,12 +780,6 @@ func testManagedByConnections(t *testing.T, m managedByEnv) {
 			diff[0].(map[string]any)["after"] != "terraform" || diff[0].(map[string]any)["before"] != nil {
 			t.Errorf("%s: the Audit log of the mark: %v", s.what, diff)
 		}
-		if s.what == "organization" {
-			settled()
-			if got := len(e.calls(http.MethodPut, patch)) - patches; got != 0 {
-				t.Errorf("a save of the mark alone of the Organization edited the Root message %d times", got)
-			}
-		}
 		if a := m.update(s.path, s.body(), markAbsent); a.status != http.StatusOK {
 			t.Errorf("%s: update without = %d %s", s.what, a.status, a.body)
 		}
@@ -759,30 +788,43 @@ func testManagedByConnections(t *testing.T, m managedByEnv) {
 		}
 	}
 
-	// A marked Organization re-renders the open Root messages on a change of its time zone, once, as before.
+	if queued, done := h.count(t, `SELECT count(*) FROM open_group_updates`), logged(); queued != 0 || done != 0 {
+		t.Fatalf("saving the mark alone left %d updates and logged %d re-renders", queued, done)
+	}
 	settled()
+	for rt, id := range roots {
+		if got := patches(id) - before[id]; got != 0 {
+			t.Errorf("saving the mark alone edited the Root message of Route %s %d times", rt, got)
+		}
+	}
+
+	// Each Route has one open Alert Group and gets its own wake-up.
 	body := orgBody()
 	body["time_zone"] = "Europe/Berlin"
 	if a := m.update("/api/v1/organization", body, markAbsent); a.status != http.StatusOK {
 		t.Fatalf("a new time zone of the marked Organization = %d %s", a.status, a.body)
 	}
+	if got := h.count(t, `SELECT count(*) FROM open_group_updates
+		WHERE presentation_work AND kind = 'organization_message_settings'`); got != 2 {
+		t.Fatalf("time zone change queued %d Route updates, want 2", got)
+	}
+	resume()
+	settled()
 	berlin := regexp.MustCompile(` CES?T\b`)
-	eventually(t, "the re-render of the Root message in the new time zone", func() bool {
-		post := e.root(n)
-		return h.count(t, `SELECT count(*) FROM open_group_updates`) == 0 &&
-			h.count(t, `SELECT count(*) FROM deliveries WHERE state = 'pending'`) == 0 &&
-			berlin.MatchString(post.attachment(t).Text+" "+fieldValues(post.attachment(t)))
-	})
-	// Counted since before the save of the mark alone, whose re-render, had it run, would have run first.
-	if got := len(e.calls(http.MethodPut, patch)) - patches; got != 1 {
-		t.Errorf("the mark and the new time zone edited the Root message %d times, want 1", got)
+	for rt, id := range roots {
+		post := e.post(id)
+		a := post.attachment(t)
+		if post.DeleteAt != 0 || !berlin.MatchString(a.Text+" "+fieldValues(a)) {
+			t.Errorf("Route %s lost its original Root message %s or did not show the new time zone", rt, id)
+		}
+		if got := patches(id) - before[id]; got != 1 {
+			t.Errorf("the mark and the new time zone edited the Root message of Route %s %d times, want 1", rt, got)
+		}
 	}
-	eventually(t, "the run of the re-render to be logged", func() bool {
-		return messageSettingsDone(h, "organization_message_settings") > runs
+	// A worker logs after committing its last batch. Either replica may finish first.
+	eventually(t, "one time zone update per Route to be logged", func() bool {
+		return logged() == len(roots)
 	})
-	if got := messageSettingsDone(h, "organization_message_settings") - runs; got != 1 {
-		t.Errorf("the mark and the new time zone ran %d re-renders of the Organization's settings, want 1", got)
-	}
 	if got, _ := m.read("/api/v1/organization"); m.markOf("organization", got) != "terraform" {
 		t.Errorf("the new time zone changed the mark: %v", got["managed_by"])
 	}

@@ -267,6 +267,8 @@ func (s *fakeSettings) InTx(_ context.Context, f func(SettingsQueries) error) er
 	return err
 }
 
+func (*fakeSettings) DB() dbgen.DBTX { return nil }
+
 func (s *fakeSettings) GetSettings(_ context.Context, orgID int64) (dbgen.GetSettingsRow, error) {
 	if err := s.fail["GetSettings"]; err != nil || orgID != 7 {
 		return dbgen.GetSettingsRow{}, errors.Join(err, pgx.ErrNoRows)

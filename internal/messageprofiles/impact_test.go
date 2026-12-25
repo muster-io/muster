@@ -459,6 +459,35 @@ func TestProfileImpactLegacyResetAfterDelete(t *testing.T) {
 	if err != nil || !bytes.Equal(raw, encoded(t, original)) {
 		t.Fatalf("legacy reset: %s %v", raw, err)
 	}
+	current, err := Freeze(*preview.Profiles[0].After, restored, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := []string{"fields", "text", "labels", "alerts"}
+	edits, err := ResolveLegacyEdits(current, []LegacyChange{{Field: orderField, Reset: true}}, Legacy{Order: order}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Freeze(doc, saved, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range channels {
+		var view Legacy
+		view.ApplyValues(edits[ch])
+		if !slices.Equal(view.Order, []string{"text", "labels", "alerts", "fields"}) ||
+			!bytes.Equal(encoded(t, edits[ch][0].Value), encoded(t, view.Order)) {
+			t.Fatalf("%s: reset order %v", ch, view.Order)
+		}
+		for _, c := range []Channel{current[ch], old[ch]} {
+			if err := c.ApplyPinned(edits[ch], nil); err != nil {
+				t.Fatalf("%s: %v", ch, err)
+			}
+		}
+	}
+	if _, err := ResolveLegacyEdits(current, []LegacyChange{{Field: orderField, Value: order}}, Legacy{Order: order}, nil); err == nil {
+		t.Fatal("missing Labels accepted outside a reset")
+	}
 }
 
 func TestProfileImpactRefusals(t *testing.T) {

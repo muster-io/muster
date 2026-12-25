@@ -191,6 +191,13 @@ A missing or repeated target returns `422 ambiguous_message_profile_field` at th
 Edit by block ID in `message_profile` or use the editor. Contradictory changes through the two views
 also fail atomically. Neither failure advances the Route ETag, records a success or queues delivery.
 
+In isolated development a legacy write also checks the same field against every affected
+Alert Group, including its four channels and earlier edits. A refusal never identifies those
+groups. A successful write fixes the open recipients, changed values and resolved resets at
+commit. The next event sees them before the quiet re-render worker runs. Reopen and movement
+to the Default route preserve accepted values and outstanding work. Profile choices, palette
+and exclusions continue to apply only to future groups.
+
 ### Confirming a Message profile change
 
 In `muster dev`, POST a [ProfileChange](openapi.yaml) to `/message-profile-changes/preview`. Check

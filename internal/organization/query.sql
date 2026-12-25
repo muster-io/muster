@@ -211,7 +211,7 @@ RETURNING p.previous;
 WITH pending AS (
     SELECT u.id
     FROM open_group_updates u
-    WHERE u.org_id = @org_id AND u.kind = @kind::text AND u.leased_by IS NULL
+    WHERE u.org_id = @org_id AND u.kind = @kind::text AND NOT u.presentation_work AND u.leased_by IS NULL
       AND @kind::text IN ('team_evaluation', 'organization_message_settings')
     FOR UPDATE
 )
@@ -222,3 +222,8 @@ WHERE NOT EXISTS (SELECT 1 FROM pending);
 -- NotifyOpenGroupUpdates wakes the open Alert Group update workers of every replica once the transaction commits.
 -- name: NotifyOpenGroupUpdates :exec
 SELECT pg_notify(@channel::text, '');
+
+-- Serialize settings with other profile assignments. Avoid blocking the
+-- Organization foreign keys taken by a concurrent resolving command.
+-- name: LockPresentationSettings :one
+SELECT version FROM organizations WHERE id = @org_id FOR NO KEY UPDATE;

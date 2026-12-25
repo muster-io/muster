@@ -9,6 +9,7 @@ covers: [C-44.FR-8, C-44.FR-31, C-44.FR-32, C-44.AC-8]
 files_touched:
   - design/db/schema.md
   - internal/db/migrate_test.go
+  - internal/db/db_test.go
   - internal/db/migrations/0091_presentation_changes.up.sql
   - internal/db/migrations/0091_presentation_changes.down.sql
   - internal/groups/presentationchanges.go
@@ -16,22 +17,34 @@ files_touched:
   - internal/groups/updates.go
   - internal/groups/move.go
   - internal/groups/query.sql
-  - internal/delivery/rerender.go
+  - internal/groups/presentation.go
+  - internal/groups/presentationchanges_integration_test.go
+  - internal/messages/render.go
+  - internal/messages/render_test.go
+  - internal/messages/profilepreview.go
+  - internal/messages/preview.go
   - internal/routing/query.sql
   - internal/routing/routes.go
   - internal/organization/query.sql
-  - internal/organization/settings.go
+  - internal/organization/organization.go
+  - internal/organization/organization_test.go
+  - internal/archlint/secretleak.go
+  - internal/routing/messageprofiles.go
+  - internal/routing/messageprofiles_test.go
+  - internal/messageprofiles/upgrade.go
+  - internal/messageprofiles/upgrade_test.go
+  - internal/messageprofiles/impact_test.go
   - internal/messageprofiles/projection.go
-  - internal/api/routes.go
-  - internal/api/organization.go
+  - internal/messageprofiles/templates.go
   - internal/runtime/runtime.go
-  - internal/api/server.go
+  - test/upgrade/migrations_test.go
   - test/upgrade/legacy_test.go
   - api/openapi.yaml
   - api/README.md
-  - internal/api/problem.go
-  - internal/api/server_test.go
   - test/e2e/apply_legacy_message_changes_test.go
+  - test/e2e/managed_by_test.go
+  - test/e2e/route_message_layout_render_test.go
+  - test/e2e/message_profile_impact_test.go
 acceptance:
   - "[C-44.FR-8, C-44.AC-8] With the worker paused a change to 3 followed by a switch to Detailed with 10 leaves the first Alert Group at 3 and a later one at 10. A second old write affects only those open at its own commit."
   - "[C-44.FR-31, C-44.FR-32, C-44.AC-8] An ambiguous pinned variant prevents even a uniquely mapped current Route update. Repeating a claimed job cannot restore stale Desired state or leak the patch to another Route."
@@ -78,6 +91,30 @@ None.
 
 ## Notes
 
+- The database version inventory and upgrade fixture both pin the schema. Exercise the locked
+  worker and its transaction in groups. Use the existing profile projection and the creation
+  snapshot for the overlay. Organization writes live in organization.go and its transaction
+  accessor also belongs on the settings test and lint doubles. The common Renderer loads the
+  same result for ordinary events, retries and key rotation. Delivery's rerender.go covers only
+  the last of those. No new API operation, permission or problem code is needed.
+
+- Reuse the profile sandbox and single-line checks when an old visibility edit
+  enables a private template on an existing recipient. A display key change
+  without a change to computed labels requires no delivery revision.
+- Extend the impact tests through binding the reset and calling updateRoute.
+  A confirmed block deletion can leave a shorter order in the saved positions.
+- Exercise both the full C-38 representation and the narrower per-recipient
+  delta in routing tests, including a reset under a changed channel parent.
+- Keep both draft sample readers independent of the delivery reader. Test the
+  saved result through the same reader as delivery and compare Desired state.
+- C-38's delayed edit check now pauses the real queue claim. Holding a recipient
+  itself would block the first save, which now orders with lifecycle changes.
+  Both tests assert one durable wake-up and no duplicate edit.
+- In `TestManagedBy`, two Routes each have one open Alert Group. Saving only
+  `managed_by` must schedule no work and edit neither Root message. Changing
+  the Organization's time zone must edit each original Root message once and
+  log one `organization_message_settings` completion per Route with `alert_groups=1`
+  across all replicas.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.
 - Suggested commit — `feat(messages): preserve the recipients and order of legacy edits`.

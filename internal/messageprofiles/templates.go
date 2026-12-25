@@ -32,24 +32,30 @@ func example(now time.Time) templates.Data {
 	return d
 }
 
-// Cache the dry-run result by source path, never the decision to allow it.
-// The same Line template can be valid in one channel and invalid in another.
-func (s *Service) validateDocument(draft Draft) error {
-	multiline := map[string]bool{}
-	check := func(settings map[string]any, source *BlockSource, line bool) error {
+// Cache only the dry-run result for the same template and data shape.
+// A private template can differ between recipients at the very same path.
+// Its output must still be checked against each channel's own format.
+func (s *Service) templateCheck() func(map[string]any, *BlockSource, bool) error {
+	type key struct {
+		text string
+		line bool
+	}
+	multiline := map[key]bool{}
+	return func(settings map[string]any, source *BlockSource, line bool) error {
 		src, ok := settings["template"].(string)
 		if !ok || settings["enabled"] == false {
 			return nil
 		}
 		path := source.paths["template"]
-		multi, checked := multiline[path]
+		k := key{src, line}
+		multi, checked := multiline[k]
 		if !checked {
 			var err error
 			multi, err = s.dryRun(path, src, line)
 			if err != nil {
 				return err
 			}
-			multiline[path] = multi
+			multiline[k] = multi
 		}
 		if multi && line && (settings["format"] == "a" || settings["format"] == "b") {
 			path := latestField(source.field("template"), source.field("format"), source.field("enabled"))
@@ -57,6 +63,21 @@ func (s *Service) validateDocument(draft Draft) error {
 		}
 		return nil
 	}
+}
+
+// PinnedTemplateCheck is scoped to one save, across all of its recipients.
+type PinnedTemplateCheck func(settings map[string]any, line bool) error
+
+// PinnedTemplates checks a newly enabled template without fetching a profile.
+func (s *Service) PinnedTemplates() PinnedTemplateCheck {
+	check := s.templateCheck()
+	return func(settings map[string]any, line bool) error {
+		return check(settings, &BlockSource{}, line)
+	}
+}
+
+func (s *Service) validateDocument(draft Draft) error {
+	check := s.templateCheck()
 	validate := func(_ string, r Resolved) error {
 		for _, b := range r.Blocks {
 			if err := check(b.Settings, r.Sources[b.ID], b.Kind == "alerts"); err != nil {

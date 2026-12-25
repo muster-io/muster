@@ -553,7 +553,7 @@ const insertOpenGroupUpdate = `-- name: InsertOpenGroupUpdate :exec
 WITH pending AS (
     SELECT u.id
     FROM open_group_updates u
-    WHERE u.org_id = $1 AND u.route_id = $3 AND u.leased_by IS NULL
+    WHERE u.org_id = $1 AND u.route_id = $3 AND NOT u.presentation_work AND u.leased_by IS NULL
       AND (u.kind = $2::text
            OR (u.kind IN ('route_message_labels', 'route_message_settings')
                AND $2::text IN ('route_message_labels', 'route_message_settings')))

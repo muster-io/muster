@@ -653,8 +653,9 @@ type Service struct {
 	// changes nothing.
 	stormSummaries StormSummaries
 	// templates are the template checks of messages; without them templates are saved without a dry run.
-	templates TemplateHooks
-	profiles  *messageprofiles.Service
+	templates           TemplateHooks
+	profiles            *messageprofiles.Service
+	presentationChanged func(context.Context, dbgen.DBTX, Route, Route, messageprofiles.PinnedTemplateCheck) (bool, error)
 
 	// info holds the muster_route_info series this replica exports, by public_id to name.
 	infoMu sync.Mutex
@@ -730,6 +731,11 @@ func (s *Service) SetMembership(m Membership) {
 // before any Route changes.
 func (s *Service) SetStormSummaries(h StormSummaries) {
 	s.stormSummaries = h
+}
+
+// SetPresentationChanges saves the exact recipients in the Route transaction.
+func (s *Service) SetPresentationChanges(f func(context.Context, dbgen.DBTX, Route, Route, messageprofiles.PinnedTemplateCheck) (bool, error)) {
+	s.presentationChanged = f
 }
 
 // SetTemplates fills the template checks of messages, before any Route is created or updated.
@@ -1459,6 +1465,15 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 			updated = before
 			return nil
 		}
+		// Lock the recipients before a membership edit takes its exclusive
+		// locks. An immediate Publication in this transaction sees the edit.
+		captured := false
+		if s.presentationChanged != nil {
+			captured, err = s.presentationChanged(ctx, q.DB(), before, next, s.profiles.PinnedTemplates())
+			if err != nil {
+				return err
+			}
+		}
 		p := next.Policy
 		if err := q.UpdateRoute(ctx, dbgen.UpdateRouteParams{
 			OrgID: s.orgID, ID: before.ID, Name: next.Name, Description: next.Description,
@@ -1515,6 +1530,8 @@ func (s *Service) Update(ctx context.Context, r Requester, publicID string, vers
 		// the Root messages show writes one row, and a later save reuses a row no worker has claimed yet. A change of
 		// the stored message layout, a reset included, is such a setting (C-38.FR-14).
 		switch {
+		case captured:
+			// The committed recipient list owns this re-render.
 		case !slices.Equal(before.MessageLabels, next.MessageLabels) || before.Name != next.Name:
 			if err := s.requestOpenGroupUpdate(ctx, q, before, KindMessageLabels); err != nil {
 				return err

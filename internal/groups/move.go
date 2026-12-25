@@ -91,6 +91,12 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 		if route.IsDefault {
 			return ErrDefaultRoute
 		}
+		transfer := s.development && s.capturePresentations
+		if transfer {
+			if _, err := dbgen.New(q.DB()).LockPresentationWork(ctx, s.orgID); err != nil {
+				return err
+			}
+		}
 		ids, err := q.ListOpenGroupsOfRoute(ctx, dbgen.ListOpenGroupsOfRouteParams{OrgID: s.orgID,
 			RouteID: route.ID})
 		if err != nil {
@@ -118,6 +124,19 @@ func (s *Service) MoveOpenAlertGroups(ctx context.Context, r Requester, publicID
 				return err
 			}
 			moved++
+		}
+		if transfer && moved != 0 {
+			dbq := dbgen.New(q.DB())
+			n, err := dbq.TransferPresentationWork(ctx, dbgen.TransferPresentationWorkParams{
+				OrgID: s.orgID, FromRouteID: route.ID, ToRouteID: def})
+			if err != nil {
+				return err
+			}
+			if n != 0 {
+				if err := s.wakePresentation(ctx, dbq, def, KindRouteMessageSettings); err != nil {
+					return err
+				}
+			}
 		}
 		return s.audit.Record(ctx, q, audit.Entry{OrgID: s.orgID, Actor: r.Actor, Transport: r.Transport,
 			Action: ActionOpenAlertGroupsMoved, Resource: audit.Resource{Type: "route", PublicID: route.PublicID,

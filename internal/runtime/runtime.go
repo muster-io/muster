@@ -1299,6 +1299,12 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	if p.opts.Development {
 		candidate := status.WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
 		p.routes.SetMessageProfiles(candidate)
+		p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
+		settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
+		p.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
+			p, _, err := groups.ReadPresentation(ctx, tx, orgID, id)
+			return p, err
+		})
 		profiles = candidate
 	}
 	return api.New(api.Config{

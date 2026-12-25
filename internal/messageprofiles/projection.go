@@ -98,17 +98,26 @@ var layoutParts = map[string][]string{
 // layoutIDs expands the composite text setting as adjacent Summary and
 // Description. Unrelated blocks keep their relative order and settings.
 func layoutIDs(r Resolved, order []string) ([]string, bool) {
+	return layoutIDsExcept(r, order, nil)
+}
+
+func layoutIDsExcept(r Resolved, order []string, removed map[string]bool) ([]string, bool) {
 	var ids []string
+	count := 0
 	for _, part := range order {
 		for _, kind := range layoutParts[part] {
+			count++
 			b, ok := one(r, kind)
 			if !ok {
+				if removed[kind] && !slices.ContainsFunc(r.Blocks, func(b Block) bool { return b.Kind == kind }) {
+					continue
+				}
 				return nil, false
 			}
 			ids = append(ids, b.ID)
 		}
 	}
-	return ids, len(ids) == 5
+	return ids, count == 5
 }
 
 // Project reads only representable settings from the common presentation.
@@ -155,23 +164,27 @@ func Project(d Draft, v, defaults Legacy, compact bool) Legacy {
 	}
 	if !compact || len(d.Route.Order) > 0 || slices.ContainsFunc(d.Route.Changes, func(c Change) bool { return c.Before != "" || c.After != "" }) {
 		if _, ok := layoutIDs(r, v.Order); ok {
-			var order []string
-			for _, b := range r.Blocks {
-				switch b.Kind {
-				case "information":
-					order = append(order, "fields")
-				case "summary", "description":
-					if !slices.Contains(order, "text") {
-						order = append(order, "text")
-					}
-				case "labels", "alerts":
-					order = append(order, b.Kind)
-				}
-			}
-			v.Order = order
+			v.Order = legacyOrder(r)
 		}
 	}
 	return v
+}
+
+func legacyOrder(r Resolved) []string {
+	var order []string
+	for _, b := range r.Blocks {
+		switch b.Kind {
+		case "information":
+			order = append(order, "fields")
+		case "summary", "description":
+			if !slices.Contains(order, "text") {
+				order = append(order, "text")
+			}
+		case "labels", "alerts":
+			order = append(order, b.Kind)
+		}
+	}
+	return order
 }
 
 func ambiguous(field LegacyField) error {
@@ -681,4 +694,260 @@ func anchoredOrder(r Resolved, ids []string, layer *Override) ([]string, error) 
 	}
 	flush(len(ids))
 	return order, nil
+}
+
+// derivedLabels serializes as the concrete value fixed at save. In the
+// channel the absence of labels still means to follow the Route's derived
+// choice when the Organization renames its Team or Severity label.
+type derivedLabels []string
+
+// LegacyLabels returns only a unique, representable label selection.
+func (c Channel) LegacyLabels(fallback []string) []string {
+	if b, ok := one(Resolved{Blocks: c.Blocks}, "labels"); ok {
+		if labels, ok := stringList(b.Settings["labels"]); ok {
+			return labels
+		}
+	}
+	return fallback
+}
+
+// A confirmed deletion can prune the saved positions used by editOrder.
+// Preserve all four compatibility positions for older recipients. A newer
+// recipient can lack only the deleted parts, never a second occurrence.
+type prunedOrder struct {
+	parts   []string
+	removed map[string]bool
+}
+
+func (o prunedOrder) MarshalJSON() ([]byte, error) { return json.Marshal(o.parts) }
+
+func resolvedOrder(r Resolved, fallback []string, useDefault, reset bool) (any, error) {
+	if _, ok := layoutIDs(r, fallback); ok {
+		if useDefault {
+			return fallback, nil
+		}
+		return legacyOrder(r), nil
+	}
+	if !reset {
+		return nil, ambiguous(orderField)
+	}
+	// ApplyLegacy already required saved positions for this reset. Merge
+	// the survivors with the default positions of any absent parts.
+	removed := map[string]bool{}
+	for _, parts := range layoutParts {
+		for _, kind := range parts {
+			removed[kind] = true
+		}
+	}
+	for _, b := range r.Blocks {
+		delete(removed, b.Kind)
+	}
+	if _, ok := layoutIDsExcept(r, fallback, removed); !ok {
+		return nil, ambiguous(orderField)
+	}
+	survivors := legacyOrder(r)
+	pins := map[string]bool{}
+	for _, part := range survivors {
+		pins[part] = true
+	}
+	return prunedOrder{parts: mergeOrder(fallback, survivors, pins), removed: removed}, nil
+}
+
+// LegacyEdits contains the values to apply to each pinned channel. Even a
+// reset is a concrete value from the parent at the time of the save.
+type LegacyEdits map[string][]LegacyChange
+
+// ResolveLegacyEdits checks only changed slots in the current Route. The
+// pinned occurrences have their own IDs and are bound separately below.
+func ResolveLegacyEdits(current map[string]Channel, changes []LegacyChange, fallback Legacy, compact *Differences) (LegacyEdits, error) {
+	edits := make(LegacyEdits, len(channels))
+	for _, ch := range channels {
+		r := Resolved{Blocks: current[ch].Blocks}
+		fields, order := compactDefaults(compact, ch)
+		for _, change := range changes {
+			if change.Field == orderField {
+				value, err := resolvedOrder(r, fallback.Order, order, change.Reset)
+				if err != nil {
+					return nil, err
+				}
+				if change.Reset {
+					change.Value = value
+				}
+			} else {
+				slot := slots[change.Field]
+				b, ok := one(r, slot.kind)
+				if !ok {
+					return nil, ambiguous(change.Field)
+				}
+				if change.Reset {
+					change.Value = b.Settings[slot.setting]
+					if fields && change.Field == fieldsField {
+						change.Value = fallback.Fields
+					}
+					if change.Value == nil {
+						switch change.Field {
+						case labelsField:
+							change.Value = derivedLabels(fallback.Labels)
+						case fieldsField:
+							change.Value = fallback.Fields
+						case limitField:
+							change.Value = fallback.Limit
+						default:
+							change.Value = true
+						}
+					}
+				}
+			}
+			edits[ch] = append(edits[ch], change)
+		}
+	}
+	return edits, nil
+}
+
+// Compact keeps the C-38 default order and field list until overwritten.
+// A choice of labels alone cannot turn either default into a local setting.
+func compactDefaults(compact *Differences, ch string) (fields, order bool) {
+	if compact == nil {
+		return false, false
+	}
+	fields, order = true, true
+	for _, layer := range []Override{compact.Route, compact.Channels[ch]} {
+		order = order && len(layer.Order) == 0
+		for _, change := range layer.Changes {
+			fields = fields && change.Settings["fields"] == nil
+			order = order && change.Before == "" && change.After == ""
+		}
+	}
+	return fields, order
+}
+
+// ProjectChannel is the legacy layout that the preceding renderer can
+// display for the resolved channel, including channel-specific overrides.
+func ProjectChannel(c Channel, ch string, previous Legacy, compact *Differences) Legacy {
+	fields, order := compactDefaults(compact, ch)
+	v := Project(Draft{Document: Document{Blocks: c.Blocks}}, previous, previous, false)
+	if fields {
+		v.Fields = previous.Fields
+	}
+	if order {
+		v.Order = previous.Order
+	}
+	return v
+}
+
+// ApplyPinned binds against the private, already resolved channel of one
+// recipient, including hidden occurrences. No parent is consulted again.
+func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck) error {
+	r := Resolved{Blocks: c.Blocks}
+	for _, change := range changes {
+		if change.Field == orderField {
+			parts, _ := stringList(change.Value)
+			var removed map[string]bool
+			if pruned, ok := change.Value.(prunedOrder); ok {
+				parts, removed = pruned.parts, pruned.removed
+			}
+			ids, ok := layoutIDsExcept(r, parts, removed)
+			if !ok {
+				return ambiguous(change.Field)
+			}
+			order, err := anchoredOrder(r, ids, &Override{})
+			if err != nil {
+				return err
+			}
+			byID := make(map[string]Block, len(order))
+			for _, b := range c.Blocks {
+				byID[b.ID] = b
+			}
+			for i, id := range order {
+				c.Blocks[i+1] = byID[id] // Heading is always first
+			}
+			continue
+		}
+		slot := slots[change.Field]
+		b, ok := one(r, slot.kind)
+		if !ok {
+			return ambiguous(change.Field)
+		}
+		if _, derived := change.Value.(derivedLabels); derived {
+			delete(b.Settings, slot.setting)
+			continue
+		}
+		if b.Settings == nil {
+			for i := range c.Blocks {
+				if c.Blocks[i].ID == b.ID {
+					b.Settings = make(map[string]any)
+					c.Blocks[i].Settings = b.Settings
+				}
+			}
+		}
+		if slot.setting == "enabled" && change.Value == true && b.Settings["enabled"] == false && b.Settings["template"] != nil {
+			// Use the recipient's private template and the same data shape
+			// as a profile write. Never return its text, path or position.
+			b.Settings["enabled"] = true
+			if check == nil || check(b.Settings, b.Kind == "alerts") != nil {
+				b.Settings["enabled"] = false
+				return invalid(string(change.Field), "The resulting presentation is invalid. Use the Message profile editor.")
+			}
+		}
+		b.Settings[slot.setting] = change.Value
+		if change.Field == limitField && !c.ThreadLimitSet {
+			if c.Thread == nil {
+				c.Thread = make(map[string]any)
+			}
+			c.Thread["limit"] = change.Value
+		}
+	}
+	// Visibility edits can expose a combination that was disabled on this
+	// recipient, even when the current Route is valid. Check the final state
+	// only and keep diagnostics relative to the legacy input.
+	for _, change := range changes {
+		if (change.Field == descriptionField || change.Field == alertsField) && change.Value == true {
+			r.Sources = make(map[string]*BlockSource, len(r.Blocks))
+			for _, b := range r.Blocks {
+				r.Sources[b.ID] = &BlockSource{}
+			}
+			return RouteError(r.validateCombination(), []LegacyChange{change})
+		}
+	}
+	return nil
+}
+
+// ApplyValues updates the C-38 part used by the preceding renderer without
+// projecting an unrelated field of a new parent into this recipient.
+func (v *Legacy) ApplyValues(changes []LegacyChange) {
+	for _, c := range changes {
+		switch c.Field {
+		case labelsField:
+			if labels, ok := c.Value.(derivedLabels); ok {
+				v.Labels = []string(labels)
+			} else {
+				v.Labels, _ = stringList(c.Value)
+			}
+		case fieldsField:
+			v.Fields, _ = stringList(c.Value)
+		case orderField:
+			if pruned, ok := c.Value.(prunedOrder); ok {
+				v.Order = pruned.parts
+			} else {
+				v.Order, _ = stringList(c.Value)
+			}
+		case summaryField:
+			v.Summary = c.Value == true
+		case descriptionField:
+			v.Description = c.Value == true
+		case showLabelsField:
+			v.ShowLabels = c.Value == true
+		case alertsField:
+			v.Alerts = c.Value == true
+		case linksField:
+			v.Links = c.Value == true
+		case limitField:
+			switch n := c.Value.(type) {
+			case int:
+				v.Limit = n
+			case float64:
+				v.Limit = int(n)
+			}
+		}
+	}
 }

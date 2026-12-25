@@ -22,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/links"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mentions"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages/dbgen"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/routing"
@@ -64,6 +65,7 @@ type Names interface {
 // Renderer renders the messages of an Organization (C-12): Root messages, with a Route's templates or the default
 // content and the Fallback template when a template fails; Thread replies; Storm summaries; previews and dry runs.
 type Renderer struct {
+	pinned    func(context.Context, DBTX, int64) (*Presentation, error)
 	orgID     int64
 	db        DBTX
 	publicURL string
@@ -149,6 +151,7 @@ const ReadAlerts = 1000
 // button set of the Destination a test message or a preview is for, which TestRoot applies (C-16.FR-4); nil shows
 // every button. Delivery applies each Destination's set to the Root messages it stores (ShownButtons).
 type Source struct {
+	presentation      *Presentation
 	ID                int64
 	PublicID          string
 	Number            int64
@@ -269,7 +272,11 @@ type SourceAlert struct {
 
 // Load reads the Alert Group groupID and its Alerts through db.
 func (r *Renderer) Load(ctx context.Context, db DBTX, groupID int64) (*Source, error) {
-	src, err := r.loadGroup(ctx, db, groupID)
+	return r.withAlerts(ctx, db, groupID, r.loadGroup)
+}
+
+func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load func(context.Context, DBTX, int64) (*Source, error)) (*Source, error) {
+	src, err := load(ctx, db, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -351,8 +358,89 @@ func (r *Renderer) linkInput(src *Source) links.Input {
 	return links.Input{Group: src.PublicID, Route: src.Route.PublicID, Data: r.data(src)}
 }
 
+// Presentation is independent of its sources. The legacy column on the row
+// selects the previous heading, Alert lines and template semantics. A later
+// Destination uses its own channel from the same creation, even after Reopen.
+type Presentation struct {
+	Channels        map[string]messageprofiles.Channel `json:"channels"`
+	Layouts         map[string]routing.MessageLayout   `json:"layouts,omitempty"`
+	Styles          messageprofiles.Styles             `json:"status_styles"`
+	Exclusions      []string                           `json:"label_exclusions"`
+	Route           string                             `json:"route"`
+	Language        string                             `json:"language"`
+	SnoozeDurations []int64                            `json:"snooze_durations_seconds"`
+	Root            string                             `json:"template_root_message"`
+	Line            string                             `json:"template_line"`
+	AckTimeout      string                             `json:"template_ack_timeout_notice"`
+	OwnLabels       bool                               `json:"own_message_labels"`
+	OwnLayout       bool                               `json:"own_message_layout"`
+	Labels          []string                           `json:"message_labels"`
+	DisplayGroupKey []string                           `json:"display_group_key"`
+	TimeZone        string                             `json:"time_zone"`
+	WorkdayStart    string                             `json:"workday_start"`
+	WeekStart       string                             `json:"week_start"`
+	SeverityLabel   string                             `json:"severity_label"`
+	TeamLabel       string                             `json:"team_label"`
+	InstanceLabels  []string                           `json:"instance_labels"`
+}
+
+// SetPinnedPresentations installs the isolated development reader. All
+// delivery paths use it, including re-publication and a later Destination.
+func (r *Renderer) SetPinnedPresentations(f func(context.Context, DBTX, int64) (*Presentation, error)) {
+	r.pinned = f
+}
+
+func (src *Source) usePresentation(p *Presentation) {
+	src.presentation = p
+	src.TimeZone, src.WorkdayStart, src.WeekStart = p.TimeZone, p.WorkdayStart, p.WeekStart
+	src.InstanceLabels, src.Route.MessageLabels = p.InstanceLabels, p.Labels
+	src.Route.Language, src.Route.SnoozeDurations = p.Language, p.SnoozeDurations
+	text := func(v string) *string {
+		if v == "" {
+			return nil
+		}
+		return &v
+	}
+	src.Route.RootMessage, src.Route.Line = text(p.Root), text(p.Line)
+}
+
+// Keep the C-38 renderer until the profile renderer takes over. Use the
+// group's own compatibility projection rather than re-reading its parent.
+func (src *Source) forMarkup(markup Markup) *Source {
+	if src.presentation == nil {
+		return src
+	}
+	name := map[Markup]string{MarkupMarkdown: "mattermost", MarkupHTML: "telegram", MarkupMrkdwn: "slack", MarkupCommonMark: "bridge"}[markup]
+	layout, ok := src.presentation.Layouts[name]
+	if !ok {
+		return src
+	}
+	out := *src
+	l := LayoutSettings(layout)
+	out.Route.Layout = &l
+	out.Route.MessageLabels = src.presentation.Channels[name].LegacyLabels(src.presentation.Labels)
+	return &out
+}
+
 // loadGroup reads the Alert Group groupID without its Alerts.
 func (r *Renderer) loadGroup(ctx context.Context, db DBTX, groupID int64) (*Source, error) {
+	src, err := r.groupSample(ctx, db, groupID)
+	if err != nil || r.pinned == nil {
+		return src, err
+	}
+	p, err := r.pinned(ctx, db, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		src.usePresentation(p)
+	}
+	return src, nil
+}
+
+// A draft preview uses the Alert Group as sample data only. Its selected
+// Route and draft settings never depend on the delivery overlay.
+func (r *Renderer) groupSample(ctx context.Context, db DBTX, groupID int64) (*Source, error) {
 	g, err := r.q(db).GetRenderGroup(ctx, dbgen.GetRenderGroupParams{OrgID: r.orgID, ID: groupID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -447,7 +535,7 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 	if src.AttachedTo != nil {
 		return Rendered{Message: r.attachedLine(src, language(src.Route.Language), markup)}
 	}
-	return r.root(src, markup, true)
+	return r.root(src.forMarkup(markup), markup, true)
 }
 
 // root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout

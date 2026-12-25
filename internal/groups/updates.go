@@ -116,6 +116,7 @@ type updateQueries interface {
 // update is a claimed open_group_updates row: its kind and the Route, the Destination, the Team, the User, the Service
 // account or the Maintenance window its kind names, with their public_ids for the log lines.
 type update struct {
+	presentationWork  bool
 	id                int64
 	kind              string
 	routeID           int64
@@ -465,7 +466,7 @@ func (s *Service) claimUpdate(ctx context.Context, l db.Lease, kinds []string) (
 		return update{}, false, nil
 	}
 	r := rows[0]
-	return update{id: r.ID, kind: r.Kind, routeID: r.RouteID.Int64, routePID: r.RoutePublicID,
+	return update{id: r.ID, kind: r.Kind, presentationWork: r.PresentationWork, routeID: r.RouteID.Int64, routePID: r.RoutePublicID,
 		destinationPID: r.DestinationPublicID, teamPID: r.TeamPublicID, userPID: r.UserPublicID,
 		serviceAccountPID: r.ServiceAccountPublicID, windowPID: r.MaintenanceWindowPublicID}, true, nil
 }
@@ -490,6 +491,25 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 		// A main Alert Group can release an attached one before the walk reaches that same row.
 		ctx := withHeld(ctx, nil)
 		out, after = batchOutcome{}, nil
+		waitForSnapshots := func() error {
+			if err := q.LockTeamEvaluation(ctx, dbgen.LockTeamEvaluationParams{
+				LockClass: db.TeamEvaluationLockClass, OrgID: s.orgID}); err != nil {
+				return fmt.Errorf("wait for the snapshots in flight: %w", err)
+			}
+			return nil
+		}
+		if u.presentationWork {
+			// Any marked row can acquire a Team label revision after claim.
+			// A Snapshot shares the evaluation lock before taking a Route,
+			// and a save locks Routes before presentation work. Wait first
+			// to avoid holding the last lock while waiting for the first.
+			if err := waitForSnapshots(); err != nil {
+				return err
+			}
+			if _, err := dbgen.New(q.DB()).LockPresentationWork(ctx, s.orgID); err != nil {
+				return err
+			}
+		}
 		row, err := q.LockOpenGroupUpdate(ctx, dbgen.LockOpenGroupUpdateParams{OrgID: s.orgID, ID: u.id,
 			Owner: l.Owner, Now: l.Clocks.Real.Now().UTC()})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -498,6 +518,14 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 		}
 		if err != nil {
 			return fmt.Errorf("check the lease: %w", err)
+		}
+		if row.PresentationWork {
+			if !u.presentationWork || row.RouteID.Int64 != u.routeID {
+				out.lost = true
+				return nil
+			}
+			out, err = s.presentationBatch(ctx, q, dbgen.New(q.DB()), l, row, limit, &after)
+			return err
 		}
 		if slices.Contains(windowKinds, row.Kind) {
 			out, err = s.windowBatch(ctx, q, fx, l, row, limit, &after)
@@ -511,9 +539,8 @@ func (s *Service) updateBatch(ctx context.Context, l db.Lease, u update, limit i
 			// hold none of its rows, before it lists: an Alert Group that such a Snapshot creates or changes, with the
 			// Teams, settings or names it read before the save, is in the list. A Snapshot that starts later waits for
 			// the batch before it locks anything, and then reads what the save wrote.
-			if err := q.LockTeamEvaluation(ctx, dbgen.LockTeamEvaluationParams{
-				LockClass: db.TeamEvaluationLockClass, OrgID: s.orgID}); err != nil {
-				return fmt.Errorf("wait for the snapshots in flight: %w", err)
+			if err := waitForSnapshots(); err != nil {
+				return err
 			}
 		}
 		var ids []int64
