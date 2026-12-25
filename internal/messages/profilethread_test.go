@@ -97,6 +97,7 @@ func TestProfileThreadAddedIdentifier(t *testing.T) {
 		{"exclude", map[string]any{"exclude": []string{"dom*"}}, "zone: rack-3"},
 		{"fallback", map[string]any{"exclude": []string{"dom*", "zone"}}, "cluster: t1"},
 		{"common", nil, "cluster: t1"},
+		{"empty_common_labels", map[string]any{"exclude": []string{"alertname"}}, "domain: b.example.org"},
 		{"no_captured_labels", nil, "cluster: t1"},
 		{"explicit", map[string]any{"labels": []string{"team"}}, "team: tg"},
 		{"priority", map[string]any{"label_priority": []string{"zone"}}, "zone: rack-3"},
@@ -125,6 +126,11 @@ func TestProfileThreadAddedIdentifier(t *testing.T) {
 				g.Alerts[0].Labels["instance"] = "web-1"
 			case "common":
 				g.CommonLabels = g.Alerts[0].Labels
+			case "empty_common_labels":
+				g.KeyLabels, g.KeyValues = []string{"cluster"}, map[string]string{}
+				g.Alerts[0].Labels = map[string]string{"alertname": "CertExpiry", "domain": "b.example.org"}
+				g.Alerts[1].Labels = map[string]string{"alertname": "CertInvalid", "domain": "a.example.org"}
+				g.CommonLabels = map[string]string{}
 			case "limited_batch":
 				// Both new Alerts have the same domain, but different zones.
 				count = 2
@@ -150,7 +156,7 @@ func TestProfileThreadAddedIdentifier(t *testing.T) {
 				if !strings.Contains(text, tc.want) || strings.Contains(text, "private") || strings.Contains(text, "refired") {
 					t.Fatalf("want %q in %q", tc.want, text)
 				}
-				if tc.name != "automatic" && strings.Contains(text, "b.example.org") {
+				if !strings.Contains(tc.want, "b.example.org") && strings.Contains(text, "b.example.org") {
 					t.Fatalf("unexpected identifier in %q", text)
 				}
 			}

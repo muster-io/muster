@@ -64,7 +64,7 @@ type ThreadEventData struct {
 type threadValues struct {
 	Group             templates.AlertGroup `json:"group"`
 	GroupLabels       map[string]string    `json:"group_labels,omitempty"`
-	CommonLabels      map[string]string    `json:"common_labels,omitempty"`
+	CommonLabels      map[string]string    `json:"common_labels,omitzero"`
 	CommonAnnotations map[string]string    `json:"common_annotations,omitempty"`
 }
 
