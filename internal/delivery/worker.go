@@ -1040,15 +1040,27 @@ func (w *Worker) startDelivery(ctx context.Context, org, id int64) func(ctx cont
 			a, ok, logs, err = w.prepare(ctx, org, id, win)
 		case fail.holdErr != nil:
 			err = w.cancelBridgeCall(ctx, org, a, fail.holdErr)
+		case win.refused != nil:
+			err = w.deferLimited(ctx, w.Store.q(), org, a.row, a.destination, *win.refused, w.Lease.Clocks.Business.Now().UTC())
 		default:
 			// Record the failed refresh under the original lease before
 			// another call can repeat it or spend a token on an edit.
-			fail.heldUntil = gateOf(ctx).answered(a.destination, *fail, w.Lease.Clocks.Business.Now())
+			now := w.Lease.Clocks.Business.Now()
+			fail.heldUntil = gateOf(ctx).answered(a.destination, *fail, now)
+			var recorded bool
 			err = w.Store.inTx(ctx, func(q queries) error {
 				logs = nil
-				_, err := w.record(ctx, q, org, a, Call{}, *fail, nil, &logs)
+				var err error
+				recorded, err = w.record(ctx, q, org, a, Call{}, *fail, nil, &logs)
 				return err
 			})
+			if err == nil && recorded && fail.Kind == OutcomeRetryAfter {
+				t := taken{due: retryAfterEnd(*fail, now)}
+				if fail.Scope == ScopeConnection {
+					t.connection = t.due
+				}
+				noteRefused(ctx, a.destination, t, a.row.Urgent && !a.row.ConfigurationOnly)
+			}
 		}
 	}
 	if err == nil && a.hold {
@@ -1064,6 +1076,18 @@ func (w *Worker) startDelivery(ctx context.Context, org, id int64) func(ctx cont
 	}
 	a.turn = gateOf(ctx).reserve(a.destination)
 	return func(ctx context.Context) { w.deliveryFailed(ctx, w.call(ctx, org, a)) }
+}
+
+// deferLimited reschedules a refused delivery and skips the same limiters
+// on later claims, whether they refused the edit window read or the send.
+func (w *Worker) deferLimited(ctx context.Context, q queries, org int64, row dbgen.GetLeasedDeliveryRow,
+	d Destination, t taken, now time.Time) error {
+	if err := q.RescheduleDelivery(ctx, dbgen.RescheduleDeliveryParams{OrgID: org, ID: row.ID,
+		Owner: w.Lease.Owner, At: t.due.Add(TokenMargin), Now: now}); err != nil {
+		return fmt.Errorf("reschedule the delivery: %w", err)
+	}
+	noteRefused(ctx, d, t, row.Urgent && !row.ConfigurationOnly)
+	return nil
 }
 
 // deliveryFailed logs err, the failure of an attempt of a delivery, unless it is nil or ctx ended.
@@ -1191,12 +1215,7 @@ func (w *Worker) prepare(ctx context.Context, org, id int64, win *editWindow) (a
 			return err
 		}
 		if !t.ok {
-			if err := q.RescheduleDelivery(ctx, dbgen.RescheduleDeliveryParams{OrgID: org, ID: id,
-				Owner: w.Lease.Owner, At: t.due.Add(TokenMargin), Now: now}); err != nil {
-				return fmt.Errorf("reschedule the delivery: %w", err)
-			}
-			noteRefused(ctx, d, t, row.Urgent && !row.ConfigurationOnly)
-			return nil
+			return w.deferLimited(ctx, q, org, row, d, t, now)
 		}
 		if row.DesiredRetire {
 			msg = messages.FinalEdit(msg, w.link(row.AlertGroupPublicID))

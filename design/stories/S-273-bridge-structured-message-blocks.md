@@ -143,8 +143,13 @@ generation. Compare the spec with the parent using the pinned oasdiff and the CI
   and its fallback on Root messages and Thread replies. Check lowercase wire colors with every flag combination.
   In `TestBridgeStructuredMessageBlocks`, set a mixed-case Organization color and check the post, edit and test.
 - In `TestBridgeProfileWindowRefresh`, expire the copy of info after publishing a Root message. During the
-  worker's edit window lookup, return one bot-scoped 429 with a seven-second wait. Check that no second read
-  or edit occurs before the deadline, then edit the same Root. A single 403 must be Fatal without an edit.
+  worker's edit window lookup, return one 429 with a seven-second wait for each scope (bot, channel and absent).
+  Change the title during the wait. Check that even another worker makes no second read or edit before the
+  deadline, then edit the same Root with its latest title. A single 403 must be Fatal without an edit.
+  In `TestBridgeProfileWindowBatch`, check that a second claimed edit respects the first edit's 429.
+- In `TestReplyWithinOneBatchOfABacklog`, hold the Connection of 1,000 Bridge profile edits with a batch
+  of one. Send the Thread reply on the other Destination and leave the remaining 999 edits untouched
+  (C-11.AC-17). Read both limiter deadlines before refreshing info without spending a second token.
 - In `TestBridgeProfileInfoFailure` and `TestBridgeInfoGoneKeepsPublication`, check an invalid `gone` from
   `getInfo` with missing and expired snapshots, including a refresh after the hold check. Keep the Root address
   and the Thread anchor. In `TestBridgeInfoGoneAndMessageGone` confirm that an actual edit or reply can still
