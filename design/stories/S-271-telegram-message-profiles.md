@@ -47,8 +47,6 @@ files_touched:
   - internal/messageprofiles/impact_store.go
   - internal/messageprofiles/query.sql
   - internal/messages/profilealerts.go
-  - internal/messages/profiledata.go
-  - internal/messages/profilethread.go
   - internal/messages/profilethread_test.go
   - internal/messages/profilehtml.go
   - internal/messages/profilebudget.go
@@ -58,7 +56,6 @@ files_touched:
   - internal/messages/profilemeasure.go
   - internal/runtime/runtime.go
   - test/e2e/telegram_message_profiles_test.go
-  - test/e2e/thread_presentation_test.go
   - test/e2e/mattermost_profile_test.go
 acceptance:
   - "[C-44.FR-17, C-44.AC-17] The C-38 test and preview preserve nested formatting, visible text, emoji and links up to the 4096-character channel limit after markup processing."
@@ -111,7 +108,7 @@ Compare the Alert Groups, Timeline, delivery versions, Thread replies, open grou
 queued template results and applied template attempts separately. Check the original post,
 discussion and inert test press as well.
 
-In `TestLegacyThreadEvidence` replay a sent row with its original event data removed.
+Run `TestLegacyThreadEvidence` from S-270 to replay a sent row without its original event data.
 Verify NULL at the write, then check the sent row for any unexpected keys. Only the private
 `_profile` retry data for that same reply may appear. Compare the posted body with the preview
 of its public Timeline entry. Verify the degraded Snooze end, changed Alert, unchanged Alert
@@ -123,6 +120,10 @@ Verify that a shortened resolved Alert in format B retains the label and value a
 inline Link rule. With 100 long Mentions retain whole user links in order after reserving the minimum,
 report the people left out and send the next Alert Group normally. Validate the returned message ID
 and numeric chat of each send, preserving username addressing.
+
+S-268 selects the identifying label for a single added Alert from the captured event.
+In `TestProfileThreadAddedIdentifier` compare the preview with the Telegram `ProfileBody`,
+including the case where the captured common labels are empty.
 In `TestTelegramThreads` and `TestTelegram` verify that the first reply identifies the added
 Alert by `b.example.org` even though its cluster is shared. In delivery and Timeline preview
 check the original event after a refire, multiple differing keys, exclusions, explicit selection,
