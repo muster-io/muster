@@ -43,10 +43,12 @@ type editWindowQueries interface {
 	RecordEditWindowClosed(ctx context.Context, arg dbgen.RecordEditWindowClosedParams) (int64, error)
 }
 
-// editWindow is the edit window a bridge declares: max, when ok; edits never expire otherwise.
+// editWindow is the edit window a bridge declares: max, when ok. A
+// refusal defers the lookup itself until both limiters have a token.
 type editWindow struct {
-	max time.Duration
-	ok  bool
+	max     time.Duration
+	ok      bool
+	refused *taken
 }
 
 // pastWindow reports whether a Root message published at publishedAt is past an edit window of length at now: as old
@@ -117,13 +119,70 @@ func (w *Worker) editWindowed(typ string) (EditWindowed, bool) {
 	return e, ok
 }
 
-// editWindow reads the edit window of the Destination d outside any transaction, in the delivery client class.
-func (w *Worker) editWindow(ctx context.Context, d Destination) *editWindow {
+// A profile can require current capabilities even when the last known
+// window was unlimited. Its lookup can end the attempt before the edit.
+type messageEditWindowed interface {
+	MessageEditWindow(ctx context.Context, c Call, m Message) (time.Duration, bool, *Outcome)
+}
+
+// editWindow reads the window outside any transaction, in the delivery client class.
+func (w *Worker) editWindow(ctx context.Context, org int64, a attempt) (*editWindow, *Outcome) {
 	win := &editWindow{}
-	if e, ok := w.editWindowed(d.Type); ok {
-		win.max, win.ok = e.EditWindow(ctx, Call{Class: outbound.ClassDelivery, Destination: d})
+	c := Call{Class: outbound.ClassDelivery, Destination: a.destination}
+	if e, ok := w.editWindowed(a.destination.Type); ok {
+		if adapter, ok := e.(messageEditWindowed); ok {
+			c.CheckConnectionHold = func(ctx context.Context) *Outcome {
+				return w.windowHold(ctx, org, a.destination, win)
+			}
+			var fail *Outcome
+			win.max, win.ok, fail = adapter.MessageEditWindow(ctx, c, a.message)
+			return win, fail
+		}
+		win.max, win.ok = e.EditWindow(ctx, c)
 	}
-	return win
+	return win, nil
+}
+
+// Before a profile can refresh info, consult the same two limiters as the
+// edit. The gate also covers a 429 whose transaction has yet to commit.
+// Only prepare takes tokens, once the edit rule is known.
+func (w *Worker) windowHold(ctx context.Context, org int64, d Destination, win *editWindow) *Outcome {
+	now := w.Lease.Clocks.Business.Now().UTC()
+	arg := dbgen.LimiterDuesParams{OrgID: org, Now: now, DestinationIds: []int64{d.ID}}
+	if d.Connection != nil {
+		arg.ConnectionIds = []int64{*d.Connection}
+	}
+	rows, err := w.Store.q().LimiterDues(ctx, arg)
+	if err != nil {
+		return &Outcome{Kind: OutcomeTransient, NotSent: true, holdErr: fmt.Errorf("read the edit window limiters: %w", err)}
+	}
+	var t taken
+	note := func(scope Scope, due time.Time) {
+		if !due.After(now) {
+			return
+		}
+		if due.After(t.due) {
+			t.due = due
+		}
+		if scope == ScopeConnection && due.After(t.connection) {
+			t.connection = due
+		}
+	}
+	for _, row := range rows {
+		note(Scope(row.Kind), row.Due.UTC())
+	}
+	g := gateOf(ctx)
+	if local := g.held(d, now); local != nil {
+		note(local.Scope, local.heldUntil)
+		if local.Scope == ScopeDestination && d.Connection != nil {
+			note(ScopeConnection, g.connectionUntil(*d.Connection))
+		}
+	}
+	if t.due.IsZero() {
+		return nil
+	}
+	win.refused = &t
+	return &Outcome{Kind: OutcomeRetryAfter, NotSent: true, RetryAfter: t.due.Sub(now), heldUntil: t.due}
 }
 
 // pointerMessage is the pointer reply under a Root message replaced by m's: "This message is no longer updated. The

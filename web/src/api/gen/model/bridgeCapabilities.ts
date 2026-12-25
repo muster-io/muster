@@ -13,6 +13,10 @@ import type { BridgeCapabilitiesThreadMessages } from './bridgeCapabilitiesThrea
  * The optional features of the bridge. A missing member means the feature is not offered.
  */
 export interface BridgeCapabilities {
+  /** The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing. */
+  structured_blocks?: boolean;
+  /** The bridge can edit a specific Thread reply. Independent of structured blocks and deletion. */
+  edit_thread_replies?: boolean;
   /** The bridge shows buttons and reports presses on them. */
   buttons?: BridgeCapabilitiesButtons;
   /** The bridge reports people's messages in Threads of the bot's messages — every one, or only those that mention the bot. Text commands need it. */

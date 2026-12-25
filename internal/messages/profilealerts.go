@@ -13,12 +13,12 @@ import (
 	"github.com/muster-io/muster/internal/templates"
 )
 
-// AlertListBlock maps a rendered list back to the bounded sample in the
-// editor. Adapters use the ordered semantic rows in Message instead.
+// AlertListBlock maps a rendered list back to the bounded sample and keeps
+// the visible remainder alongside the rows that produced it.
 type AlertListBlock struct {
-	Rows                     []AlertDisplayRow
-	ResolvedEmoji, MoreURL   string
-	MoreFiring, MoreResolved int64
+	Rows                              []AlertDisplayRow
+	ResolvedEmoji, MoreLabel, MoreURL string
+	MoreFiring, MoreResolved          int64
 }
 
 // AlertDisplayRow refers to one source row even if adjacent rows are empty.
@@ -282,6 +282,13 @@ func slackStrikeContent(line string) string {
 	return plain.String()
 }
 
+// ProfileAlerts gives a structured adapter the visible rows and remainder
+// from the same rendering pass as the block's fallback.
+func (m Message) ProfileAlerts(b ProfileBlock, format Markup) (*AlertListBlock, string) {
+	emoji := Message{Colour: ColourResolved, StatusStyles: m.StatusStyles}.profileEmoji()
+	return profileAlertText(b, m.Language, format, emoji)
+}
+
 // profileAlertText derives the one remainder from the rows that still
 // produce text, so it can be called again after removing complete rows.
 func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) (*AlertListBlock, string) {
@@ -329,11 +336,11 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 	list.MoreResolved = max(b.Resolved-resolved, 0)
 	if list.MoreFiring+list.MoreResolved > 0 {
 		list.MoreURL = SafeURL(b.GroupURL)
-		more := profileRemainder(lang, list.MoreFiring, list.MoreResolved)
+		list.MoreLabel = profileRemainder(lang, list.MoreFiring, list.MoreResolved)
 		if body != "" {
 			body += "\n"
 		}
-		body += link(format, more, list.MoreURL)
+		body += link(format, list.MoreLabel, list.MoreURL)
 	}
 	return list, body
 }

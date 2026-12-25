@@ -27,7 +27,8 @@ import (
 // checkPassed are the lines of a check of a messenger in which every step that ran passed, without press and push.
 var checkPassed = []string{"PASS info", "ROLES messenger", "PASS channel_check", "PASS post", "PASS replayed_key",
 	"PASS buttons", "PASS edit", "PASS thread_reply", "PASS thread_ref", "PASS forbidden_channel", "PASS user_lookup",
-	"PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages", "PASS delete", "PASS poll"}
+	"PASS direct_message", "SKIP direct_message_page: the bridge does not offer direct_messages.pages",
+	"SKIP structured_blocks: the bridge does not offer structured_blocks", "SKIP edit_thread_reply: the bridge does not offer edit_thread_replies", "PASS delete", "PASS poll"}
 
 // checkNoGateway are the last lines of a check of a bridge without the role gateway.
 var checkNoGateway = []string{"SKIP notification: the bridge is not in the role gateway",
@@ -111,6 +112,7 @@ func TestBridgeCheck(t *testing.T) {
 			"SKIP forbidden_channel: no --forbidden-channel", "SKIP user_lookup: the bridge looks up nobody",
 			"SKIP direct_message: the bridge does not offer direct_messages",
 			"SKIP direct_message_page: the bridge does not offer direct_messages.pages",
+			"SKIP structured_blocks: the bridge does not offer structured_blocks", "SKIP edit_thread_reply: the bridge does not offer edit_thread_replies",
 			"SKIP delete: the bridge does not offer delete", "PASS poll",
 			"SKIP press: the bridge does not offer buttons", "SKIP push: the bridge does not offer push", "PASS answer",
 			checkNoGateway[0], checkNoGateway[1]}
@@ -198,6 +200,33 @@ func TestBridgeCheck(t *testing.T) {
 			return a.Bot == 2 && a.EventID == event && a.EventType == fakebridge.TypePress && a.ShownAs == "ephemeral"
 		}) {
 			t.Errorf("answers %+v, event %s", answers, event)
+		}
+	})
+	t.Run("structured blocks and reply edit", func(t *testing.T) {
+		reset(t)
+		caps := fakebridge.DefaultConfig().Capabilities
+		caps.StructuredBlocks, caps.EditThreadReplies = new(true), new(true)
+		configure(t, `{"capabilities":`+mustJSON(caps)+`}`)
+		code, stdout, stderr := h.runCLIEnv(t, nil, append(slices.Clone(every), "--no-interactive")...)
+		want := slices.Concat(checkPassed, []string{"SKIP press: --no-interactive", "SKIP push: --no-interactive", "PASS answer"}, checkNoGateway)
+		want[13], want[14] = "PASS structured_blocks", "PASS edit_thread_reply"
+		noToken(t, stdout, stderr)
+		if code != 0 || !slices.Equal(lines(stdout), want) {
+			t.Fatalf("exit %d, stdout %s, stderr %s", code, stdout, stderr)
+		}
+		var ms []fakebridge.Message
+		decode(t, call(t, http.MethodGet, fb+"/_fake/messages", ""), &ms)
+		index := slices.IndexFunc(ms, func(m fakebridge.Message) bool {
+			return m.Bot == 2 && len(m.Replies) == 2 && len(m.Replies[0].Edits) == 1
+		})
+		if index < 0 {
+			t.Fatal("first reply was not edited")
+		}
+		m := ms[index]
+		e := m.Replies[0].Edits[0]
+		if e.MessageId != m.ID || e.ChannelId != m.ChannelID || e.ThreadRef != m.Replies[0].ThreadRef ||
+			e.Layout == nil || len(m.Replies[1].Edits) != 0 || len(m.Edits) != 2 || m.Edits[1].Layout == nil || m.Edits[1].Layout.Blocks == nil {
+			t.Fatalf("conformance messages %+v", m)
 		}
 	})
 	t.Run("direct message Page", func(t *testing.T) {

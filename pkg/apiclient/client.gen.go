@@ -6692,6 +6692,9 @@ type BridgeCapabilities struct {
 		Pages *bool `json:"pages,omitempty"`
 	} `json:"direct_messages,omitempty"`
 
+	// EditThreadReplies The bridge can edit a specific Thread reply. Independent of structured blocks and deletion.
+	EditThreadReplies *bool `json:"edit_thread_replies,omitempty"`
+
 	// EveryoneMentions The mentions of everyone in the chat that the bridge's messenger has, by their symbolic names.
 	EveryoneMentions *[]BridgeCapabilitiesEveryoneMentions `json:"everyone_mentions,omitempty"`
 
@@ -6709,6 +6712,9 @@ type BridgeCapabilities struct {
 
 	// StatusColor The messenger can colour a message by `color`; otherwise the bridge shows `emoji`.
 	StatusColor *bool `json:"status_color,omitempty"`
+
+	// StructuredBlocks The bridge renders ordered blocks on Root messages, tests and Thread replies. Independent of editing.
+	StructuredBlocks *bool `json:"structured_blocks,omitempty"`
 
 	// ThreadMessages The bridge reports people's messages in Threads of the bot's messages — every one, or only those that mention the bot. Text commands need it.
 	ThreadMessages *BridgeCapabilitiesThreadMessages `json:"thread_messages,omitempty"`

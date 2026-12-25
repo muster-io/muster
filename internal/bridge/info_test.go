@@ -870,3 +870,21 @@ func TestPageInfoOverlappingRefresh(t *testing.T) {
 		t.Fatal("the local cache kept the delayed answer")
 	}
 }
+
+func TestProfileFeatureShape(t *testing.T) {
+	for _, key := range []string{"structured_blocks", "edit_thread_replies"} {
+		for _, value := range []any{nil, "true", 1, []string{"true"}} {
+			if _, err := ParseInfo(validInfo(t, set("capabilities", key, value))); err == nil {
+				t.Fatalf("accepted %s=%v", key, value)
+			}
+		}
+		i := infoOf(t, set("capabilities", key, true))
+		if !slices.Contains(i.Features(), key) || i.structured() != (key == "structured_blocks") || i.editsReplies() != (key == "edit_thread_replies") {
+			t.Fatalf("dependent flags %v", i.Features())
+		}
+	}
+	i := infoOf(t, set("capabilities", "Structured_blocks", true), set("capabilities", "Edit_thread_replies", true))
+	if i.structured() || i.editsReplies() {
+		t.Fatal("extensions enabled a capability")
+	}
+}

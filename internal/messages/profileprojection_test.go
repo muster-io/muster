@@ -88,7 +88,7 @@ func TestProfileProjectionAfterRestart(t *testing.T) {
 		t.Fatal("changed channel")
 	}
 	in.NativePayload = func(ProfilePreview) ProfilePayload {
-		return ProfilePayload{Request: make([]byte, bridgeRequestBytes+1)}
+		return ProfilePayload{Request: make([]byte, BridgeRequestBytes+1)}
 	}
 	if _, b, err := m.ProjectProfile(in); err == nil || !b.Minimum || b.Fits {
 		t.Fatalf("oversized request: %+v %v", b, err)
@@ -569,5 +569,28 @@ func TestSlackProfileDraftRetryBudget(t *testing.T) {
 	if err != nil || !budget.Fits || strings.Contains(retry.Body.Text, "я") || !strings.Contains(retry.Body.Text, "keep p1") ||
 		!slices.Equal(retry.Buttons, m.Buttons) {
 		t.Fatalf("retry %v %+v %+v", err, budget, retry.Body)
+	}
+}
+
+func TestBridgeLegacyRootHeading(t *testing.T) {
+	for _, show := range []bool{true, false} {
+		src := source("firing", 2)
+		src.Alerts[1].Firing = true
+		src.usePresentation(&Presentation{Language: "en", Root: "body {{ (index .Alerts 1).Labels.pod }}", Channels: map[string]messageprofiles.Channel{
+			"bridge": {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading", Settings: map[string]any{"show_number": show, "template": "heading {{ (index .Alerts 1).Labels.pod }}"}}, {ID: "a", Kind: "alerts"}}},
+		}})
+		r := withFake(t, &fakeQueries{group: src})
+		attempt := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+		got, err := r.ProfileRoot(t.Context(), nil, attempt, MarkupCommonMark)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := got.Message.StoredMessage()
+		m, err := ReadStoredMessage(data)
+		if err != nil || m.Heading == nil || m.Heading.Number != src.Number || m.Heading.Title != "heading p2" ||
+			m.Heading.HideNumber == show || m.Colour != ColourFiring || m.Body == nil || m.Body.Text != "body p2" ||
+			bytes.Contains(data, []byte("hide_number")) == show {
+			t.Fatalf("show=%t, %s, error %v", show, data, err)
+		}
 	}
 }

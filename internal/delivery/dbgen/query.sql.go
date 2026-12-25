@@ -2113,9 +2113,11 @@ func (q *Queries) GetCreatedLoudness(ctx context.Context, arg GetCreatedLoudness
 const getDesiredMessage = `-- name: GetDesiredMessage :one
 SELECT d.desired_payload,
        (d.published_at IS NOT NULL OR (d.publication_started_at IS NOT NULL AND d.state = 'pending'))::boolean AS shown,
-       ds.type AS destination_type, ds.connection_id
+       ds.type AS destination_type, ds.connection_id, coalesce(ds.bridge_channel_id, '')::text AS bridge_channel_id,
+       c.bridge_info
 FROM deliveries d
 JOIN destinations ds ON ds.org_id = d.org_id AND ds.id = d.destination_id
+LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = ds.connection_id AND ds.type = 'bridge'
 WHERE d.org_id = $1 AND d.id = $2
 `
 
@@ -2129,6 +2131,8 @@ type GetDesiredMessageRow struct {
 	Shown           bool
 	DestinationType string
 	ConnectionID    pgtype.Int8
+	BridgeChannelID string
+	BridgeInfo      []byte
 }
 
 // GetDesiredMessage reads, after EnsureDelivery locked the delivery, its stored message, whether its Root message may
@@ -2143,6 +2147,8 @@ func (q *Queries) GetDesiredMessage(ctx context.Context, arg GetDesiredMessagePa
 		&i.Shown,
 		&i.DestinationType,
 		&i.ConnectionID,
+		&i.BridgeChannelID,
+		&i.BridgeInfo,
 	)
 	return i, err
 }
@@ -6744,22 +6750,30 @@ func (q *Queries) ProbeBrokenNow(ctx context.Context, arg ProbeBrokenNowParams) 
 	return result.RowsAffected(), nil
 }
 
-const profileConnectionLimit = `-- name: ProfileConnectionLimit :one
-SELECT coalesce((bridge_info->'limits'->>'max_body_length')::bigint, 0)::bigint AS max_body_length
-FROM connections
-WHERE org_id = $1 AND id = $2
+const profileBridgeTarget = `-- name: ProfileBridgeTarget :one
+SELECT coalesce(d.bridge_channel_id, '')::text AS bridge_channel_id, c.bridge_info
+FROM destinations d
+JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
+WHERE d.org_id = $1 AND d.id = $2 AND d.connection_id = $3::bigint AND d.type = 'bridge'
 `
 
-type ProfileConnectionLimitParams struct {
-	OrgID int64
-	ID    int64
+type ProfileBridgeTargetParams struct {
+	OrgID         int64
+	DestinationID int64
+	ConnectionID  int64
 }
 
-func (q *Queries) ProfileConnectionLimit(ctx context.Context, arg ProfileConnectionLimitParams) (int64, error) {
-	row := q.db.QueryRow(ctx, profileConnectionLimit, arg.OrgID, arg.ID)
-	var max_body_length int64
-	err := row.Scan(&max_body_length)
-	return max_body_length, err
+type ProfileBridgeTargetRow struct {
+	BridgeChannelID string
+	BridgeInfo      []byte
+}
+
+// Read the address and negotiated capabilities once for the whole projection, including all shortening attempts.
+func (q *Queries) ProfileBridgeTarget(ctx context.Context, arg ProfileBridgeTargetParams) (ProfileBridgeTargetRow, error) {
+	row := q.db.QueryRow(ctx, profileBridgeTarget, arg.OrgID, arg.DestinationID, arg.ConnectionID)
+	var i ProfileBridgeTargetRow
+	err := row.Scan(&i.BridgeChannelID, &i.BridgeInfo)
+	return i, err
 }
 
 const prunePostCopies = `-- name: PrunePostCopies :execrows

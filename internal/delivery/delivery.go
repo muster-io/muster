@@ -120,6 +120,10 @@ type Destination struct {
 	Buttons    *buttons.Set
 	// A Thread anchor is only valid for the pair seen when the worker prepared the call.
 	TelegramChannel, TelegramDiscussion int64
+	// The current Bridge copy belongs to this projection only. An empty
+	// string means no snapshot. Stored JSON always has at least one byte.
+	BridgeChannel string
+	BridgeInfo    string
 }
 
 // OutcomeKind classifies what an adapter call ended with (C-11.FR-8).

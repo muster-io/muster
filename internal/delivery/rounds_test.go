@@ -154,6 +154,38 @@ func takesBefore(t *testing.T, e *eventsEnv, sent func() bool, most int) (before
 // rest of that Destination's rows, untouched, for the next round. With a batch of one, the round alone decides the
 // order.
 func TestReplyWithinOneBatchOfABacklog(t *testing.T) {
+	t.Run("Bridge profiles with a held Connection", func(t *testing.T) {
+		const n = 1000
+		e, other, _ := backlog(t, n, 1)
+		f, _ := profileWindowBridge(t, e.env)
+		e.db.dests[destMM].typ = delivery.TypeBridge
+		payload := profileWindowRoot("annotated")
+		for _, d := range e.db.deliveries[:n] {
+			d.payload = payload
+		}
+		until := e.business.Now().Add(7 * time.Second)
+		e.db.buckets[bucketKey{"connection", connID}] = &fakeBucket{tokens: 1, refilled: until}
+		e.enqueue(t, other, groups.System, alertsAdded(2, groups.StatusFiring, "fp-other"))
+		e.round(t)
+		if r := e.repliesTo(destOther); len(r) != 1 || r[0].state != "sent" || len(f.Requests()) != 0 {
+			t.Fatalf("Thread reply %+v, Bridge requests %+v", r, f.Requests())
+		}
+		deferred := 0
+		for _, d := range e.db.deliveries[:n] {
+			if d.state != "pending" || d.owner != "" || d.attempts != 0 {
+				t.Fatalf("unexpected edit %+v", d)
+			}
+			if d.next.After(e.business.Now()) {
+				if !d.next.Equal(until.Add(delivery.TokenMargin)) {
+					t.Fatalf("edit due %v, hold ends %v", d.next, until)
+				}
+				deferred++
+			}
+		}
+		if deferred != 1 {
+			t.Fatalf("rescheduled %d edits, want only the first batch", deferred)
+		}
+	})
 	for _, batch := range []int32{0, 1} {
 		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
 			const n = 1000
@@ -3507,6 +3539,231 @@ type pageKeys struct{ buttons.Keys }
 
 func (pageKeys) Sign(keyring.Purpose, []byte) ([]byte, string, error) {
 	return make([]byte, 32), "k-0123456789abcdef", nil
+}
+
+// Keep the same versioned copy across rounds, including the stale value
+// returned with a failed refresh.
+type profileWindowTargets struct {
+	bridge.Targets
+	conn   bridge.Conn
+	cache  *bridge.InfoCache
+	stored bridge.Stored
+}
+
+func (p *profileWindowTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: p.conn, ChannelID: fakebridge.ChannelAlerts}, nil
+}
+
+func (p *profileWindowTargets) BridgeInfo(ctx context.Context, c bridge.Conn, class outbound.Class) (bridge.Info, bridge.Result) {
+	return p.cache.Info(ctx, c, class)
+}
+
+func (p *profileWindowTargets) StoredInfo(context.Context, bridge.Conn) (bridge.Stored, bool, error) {
+	return p.stored, !p.stored.ReadAt.IsZero(), nil
+}
+
+func (p *profileWindowTargets) StoreInfo(_ context.Context, _ bridge.Conn, _, next bridge.Stored) (bool, error) {
+	p.stored = next
+	return true, nil
+}
+
+func profileWindowBridge(t *testing.T, e *env) (*fakebridge.Fake, *profileWindowTargets) {
+	t.Helper()
+	f := fakebridge.New()
+	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close(context.WithoutCancel(t.Context())) })
+	policy, err := outbound.ParsePolicy("standard", []string{"127.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: e.real, Log: e.w.Log},
+		bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: e.business})
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := &profileWindowTargets{conn: bridge.Conn{ID: connID, Version: 1, Client: client}}
+	targets.cache = bridge.NewInfoCache(targets, e.business, 0, e.w.Log)
+	e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
+	return f, targets
+}
+
+func profileWindowRoot(title string) []byte {
+	m := messages.Message{Kind: messages.KindRoot, Language: "en", Colour: messages.ColourFiring,
+		Blocks: []messages.ProfileBlock{
+			{ID: "heading", Kind: "heading", Header: &messages.HeaderBlock{Status: messages.ColourFiring,
+				Text: title, URL: "https://muster.example.org/alert-groups/AGAAAAAAAAAA21", Color: "#abcdef", Emoji: "🔴"}},
+			{ID: "body", Kind: "custom_text", Text: "Disk full"},
+		}}
+	return m.StoredMessage()
+}
+
+func TestBridgeProfileWindowBatch(t *testing.T) {
+	for _, batch := range []int32{1, 2} {
+		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
+			e, _, _ := backlog(t, 2, batch)
+			f, _ := profileWindowBridge(t, e.env)
+			e.db.dests[destMM].typ = delivery.TypeBridge
+			e.db.buckets[bucketKey{"destination", destMM}] = &fakeBucket{tokens: 5, refilled: e.business.Now()}
+			for _, d := range e.db.deliveries[:2] {
+				d.payload = profileWindowRoot("annotated")
+			}
+			if err := f.SetFault(fakeserver.Fault{Path: "/v1/info", Times: 1, Status: 429, RetryAfterSeconds: 7,
+				ContentType: "application/problem+json", Body: `{"class":"rate_limited","scope":"channel"}`}); err != nil {
+				t.Fatal(err)
+			}
+			e.round(t)
+			if req := f.Requests(); len(req) != 1 || req[0].Path != "/v1/info" || req[0].Method != http.MethodGet {
+				t.Fatalf("unexpected requests in one batch %+v", req)
+			}
+			due := e.business.Now().Add(7*time.Second + delivery.TokenMargin)
+			for i, d := range e.db.deliveries[:2] {
+				if i >= int(batch) {
+					// The first refusal must skip the next claim entirely.
+					due = e.business.Now()
+				}
+				if d.state != "pending" || d.owner != "" || d.attempts != 0 || !d.next.Equal(due) {
+					t.Fatalf("unexpected claimed edit %+v, want due %v", d, due)
+				}
+			}
+		})
+	}
+}
+
+func TestBridgeProfileWindowRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		bucket bucketKey
+		fault  fakeserver.Fault
+	}{
+		{"bot", bucketKey{"connection", connID}, fakeserver.Fault{Status: 429, RetryAfterSeconds: 7, Body: `{"class":"rate_limited","scope":"bot"}`}},
+		{"channel", bucketKey{"destination", destMM}, fakeserver.Fault{Status: 429, RetryAfterSeconds: 7, Body: `{"class":"rate_limited","scope":"channel"}`}},
+		{"absent", bucketKey{"destination", destMM}, fakeserver.Fault{Status: 429, RetryAfterSeconds: 7, Body: `{"class":"rate_limited"}`}},
+		{"forbidden", bucketKey{}, fakeserver.Fault{Status: 403, Body: `{"class":"forbidden","detail":"refused"}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d, _ := pendingBridge(t)
+			f, targets := profileWindowBridge(t, e)
+			d.payload = profileWindowRoot("a")
+			e.round(t)
+			if d.state != "delivered" || d.messageID == nil || *d.messageID != "m1" || len(f.Messages()) != 1 ||
+				targets.stored.ReadAt.IsZero() || !targets.stored.Info.Limits.EditMaxAgeSeconds.IsNull() {
+				t.Fatalf("initial Publication %+v, requests %+v", d, f.Requests())
+			}
+			e.business.Advance(bridge.DefaultInfoMaxAge)
+			e.retitled(t, groups.StatusFiring, "b", 2)
+			d.payload = profileWindowRoot("b")
+			f.ResetRequests()
+			fault := tc.fault
+			fault.Path, fault.Times, fault.ContentType = "/v1/info", 1, "application/problem+json"
+			if err := f.SetFault(fault); err != nil {
+				t.Fatal(err)
+			}
+			checkDeferred := func() {
+				t.Helper()
+				req := f.Requests()
+				if len(req) != 1 || req[0].Method != http.MethodGet || req[0].Path != "/v1/info" ||
+					d.state != "pending" || d.messageID == nil || *d.messageID != "m1" || d.publications != 1 || d.attempts != 0 {
+					t.Fatalf("unexpected refresh %+v, requests %+v", d, req)
+				}
+			}
+			e.round(t)
+			checkDeferred()
+			ds := e.db.dests[destMM]
+			if fault.Status == http.StatusForbidden {
+				if ds.health != "broken" || ds.brokenCause == nil || *ds.brokenCause != "fatal" {
+					t.Fatalf("forbidden info %+v", ds)
+				}
+				e.round(t)
+				checkDeferred()
+				return
+			}
+			until := e.business.Now().Add(7 * time.Second)
+			b := e.db.buckets[tc.bucket]
+			if ds.health != "healthy" || b == nil || !b.refilled.Equal(until) || !d.next.Equal(until.Add(delivery.TokenMargin)) {
+				t.Fatalf("lost hold %+v, delivery %+v", b, d)
+			}
+			e.business.Advance(time.Second)
+			e.retitled(t, groups.StatusFiring, "c", 3)
+			d.payload = profileWindowRoot("c")
+			if d.next.After(e.business.Now()) {
+				t.Fatal("updated Desired state did not become due")
+			}
+			// Another replica has no memo of the first worker's refusal.
+			w := e.w
+			e.w = &delivery.Worker{Store: w.Store, Lease: w.Lease, Organizations: w.Organizations,
+				Adapters: w.Adapters, Renderer: w.Renderer, Log: w.Log, Concurrency: 1}
+			e.w.Lease.Owner = "r2"
+			takes := e.db.calls["TakeTokens"]
+			e.round(t)
+			checkDeferred()
+			if !d.next.Equal(until.Add(delivery.TokenMargin)) || e.db.calls["TakeTokens"] != takes {
+				t.Fatalf("unexpected reservation during the hold %+v", d)
+			}
+			e.business.Set(until.Add(-time.Nanosecond))
+			e.round(t)
+			checkDeferred()
+			e.business.Set(d.next)
+			e.round(t)
+			req := f.Requests()
+			ms := f.Messages()
+			if len(req) != 3 || req[1].Method != http.MethodGet || req[1].Path != "/v1/info" ||
+				req[2].Method != http.MethodPatch || req[2].Path != "/v1/messages/m1" || d.state != "delivered" ||
+				len(ms) != 1 || len(ms[0].Edits) != 1 || ms[0].Edits[0].Title != "c" || e.db.calls["TakeTokens"] != takes+1 {
+				t.Fatalf("unexpected recovery %+v, requests %+v", d, req)
+			}
+		})
+	}
+}
+
+// The Bridge can still have the Root even when getInfo responds with a
+// problem class reserved for a missing message.
+type goneInfoTargets struct{ bridge.Targets }
+
+func (goneInfoTargets) BridgeTarget(context.Context, int64) (bridge.Target, error) {
+	return bridge.Target{Conn: bridge.Conn{ID: connID}, ChannelID: "alerts"}, nil
+}
+
+func (goneInfoTargets) BridgeInfo(context.Context, bridge.Conn, outbound.Class) (bridge.Info, bridge.Result) {
+	return bridge.Info{}, bridge.Result{Status: http.StatusNotFound, Classification: bridge.Classification{Class: bridge.ClassGone}}
+}
+
+func TestBridgeInfoGoneKeepsPublication(t *testing.T) {
+	for _, method := range []string{deliverytest.MethodUpdate, deliverytest.MethodReply} {
+		t.Run(method, func(t *testing.T) {
+			e, d, healthy := publishedWindowed(t)
+			e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: goneInfoTargets{}}
+			if method == deliverytest.MethodReply {
+				e.takeover(t, 2)
+			} else {
+				e.retitled(t, groups.StatusFiring, "b", 2)
+			}
+			e.round(t)
+			if d.republished || d.publications != 1 || d.messageID == nil || *d.messageID != "m1" ||
+				d.anchorID == nil || *d.anchorID != "t-1" || !slices.Equal(e.eventKinds(), []string{"not_delivered"}) {
+				t.Fatalf("getInfo changed the Publication: %+v, events %v", d, e.eventKinds())
+			}
+
+			// Once info recovers, another event must use the original
+			// address without a Publication or a new Thread.
+			e.w.Adapters[delivery.TypeBridge] = healthy
+			if method == deliverytest.MethodReply {
+				if len(e.db.replies) != 1 || e.db.replies[0].state != "not_delivered" {
+					t.Fatalf("unexpected Thread queue %+v", e.db.replies)
+				}
+				e.takeover(t, 3)
+			} else {
+				e.retitled(t, groups.StatusFiring, "c", 3)
+			}
+			e.round(t)
+			calls := e.rec.Calls()
+			if len(calls) != 1 || calls[0].Method != method || calls[0].MessageID != "m1" || d.publications != 1 ||
+				method == deliverytest.MethodReply && calls[0].Root.ThreadAnchorID != "t-1" {
+				t.Fatalf("unexpected calls after recovery %+v, delivery %+v", calls, d)
+			}
+		})
+	}
 }
 
 type holdReadTargets struct {

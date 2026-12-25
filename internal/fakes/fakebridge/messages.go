@@ -45,11 +45,12 @@ type Message struct {
 // sent it, its `mentions` with their `kind` included, the thread_ref the fake answered, t-<message id>, and whether
 // its body was too long.
 type Reply struct {
-	ID            string               `json:"id"`
-	SentThreadRef *string              `json:"sent_thread_ref"`
-	Input         gen.ThreadReplyInput `json:"input"`
-	ThreadRef     string               `json:"thread_ref"`
-	Truncated     bool                 `json:"truncated"`
+	ID            string                     `json:"id"`
+	SentThreadRef *string                    `json:"sent_thread_ref"`
+	Input         gen.ThreadReplyInput       `json:"input"`
+	Edits         []gen.ThreadReplyEditInput `json:"edits,omitempty"`
+	ThreadRef     string                     `json:"thread_ref"`
+	Truncated     bool                       `json:"truncated"`
 }
 
 // stored is the first answer to an Idempotency-Key: its status and body.
@@ -69,6 +70,9 @@ func (f *Fake) Messages() []Message {
 	for _, m := range f.messages {
 		c := *m
 		c.Edits, c.Replies = slices.Clone(m.Edits), slices.Clone(m.Replies)
+		for i := range c.Replies {
+			c.Replies[i].Edits = slices.Clone(m.Replies[i].Edits)
+		}
 		out = append(out, c)
 	}
 	return out
@@ -89,7 +93,7 @@ func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in gen.MessageInput
-	err := fakeserver.DecodeJSON(w, r, &in)
+	err := f.decodeMessage(w, r, "MessageInput", &in)
 	if err == nil {
 		in.Layout = f.received(in.Layout)
 		err = checkPost(in)
@@ -120,7 +124,7 @@ func (f *Fake) postMessage(w http.ResponseWriter, r *http.Request) {
 // editMessage answers editMessage: the whole envelope is added to the message's edits.
 func (f *Fake) editMessage(w http.ResponseWriter, r *http.Request) {
 	var in gen.MessageContent
-	if err := fakeserver.DecodeJSON(w, r, &in); err != nil {
+	if err := f.decodeMessage(w, r, "MessageContent", &in); err != nil {
 		invalid(w, err)
 		return
 	}
@@ -147,7 +151,7 @@ func (f *Fake) replyInThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in gen.ThreadReplyInput
-	err := fakeserver.DecodeJSON(w, r, &in)
+	err := f.decodeMessage(w, r, "ThreadReplyInput", &in)
 	if err == nil {
 		err = checkReply(in)
 	}
@@ -173,6 +177,40 @@ func (f *Fake) replyInThread(w http.ResponseWriter, r *http.Request) {
 	m.Replies = append(m.Replies, reply)
 	f.answer(w, b, key, http.StatusCreated, gen.ThreadReplyPosted{MessageId: reply.ID, ThreadRef: reply.ThreadRef,
 		Truncated: reply.Truncated})
+}
+
+// editThreadReply selects one previously returned opaque ID and verifies
+// the original parent, bot, channel and Thread before recording a Quiet edit.
+func (f *Fake) editThreadReply(w http.ResponseWriter, r *http.Request) {
+	var in gen.ThreadReplyEditInput
+	if err := f.decodeMessage(w, r, "ThreadReplyEditInput", &in); err != nil {
+		invalid(w, err)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if flag := f.config.Capabilities.EditThreadReplies; flag == nil || !*flag {
+		writeProblem(w, http.StatusNotImplemented, gen.ErrorClassInvalid, "Thread reply editing is unavailable")
+		return
+	}
+	m := f.find(w, botFrom(r), in.MessageId)
+	if m == nil {
+		return
+	}
+	for index := range m.Replies {
+		reply := &m.Replies[index]
+		if reply.ID != r.PathValue("reply_id") {
+			continue
+		}
+		if m.ChannelID != in.ChannelId || reply.ThreadRef != in.ThreadRef {
+			invalid(w, errors.New("wrong Thread reply address"))
+			return
+		}
+		reply.Edits = append(reply.Edits, in)
+		fakeserver.WriteJSON(w, http.StatusOK, gen.MessageEdited{Truncated: f.tooLong(in.Body)})
+		return
+	}
+	writeProblem(w, http.StatusNotFound, gen.ErrorClassGone, MessageGone)
 }
 
 // deleteMessage deletes the message id as a person in the messenger would: its later edits and replies are gone, and
@@ -288,7 +326,7 @@ func checkPost(in gen.MessageInput) error {
 	case in.ChannelId == "":
 		return errors.New("channel_id is required")
 	case !in.Kind.Valid():
-		return fmt.Errorf("kind %q is not a message kind", in.Kind)
+		return errors.New("invalid message kind")
 	case in.Mentions == nil:
 		return errors.New("mentions is required")
 	}
@@ -298,6 +336,8 @@ func checkPost(in gen.MessageInput) error {
 	return checkContent(in.Status, in.Buttons, in.Layout)
 }
 
+var errMentionKind = errors.New("mentions: the supplied kind is not a kind of Mention")
+
 // checkMentions checks the Mentions of a body as a bridge that renders their markers needs them: each of a kind of the
 // protocol, or none, which is user, with a ref of its own whose marker `](muster-mention:<ref>)` the body carries. It
 // does not look at what the info declares.
@@ -306,7 +346,7 @@ func checkMentions(list []gen.Mention, body string) error {
 	for _, m := range list {
 		switch {
 		case m.Kind != nil && !m.Kind.Valid():
-			return fmt.Errorf("mentions: kind %q is not a kind of Mention", *m.Kind)
+			return errMentionKind
 		case refs[m.Ref]:
 			return fmt.Errorf("mentions: the ref %q is repeated", m.Ref)
 		case !strings.Contains(body, "](muster-mention:"+m.Ref+")"):
@@ -322,11 +362,13 @@ func checkMentions(list []gen.Mention, body string) error {
 func checkContent(status gen.Status, buttons []gen.Button, layout *gen.Layout) error {
 	switch {
 	case !status.Valid():
-		return fmt.Errorf("status %q is not a status", status)
+		return errors.New("invalid message status")
 	case buttons == nil:
 		return errors.New("buttons is required")
+	case onlyBlocks(layout):
+		return nil
 	case layout != nil && !layout.Status.Key.Valid():
-		return fmt.Errorf("layout.status.key %q is not a status of a layout", layout.Status.Key)
+		return errors.New("invalid layout.status.key")
 	case layout != nil && layout.Order != nil:
 		return checkOrder(*layout.Order)
 	}
@@ -342,7 +384,7 @@ func checkOrder(order []gen.LayoutBlock) error {
 	for _, b := range order {
 		switch {
 		case !b.Valid():
-			return fmt.Errorf("layout.order: %q is not a block", b)
+			return errors.New("layout.order: unknown block")
 		case seen[b]:
 			return fmt.Errorf("layout.order: %q is repeated", b)
 		}

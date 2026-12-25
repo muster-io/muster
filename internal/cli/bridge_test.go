@@ -134,7 +134,8 @@ func TestBridgeCheckAgainstTheFake(t *testing.T) {
 	}
 	want := "PASS info\nROLES messenger\nPASS channel_check\nPASS post\nPASS replayed_key\nPASS buttons\nPASS edit\n" +
 		"PASS thread_reply\n" +
-		"PASS thread_ref\nPASS forbidden_channel\nPASS user_lookup\nPASS direct_message\nSKIP direct_message_page: the bridge does not offer direct_messages.pages\nPASS delete\nPASS poll\n" +
+		"PASS thread_ref\nPASS forbidden_channel\nPASS user_lookup\nPASS direct_message\nSKIP direct_message_page: the bridge does not offer direct_messages.pages\n" +
+		"SKIP structured_blocks: the bridge does not offer structured_blocks\nSKIP edit_thread_reply: the bridge does not offer edit_thread_replies\nPASS delete\nPASS poll\n" +
 		"SKIP press: --no-interactive\nSKIP push: --no-interactive\nPASS answer\n" +
 		"SKIP notification: the bridge is not in the role gateway\n" +
 		"SKIP notification_acknowledged: the bridge is not in the role gateway\n"

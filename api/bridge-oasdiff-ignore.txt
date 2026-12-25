@@ -21,3 +21,35 @@ forward|POST /v1/answers added the new `notification` enum value to the `shown_a
 # Account link codes and all other operations keep their previous problem contract.
 forward|POST /v1/direct-messages added the new `account_unavailable` enum value to the `reason` response property for the response status `403`
 forward|POST /v1/direct-messages added the new `bot_blocked` enum value to the `reason` response property for the response status `403`
+# Only a messenger advertising structured_blocks can receive the blocks-only Root layout. On both post and
+# edit the reverse comparison flattens the old object against the new oneOf. The twelve old required fields
+# remain required together in CompactLayout. Both alternatives are objects. An older bridge receives the
+# entire original projection or no layout when the old fields would reveal hidden content (C-44.AC-19).
+reverse|POST /v1/messages added the new required request property `layout/alerts`
+reverse|POST /v1/messages added the new required request property `layout/assignees`
+reverse|POST /v1/messages added the new required request property `layout/description`
+reverse|POST /v1/messages added the new required request property `layout/fields`
+reverse|POST /v1/messages added the new required request property `layout/labels`
+reverse|POST /v1/messages added the new required request property `layout/links`
+reverse|POST /v1/messages added the new required request property `layout/notices`
+reverse|POST /v1/messages added the new required request property `layout/number`
+reverse|POST /v1/messages added the new required request property `layout/owner`
+reverse|POST /v1/messages added the new required request property `layout/status`
+reverse|POST /v1/messages added the new required request property `layout/summary`
+reverse|POST /v1/messages added the new required request property `layout/title`
+reverse|POST /v1/messages removed `#/components/schemas/Layout, #/components/schemas/StructuredRootLayout` from the `layout` request property `oneOf` list
+reverse|POST /v1/messages the `layout` request property `type` changed from `any` to `object`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/alerts`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/assignees`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/description`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/fields`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/labels`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/links`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/notices`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/number`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/owner`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/status`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/summary`
+reverse|PATCH /v1/messages/{message_id} added the new required request property `layout/title`
+reverse|PATCH /v1/messages/{message_id} removed `#/components/schemas/Layout, #/components/schemas/StructuredRootLayout` from the `layout` request property `oneOf` list
+reverse|PATCH /v1/messages/{message_id} the `layout` request property `type` changed from `any` to `object`

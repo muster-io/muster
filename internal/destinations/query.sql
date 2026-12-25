@@ -615,6 +615,7 @@ JOIN tested c ON c.id = d.connection_id
 WHERE d.org_id = @org_id AND d.id = @destination_id AND d.version = @destination_version
   AND d.deleted_at IS NULL AND d.type = @channel AND ((d.type = 'mattermost' AND d.mattermost_channel_id = @chat::text)
            OR (d.type = 'slack' AND d.slack_channel_id = @chat)
+           OR (d.type = 'bridge' AND d.bridge_channel_id = @chat)
            OR (d.type = 'telegram' AND d.telegram_channel_chat_id::text = @chat
                AND d.telegram_discussion_chat_id::text = @discussion::text))
 FOR NO KEY UPDATE OF d;

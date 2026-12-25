@@ -54,9 +54,10 @@ func (p *ProfilePreview) fitProfile(src *Source, in ProfileRequest, data profile
 		f.prepareProfile()
 		return
 	}
-	if in.Test && (in.Format == MarkupHTML || in.Format == MarkupMrkdwn) && in.NativePayload != nil {
+	if in.Test && (in.Format == MarkupHTML || in.Format == MarkupMrkdwn || in.Format == MarkupCommonMark) && in.NativePayload != nil {
 		// On retry Telegram needs room for resolved emoji and Slack
-		// limits text alone to 3,000 bytes. Keep the same post-template
+		// limits text alone to 3,000 bytes. A bridge can change its limits
+		// while waiting for the limiter. Keep the same post-template
 		// candidates as the delivery worker for the second fit.
 		f.prepareProfile()
 		if p.Message.HasProfile() {

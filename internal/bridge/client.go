@@ -37,6 +37,7 @@ import (
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/logging"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/requestlog"
 )
@@ -370,6 +371,25 @@ func (c *Client) replyInThread(ctx context.Context, class outbound.Class, messag
 	return out, res, r
 }
 
+// EditThreadReply addresses exactly the reply returned by ReplyInThread.
+// A valid parent, channel and Thread reference are independent of its ID.
+func (c *Client) EditThreadReply(ctx context.Context, class outbound.Class, replyID string, in gen.ThreadReplyEditInput) (gen.MessageEdited, Result) {
+	var out gen.MessageEdited
+	if !validID(replyID) || !validID(in.ChannelId) || !validID(in.MessageId) || !validID(in.ThreadRef) {
+		return out, Result{Classification: Classification{Class: ClassInvalid}, Error: "invalid Thread reply address"}
+	}
+	res, r := c.do(ctx, class, "editThreadReply", http.MethodPatch, "thread-replies/"+Segment(replyID), nil, in, &out)
+	if r.OK() {
+		var success struct {
+			Truncated *bool `json:"truncated"`
+		}
+		if r.Status != http.StatusOK || unmarshalExact(res.Body, &success) != nil || success.Truncated == nil {
+			return out, notExpected(r.Status, "PATCH thread-replies/{reply_id}")
+		}
+	}
+	return out, r
+}
+
 // DeleteMessage calls deleteMessage in class: it deletes the message messageID of the bot, and a message that no
 // longer exists is a success too. Only the conformance check calls it (C-22.FR-21); Muster L1 never deletes a message.
 func (c *Client) DeleteMessage(ctx context.Context, class outbound.Class, messageID string) Result {
@@ -606,9 +626,16 @@ func (c *Client) call(ctx context.Context, k clientKey, op, method, path string,
 	h.Set("Accept", "application/json, "+problemType)
 	var data []byte
 	if body != nil {
-		if data, err = json.Marshal(body); err != nil {
+		if data, err = json.Marshal(messageWire(body)); err != nil {
 			return outbound.Result{}, Result{Classification: Classification{Class: ClassInvalid},
 				Error: outbound.Untrusted(method + " " + name + ": the request is not valid JSON")}
+		}
+		switch op {
+		case "postMessage", "editMessage", "replyInThread", "editThreadReply":
+			if len(data) > messages.BridgeRequestBytes {
+				return outbound.Result{}, Result{Classification: Classification{Class: ClassInvalid},
+					Error: "the Bridge message exceeds the JSON request limit"}
+			}
 		}
 		h.Set("Content-Type", "application/json")
 	}

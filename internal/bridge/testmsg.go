@@ -16,6 +16,7 @@ import (
 	"github.com/muster-io/muster/internal/bridge/gen"
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
@@ -62,12 +63,17 @@ type testPublisher struct {
 	sent    *gen.MessageInput
 	answer  outbound.Result
 	result  Result
+	draft   *delivery.ProfileTest
+	refused error
 }
 
 var _ delivery.Adapter = (*testPublisher)(nil)
 
 // Publish reads the info of the Connection and posts the test message m in the client class of c.
 func (p *testPublisher) Publish(ctx context.Context, c delivery.Call, m delivery.Message) delivery.Outcome {
+	if p.draft != nil {
+		return p.postDraft(ctx, c, m)
+	}
 	i, r, fail := p.adapter.info(ctx, p.target, c)
 	if fail != nil {
 		p.result = r
@@ -76,6 +82,29 @@ func (p *testPublisher) Publish(ctx context.Context, c delivery.Call, m delivery
 	in := testInput(p.target, m, i)
 	p.sent = &in
 	_, p.answer, p.result = p.target.Conn.Client.postMessage(ctx, c.Class, p.key, in)
+	return p.result.Outcome()
+}
+
+func (p *testPublisher) postDraft(ctx context.Context, c delivery.Call, m delivery.Message) delivery.Outcome {
+	tg, info, fail := p.adapter.prepareMessage(ctx, c, true)
+	if fail != nil {
+		return *fail
+	}
+	if tg.Conn.ID != p.draft.ConnectionID || tg.Conn.Version != p.draft.ConnectionVersion || tg.ChannelID != p.draft.Chat {
+		p.refused = messageprofiles.ErrVersionMismatch
+		return delivery.Outcome{NotSent: true}
+	}
+	wire, err := (profileTarget{info: info, channel: tg.ChannelID, connection: tg.Conn.ID, test: true}).fit(m)
+	if err != nil {
+		p.refused = err
+		return profileFailure()
+	}
+	// A capability refresh may itself have waited for an HTTP answer.
+	if p.refused = p.draft.Check(ctx); p.refused != nil {
+		return delivery.Outcome{NotSent: true}
+	}
+	p.sent = &wire.post
+	_, p.answer, p.result = tg.Conn.Client.postMessage(ctx, c.Class, p.key, wire.post)
 	return p.result.Outcome()
 }
 
@@ -102,12 +131,24 @@ func (t *Tester) Test(ctx context.Context, in delivery.TestInput) ([]delivery.Te
 		return []delivery.TestStep{st}, err
 	}
 	d.Connection = &tg.Conn.ID
-	m := t.Renderer.TestRoot(in.Source, messages.MarkupCommonMark, d.PublicID).Message
-	pub := &testPublisher{adapter: t.Adapter, target: tg, key: testKey(d)}
+	var m messages.Message
+	path := t.Path
+	pub := &testPublisher{adapter: t.Adapter, target: tg, key: testKey(d), draft: in.Profile}
+	if draft := in.Profile; draft != nil {
+		if draft.ConnectionID != tg.Conn.ID || draft.ConnectionVersion != tg.Conn.Version || draft.Chat == "" || draft.Chat != tg.ChannelID {
+			return nil, messageprofiles.ErrVersionMismatch
+		}
+		m, path = draft.Message, draft.Guard(path)
+	} else {
+		m = t.Renderer.TestRoot(in.Source, messages.MarkupCommonMark, d.PublicID).Message
+	}
 	ctx, cancel := context.WithTimeout(ctx, t.budget())
 	defer cancel()
 	start := t.real().Now()
-	out, err := t.Path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
+	out, err := path.Do(ctx, delivery.Subject{Destination: &d}, delivery.PublishOp(pub, m))
+	if pub.refused != nil {
+		return nil, pub.refused
+	}
 	st, err := delivery.Step(StepMessage, out, err, t.real().Now().Sub(start))
 	if err != nil {
 		return nil, err
@@ -160,7 +201,7 @@ func (t *Tester) Preview(ctx context.Context, in delivery.TestInput) ([]delivery
 			return delivery.Outcome{Kind: delivery.OutcomeOK}
 		}))
 	m := t.Renderer.TestRoot(in.Source, messages.MarkupCommonMark, d.PublicID).Message
-	b, err := json.MarshalIndent(testInput(tg, m, i), "", "  ")
+	b, err := json.MarshalIndent(messageWire(testInput(tg, m, i)), "", "  ")
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +214,7 @@ func (t *Tester) Preview(ctx context.Context, in delivery.TestInput) ([]delivery
 func testInput(tg Target, m messages.Message, i Info) gen.MessageInput {
 	mark := messages.TestMark(m.Language)
 	c := content(m, i, []string{messages.EscapeCommonMark(mark)})
-	if c.Layout != nil {
+	if c.Layout != nil && c.Layout.Blocks == nil {
 		c.Layout.Notices = append([]string{mark}, c.Layout.Notices...)
 	}
 	return postInput(gen.Test, tg.ChannelID, c, false)
@@ -185,7 +226,7 @@ func postRequest(tg Target, key string, in gen.MessageInput) *delivery.TestReque
 	r := &delivery.TestRequest{Method: http.MethodPost, URL: strings.TrimSuffix(s.BaseURL, "/") + "/v1/messages",
 		Headers: [][2]string{{"Authorization", "Bearer " + redacted}, {"Content-Type", "application/json"},
 			{"Idempotency-Key", key}}}
-	if b, err := json.Marshal(in); err == nil {
+	if b, err := json.Marshal(messageWire(in)); err == nil {
 		body := s.mask(string(b))
 		r.Body = &body
 	}

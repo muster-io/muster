@@ -1091,6 +1091,8 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 				in.NativePayload = mattermost.DeliveryProfilePayload(buildinfo.Version, p.cfg.PublicURL.String(), mentions.IdentitySpace(d.Type, d.Connection))
 			case delivery.TypeTelegram:
 				in.NativePayload = telegram.DeliveryProfilePayload
+			case delivery.TypeBridge:
+				return bridge.DeliveryProfileRequest(d)
 			case delivery.TypeSlack:
 				in.NativePayload = slack.DeliveryProfilePayload(buildinfo.Version, mentions.IdentitySpace(d.Type, d.Connection))
 			}

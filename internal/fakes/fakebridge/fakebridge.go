@@ -252,6 +252,7 @@ func New() *Fake {
 	f.api.HandleFunc("PATCH /v1/messages/{message_id}", f.editMessage)
 	f.api.HandleFunc("DELETE /v1/messages/{message_id}", f.deleteBotMessage)
 	f.api.HandleFunc("POST /v1/messages/{message_id}/thread-replies", f.replyInThread)
+	f.api.HandleFunc("PATCH /v1/thread-replies/{reply_id}", f.editThreadReply)
 	f.api.HandleFunc("GET /v1/events", f.pollEvents)
 	f.api.HandleFunc("POST /v1/answers", f.answerEvent)
 	f.api.HandleFunc("GET /v1/users", f.findUsers)
@@ -504,7 +505,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 // messengerOperation reports whether path is an operation that only a bridge in the role messenger serves: the
 // channels, the messages and their Thread replies, and the people with their direct messages.
 func messengerOperation(path string) bool {
-	for _, p := range []string{"/v1/channels/", "/v1/messages", "/v1/users", "/v1/direct-messages"} {
+	for _, p := range []string{"/v1/channels/", "/v1/messages", "/v1/thread-replies/", "/v1/users", "/v1/direct-messages"} {
 		if strings.HasPrefix(path, p) {
 			return true
 		}

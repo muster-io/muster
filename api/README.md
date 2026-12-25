@@ -53,6 +53,23 @@ The bridge libraries for Go and Python, `muster-io/muster-bridge-go` and `muster
 copy of `bridge.yaml`, generate their types from it and fail their CI when the copy differs from the one on `master`
 here, so a change of `bridge.yaml` reaches each library as a pull request there (ADR-0017).
 
+### Optional structured messages and Thread editing
+
+A messenger can offer `structured_blocks` and `edit_thread_replies` separately. Omission means false. Neither
+affects deletion, direct Pages or Notification gateways. Keep the existing Compact projection only when it represents
+the complete visible content. In particular, do not reconstruct a hidden number. A bridge offering blocks can receive
+only the ordered blocks and explicit visibility flags in the Root layout. A Thread layout contains only blocks.
+
+Validate the mandatory envelope separately. Check every block before rendering. An unknown kind with a usable
+CommonMark fallback replaces only that occurrence. For a damaged layout or absent fallback, use the complete body
+once. The full JSON request for creating or editing a Root message or Thread reply, after UTF-8 encoding and escaping,
+may occupy up to 4,194,304 bytes inclusive. The CommonMark body and plain Root title have independent limits.
+
+For a Quiet edit, use the exact reply ID returned by `replyInThread` as one percent-encoded path segment of
+`PATCH /v1/thread-replies/{reply_id}`. Include the original channel, parent message ID and returned Thread reference.
+Recheck support and the original Connection before editing. Never replace the reply automatically. See
+`api/testdata/profile-blocks/` for the conformance fixtures shared with the Go and Python libraries.
+
 ## Conventions (ADR-0008)
 
 | Topic | Rule |

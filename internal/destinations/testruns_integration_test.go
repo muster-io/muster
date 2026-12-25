@@ -634,6 +634,15 @@ func (q *pressDuringStart) LockTestRunStart(ctx context.Context, arg destination
 // Both boundaries of a draft test must reject a replacement, even if it
 // reused the channel ID. A late success must never authorize recovery.
 func TestIntegrationSlackDraftBinding(t *testing.T) {
+	testDraftBinding(t, "slack")
+}
+
+func TestIntegrationBridgeDraftBinding(t *testing.T) {
+	testDraftBinding(t, "bridge")
+}
+
+func testDraftBinding(t *testing.T, channel string) {
+	t.Helper()
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
 		conn := config.Database{URL: logging.Secret(migrated.NewDatabase(t, s)), SSLMode: "disable"}
@@ -650,18 +659,33 @@ func TestIntegrationSlackDraftBinding(t *testing.T) {
 		if err := d.Pool.QueryRow(ctx, "SELECT id, version FROM organizations").Scan(&ref.OrgID, &ref.OrganizationVersion); err != nil {
 			t.Fatal(err)
 		}
-		ref.Channel, ref.Chat, ref.Now, ref.Rules = "slack", "C0ALERTS", now, []byte("{}")
-		if err := d.Pool.QueryRow(ctx, `INSERT INTO connections (org_id, public_id, type, name, slack_event_mode,
+		ref.Channel, ref.Chat, ref.Now, ref.Rules = channel, "C0ALERTS", now, []byte("{}")
+		insertConnection := `INSERT INTO connections (org_id, public_id, type, name, slack_event_mode,
 			slack_app_token_ciphertext, slack_app_token_key_id, slack_app_token_updated_at, bot_token_ciphertext,
 			bot_token_key_id, bot_token_updated_at, limiter_limit, limiter_per_seconds, created_at, updated_at)
 			VALUES ($1, 'CN0000000000S1', 'slack', 'workspace', 'socket', '\x01', 'k1', $2, '\x02', 'k1', $2, 1, 1, $2, $2)
-			RETURNING id, version`, ref.OrgID, now).Scan(&ref.ConnectionID, &ref.ConnectionVersion); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.Pool.QueryRow(ctx, `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+			RETURNING id, version`
+		insertDestination := `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
 			slack_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
 			VALUES ($1, 'DS0000000000S1', 'slack', 'alerts', $2, $3, '{}', 1, 1, 'healthy', $4, $4)
-			RETURNING id, version`, ref.OrgID, ref.ConnectionID, ref.Chat, now).Scan(&ref.DestinationID, &ref.DestinationVersion); err != nil {
+			RETURNING id, version`
+		move := "UPDATE destinations SET slack_channel_id='C0OTHER', version=version+1 WHERE org_id=$1 AND id=$2"
+		if channel == "bridge" {
+			insertConnection = `INSERT INTO connections (org_id, public_id, type, name, bridge_base_url,
+				bridge_event_delivery, bot_token_ciphertext, bot_token_key_id, bot_token_updated_at,
+				limiter_limit, limiter_per_seconds, created_at, updated_at)
+				VALUES ($1, 'CN0000000000B1', 'bridge', 'bridge', 'https://bridge.example.org', 'poll', '\x01', 'k1', $2, 1, 1, $2, $2)
+				RETURNING id, version`
+			insertDestination = `INSERT INTO destinations (org_id, public_id, type, name, connection_id,
+				bridge_channel_id, mentions, limiter_limit, limiter_per_seconds, health, created_at, updated_at)
+				VALUES ($1, 'DS0000000000B1', 'bridge', 'alerts', $2, $3, '{}', 1, 1, 'healthy', $4, $4)
+				RETURNING id, version`
+			move = "UPDATE destinations SET bridge_channel_id='C0OTHER', version=version+1 WHERE org_id=$1 AND id=$2"
+		}
+		if err := d.Pool.QueryRow(ctx, insertConnection, ref.OrgID, now).Scan(&ref.ConnectionID, &ref.ConnectionVersion); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Pool.QueryRow(ctx, insertDestination, ref.OrgID, ref.ConnectionID, ref.Chat, now).Scan(&ref.DestinationID, &ref.DestinationVersion); err != nil {
 			t.Fatal(err)
 		}
 		check := func(want bool) {
@@ -682,7 +706,7 @@ func TestIntegrationSlackDraftBinding(t *testing.T) {
 		ref.Chat = "C0OTHER"
 		check(false)
 		ref.Chat = "C0ALERTS"
-		if _, err := d.Pool.Exec(ctx, "UPDATE destinations SET slack_channel_id='C0OTHER', version=version+1 WHERE org_id=$1 AND id=$2", ref.OrgID, ref.DestinationID); err != nil {
+		if _, err := d.Pool.Exec(ctx, move, ref.OrgID, ref.DestinationID); err != nil {
 			t.Fatal(err)
 		}
 		check(false)
