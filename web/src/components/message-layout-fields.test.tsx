@@ -103,7 +103,9 @@ describe("the fields", () => {
     expect(chips()).toEqual(["severity", "route", "teams", "started"]);
     await expect
       .element(page.getByTestId("layout-fields-hint"))
-      .toHaveTextContent("In Mattermost the fields always show under the text");
+      .toHaveTextContent(
+        "In Mattermost, fields in a Message profile follow the block order. Fields in the attachment grid always appear below the text.",
+      );
     expect(page.getByTestId("layout-fields-panel").elements()).toHaveLength(0);
     expect(suggestionReads).toBe(0);
     // The text of the button is "+ field" alone, with no icon beside it.
@@ -198,7 +200,9 @@ describe("the fields", () => {
       .toHaveTextContent("Не больше 10 полей: уберите одно, чтобы добавить другое.");
     await expect
       .element(page.getByTestId("layout-fields-hint"))
-      .toHaveTextContent("В Mattermost поля всегда показываются под текстом");
+      .toHaveTextContent(
+        "В Mattermost поля профиля сообщений следуют порядку блоков. Поля в таблице вложения всегда идут под текстом.",
+      );
   });
 
   test("the catalogue in Russian", async () => {

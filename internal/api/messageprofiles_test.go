@@ -502,7 +502,7 @@ func TestMessageProfileBudgetPreviewAPI(t *testing.T) {
 	x, tokens, _, _ := newTokensAPI(t)
 	f := &budgetProfileRenderer{}
 	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
-	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DSAAAAAAAAAAA2", Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA2")}}}
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DSAAAAAAAAAAA2", Version: 2, Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA2")}}}
 	x.srv.connections = &fakeConnections{list: []connections.Connection{{PublicID: "CNAAAAAAAAAAA2", Type: connections.TypeBridge,
 		BridgeInfo: json.RawMessage(`{"capabilities":{},"limits":{"max_body_length":723,"edit_max_age_seconds":null}}`)}}}
 	request := `{"channel":"bridge","destination_id":"DSAAAAAAAAAAA2","document":{"blocks":[
@@ -514,10 +514,17 @@ func TestMessageProfileBudgetPreviewAPI(t *testing.T) {
 		t.Fatalf("unauthorized Destination: %d %s", a.status, a.body)
 	}
 	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "destinations:read"}
+	bound := strings.Replace(request, `"channel"`, `"destination_etag":"\"2\"","channel"`, 1)
+	if a := preview(strings.Replace(bound, `"destination_id":"DSAAAAAAAAAAA2",`, "", 1)); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/destination_id") {
+		t.Fatalf("missing Destination: %d %s", a.status, a.body)
+	}
+	if a := preview(strings.Replace(bound, `\"2\"`, `\"1\"`, 1)); a.status != http.StatusPreconditionFailed || len(f.profiles) != 0 {
+		t.Fatalf("stale Destination: %d %s", a.status, a.body)
+	}
 	if a := preview(strings.Replace(request, `"low"`, `"urgent"`, 1)); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/settings/priority") || len(f.profiles) != 0 {
 		t.Fatalf("bad priority: %d %s", a.status, a.body)
 	}
-	a := preview(request)
+	a := preview(bound)
 	if a.status != http.StatusOK || len(f.profiles) != 1 || f.profiles[0].BridgeLimit != 723 {
 		t.Fatalf("authorized cache: %d %s %+v", a.status, a.body, f.profiles)
 	}

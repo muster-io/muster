@@ -156,6 +156,9 @@ describe("Message profile catalogue", () => {
     await userEvent.click(button("Detailed"));
     await expect.element(page.getByText("Group Labels", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Common Labels", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "Open profile" }))
+      .toHaveAttribute("href", "/message-profiles/" + detailed.id);
     expect(calls).toHaveLength(3);
     expect(calls[1]).toContain("cursor=second");
     expect(calls.every((call) => call.startsWith("GET " + profiles))).toBe(true);

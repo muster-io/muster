@@ -4,6 +4,7 @@
 // The catalogue is usable with only profile read access. A missing Route
 // presentation or a failed Route read must never make a used profile look unused.
 
+import { Link } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
 import { ChevronDownIcon, LockKeyholeIcon } from "lucide-react";
 import { useState } from "react";
@@ -62,6 +63,13 @@ function ProfileContent({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-medium">{t("messageProfiles.structure")}</h3>
         <div className="flex flex-wrap gap-2">
+          <Link
+            to="/message-profiles/$profileId"
+            params={{ profileId: id }}
+            className="self-center text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:underline"
+          >
+            {t("profileEditor.openProfile")}
+          </Link>
           <MessageProfileForm action={{ kind: "copy", profile }} teams={teams} onSaved={onSaved} />
           <MessageProfileForm
             action={{ kind: "rename", profile }}

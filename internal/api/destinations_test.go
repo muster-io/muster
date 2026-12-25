@@ -2333,6 +2333,8 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 		{"{}", 400}, {legacy[:len(legacy)-1] + "," + request[1:], 400}, {`{"message_layout":null,` + request[1:], 400},
 		{strings.Replace(request, `"channel"`, `"event":"ack_timeout","channel"`, 1), 422},
 		{strings.Replace(request, `"channel"`, `"destination_id":"`+telegramID+`","channel"`, 1), 422},
+		{strings.Replace(request, `"channel"`, `"destination_etag":"\"1\"","channel"`, 1), 412},
+		{strings.Replace(request, `"channel"`, `"destination_etag":"*","channel"`, 1), 412},
 		{strings.Replace(request, "mattermost", "telegram", 1), 422},
 		{strings.Replace(request, "mattermost", "slack", 1), 422},
 		{strings.Replace(request, "mattermost", "bridge", 1), 422},
@@ -2367,6 +2369,10 @@ func TestDestinationProfileDraftAPI(t *testing.T) {
 	}
 	if err := p.Check(t.Context()); err != nil || profiles.access == nil || len(profiles.access.Required) != 3 || len(profiles.created)+len(profiles.updated) > 0 {
 		t.Fatalf("access %+v %v", profiles.access, err)
+	}
+	bound := strings.Replace(request, `"channel"`, `"destination_etag":"\"2\"","channel"`, 1)
+	if a := post(bound); a.status != http.StatusOK || len(fd.sources) != 3 || fd.sources[2].Profile.DestinationVersion != 2 {
+		t.Fatalf("path Destination with matching ETag: %d %s", a.status, a.body)
 	}
 }
 func TestTelegramDestinationProfileDraft(t *testing.T) {

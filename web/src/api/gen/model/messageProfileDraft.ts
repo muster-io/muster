@@ -35,6 +35,12 @@ export interface MessageProfileDraft {
   alert_group_id?: PublicId;
   stored_snapshot_id?: PublicId;
   destination_id?: PublicId;
+  /**
+     * Quoted ETag of the selected Destination from listDestinations or getDestination.
+     * For a preview supply destination_id with this field (422 if missing). A test uses
+     * the Destination in the path. A stale ETag returns 412 before rendering or sending.
+     */
+  destination_etag?: string;
   event?: LifecycleEvent;
   /** The TE identifier of the matching lifecycle entry in this Alert Group's Timeline, even in a batch. */
   timeline_entry_id?: PublicId;

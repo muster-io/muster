@@ -576,6 +576,15 @@ test("a Viewer and a Responder: no preview and no test message", async ({ browse
       await expect(page.getByTestId("layout-test-send")).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Send test message" })).toHaveCount(0);
       await shot(page, `preview-${login}`);
+      await page.getByRole("link", { name: "Open Message profile for this Route" }).click();
+      await expect(page.getByTestId("profile-editor")).toBeVisible();
+      await expect(page.getByTestId("profile-test")).toHaveCount(0);
+      await expect(page.getByTestId("profile-save")).toHaveCount(0);
+      await expect(
+        page.getByText("Preview requires access to the draft and template previews."),
+      ).toBeVisible();
+      await page.getByRole("link", { name: "Open message layout" }).click();
+      await expect(page.getByTestId("layout-preview-denied")).toBeVisible();
     } finally {
       await context.close();
     }

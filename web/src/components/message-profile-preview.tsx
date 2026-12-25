@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+import { useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
+import { Fragment, useId, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+import { previewMessageProfile } from "../api/gen/endpoints/message-profiles/message-profiles";
+import type {
+  MessageProfileDraft,
+  MessageProfilePreview as Result,
+  ProfilePreviewSection,
+} from "../api/gen/model";
+import { fieldErrorText, isApiError, isStale } from "../lib/api";
+import { draftResponse, ProfileOffline } from "../lib/message-profile-requests";
+import { blockName, profileProblem, profileUnsupported } from "../lib/message-profiles";
+import { profileText } from "./message-profile-markup";
+import { PREVIEW_DELAY_MS, useDebounced } from "./template-preview";
+import { cn } from "./ui/utils";
+
+export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) {
+  const instance = useId();
+  // A 412 belongs to the parents of this preview. The server can accept a
+  // save and reject the old preview before the new ETag reaches the editor.
+  // A 501 still stops the operation for the lifetime of the editor.
+  const version = JSON.stringify([
+    draft.profile_id,
+    draft.profile_etag,
+    draft.route_id,
+    draft.route_etag,
+  ]);
+  const [failure, setFailure] = useState<{ version: string; error: Error }>();
+  const stopped =
+    failure && (failure.version === version || profileUnsupported(failure.error))
+      ? failure.error
+      : undefined;
+  const key = JSON.stringify(draft);
+  const settled = useDebounced(key, key, PREVIEW_DELAY_MS);
+  const current = enabled && key === settled;
+  const preview = useQuery({
+    queryKey: ["message-profile-preview", instance, draft],
+    queryFn: ({ signal }) => draftResponse(draft, signal, previewMessageProfile(draft, { signal })),
+    enabled: current && !stopped,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
+  });
+  const error = preview.error;
+  if (current && !stopped && error && (isStale(error) || profileUnsupported(error))) {
+    setFailure({ version, error });
+  }
+  return {
+    result: current && !stopped && preview.isSuccess ? preview.data : undefined,
+    error: stopped ?? (current ? preview.error : null),
+  };
+}
+
+export function ProfileIssues({ error }: { error: unknown }) {
+  const { t } = useTranslation();
+  if (!isApiError(error) || !error.errors?.length) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {error instanceof ProfileOffline ? t("profileEditor.offline") : profileProblem(t, error)}
+      </p>
+    );
+  }
+  return (
+    <ul role="alert" className="grid gap-1 text-sm wrap-anywhere text-destructive">
+      {error.errors.map((item, index) => (
+        <li key={index}>
+          <code>{item.pointer}</code> {fieldErrorText(t, item.code)}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function unavailable(t: TFunction, section: ProfilePreviewSection) {
+  if (section.status === "hidden") return t("messageProfiles.hidden");
+  if (section.status === "empty") return t("profileEditor.empty");
+  return t("profileEditor.unavailable");
+}
+
+function budgetText(t: TFunction, result: Result) {
+  const { used, limit, unit } = result.budget;
+  const values = { used, limit };
+  if (unit === "longest_section") return t("profileEditor.longest", values);
+  if (unit === "utf16_after_html") return t("profileEditor.utf16", values);
+  return t("profileEditor.points", values);
+}
+
+export function MessageProfilePreview({
+  result,
+  selected,
+  onSelect,
+}: {
+  result: Result;
+  selected: string;
+  onSelect: (id: string) => void;
+}) {
+  const { t } = useTranslation();
+  const prefix = useId();
+  const { budget, diagnostics } = result;
+  const notices = result.required_service?.items.map((item, index) => (
+    <p className="px-2 py-1 wrap-anywhere" key={index}>
+      {item.icon} {item.text}
+    </p>
+  ));
+  return (
+    <div className="grid min-w-0 gap-3 text-sm" data-testid="profile-preview">
+      <p role="status" className="text-xs text-muted-foreground">
+        {budgetText(t, result)}
+        {budget.blocks !== undefined &&
+          " · " + t("profileEditor.slackBlocks", { used: budget.blocks })}
+        {budget.request_bytes !== undefined &&
+          " · " + t("profileEditor.bytes", { size: budget.request_bytes })}
+        {budget.minimum && " · " + t("profileEditor.minimum")}
+        {!budget.fits && " · " + t("profileEditor.overLimit")}
+      </p>
+      <div className="grid min-w-0 gap-1 rounded-lg border bg-muted/30 p-1">
+        {result.sections.map((section) => {
+          const block = result.blocks.find((b) => b.id === section.id);
+          if (!block) return null;
+          const active = selected === section.id;
+          const text = profileText(result.format, block.kind, section.output);
+          const description =
+            text.length || section.buttons?.items.length ? prefix + "-" + section.id : undefined;
+          return (
+            <Fragment key={section.id}>
+              {block.kind === "buttons" && notices}
+              <button
+                type="button"
+                data-block={section.id}
+                aria-label={blockName(t, block)}
+                aria-describedby={description}
+                aria-pressed={active}
+                onClick={() => onSelect(section.id)}
+                className={cn(
+                  "min-w-0 rounded-md border border-transparent px-2 py-1.5 text-left wrap-anywhere whitespace-pre-wrap hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring",
+                  active && "border-primary bg-primary/5",
+                  section.heading && "font-semibold text-primary",
+                  !text.length && "text-xs text-muted-foreground",
+                )}
+              >
+                {section.buttons?.items.length ? (
+                  <span id={description} className="flex flex-wrap gap-1">
+                    {section.buttons.items.map((item, index) => (
+                      <span key={index} className="rounded border bg-background px-2 py-1 text-xs">
+                        {item.label}
+                      </span>
+                    ))}
+                  </span>
+                ) : text.length ? (
+                  <span id={description}>{text}</span>
+                ) : (
+                  blockName(t, block) + " · " + unavailable(t, section)
+                )}
+              </button>
+            </Fragment>
+          );
+        })}
+        {!result.blocks.some((block) => block.kind === "buttons") && notices}
+      </div>
+      {diagnostics.length > 0 && (
+        <div className="grid gap-1">
+          <h4 className="font-medium">{t("profileEditor.diagnostics")}</h4>
+          {diagnostics.map((item, index) => {
+            const block = result.blocks.find((b) => b.id === item.block_id);
+            const issue = (
+              <code className="text-xs wrap-anywhere">
+                {item.stage} · {item.reason}
+              </code>
+            );
+            return block ? (
+              <button
+                type="button"
+                key={index}
+                className="text-left text-primary hover:underline"
+                onClick={() => onSelect(block.id)}
+              >
+                {blockName(t, block)} · {issue}
+              </button>
+            ) : (
+              <p key={index}>
+                {item.block_id} · {issue}
+              </p>
+            );
+          })}
+        </div>
+      )}
+      <details className="min-w-0">
+        <summary className="cursor-pointer font-medium">{t("profileEditor.technical")}</summary>
+        <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs wrap-anywhere whitespace-pre-wrap">
+          {JSON.stringify(result, null, 2)}
+        </pre>
+      </details>
+    </div>
+  );
+}
