@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 
 import type {
   MessageProfile,
@@ -9,17 +9,14 @@ import type {
   ProfileImpact,
   Route,
 } from "../src/api/gen/model";
+import { test } from "./admin-language";
 import { profiles, routes } from "./message-block-fixtures";
 import { apply, assignments, changes, teamX } from "./profile-assignment-fixtures";
 import {
   type Api,
-  TEAM_SPEC_PASSWORD,
   adminApi,
-  chooseLanguage,
-  ensureLocalUser,
   expectNoHorizontalScroll,
   shotOf,
-  signIn,
   signInAdmin,
   watchCsp,
 } from "./support";
@@ -74,54 +71,54 @@ async function commit(page: Page, status = 200) {
 
 for (const language of ["en", "ru"] as const) {
   const ru = language === "ru";
-  test("cancel transfer preserves assignments at 1280 and 360 in " + language, async ({ page }) => {
-    const login = "assignment-" + language;
-    const csp = watchCsp(page);
-    await ensureLocalUser(admin, login, "admin");
-    await signIn(page, login, TEAM_SPEC_PASSWORD);
-    if (ru) {
-      await page.goto("/profile");
-      await chooseLanguage(page, "ru");
-    }
-    const r = await seed.add("Cancellable", null, {
-      profile_id: seed.shared.id,
-      route_override: seed.order,
-    });
-    const before = await seed.snapshot([r]);
-    const commits: string[] = [];
-    page.on("request", (request) => {
-      if (request.url().endsWith(changes)) commits.push(request.method());
-    });
-    for (const width of [1280, 360]) {
-      await page.setViewportSize({ width, height: 800 });
-      await openCatalogue(page);
-      const start = button(page, ru ? "Передать профиль" : "Transfer profile");
-      await start.focus();
-      await page.keyboard.press("Enter");
-      await dialog(page)
-        .getByLabel(ru ? "Новый владелец" : "New owner", { exact: true })
-        .selectOption(seed.x);
-      await expect(affected(page, r)).toContainText(ru ? "Порядок блоков" : "Block order");
-      await expect(affected(page, r)).toContainText(seed.labels.id);
-      const finish = button(page, ru ? "Подтвердить изменения" : "Confirm changes");
-      await expect(finish).toBeDisabled();
-      await replacement(page, r).selectOption("inherit");
-      await expect(finish).toBeEnabled();
-      await finish.focus();
-      await expect(finish).toBeFocused();
-      await expectNoHorizontalScroll(page);
-      expect(
-        await dialog(page).evaluate((element) => element.scrollWidth <= element.clientWidth),
-      ).toBe(true);
-      await shotOf(dialog(page), "assignment-" + language + "-" + width);
-      await page.keyboard.press("Escape");
-      await expect(dialog(page)).toHaveCount(0);
-      await expect(start).toBeFocused();
-    }
-    expect(commits).toEqual([]);
-    expect(await seed.snapshot([r])).toEqual(before);
-    expect(csp).toEqual([]);
-  });
+  test(
+    "cancel transfer preserves assignments at 1280 and 360 in " + language,
+    async ({ page, signInAdmin: signInWithLanguage }) => {
+      const csp = watchCsp(page);
+      await signInWithLanguage(admin, language);
+      if (ru) {
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      }
+      const r = await seed.add("Cancellable", null, {
+        profile_id: seed.shared.id,
+        route_override: seed.order,
+      });
+      const before = await seed.snapshot([r]);
+      const commits: string[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith(changes)) commits.push(request.method());
+      });
+      for (const width of [1280, 360]) {
+        await page.setViewportSize({ width, height: 800 });
+        await openCatalogue(page);
+        const start = button(page, ru ? "Передать профиль" : "Transfer profile");
+        await start.focus();
+        await page.keyboard.press("Enter");
+        await dialog(page)
+          .getByLabel(ru ? "Новый владелец" : "New owner", { exact: true })
+          .selectOption(seed.x);
+        await expect(affected(page, r)).toContainText(ru ? "Порядок блоков" : "Block order");
+        await expect(affected(page, r)).toContainText(seed.labels.id);
+        const finish = button(page, ru ? "Подтвердить изменения" : "Confirm changes");
+        await expect(finish).toBeDisabled();
+        await replacement(page, r).selectOption("inherit");
+        await expect(finish).toBeEnabled();
+        await finish.focus();
+        await expect(finish).toBeFocused();
+        await expectNoHorizontalScroll(page);
+        expect(
+          await dialog(page).evaluate((element) => element.scrollWidth <= element.clientWidth),
+        ).toBe(true);
+        await shotOf(dialog(page), "assignment-" + language + "-" + width);
+        await page.keyboard.press("Escape");
+        await expect(dialog(page)).toHaveCount(0);
+        await expect(start).toBeFocused();
+      }
+      expect(commits).toEqual([]);
+      expect(await seed.snapshot([r])).toEqual(before);
+      expect(csp).toEqual([]);
+    },
+  );
 }
 
 test("a new Route and a changed assignment invalidate the whole transfer before any write", async ({
