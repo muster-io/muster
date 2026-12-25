@@ -42,6 +42,7 @@ files_touched:
   - api/openapi.yaml
   - api/README.md
   - test/e2e/apply_legacy_message_changes_test.go
+  - test/e2e/managed_by_test.go
   - test/e2e/route_message_layout_render_test.go
   - test/e2e/message_profile_impact_test.go
 acceptance:
@@ -109,6 +110,11 @@ None.
 - C-38's delayed edit check now pauses the real queue claim. Holding a recipient
   itself would block the first save, which now orders with lifecycle changes.
   Both tests assert one durable wake-up and no duplicate edit.
+- In `TestManagedBy`, two Routes each have one open Alert Group. Saving only
+  `managed_by` must schedule no work and edit neither Root message. Changing
+  the Organization's time zone must edit each original Root message once and
+  log one `organization_message_settings` completion per Route with `alert_groups=1`
+  across all replicas.
 - Exercise the candidate path in an isolated development database with fakes. Keep the preceding production path usable until S-276. Never send to an installation used by customers.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.
 - Suggested commit — `feat(messages): preserve the recipients and order of legacy edits`.
