@@ -258,7 +258,7 @@ func TestActivateMessageProfileDelivery(t *testing.T) {
 func TestProfileRootTemplateHeading(t *testing.T) {
 	h := Start(t, DevProcess)
 	c, dests := newCompact(t, h, h.Replicas[0])
-	const emoji, color, title = "🔥", "#abcdef", "VisibleTitle"
+	const emoji, color, title = "🔥", "#AbCdEf", "VisibleTitle"
 	if a := putOrganization(c.api, func(m profileJSON) {
 		m["message_status_styles"].(profileJSON)["firing"] = profileJSON{"emoji": emoji, "color": color}
 	}); a.status != http.StatusOK {
@@ -282,9 +282,23 @@ func TestProfileRootTemplateHeading(t *testing.T) {
 			c.alert("frame", pod, draftJSON(t, profileJSON{"category": "frame", "pod": pod}), "")
 			c.notify("frame", "new alerts added")
 		}
-		c.settled()
-		ids := h.text(t, `SELECT coalesce(jsonb_agg(jsonb_build_array(destination_id,message_id,publications) ORDER BY destination_id)::text,'')
-			FROM deliveries WHERE state='delivered' AND desired_version=actual_version`)
+		// Another Snapshot can satisfy notify before this Alert joins. Read
+		// the IDs in the same snapshot as the expected Alert and its edits.
+		want := []string{"OriginalBody", "SafeSubstitute", "OriginalBody"}[i]
+		query := fmt.Sprintf(`SELECT CASE WHEN count(*)=4 THEN jsonb_agg(
+			jsonb_build_array(d.destination_id,d.message_id,d.publications) ORDER BY d.destination_id)::text ELSE '' END
+			FROM deliveries d JOIN alert_groups g ON g.org_id=d.org_id AND g.id=d.alert_group_id
+			WHERE g.public_id='%s' AND g.firing_alert_count=%d AND EXISTS (
+				SELECT FROM alert_group_alerts m JOIN alerts a ON a.org_id=m.org_id AND a.id=m.alert_id
+				WHERE m.org_id=g.org_id AND m.alert_group_id=g.id AND m.state='firing' AND a.labels->>'pod'='%s')
+			AND d.state='delivered' AND d.actual_version=d.desired_version AND strpos(d.desired_payload#>>'{body,text}','%s')>0
+			AND NOT EXISTS (SELECT FROM open_group_updates) AND NOT EXISTS (SELECT FROM deliveries WHERE state='pending')`,
+			group, i+1, pod, want)
+		var ids string
+		eventually(t, "four delivered Roots with "+want+" after pod "+pod, func() bool {
+			ids = h.text(t, query)
+			return ids != ""
+		})
 		if i == 0 {
 			roots = ids
 		}
@@ -311,7 +325,7 @@ func TestProfileRootTemplateHeading(t *testing.T) {
 			brTitle, glyph, bar, brBody = edit.Title, edit.Emoji, edit.Color, edit.Body
 		}
 		if mm.Title != emoji+" "+title || mm.Color != color || len(sl.Attachments) != 1 || sl.Attachments[0].Color != color ||
-			brTitle != title || glyph != emoji || bar != color {
+			brTitle != title || glyph != emoji || bar != "#abcdef" {
 			t.Fatalf("%d: wrong frame: Mattermost %s %s Slack %+v Bridge %s %s %s", i, mm.Title, mm.Color, sl.Attachments, brTitle, glyph, bar)
 		}
 		for ch, raw := range map[string]string{
@@ -323,5 +337,59 @@ func TestProfileRootTemplateHeading(t *testing.T) {
 				t.Fatalf("%s at %d: %s", ch, i, raw)
 			}
 		}
+	}
+	org := c.api.json(http.MethodGet, "/api/v1/organization", "", http.StatusOK)
+	if got := org["message_status_styles"].(profileJSON)["firing"].(profileJSON)["color"]; got != color {
+		t.Fatalf("stored firing color %v", got)
+	}
+}
+
+func TestBridgeStormProfileColor(t *testing.T) {
+	h := Start(t, DevProcess)
+	r := h.Replicas[0]
+	e := newBRD(t, h, r)
+	caps := fakebridge.DefaultConfig().Capabilities
+	caps.StructuredBlocks = new(true)
+	e.configure(`{"capabilities":` + mustJSON(caps) + "}")
+	e.checkEverywhere()
+	if a := putOrganization(e.api, func(m profileJSON) {
+		m["message_status_styles"].(profileJSON)["storm"].(profileJSON)["color"] = "#AbCdEf"
+	}); a.status != http.StatusOK {
+		t.Fatalf("Storm style %d %s", a.status, a.body)
+	}
+	dest := e.destination("storm", fakebridge.ChannelAlerts)
+	e.route("storm", "storm", []string{dest}, func(p profileJSON) { p["storm_threshold"] = 3 })
+	e.group("storm", "Surge")
+	for i := range 6 {
+		e.alert("storm", fmt.Sprint("s", i), fmt.Sprintf(`{"team":"storm","cluster":"s%d"}`, i), "")
+	}
+	e.notify("storm", "first notification")
+	var root string
+	eventually(t, "Bridge Storm summary", func() bool {
+		for _, m := range e.all() {
+			if m.Envelope.Kind == "storm_summary" {
+				if m.Envelope.Color != "#abcdef" || m.Envelope.Status != "storm" || !strings.Contains(m.Envelope.Title, "Storm on storm") {
+					t.Fatalf("Storm summary %+v", m.Envelope)
+				}
+				root = m.ID
+				return true
+			}
+		}
+		return false
+	})
+	advance(t, r, 61)
+	advance(t, r, 301)
+	eventually(t, "final edit on the same Bridge Storm summary", func() bool {
+		for _, m := range e.all() {
+			if m.ID == root && len(m.Edits) > 0 {
+				edit := m.Edits[len(m.Edits)-1]
+				return edit.Status == "storm" && edit.Color == "#abcdef" && strings.Contains(edit.Title, "Storm over:")
+			}
+		}
+		return false
+	})
+	org := e.api.json(http.MethodGet, "/api/v1/organization", "", http.StatusOK)
+	if color := org["message_status_styles"].(profileJSON)["storm"].(profileJSON)["color"]; color != "#AbCdEf" {
+		t.Fatalf("stored Storm color %v", color)
 	}
 }

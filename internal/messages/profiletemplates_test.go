@@ -4,6 +4,7 @@
 package messages
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -420,6 +421,37 @@ func TestProfileRepeatedLabelsOnDelivery(t *testing.T) {
 				t.Fatalf("allowed %s, block %s: %s", allowed, b.ID, raw)
 			}
 		}
+	}
+}
+
+func TestProfileLegacyRootHeading(t *testing.T) {
+	const title = "  Disk\nFull  "
+	for _, mk := range []Markup{MarkupMarkdown, MarkupHTML, MarkupMrkdwn, MarkupCommonMark} {
+		ch := channelName(mk)
+		t.Run(ch, func(t *testing.T) {
+			src := source(ColourFiring, 1)
+			src.Title = title
+			src.usePresentation(&Presentation{Legacy: true, Language: "en", Root: "body", Channels: map[string]messageprofiles.Channel{
+				ch: {Blocks: []messageprofiles.Block{{ID: "h", Kind: "heading"}, {ID: "a", Kind: "alerts"}}},
+			}})
+			r := withFake(t, &fakeQueries{group: src})
+			before := r.Root(src, mk).Message
+			a := &ProfileAttempt{src: src, results: map[templatePart]templateResult{}}
+			got, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := got.Message
+			want, data := before.StoredMessage(), m.StoredMessage()
+			if m.Body == nil || m.Body.Text != "body" || m.Heading == nil || m.Heading.Title != title || !bytes.Equal(data, want) {
+				t.Fatalf("changed historical frame: %s, want %s", data, want)
+			}
+			src.presentation.Legacy = false
+			fresh, err := r.ProfileRoot(t.Context(), nil, a, mk)
+			if err != nil || fresh.Message.Heading == nil || fresh.Message.Heading.Title != "Disk Full" {
+				t.Fatalf("new profile heading %+v: %v", fresh.Message.Heading, err)
+			}
+		})
 	}
 }
 

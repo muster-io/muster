@@ -69,7 +69,7 @@ const markerScheme = "muster-mention:"
 // no reference; a Root message of a Route's own template or of the Fallback template has none (messages.HasLayout).
 func content(m messages.Message, i Info, head []string) gen.MessageContent {
 	style := m.StatusStyle()
-	c := gen.MessageContent{Status: gen.Status(m.Colour), Color: style.Color,
+	c := gen.MessageContent{Status: gen.Status(m.Colour), Color: strings.ToLower(style.Color),
 		Emoji: style.Emoji, Buttons: buttonsOf(m, i)}
 	rest := m
 	if h := m.Heading; h != nil {

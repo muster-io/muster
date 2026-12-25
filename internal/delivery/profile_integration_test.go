@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
+	"github.com/muster-io/muster/internal/fakes/fakeserver"
 	"github.com/muster-io/muster/internal/groups"
 	"github.com/muster-io/muster/internal/ingest"
 	keydb "github.com/muster-io/muster/internal/keyring/dbgen"
@@ -278,25 +280,83 @@ func TestIntegrationBridgeProfileProjection(t *testing.T) {
 	})
 }
 
+func profileBridgeDestination(t *testing.T, l *live) int64 {
+	t.Helper()
+	conn, dest := l.bridgeDestination(t)
+	l.attach(t, dest)
+	l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"structured_blocks":true},"limits":{"max_body_length":4000}}',
+		bridge_info_read_at=$1 WHERE org_id=$2 AND id=$3`, l.business.Now(), l.orgID, conn)
+	l.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
+		pin, _, err := groups.ReadPresentation(ctx, tx, l.orgID, id)
+		return pin, err
+	})
+	l.groups = groups.New(groups.Config{OrgID: l.orgID, Store: groups.NewStore(l.d.Pool), Business: l.business, Real: l.real,
+		Log: l.logger, Audit: audit.NewWriter(l.logger, l.business), CapturePresentations: true})
+	l.sink = ingest.Chain(routing.NewRouter(l.orgID), l.groups)
+	l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business,
+		Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
+	l.groups.SetRerender(l.svc.Enqueue)
+	return conn
+}
+
+// A single claim reserves both edits. The second lease is released by
+// the standalone reschedule while the first records the Bridge's 429.
+func TestIntegrationBridgeProfileWindowBatch(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		l := newProfileQueue(t, s)
+		conn := profileBridgeDestination(t, l)
+		finishProfileBackfill(t, l)
+		if active, err := l.groups.ActivatePresentations(t.Context(), "r1"); err != nil || !active {
+			t.Fatalf("activation: %v %v", active, err)
+		}
+		l.a.Batch, l.a.Concurrency = 2, 1
+		f, _ := profileWindowBridge(t, l.a, conn)
+		l.fire(t, "one", "One/a")
+		l.fire(t, "two", "Two/a")
+		l.round(t, l.a)
+		if len(f.Messages()) != 2 || l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1
+			AND state='delivered' AND desired_payload ? '_profile' AND publications=1`, l.orgID) != 2 {
+			t.Fatalf("expected two published profile Roots: %+v", f.Requests())
+		}
+		l.business.Advance(bridge.DefaultInfoMaxAge)
+		l.ack(t, l.group(t, "One"))
+		l.ack(t, l.group(t, "Two"))
+		f.ResetRequests()
+		if err := f.SetFault(fakeserver.Fault{Path: "/v1/info", Times: 1, Status: http.StatusTooManyRequests,
+			RetryAfterSeconds: 7, ContentType: "application/problem+json", Body: `{"class":"rate_limited","scope":"channel"}`}); err != nil {
+			t.Fatal(err)
+		}
+		due := l.business.Now().Add(7*time.Second + delivery.TokenMargin)
+		for _, at := range []time.Time{l.business.Now(), due.Add(-time.Millisecond)} {
+			l.business.Set(at)
+			l.round(t, l.a)
+			if n := l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='pending' AND attempts=0
+				AND lease_owner IS NULL AND lease_until IS NULL AND next_attempt_at=$2`, l.orgID, due); n != 2 ||
+				strings.Contains(l.log.String(), "delivery_work_failed") {
+				t.Fatalf("%d edits released until %v: %s", n, due, l.log)
+			}
+			if req := f.Requests(); len(req) != 1 || req[0].Method != http.MethodGet || req[0].Path != "/v1/info" {
+				t.Fatalf("unexpected requests before retry: %+v", req)
+			}
+		}
+		l.business.Set(due)
+		l.round(t, l.a)
+		req := f.Requests()
+		if len(req) != 4 || req[1].Method != http.MethodGet || req[1].Path != "/v1/info" ||
+			req[2].Method != http.MethodPatch || req[3].Method != http.MethodPatch || req[2].Path == req[3].Path ||
+			l.count(t, `SELECT count(*) FROM deliveries WHERE org_id=$1 AND state='delivered'
+				AND desired_version=actual_version AND publications=1`, l.orgID) != 2 {
+			t.Fatalf("expected one refresh and two edits at %v: %+v", due, req)
+		}
+	})
+}
+
 // Only the second group is created after activation. Both pending
 // republications are handled by a fresh worker with the same capabilities.
 func TestIntegrationProfileCompactPointer(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx, l := t.Context(), newProfileQueue(t, s)
-		conn, dest := l.bridgeDestination(t)
-		l.attach(t, dest)
-		l.exec(t, `UPDATE connections SET bridge_info='{"capabilities":{"structured_blocks":true},"limits":{"max_body_length":4000}}',
-			bridge_info_read_at=$1 WHERE org_id=$2 AND id=$3`, l.business.Now(), l.orgID, conn)
-		l.renderer.SetPinnedPresentations(func(ctx context.Context, tx messages.DBTX, id int64) (*messages.Presentation, error) {
-			pin, _, err := groups.ReadPresentation(ctx, tx, l.orgID, id)
-			return pin, err
-		})
-		l.groups = groups.New(groups.Config{OrgID: l.orgID, Store: groups.NewStore(l.d.Pool), Business: l.business, Real: l.real,
-			Log: l.logger, Audit: audit.NewWriter(l.logger, l.business), CapturePresentations: true})
-		l.sink = ingest.Chain(routing.NewRouter(l.orgID), l.groups)
-		l.svc = delivery.New(delivery.Config{OrgID: l.orgID, Store: delivery.NewStore(l.d.Pool, l.d.Pool), Business: l.business,
-			Log: l.logger, Renderer: delivery.MessageRenderer{Renderer: l.renderer}, ProfileTarget: bridge.DeliveryProfileRequest})
-		l.groups.SetRerender(l.svc.Enqueue)
+		profileBridgeDestination(t, l)
 		l.a.Adapters[delivery.TypeBridge] = windowed(l.rec)
 		for _, name := range []string{"Legacy", "Compact"} {
 			compact := name == "Compact"

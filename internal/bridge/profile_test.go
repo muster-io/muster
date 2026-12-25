@@ -410,6 +410,43 @@ func TestBridgeProfileFlags(t *testing.T) {
 	}
 }
 
+// A successful Root template and a Storm summary use content directly,
+// even when the bridge supports structured blocks.
+func TestBridgeProfileEnvelopeColor(t *testing.T) {
+	const color = "#AbCdEf"
+	style := messageprofiles.StatusStyle{Color: color}
+	root := rootMessage(t, messages.ColourFiring)
+	root.Heading.HideNumber = true
+	root.Body = &messages.Body{Text: "Template body", Markup: messages.MarkupCommonMark}
+	for _, m := range []messages.Message{root, stormMessage()} {
+		m.StatusStyles = &messageprofiles.Styles{Firing: style, Storm: style}
+		for _, blocks := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/blocks=%t", m.Colour, blocks), func(t *testing.T) {
+				e := newAdapterEnv(t, profileFlags(blocks, false))
+				c := call(groups.Loud, "post")
+				post := e.adapter.Publish(t.Context(), c, m)
+				if post.Kind != delivery.OutcomeOK {
+					t.Fatalf("publish %+v", post)
+				}
+				if out := e.adapter.Update(t.Context(), c, post.MessageID, m); out.Kind != delivery.OutcomeOK {
+					t.Fatalf("edit %+v", out)
+				}
+				for method, schema := range map[string]string{"post": "MessageInput", "edit": "MessageContent"} {
+					req := e.bridge.requests(method)
+					if len(req) != 1 {
+						t.Fatalf("%s requests %+v", method, req)
+					}
+					obj := decode(t, req[0])
+					if err := bridgeSchema(t, schema).VisitJSON(obj); err != nil || obj["color"] != "#abcdef" ||
+						obj["status"] != m.Colour || m.StatusStyle().Color != color {
+						t.Errorf("%s: %s, %v", schema, req[0].Body, err)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestBridgeReplyEditBinding(t *testing.T) {
 	e := newAdapterEnv(t, profileFlags(true, true))
 	c := call(groups.Loud, "request")

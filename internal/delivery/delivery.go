@@ -575,6 +575,12 @@ type poolQueries struct {
 	begin db.Beginner
 }
 
+func (s poolQueries) RescheduleDelivery(ctx context.Context, arg dbgen.RescheduleDeliveryParams) error {
+	return db.Write(ctx, s.begin, func(tx pgx.Tx) error {
+		return dbgen.New(tx).RescheduleDelivery(ctx, arg)
+	})
+}
+
 func (s poolQueries) RenewHeldDeliveryLease(ctx context.Context, arg dbgen.RenewHeldDeliveryLeaseParams) (int64, error) {
 	return db.WriteOne(ctx, s.begin, func(tx pgx.Tx) (int64, error) {
 		return dbgen.New(tx).RenewHeldDeliveryLease(ctx, arg)

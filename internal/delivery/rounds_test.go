@@ -157,7 +157,7 @@ func TestReplyWithinOneBatchOfABacklog(t *testing.T) {
 	t.Run("Bridge profiles with a held Connection", func(t *testing.T) {
 		const n = 1000
 		e, other, _ := backlog(t, n, 1)
-		f, _ := profileWindowBridge(t, e.env)
+		f, _ := profileWindowBridge(t, e.w, connID)
 		e.db.dests[destMM].typ = delivery.TypeBridge
 		payload := profileWindowRoot("annotated")
 		for _, d := range e.db.deliveries[:n] {
@@ -3570,7 +3570,7 @@ func (p *profileWindowTargets) StoreInfo(_ context.Context, _ bridge.Conn, _, ne
 	return true, nil
 }
 
-func profileWindowBridge(t *testing.T, e *env) (*fakebridge.Fake, *profileWindowTargets) {
+func profileWindowBridge(t *testing.T, w *delivery.Worker, connection int64) (*fakebridge.Fake, *profileWindowTargets) {
 	t.Helper()
 	f := fakebridge.New()
 	if err := f.Start(t.Context(), "127.0.0.1:0"); err != nil {
@@ -3581,14 +3581,15 @@ func profileWindowBridge(t *testing.T, e *env) (*fakebridge.Fake, *profileWindow
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: e.real, Log: e.w.Log},
-		bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: e.business})
+	clocks := w.Lease.Clocks
+	client, err := bridge.NewClient(bridge.Network{Policy: outbound.StaticPolicy(policy), Real: clocks.Real, Log: w.Log},
+		bridge.Settings{BaseURL: f.URL(), Token: fakebridge.Token, Business: clocks.Business})
 	if err != nil {
 		t.Fatal(err)
 	}
-	targets := &profileWindowTargets{conn: bridge.Conn{ID: connID, Version: 1, Client: client}}
-	targets.cache = bridge.NewInfoCache(targets, e.business, 0, e.w.Log)
-	e.w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
+	targets := &profileWindowTargets{conn: bridge.Conn{ID: connection, Version: 1, Client: client}}
+	targets.cache = bridge.NewInfoCache(targets, clocks.Business, 0, w.Log)
+	w.Adapters[delivery.TypeBridge] = &bridge.Adapter{Targets: targets}
 	return f, targets
 }
 
@@ -3606,7 +3607,7 @@ func TestBridgeProfileWindowBatch(t *testing.T) {
 	for _, batch := range []int32{1, 2} {
 		t.Run(fmt.Sprintf("batch %d", batch), func(t *testing.T) {
 			e, _, _ := backlog(t, 2, batch)
-			f, _ := profileWindowBridge(t, e.env)
+			f, _ := profileWindowBridge(t, e.w, connID)
 			e.db.dests[destMM].typ = delivery.TypeBridge
 			e.db.buckets[bucketKey{"destination", destMM}] = &fakeBucket{tokens: 5, refilled: e.business.Now()}
 			for _, d := range e.db.deliveries[:2] {
@@ -3647,7 +3648,7 @@ func TestBridgeProfileWindowRefresh(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, d, _ := pendingBridge(t)
-			f, targets := profileWindowBridge(t, e)
+			f, targets := profileWindowBridge(t, e.w, connID)
 			d.payload = profileWindowRoot("a")
 			e.round(t)
 			if d.state != "delivered" || d.messageID == nil || *d.messageID != "m1" || len(f.Messages()) != 1 ||

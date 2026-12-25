@@ -460,7 +460,10 @@ func (r *Renderer) profileRootFrame(ctx context.Context, db DBTX, a *ProfileAtte
 		m.Heading.HideNumber = heading.Settings["show_number"] == false
 	}
 	if heading.Settings["template"] == nil {
-		applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		// The historical frame already contains the original title, including whitespace.
+		if !p.Legacy {
+			applyHeader(m, profileHeader(*m, heading.Settings, m.Heading.Title))
+		}
 		return nil
 	}
 	data, err := r.loadProfileData(ctx, r.q(db), src, ch.Blocks, p.Exclusions)

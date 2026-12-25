@@ -333,7 +333,7 @@ func (b heldBeginner) Begin(context.Context) (pgx.Tx, error) {
 	return heldTx{}, nil
 }
 
-// The copy wake, renewals and retention deletes can all execute on the
+// Rescheduling, the copy wake, renewals and retention deletes can run on the
 // pool. Each needs its own short transaction unless a caller holds one.
 func TestProfilePoolWrites(t *testing.T) {
 	ctx := t.Context()
@@ -341,17 +341,18 @@ func TestProfilePoolWrites(t *testing.T) {
 	pool := struct{ dbgen.DBTX }{heldTx{}}
 	store := NewStore(heldBeginner{began: func() { begins++ }}, pool)
 	writes := func(q queries) error {
+		reschedule := q.RescheduleDelivery(ctx, dbgen.RescheduleDeliveryParams{})
 		_, wake := q.WakeCopyReplies(ctx, dbgen.WakeCopyRepliesParams{})
 		_, root := q.RenewHeldDeliveryLease(ctx, dbgen.RenewHeldDeliveryLeaseParams{})
 		_, reply := q.RenewHeldReplyLease(ctx, dbgen.RenewHeldReplyLeaseParams{})
 		_, pruneRoots := q.DeleteExpiredDeliveries(ctx, dbgen.DeleteExpiredDeliveriesParams{})
 		_, pruneReplies := q.DeleteExpiredReplies(ctx, dbgen.DeleteExpiredRepliesParams{})
-		return errors.Join(wake, root, reply, pruneRoots, pruneReplies)
+		return errors.Join(reschedule, wake, root, reply, pruneRoots, pruneReplies)
 	}
-	if err := writes(store.q()); err != nil || begins != 5 {
+	if err := writes(store.q()); err != nil || begins != 6 {
 		t.Fatalf("expected one transaction per standalone write, got %d: %v", begins, err)
 	}
-	if err := store.inTx(ctx, writes); err != nil || begins != 6 {
+	if err := store.inTx(ctx, writes); err != nil || begins != 7 {
 		t.Fatalf("expected one surrounding transaction, got %d total: %v", begins, err)
 	}
 }
