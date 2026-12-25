@@ -686,6 +686,12 @@ INFO · fields: `created`, `dropped` · C-02
 
 Partition maintenance created the partitions Muster will need (daily for Stored Snapshots and their bodies, monthly for Timeline entries, delivery events and the Audit log) or dropped partitions whose whole range is older than their retention period; the fields list the partitions by name.
 
+### `presentation_backfill_failed`
+
+WARN · no fields · C-44
+
+An Alert Group presentation batch failed. A replica retries from the last committed checkpoint.
+
 ### `process_started`
 
 INFO · fields: `version`, `commit` · C-02

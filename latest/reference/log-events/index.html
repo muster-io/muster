@@ -4218,6 +4218,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#presentation_backfill_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>presentation_backfill_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#process_started" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -6159,6 +6170,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#presentation_backfill_failed" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        <code>presentation_backfill_failed</code>
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#process_started" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -7031,6 +7053,9 @@ the event.</p>
 <h3 id="partitions_maintained"><code>partitions_maintained</code><a class="headerlink" href="#partitions_maintained" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>created</code>, <code>dropped</code> · C-02</p>
 <p>Partition maintenance created the partitions Muster will need (daily for Stored Snapshots and their bodies, monthly for Timeline entries, delivery events and the Audit log) or dropped partitions whose whole range is older than their retention period; the fields list the partitions by name.</p>
+<h3 id="presentation_backfill_failed"><code>presentation_backfill_failed</code><a class="headerlink" href="#presentation_backfill_failed" title="Permanent link">&para;</a></h3>
+<p>WARN · no fields · C-44</p>
+<p>An Alert Group presentation batch failed. A replica retries from the last committed checkpoint.</p>
 <h3 id="process_started"><code>process_started</code><a class="headerlink" href="#process_started" title="Permanent link">&para;</a></h3>
 <p>INFO · fields: <code>version</code>, <code>commit</code> · C-02</p>
 <p>The server process started, with the version and commit of the binary.</p>
