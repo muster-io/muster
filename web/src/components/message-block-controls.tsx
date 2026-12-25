@@ -3,7 +3,7 @@
 
 import type { TFunction } from "i18next";
 import { PinIcon, Undo2Icon } from "lucide-react";
-import { createContext, type ReactNode, useContext, useId } from "react";
+import { createContext, type ReactNode, useContext, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { BlockSource, MessageBlock, ProfileLayer, ProfileSources } from "../api/gen/model";
@@ -37,6 +37,30 @@ export function useControls() {
   const context = useContext(Controls);
   if (!context) throw new Error("Missing Message block controls");
   return context;
+}
+
+// An error can expose a hidden setting. The first valid character clears
+// the error, but the user may still be typing the rest of the value.
+export function ConditionalOptions({
+  show,
+  invalid,
+  children,
+}: {
+  show: boolean;
+  invalid: boolean;
+  children: ReactNode;
+}) {
+  const [editing, setEditing] = useState(false);
+  if (!show && !invalid && !editing) return null;
+  return (
+    <div
+      className="contents"
+      onFocus={({ target }) => setEditing(!show && target.getAttribute("aria-invalid") === "true")}
+      onBlur={() => setEditing(false)}
+    >
+      {children}
+    </div>
+  );
 }
 
 interface InputProps {

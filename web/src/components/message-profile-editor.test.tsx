@@ -205,14 +205,15 @@ test("a channel edit without preview saves only the changed map and keeps the ot
   expect(calls.some((call) => call.path === preview)).toBe(false);
 });
 
-for (const owner of ["profile", "route"]) {
+for (const owner of ["profile", "route", "profile with preview Route"]) {
   test.each([
-    { key: "order", thread: false, hidden: false },
-    { key: "resolved_order", thread: false, hidden: false },
-    { key: "order", thread: true, hidden: false },
-    { key: "resolved_order", thread: true, hidden: false },
-    { key: "order", thread: false, hidden: true },
-    { key: "resolved_order", thread: false, hidden: true },
+    { key: "order", thread: false, hidden: "none" },
+    { key: "resolved_order", thread: false, hidden: "none" },
+    { key: "order", thread: true, hidden: "none" },
+    { key: "resolved_order", thread: true, hidden: "none" },
+    { key: "order", thread: false, hidden: "block" },
+    { key: "resolved_order", thread: false, hidden: "block" },
+    { key: "resolved_order", thread: false, hidden: "block and resolved" },
   ])(
     owner + " review returns a missing $key label to Telegram (Thread $thread, hidden $hidden)",
     async ({ key, thread, hidden }) => {
@@ -221,10 +222,19 @@ for (const owner of ["profile", "route"]) {
         owner === "route"
           ? { ...opsRoute, message_profile: { profile_id: profile.id } }
           : undefined;
+      const context = {
+        ...opsRoute,
+        message_profile: {
+          profile_id: profile.id,
+          route_override: { thread: { [key]: "identifier" } },
+        },
+      };
+      const withContext = owner === "profile with preview Route";
       const settings = {
         [key]: "label",
         [key + "_label"]: "pod",
-        ...(hidden && { enabled: false }),
+        ...(hidden !== "none" && { enabled: false }),
+        ...(hidden === "block and resolved" && { show_resolved: false }),
       };
       const telegram = thread ? { thread: settings } : { changes: [{ id: alerts, settings }] };
       const document = { ...profile.document, profile_channels: { telegram } };
@@ -233,12 +243,16 @@ for (const owner of ["profile", "route"]) {
         ? { ...route, message_profile: { ...route.message_profile, ...assignment } }
         : { ...profile, document };
       await show({
-        permissions: editors,
+        permissions: withContext ? testers : editors,
         profile,
         route,
-        respond: (_path, method) =>
-          method === "PUT" ? reply(200, { ...saved, etag: '"8"' }) : undefined,
+        respond: (path, method) => {
+          if (withContext && path === routes) return reply(200, { items: [context] });
+          if (withContext && path === routeUrl) return reply(200, context);
+          return method === "PUT" ? reply(200, { ...saved, etag: '"8"' }) : undefined;
+        },
       });
+      if (withContext) await page.getByLabelText("Preview on Route").selectOptions(context.id);
       const layer = page.getByLabelText("Settings layer");
       const channel = page.getByLabelText("Channel", { exact: true });
       const message = page.getByLabelText("Message", { exact: true });
@@ -251,7 +265,9 @@ for (const owner of ["profile", "route"]) {
         key === "order" ? "Sort firing Alerts by label" : "Sort resolved Alerts by label";
       const panel = page.getByTestId(thread ? "thread-settings" : "block-properties");
       await panel.getByLabelText(order, { exact: true }).selectOptions("label");
-      if (hidden) await property("Show block").selectOptions("no");
+      if (hidden === "block and resolved")
+        await property("Include resolved Alerts").selectOptions("no");
+      if (hidden !== "none") await property("Show block").selectOptions("no");
       await expect.element(save()).toBeDisabled();
       await channel.selectOptions("mattermost");
       await expect.element(panel.getByLabelText(label, { exact: true })).not.toBeInTheDocument();
@@ -266,7 +282,18 @@ for (const owner of ["profile", "route"]) {
       await expect.element(input).toHaveFocus();
       await expect.element(input).toHaveAttribute("aria-invalid", "true");
       expect(writes()).toEqual([]);
-      await input.fill("pod");
+      for (const letter of "pod") {
+        await userEvent.keyboard(letter);
+        await expect.element(input).toHaveFocus();
+      }
+      await expect.element(input).toHaveValue("pod");
+      await expect.element(input).toHaveAttribute("aria-invalid", "false");
+      if (withContext)
+        await expect.element(page.getByLabelText("Preview on Route")).toHaveValue(context.id);
+      if (hidden !== "none") {
+        await page.getByText("Unsaved changes").click();
+        await expect.element(input).not.toBeInTheDocument();
+      }
       await save().click();
       await expect.element(page.getByText("Saved.")).toBeVisible();
       expect(writes()).toHaveLength(1);

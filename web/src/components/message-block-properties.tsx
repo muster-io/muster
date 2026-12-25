@@ -7,7 +7,14 @@ import { useTranslation } from "react-i18next";
 import { movable } from "../lib/message-profile-state";
 import { blockName } from "../lib/message-profiles";
 import { MessageAlertOptions } from "./message-alert-options";
-import { type BlockControls, Choice, Controls, Flag, useControls } from "./message-block-controls";
+import {
+  type BlockControls,
+  Choice,
+  ConditionalOptions,
+  Controls,
+  Flag,
+  useControls,
+} from "./message-block-controls";
 import { sourceName } from "../lib/message-profile-validation";
 import { MessageBlockFields } from "./message-block-fields";
 import { MessageHeadingOptions } from "./message-heading-options";
@@ -102,7 +109,9 @@ export function MessageBlockProperties({
               help={kind === "buttons" ? t("blockOptions.buttonsHelp") : undefined}
             />
           )}
-          {(visible || issue) && <BlockOptions />}
+          <ConditionalOptions show={visible} invalid={!!issue}>
+            <BlockOptions />
+          </ConditionalOptions>
           {visible && <Priority />}
           {!visible &&
             preview &&

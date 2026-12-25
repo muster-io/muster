@@ -11,6 +11,8 @@ files_touched:
   - web/src/components/message-profile-editor.test.tsx
   - web/src/components/message-block-actions.tsx
   - web/src/components/message-block-controls.tsx
+  - web/src/components/message-block-properties.tsx
+  - web/src/components/message-alert-options.tsx
   - web/src/components/message-profile-sample.tsx
   - web/src/components/message-profile-preview.tsx
   - web/src/components/message-profile-preview.test.tsx
@@ -87,6 +89,7 @@ None.
 
 ## Notes
 
+- The block properties panel and Alerts options both hide settings. Keep a focused sort key visible until focus leaves the field, even when the first character clears the error. Follow the source of the sort order in the layer being checked, including when a Route selected for preview overrides it in the Thread.
 - S-279 supplies the shared option controls, provenance and validation. Reuse its editor and the existing Route link to keep one draft and avoid resubmitting the whole Route form. The layer helpers handle ordering and sparse writes. The sample and preview components distinguish Thread requests from Root tests. Separate the comparison and transfer helpers and live fixtures because creating, assigning and disabling a slot have independent results and versions.
 - Cover the rendered preview directly because Mattermost and Bridge without a Destination supply extra Ack Timeout links in a separate section. A native Bridge payload already includes those links in the output.
 - The browser check must cover an allowed user and the corresponding unavailable action. Preserve unsaved input on a failed request.

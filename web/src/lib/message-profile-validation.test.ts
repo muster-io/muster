@@ -67,12 +67,14 @@ test.each(["order", "resolved_order"])(
       ...expected,
       source: "profile",
       thread: true,
+      inheritedOrder: false,
     });
     const local = { thread: sort };
     expect(draftIssue({ document, local }, opsRoute, "route")).toMatchObject({
       ...expected,
       source: "route",
       thread: true,
+      inheritedOrder: false,
     });
     const hidden = { blocks: [list({ enabled: false, ...sort })] };
     const format = { thread: { format: "d" } };
@@ -80,6 +82,17 @@ test.each(["order", "resolved_order"])(
       ...expected,
       source: "profile",
       thread: true,
+      inheritedOrder: true,
+    });
+    const telegram = { changes: [{ id, settings: { enabled: false, ...sort } }] };
+    const profile = { ...document, profile_channels: { telegram } };
+    const preview = { thread: { [key]: "identifier" } };
+    expect(draftIssue({ document: profile, local: preview }, opsRoute)).toMatchObject({
+      ...expected,
+      source: "profile_channel",
+      channel: "telegram",
+      thread: true,
+      inheritedOrder: true,
     });
   },
 );

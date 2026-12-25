@@ -269,12 +269,15 @@ function Editor({
     issue &&
     (effective.blocks.find((item) => item.id === issue.id) ??
       structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
-  const threadSources = issue?.thread
-    ? threadStyle(active, invalidBlock, view, issue.channel).sources
-    : undefined;
-  const threadOrigin = issue && threadSources?.[issue.controlledBy ?? issue.field];
+  const threadOrigin =
+    issue?.thread && !issue.controlledBy
+      ? threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field]
+      : undefined;
   const reviewThread =
-    issue?.thread && ((!issue.controlledBy && !!sample.event) || !!threadOrigin || !invalidBlock);
+    issue?.thread &&
+    (issue.controlledBy
+      ? !issue.inheritedOrder
+      : !!sample.event || !!threadOrigin || !invalidBlock);
   // A missing key must not open an extra input on an unrelated layer.
   const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
   const fieldIssue =

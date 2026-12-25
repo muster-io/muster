@@ -28,6 +28,7 @@ export interface BlockIssue {
   field: string;
   // A missing sort key belongs to the layer that selected label ordering.
   controlledBy?: "order" | "resolved_order";
+  inheritedOrder?: boolean;
   code: string;
   channel?: Channel;
   source?: ProfileLayer;
@@ -315,7 +316,10 @@ function scopeIssue(
     kind: "alerts",
     settings,
   });
-  if (issue)
+  if (issue) {
+    // A Route selected for preview may override the order after this
+    // profile layer. Keep the source from the scope that failed validation.
+    const threadOrder = issue.controlledBy && thread.sources[issue.controlledBy];
     return {
       ...issue,
       id,
@@ -324,11 +328,13 @@ function scopeIssue(
           ? alertCorrection(issue.field, source, owner, thread.sources)
           : issue.field,
       thread: true,
+      ...(issue.controlledBy && { inheritedOrder: !threadOrder }),
       channel,
       source: issue.controlledBy
-        ? (thread.sources[issue.controlledBy] ?? source?.settings[issue.controlledBy])
+        ? (threadOrder ?? source?.settings[issue.controlledBy])
         : (thread.sources[issue.field] ?? thread.sources.format ?? source?.settings[issue.field]),
     };
+  }
   if (settings.enabled === false || settings.format !== "a") return undefined;
   const field = compactConflict(settings);
   if (!field) return undefined;
