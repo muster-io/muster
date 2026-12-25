@@ -27,7 +27,9 @@ export interface EditorDraft {
 export interface Sample {
   channel: Channel;
   language: Language;
-  destinationId: string;
+  // An empty string previews without a Destination. Null requires a new choice.
+  destinationId: string | null;
+  destinationEtag?: string;
   groupId: string;
 }
 
@@ -61,7 +63,10 @@ export function rootDraft(
     }),
     channel: sample.channel,
     language: sample.language,
-    ...(sample.destinationId && { destination_id: sample.destinationId }),
+    ...(sample.destinationId && {
+      destination_id: sample.destinationId,
+      destination_etag: sample.destinationEtag,
+    }),
     ...(sample.groupId && { alert_group_id: sample.groupId }),
   };
 }

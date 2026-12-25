@@ -4,6 +4,7 @@
 import { hashKey, onlineManager, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
 
+import { getDestination } from "../api/gen/endpoints/destinations/destinations";
 import {
   getGetMessageProfileQueryKey,
   getListMessageProfilesQueryKey,
@@ -17,8 +18,8 @@ import {
   getRoute,
   updateRoute,
 } from "../api/gen/endpoints/routes/routes";
-import type { MessageProfile, Route } from "../api/gen/model";
-import { ApiError } from "./api";
+import type { MessageProfile, MessageProfileDraft, Route } from "../api/gen/model";
+import { ApiError, isApiError, isStale } from "./api";
 import { type EditorDraft, assignedProfile, routeOrderInput } from "./message-profile-state";
 
 export interface Parents {
@@ -29,6 +30,49 @@ export interface Parents {
 }
 
 export class ProfileOffline extends Error {}
+export class DestinationChanged extends Error {}
+
+// A Route keeps its ETag when a Destination changes address. Check the choice
+// at the click and still send its original ETag to cover changes during POST.
+export async function checkDestination(draft: MessageProfileDraft, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (!draft.destination_id || !draft.destination_etag) throw new DestinationChanged();
+  try {
+    const current = await getDestination(draft.destination_id, { signal });
+    signal.throwIfAborted();
+    if (
+      current.id !== draft.destination_id ||
+      current.etag !== draft.destination_etag ||
+      current.type !== draft.channel
+    ) {
+      throw new DestinationChanged();
+    }
+  } catch (error) {
+    if (isApiError(error) && [403, 404].includes(error.status)) throw new DestinationChanged();
+    throw error;
+  }
+}
+
+// A 412 can refer to any parent. Recheck just the Destination to distinguish
+// a stale choice from a profile or Route conflict without replaying the POST.
+export async function draftResponse<T>(
+  draft: MessageProfileDraft,
+  signal: AbortSignal,
+  response: Promise<T>,
+) {
+  try {
+    return await response;
+  } catch (error) {
+    if (draft.destination_id && isStale(error)) await checkDestination(draft, signal);
+    if (
+      isApiError(error) &&
+      error.errors?.some((e) => e.code === "unknown_id" && e.pointer.endsWith("/destination_id"))
+    ) {
+      throw new DestinationChanged();
+    }
+    throw error;
+  }
+}
 
 // Capture the lifetime at the click, before TanStack enters mutationFn.
 // A test belongs to one sample and a save to one mounted, writable editor.

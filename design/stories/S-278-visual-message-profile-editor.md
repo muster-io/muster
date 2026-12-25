@@ -7,6 +7,11 @@ layer: L2
 depends_on: [S-276, S-277, S-218]
 covers: [C-44.FR-24, C-44.FR-30, C-44.FR-34, C-44.AC-24]
 files_touched:
+  - api/openapi.yaml
+  - api/README.md
+  - internal/api/messageprofiles.go
+  - internal/api/messageprofiles_test.go
+  - internal/api/destinations_test.go
   - web/src/components/message-profile-list.tsx
   - web/src/components/message-profile-list.test.tsx
   - web/src/components/message-profile-editor.tsx
@@ -59,8 +64,9 @@ issue: 1007
 ## Contracts
 
 - [C-44](../prd/l2/C-44-message-profiles.md) · C-44.FR-24, C-44.FR-30, C-44.FR-34, C-44.AC-24.
-- `getMe`, `listMessageProfiles`, `getMessageProfile`, `updateMessageProfile`, `listRoutes`, `getRoute`, `updateRoute`, `listAlertGroups`, `listDestinations`, `previewMessageProfile`, `testDestination`, `/message-profiles/{profile_id}`, `/routes/{route_id}/message-layout`.
+- `getMe`, `listMessageProfiles`, `getMessageProfile`, `updateMessageProfile`, `listRoutes`, `getRoute`, `updateRoute`, `listAlertGroups`, `listDestinations`, `getDestination`, `previewMessageProfile`, `testDestination`, `/message-profiles/{profile_id}`, `/routes/{route_id}/message-layout`.
 - The original Route address keeps C-38. Open the same address with `?profile=true` from the Route or its layout to edit the local order. On the catalogue page preview an assigned Route without changing where the profile order saves. Both views identify the edited layer and the layers of the effective preview.
+- A Destination can change channel after the browser's last read without changing the Route ETag. Add optional `destination_etag` to `MessageProfileDraft`. The editor sends it for both preview and test. Check it against the resolved Destination before rendering and keep the existing checks before dispatch. Older requests that omit the field remain valid.
 - Use `Me.message_profiles_ready` plus each applicable Permission. Resolve a null assignment from the catalogue default. An omitted Route presentation is unavailable. A Route ID supplies context and a validator only. Send the document, both applicable ETags, existing sparse layers, and the same sample, channel, language and Destination for preview and test. A test sends only `profile_draft` for a Root message without event fields.
 - Use the generated API client, translated text in both locales, accessible controls and the existing query and form conventions.
 
@@ -81,6 +87,8 @@ Use Playwright against `muster dev` in English and Russian at 1280 px and 360 px
 5. Reuse the Compact delivery checks from [S-276](S-276-activate-message-profile-delivery.md) in `route-message-layout.spec.ts`. Update only the English and Russian fields hint assertions to explain both the block order in a Message profile and the attachment grid. Run `TestRouteMessageLayoutRender` on its existing `legacyLayouts` fixture to verify the original field grid, order, limits and Quiet edits before activation.
 6. With a different order in a channel or the preview Route, compare the visible editable order, keyboard and pointer moves, preview and PUT. Keep channel-only IDs out of the common order. A move followed by an independent reset on a clean inheritor leaves nothing to save. Check literal Custom text, quoted labels, underscores and resolved lines beside firing ones in all four formats. Open both save targets with unbroken 90-character names at 360 px in both languages.
 7. Set the query client's online manager offline before clicking each action, change the sample or leave the editor, then reconnect. No discarded test or save may be queued for reconnect. Check that a fresh click online sends once.
+8. With and without a Route, change the chosen Destination's name and channel in a second session while its ID and the Route ETag stay the same. Recheck the selected Destination ETag immediately before a test. A changed Destination clears the choice, preview and result. Check that the fake receives nothing until a new choice, preview and explicit send.
+9. Check Telegram expandable quotes with nested bold and inert links on two struck lines. In Mattermost and Bridge distinguish underscore emphasis from literal and escaped underscores. Check the accessible descriptions of four Custom text occurrences in both languages.
 
 **Failure checks.** Viewing never sends or saves. Separate profile, Route, preview, sample, Link rule and Destination permissions. Exercise absent readiness, absent presentation and unsupported operations. Keep the draft on a failed write or stale parent, including a second session changing the Organization default without changing the old profile or the inheriting Route ETag. Recheck parents before testing and saving. Never automatically replay a write or confirm dependent effects.
 

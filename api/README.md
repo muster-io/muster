@@ -246,6 +246,8 @@ keeps its existing sample selection, permissions and `message_layout`.
 
 Use a saved `profile_id`, an unsaved `document` or both. Send the saved `profile_etag` when replacing its
 common blocks. Pass `route_etag` with `route_id` to check the Route revision. Stale validators return 412.
+When selecting a Destination, pass its quoted `etag` from the list or individual read as
+`destination_etag` alongside `destination_id`. A preview with this validator alone returns 422.
 For example, this draft changes the Telegram limit twice without changing a Route.
 
 ```json
@@ -314,6 +316,10 @@ requires `source` rejects this request without posting. The original `source` fo
 and Bridge. A Slack test posts one Quiet Root message to the checked channel.
 For Telegram the test posts once to the checked channel. Its automatic
 copy in the linked discussion group is not a second test. An unavailable adapter returns 501.
+
+Keep the same `destination_etag` in `profile_draft` from preview through test. The test checks it
+against the Destination in the path. A mismatch returns 412 without sending. Select the current
+Destination and preview again before sending a new test. The validator is optional for older clients.
 
 In addition to `destinations:test`, provide `destinations:read`, `templates:preview` and every read permission
 the preview needs. If present, the draft Destination must match the path and a selected Route must use it.

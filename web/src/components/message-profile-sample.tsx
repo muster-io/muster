@@ -2,6 +2,7 @@
 // Copyright The Muster Authors
 
 import { useQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useListAlertGroups } from "../api/gen/endpoints/alert-groups/alert-groups";
@@ -48,23 +49,31 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
     },
     { query: { enabled: groupsAllowed, retry: false } },
   );
+  // Route references have no Destination ETag. Use the same versioned
+  // choices for a profile on its own and for a Route's allowed targets.
   const targets = useQuery({
-    queryKey: [...getListDestinationsQueryKey(), "profile-editor"],
+    queryKey: [...getListDestinationsQueryKey(), "profile-editor", route?.id],
     queryFn: ({ signal }) =>
-      allPages((cursor) => listDestinations({ limit: 500, cursor }, { signal })),
-    enabled: targetsAllowed && !route,
+      allPages((cursor) => listDestinations({ limit: 500, route: route?.id, cursor }, { signal })),
+    enabled: targetsAllowed,
     retry: false,
   });
+  const { refetch } = targets;
+  useEffect(() => {
+    if (targetsAllowed && sample.destinationId === null) void refetch();
+  }, [sample.destinationId, targetsAllowed, refetch]);
   const groups = groupsAllowed
     ? (profileReadData(recent)?.items ?? []).filter((g) => keepsDetails(g, undefined))
     : [];
-  const choices = route ? route.destinations : profileReadData(targets)?.items;
+  const choices = profileReadData(targets)?.items;
   const destinations = targetsAllowed
-    ? (choices ?? []).filter((target) => target.type === sample.channel)
+    ? (choices ?? []).filter((target) => target.type === sample.channel && target.etag)
     : [];
-  const destination = destinations.find((target) => target.id === sample.destinationId);
+  const destination = destinations.find(
+    (target) => target.id === sample.destinationId && target.etag === sample.destinationEtag,
+  );
   const groupMissing = !!sample.groupId && !groups.some((group) => group.id === sample.groupId);
-  const targetMissing = !!sample.destinationId && !destination;
+  const targetMissing = sample.destinationId !== "" && !destination;
   return {
     groupsAllowed,
     targetsAllowed,
@@ -74,7 +83,7 @@ export function useProfileSample(enabled: boolean, sample: Sample, route?: Route
     groupMissing,
     targetMissing,
     available: enabled && !groupMissing && !targetMissing,
-    error: (groupsAllowed && recent.error) || (targetsAllowed && !route && targets.error),
+    error: (groupsAllowed && recent.error) || (targetsAllowed && targets.error),
   };
 }
 
@@ -96,7 +105,8 @@ export function MessageProfileSample({
         value={formats[value.channel]}
         onChange={(format) => {
           const channel = channels[format];
-          if (channel !== value.channel) onChange({ ...value, channel, destinationId: "" });
+          if (channel !== value.channel)
+            onChange({ ...value, channel, destinationId: "", destinationEtag: undefined });
         }}
       />
       <div className="grid min-w-0 gap-3">
@@ -149,13 +159,17 @@ export function MessageProfileSample({
             <NativeSelect
               id="profile-target"
               className="w-full min-w-0"
-              value={value.destinationId}
+              value={value.destinationId ?? "changed"}
               aria-invalid={choices.targetMissing}
-              onChange={(event) => onChange({ ...value, destinationId: event.target.value })}
+              onChange={(event) => {
+                const destinationId = event.target.value;
+                const target = choices.destinations.find((item) => item.id === destinationId);
+                onChange({ ...value, destinationId, destinationEtag: target?.etag });
+              }}
             >
               <NativeSelectOption value="">{t("profileEditor.noDestination")}</NativeSelectOption>
               {choices.targetMissing && (
-                <NativeSelectOption disabled value={value.destinationId}>
+                <NativeSelectOption disabled value="changed">
                   {t("profileEditor.unavailable")}
                 </NativeSelectOption>
               )}
@@ -165,6 +179,11 @@ export function MessageProfileSample({
                 </NativeSelectOption>
               ))}
             </NativeSelect>
+            {choices.targetMissing && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("profileEditor.destinationChanged")}
+              </p>
+            )}
           </div>
         )}
         {choices.error && (

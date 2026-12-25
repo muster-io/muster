@@ -185,13 +185,77 @@ async function alertRows(format: ReturnType<typeof profilePreview>["format"], ou
   return page.getByRole("button", { name: "Alerts" }).element();
 }
 
+test.each([
+  { language: "en", name: "Custom text" },
+  { language: "ru", name: "Произвольный текст" },
+])("Custom text buttons describe each occurrence in $language", async ({ language, name }) => {
+  await i18n.changeLanguage(language);
+  const texts = ["MPBase", "MPChannel", "MPLocal", "MPFinish"];
+  const blocks = texts.map((text, index) => ({
+    id: "MB00000000000" + index,
+    kind: "custom_text",
+    settings: { text },
+  }));
+  const result = profilePreview("Custom", blocks);
+  result.sections = blocks.map(({ id, settings }) => ({
+    id,
+    status: "rendered",
+    output: "**" + settings.text + "**",
+  }));
+  const select = vi.fn();
+  await render(
+    <I18nextProvider i18n={i18n}>
+      <MessageProfilePreview result={result} selected="" onSelect={select} />
+    </I18nextProvider>,
+  );
+  const buttons = page.getByRole("button", { name, exact: true });
+  for (const [index, block] of blocks.entries()) {
+    await expect.element(buttons.nth(index)).toHaveAccessibleDescription(block.settings.text);
+    await buttons.nth(index).click();
+    expect(select).toHaveBeenLastCalledWith(block.id);
+  }
+});
+
+const quote = (text: string) =>
+  '<blockquote expandable><b><a href="https://example.org/?a=1&amp;b=2">' +
+  text +
+  "</a></b></blockquote>";
+
+test("Telegram quotes retain bold text and separate strikes without live links", async () => {
+  const rows = [
+    quote("worker\nsecond"),
+    "<s>" + quote("finished") + "</s>",
+    "<s>" + quote("second") + "</s>",
+  ];
+  const content = await alertRows("html", rows.join("\n"));
+  expect(content.textContent).toBe("worker\nsecond\nfinished\nsecond");
+  expect(content.querySelectorAll('[role="blockquote"] strong')).toHaveLength(3);
+  expect(Array.from(content.querySelectorAll("s"), (row) => row.textContent)).toEqual([
+    "finished",
+    "second",
+  ]);
+  expect(content.querySelector("a, [href], details, button")).toBeNull();
+});
+
+test.each(["markdown", "commonmark"] as const)(
+  "%s distinguishes underscore emphasis from identifiers and escapes",
+  async (format) => {
+    const content = await alertRows(format, "_текст_ pod_name node_id \\_literal\\_ _pod_name_");
+    expect(content.textContent).toBe("текст pod_name node_id _literal_ pod_name");
+    expect(Array.from(content.querySelectorAll("em"), (item) => item.textContent)).toEqual([
+      "текст",
+      "pod_name",
+    ]);
+  },
+);
+
 test("Slack keeps literal stars in both rows and strikes only the resolved row", async () => {
   const content = await alertRows("mrkdwn", "2*3\n~2*3~");
   expect(content.textContent).toBe("2*3\n2*3");
   expect(content.querySelector("strong")).toBeNull();
   expect(content.querySelectorAll("s")).toHaveLength(1);
   expect(content.querySelector("s")?.textContent).toBe("2*3");
-  expect(content.lastChild).toBe(content.querySelector("s"));
+  expect(content.querySelector("s:last-child")).toBe(content.querySelector("s"));
 });
 
 test.each(["markdown", "commonmark"] as const)(

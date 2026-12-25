@@ -13,7 +13,7 @@ import type {
   ProfilePreviewSection,
 } from "../api/gen/model";
 import { fieldErrorText, isApiError, isStale } from "../lib/api";
-import { ProfileOffline } from "../lib/message-profile-requests";
+import { draftResponse, ProfileOffline } from "../lib/message-profile-requests";
 import { blockName, profileProblem, profileUnsupported } from "../lib/message-profiles";
 import { profileText } from "./message-profile-markup";
 import { PREVIEW_DELAY_MS, useDebounced } from "./template-preview";
@@ -40,7 +40,7 @@ export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) 
   const current = enabled && key === settled;
   const preview = useQuery({
     queryKey: ["message-profile-preview", instance, draft],
-    queryFn: ({ signal }) => previewMessageProfile(draft, { signal }),
+    queryFn: ({ signal }) => draftResponse(draft, signal, previewMessageProfile(draft, { signal })),
     enabled: current && !stopped,
     retry: false,
     refetchOnWindowFocus: false,
@@ -101,6 +101,7 @@ export function MessageProfilePreview({
   onSelect: (id: string) => void;
 }) {
   const { t } = useTranslation();
+  const prefix = useId();
   const { budget, diagnostics } = result;
   const notices = result.required_service?.items.map((item, index) => (
     <p className="px-2 py-1 wrap-anywhere" key={index}>
@@ -124,6 +125,8 @@ export function MessageProfilePreview({
           if (!block) return null;
           const active = selected === section.id;
           const text = profileText(result.format, block.kind, section.output);
+          const description =
+            text.length || section.buttons?.items.length ? prefix + "-" + section.id : undefined;
           return (
             <Fragment key={section.id}>
               {block.kind === "buttons" && notices}
@@ -131,6 +134,7 @@ export function MessageProfilePreview({
                 type="button"
                 data-block={section.id}
                 aria-label={blockName(t, block)}
+                aria-describedby={description}
                 aria-pressed={active}
                 onClick={() => onSelect(section.id)}
                 className={cn(
@@ -141,7 +145,7 @@ export function MessageProfilePreview({
                 )}
               >
                 {section.buttons?.items.length ? (
-                  <span className="flex flex-wrap gap-1">
+                  <span id={description} className="flex flex-wrap gap-1">
                     {section.buttons.items.map((item, index) => (
                       <span key={index} className="rounded border bg-background px-2 py-1 text-xs">
                         {item.label}
@@ -149,7 +153,7 @@ export function MessageProfilePreview({
                     ))}
                   </span>
                 ) : text.length ? (
-                  text
+                  <span id={description}>{text}</span>
                 ) : (
                   blockName(t, block) + " · " + unavailable(t, section)
                 )}

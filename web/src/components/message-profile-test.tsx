@@ -12,7 +12,10 @@ import {
 import type { MessageProfileDraft } from "../api/gen/model";
 import { isStale } from "../lib/api";
 import {
+  checkDestination,
   checkParents,
+  DestinationChanged,
+  draftResponse,
   type Parents,
   refreshParents,
   useProfileCheck,
@@ -29,11 +32,13 @@ export function MessageProfileTest({
   parents,
   draft,
   target,
+  onDestinationChanged,
   onStale,
 }: {
   parents: Parents;
   draft: MessageProfileDraft;
   target: { id: string; name: string };
+  onDestinationChanged: () => void;
   onStale: () => void;
 }) {
   const { t } = useTranslation();
@@ -44,15 +49,17 @@ export function MessageProfileTest({
     retry: false,
     mutationFn: async (signal: AbortSignal) => {
       await checkParents(parents, signal);
+      await checkDestination(draft, signal);
       signal.throwIfAborted();
-      return testDestination(target.id, { profile_draft: draft });
+      const response = testDestination(target.id, { profile_draft: draft });
+      return { name: target.name, result: await draftResponse(draft, signal, response) };
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: getGetDestinationQueryKey(target.id) });
       void client.invalidateQueries({ queryKey: getListDestinationsQueryKey() });
     },
   });
-  const sent = send.isSuccess ? sentText(t, send.data, target.name) : null;
+  const sent = send.isSuccess ? sentText(t, send.data.result, send.data.name) : null;
   return (
     <section className="grid min-w-0 gap-2 border-t pt-3">
       <p className="text-xs text-muted-foreground">
@@ -66,7 +73,9 @@ export function MessageProfileTest({
         onClick={() =>
           send.mutate(beginCheck(), {
             onError: (error) => {
-              if (isStale(error)) {
+              if (error instanceof DestinationChanged) {
+                onDestinationChanged();
+              } else if (isStale(error)) {
                 refreshParents(client, parents);
                 onStale();
               }
@@ -82,7 +91,7 @@ export function MessageProfileTest({
           {sent}
         </p>
       )}
-      {send.isSuccess && <TestResult result={send.data} />}
+      {send.isSuccess && <TestResult result={send.data.result} />}
     </section>
   );
 }

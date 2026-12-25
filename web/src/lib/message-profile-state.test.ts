@@ -136,12 +136,13 @@ describe("Message profile common order", () => {
     });
   });
 
-  test("the Root draft supplies both ETags, all layers and the sample with no event or replacement sections", () => {
+  test("the Root draft supplies all three ETags, layers and sample without an event", () => {
     const sample = {
       channel: "mattermost",
       language: "en",
       groupId: "AG000000000001",
       destinationId: opsTarget.id,
+      destinationEtag: opsTarget.etag,
     } as const;
     const next = moveBlock(original, false, commonLabels, -1);
     const document = { ...operations.document, blocks: next.document.blocks };
@@ -149,6 +150,7 @@ describe("Message profile common order", () => {
       channel: "mattermost",
       language: "en",
       destination_id: opsTarget.id,
+      destination_etag: opsTarget.etag,
       alert_group_id: sample.groupId,
       profile_id: operations.id,
       profile_etag: operations.etag,

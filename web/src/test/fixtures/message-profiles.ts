@@ -81,6 +81,7 @@ export const operations: MessageProfile = {
 
 export const opsTarget = {
   id: "DS0000000000MM",
+  etag: '"7"',
   type: "mattermost",
   name: "Ops",
   health: { state: "healthy" },

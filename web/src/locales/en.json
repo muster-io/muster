@@ -3159,6 +3159,7 @@
     "context": "Preview on Route",
     "denied": "Preview requires access to the draft and template previews.",
     "destination": "Destination",
+    "destinationChanged": "The Destination changed or is unavailable. Choose a Destination again to preview the draft.",
     "diagnostics": "Rendering and shortening",
     "down": "Move down",
     "empty": "No content",

@@ -6,6 +6,7 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type {
+  MattermostDestination,
   MessageProfile,
   MessageProfileDraft,
   MessageProfileList,
@@ -17,6 +18,7 @@ import {
   type Api,
   adminApi,
   expectNoHorizontalScroll,
+  fmm,
   shot,
   signInAdmin,
   watchCsp,
@@ -119,6 +121,14 @@ for (const ru of [false, true]) {
       await open(page);
       await selectRoute(page);
       await order(result(page), original);
+      const custom = result(page).getByRole("button", {
+        name: ru ? "Произвольный текст" : "Custom text",
+        exact: true,
+      });
+      const texts = ["MPRoute", "mattermostProfile", "mattermostRoute", "MPFinish"];
+      await expect(custom).toHaveCount(texts.length);
+      for (const [index, text] of texts.entries())
+        await expect(custom.nth(index)).toHaveAccessibleDescription(text);
       const panels = page.locator("[data-editor-panel]");
       await expect(panels).toHaveCount(3);
       const properties = page.getByTestId("block-properties");
@@ -312,6 +322,7 @@ test("the unsaved four-channel test matches delivery after the same change is sa
   for (const { channel, tab } of channels) {
     const target = seed.route.destinations.find((d) => d.type === channel);
     if (!target) throw new Error("Missing " + tab + " Destination");
+    const { etag } = await admin.call<{ etag: string }>("GET", "/api/v1/destinations/" + target.id);
     await page.getByRole("tab", { name: tab, exact: true }).click();
     const next = page.waitForResponse((response) => {
       if (new URL(response.url()).pathname !== preview) return false;
@@ -333,6 +344,7 @@ test("the unsaved four-channel test matches delivery after the same change is sa
       channel,
       language: "en",
       destination_id: target.id,
+      destination_etag: etag,
       alert_group_id: seed.groupId,
     });
     const data: MessageProfilePreview = await response.json();
@@ -568,6 +580,111 @@ for (const owner of ["profile", "route"]) {
         etag = fresh.etag;
       }
       await expect(page.getByText(/Your draft is still here/)).toHaveCount(0);
+    },
+  );
+}
+
+async function markedPosts() {
+  const posts = await fmm<
+    { channel_id: string; props?: { attachments?: { text?: string; title?: string }[] } }[]
+  >("GET", "/posts");
+  return posts
+    .filter((post) =>
+      post.props?.attachments?.some(
+        (a) => a.title?.startsWith("🧪 Test message") && a.text?.includes("MPFinish"),
+      ),
+    )
+    .map((post) => post.channel_id);
+}
+
+for (const withRoute of [false, true]) {
+  test(
+    "a Destination changed during POST requires a new choice and preview " +
+      (withRoute ? "on a Route" : "without a Route"),
+    async ({ page }) => {
+      const target = seed.route.destinations.find((d) => d.type === "mattermost");
+      if (!target) throw new Error("Missing Mattermost Destination");
+      const path = "/api/v1/destinations/" + target.id;
+      const { etag: routeTag } = await admin.call<Route>("GET", routePath());
+      const baseline = await admin.call<MattermostDestination>("GET", path);
+      const { type, team_id, connection_id, limiter } = baseline;
+      const change = (name: string, channel_id: string, etag: string) =>
+        admin.call<MattermostDestination>(
+          "PUT",
+          path,
+          { type, team_id, connection_id, limiter, name, channel_id },
+          { "If-Match": etag },
+        );
+      const channel = "ch-infra-critical";
+      const name = "Visual changed";
+      await signInAdmin(page);
+      await open(page);
+      if (withRoute) await selectRoute(page);
+      await page.locator("#profile-group").selectOption(seed.groupId);
+      const select = page.locator("#profile-target");
+      const send = page.getByTestId("profile-test");
+      await select.selectOption(target.id);
+      await expect(send).toBeEnabled();
+      const before = await markedPosts();
+      const tests = "**" + path + "/tests";
+      // The browser has finished its individual Destination read. Use the
+      // separate API session to change the address before the server reads it.
+      await page.route(
+        tests,
+        async (request) => {
+          await change(name, channel, baseline.etag);
+          await request.continue();
+        },
+        { times: 1 },
+      );
+      try {
+        const refused = page.waitForResponse(tests);
+        await send.click();
+        const stale = await refused;
+        expect(stale.status(), await stale.text()).toBe(412);
+        expect(stale.request().postDataJSON()).toMatchObject({
+          profile_draft: {
+            destination_id: baseline.id,
+            destination_etag: baseline.etag,
+            alert_group_id: seed.groupId,
+            ...(withRoute && { route_id: seed.route.id, route_etag: routeTag }),
+          },
+        });
+        const changed = await admin.call<MattermostDestination>("GET", path);
+        expect(changed).toMatchObject({ id: baseline.id, name, channel_id: channel });
+        expect(changed.etag).not.toBe(baseline.etag);
+        expect((await admin.call<Route>("GET", routePath())).etag).toBe(routeTag);
+        await expect(page.getByText(/Choose a Destination again/)).toBeVisible();
+        await expect(select).not.toHaveValue(baseline.id);
+        await expect(result(page)).toHaveCount(0);
+        await expect(send).toHaveCount(0);
+        expect(await markedPosts()).toEqual(before);
+
+        const next = page.waitForResponse("**" + preview);
+        await select.selectOption({ label: name });
+        const response = await next;
+        expect(response.status(), await response.text()).toBe(200);
+        const draft: MessageProfileDraft = response.request().postDataJSON();
+        expect(draft.destination_etag).toBe(changed.etag);
+        await expect(send).toBeEnabled();
+        expect(await markedPosts()).toEqual(before);
+        const posted = page.waitForResponse(tests);
+        await send.click();
+        const accepted = await posted;
+        expect(accepted.status(), await accepted.text()).toBe(200);
+        expect(accepted.request().postDataJSON()).toEqual({ profile_draft: draft });
+        await expect(page.getByText("Sent to " + name)).toBeVisible();
+        expect(await markedPosts()).toEqual([...before, channel]);
+      } finally {
+        const current = await admin.call<MattermostDestination>("GET", path);
+        if (current.etag !== baseline.etag)
+          await change(baseline.name, baseline.channel_id, current.etag);
+      }
+      // A live list refresh must retire the result, never relabel the test.
+      await expect(page.getByText(/Choose a Destination again/)).toBeVisible();
+      await expect(page.getByText(/^Sent to /)).toHaveCount(0);
+      await expect(send).toHaveCount(0);
+      expect(await markedPosts()).toEqual([...before, channel]);
     },
   );
 }

@@ -13,6 +13,7 @@ import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { Route } from "../api/gen/model";
 import { isApiError, isStale } from "../lib/api";
 import {
+  DestinationChanged,
   type Parents,
   refreshParents,
   saveOrder,
@@ -194,6 +195,10 @@ function Editor({
   const choices = useProfileSample(previewAllowed, sample, view);
   const request = rootDraft(base.profile, active, sample, view);
   const preview = useProfilePreview(request, choices.available && !stale);
+  const clearDestination = () =>
+    setSample({ ...sample, destinationId: null, destinationEtag: undefined });
+  const invalidTarget = choices.targetMissing || preview.error instanceof DestinationChanged;
+  if (sample.destinationId && invalidTarget) clearDestination();
   const outdated = stale || isStale(preview.error);
   // A background read can observe a newer parent while an older check is
   // still in flight. Its response must no longer authorize a write.
@@ -338,7 +343,7 @@ function Editor({
             onChange={(event) => {
               const next = linked.find((r) => r.id === event.target.value);
               setContext(next);
-              setSample({ ...sample, groupId: "", destinationId: "" });
+              setSample({ ...sample, groupId: "", destinationId: "", destinationEtag: undefined });
             }}
           >
             <NativeSelectOption value="">{t("profileEditor.noRoute")}</NativeSelectOption>
@@ -474,6 +479,7 @@ function Editor({
                   parents={parents}
                   draft={request}
                   target={choices.destination}
+                  onDestinationChanged={clearDestination}
                   onStale={() => setConflict(true)}
                 />
               )}

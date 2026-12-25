@@ -427,9 +427,17 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 		access.OrganizationVersion = organization.Version
 	}
+	if b.DestinationEtag != nil && destination == "" {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldRequired, "Select a Destination.")
+	}
 	target, err := s.previewTarget(ctx, destination, b.Channel == "bridge")
 	if err != nil {
 		return nil, err
+	}
+	// The channel can change without a Route edit. Bind the browser's choice
+	// to the same version that DraftAccess checks again before dispatch.
+	if b.DestinationEtag != nil && *b.DestinationEtag != etag(target.destination.Version) {
+		return nil, errPreconditionFailed
 	}
 	format := map[gen.MessageProfileDraftChannel]messages.Markup{
 		"telegram": messages.MarkupHTML, "mattermost": messages.MarkupMarkdown,

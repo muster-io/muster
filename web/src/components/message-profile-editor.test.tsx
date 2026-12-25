@@ -114,6 +114,7 @@ async function show({
     if (path === routeUrl && method === "GET") return Promise.resolve(reply(200, route));
     if (path === targets)
       return Promise.resolve(reply(200, { items: [opsTarget], next_cursor: null }));
+    if (path === targets + "/" + opsTarget.id) return Promise.resolve(reply(200, opsTarget));
     if (path === preview) return Promise.resolve(reply(200, profilePreview()));
     if (path === send)
       return Promise.resolve(
@@ -607,6 +608,82 @@ test("a marked test uses the preview draft unchanged. Editing its order drops th
   await expect.element(page.getByText("Sent to Ops")).not.toBeInTheDocument();
   expect(writes()).toHaveLength(1);
 });
+
+test.each(["profile", "route"])(
+  "a refreshed %s Destination must be chosen again and cannot rename an earlier result",
+  async (entry) => {
+    const changed = { ...opsTarget, name: "On call", etag: '"8"' };
+    let current: typeof opsTarget | typeof changed = opsTarget;
+    const { client } = await show({
+      permissions: testers,
+      route: entry === "route" ? opsRoute : undefined,
+      respond: (path) => {
+        if (path === targets) return reply(200, { items: [current], next_cursor: null });
+        if (path === targets + "/" + opsTarget.id) return reply(200, current);
+        return undefined;
+      },
+    });
+    const select = page.getByLabelText("Destination");
+    await select.selectOptions(opsTarget.id);
+    await sendButton().click();
+    await expect.element(page.getByText("Sent to Ops")).toBeVisible();
+    await expect.poll(() => client.isFetching()).toBe(0);
+    current = changed;
+    await client.refetchQueries({ queryKey: [targets] });
+    await expect.element(page.getByRole("alert")).toMatchTextContent("Choose a Destination again");
+    await expect.element(output()).not.toBeInTheDocument();
+    await expect.element(sendButton()).not.toBeInTheDocument();
+    await expect.element(page.getByText(/^Sent to /)).not.toBeInTheDocument();
+    await select.selectOptions(opsTarget.id);
+    await expect.element(sendButton()).toBeEnabled();
+    const drafts = calls.filter((call) => call.path === preview);
+    expect(drafts.at(-1)?.body).toMatchObject({ destination_etag: changed.etag });
+    await expect.element(page.getByText("Sent to On call")).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  },
+);
+
+test.each(["before preview", "before test", "during test"])(
+  "a Destination revision change %s discards only the choice and never replays a test",
+  async (timing) => {
+    const changed = { ...opsTarget, etag: '"8"' };
+    let stale = false;
+    await show({
+      permissions: testers,
+      route: opsRoute,
+      respond: (path) => {
+        if (path === targets && stale) return reply(200, { items: [changed], next_cursor: null });
+        if (path === targets + "/" + opsTarget.id && stale) return reply(200, changed);
+        if (
+          (path === preview && timing === "before preview" && stale) ||
+          (path === send && timing === "during test")
+        ) {
+          stale = true;
+          return reply(412, problem(412));
+        }
+        return undefined;
+      },
+    });
+    await move();
+    await expect.element(output()).toBeVisible();
+    stale = timing === "before preview";
+    await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+    if (timing !== "before preview") {
+      await expect.element(sendButton()).toBeEnabled();
+      stale = timing === "before test";
+      await sendButton().click();
+    }
+    await expect.element(page.getByRole("alert")).toMatchTextContent("Choose a Destination again");
+    await expect.element(output()).not.toBeInTheDocument();
+    await expect.element(sendButton()).not.toBeInTheDocument();
+    await expect.element(save()).toBeEnabled();
+    expect(writes()).toHaveLength(timing === "during test" ? 1 : 0);
+    expect(calls.filter((call) => call.path === preview).at(-1)?.body).toMatchObject({
+      destination_id: opsTarget.id,
+      destination_etag: opsTarget.etag,
+    });
+  },
+);
 
 test.each(["save", "test"])(
   "a second session changed the default before %s, with both ETags unchanged",
