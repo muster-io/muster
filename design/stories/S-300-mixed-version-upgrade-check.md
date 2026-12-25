@@ -8,7 +8,10 @@ depends_on: [S-261, S-004, S-006]
 covers: [C-44.FR-6, C-44.FR-32, C-44.AC-6]
 files_touched:
   - Makefile
+  - internal/db/upgrade_integration.go
   - test/e2e/harness.go
+  - test/upgrade/identity.go
+  - test/upgrade/identity_test.go
   - test/upgrade/harness.go
   - test/upgrade/rolling_test.go
   - test/upgrade/migrations_test.go
@@ -59,6 +62,11 @@ None.
 
 ## Notes
 
+- Keep executable identity checks independently testable without PostgreSQL or a running Muster. Use
+  both the integration and e2e build tags for the mixed suite, including the test-only entry to the
+  embedded migration driver. Only the separate disposable database runs down migrations.
+- Interrupt a real open Alert Group update after its first checkpoint. The profile backfill and its
+  activation guard join this fixture in S-262.
 - For `upgrade-check` supply `PREVIOUS_MUSTER` and `CANDIDATE_MUSTER` as distinct binaries. Use the 0.2.5 baseline. Record both SHAs, database version, queue counts and outcomes.
 - Suggested commit — `test(e2e): exercise a rolling update with two different Muster binaries`.
 
