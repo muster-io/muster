@@ -15,6 +15,7 @@ files_touched:
   - web/src/components/message-profile-editor.tsx
   - web/src/components/message-block-properties.tsx
   - web/src/components/message-profile-list.tsx
+  - web/src/components/message-profile-list.test.tsx
   - web/src/components/message-template-transfer.tsx
   - web/src/components/message-template-comparison.tsx
   - web/src/components/message-template-transfer.test.tsx
@@ -84,6 +85,7 @@ None.
 
 ## Notes
 
+- The catalogue can refresh after a confirmed deletion even if the Organization read fails. Exercise these independent responses in the catalogue tests. Show a save notice only while the catalogue contains the saved profile ID and name.
 - The shared dialog separates consequences from request and refresh logic. The Organization page owns submission, the Team page owns deletion and the block panel owns the removal control. The template transfer can now resume an assignment that needs confirmation. These entry points replace the originally listed passive fields. Their live suites cover the changed actions and the shared browser tests exercise confirmation failures.
 - The Alert handling permission test now checks the default change request and a separate unrelated save against the reread Organization revision.
 - The Route editor tests control warm query caches across navigation. The template comparison owns the validity of both previews, so its browser tests also exercise the later review step. These cases protect the identity and revision of the confirmed change across reads.

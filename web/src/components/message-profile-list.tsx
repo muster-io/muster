@@ -153,6 +153,9 @@ export function MessageProfileList() {
     );
   }
   const { items, default_message_profile_id: defaultId } = data;
+  // The catalogue may already reflect a deletion or another rename even
+  // when a separate Organization read prevented the dialog's onApplied.
+  const savedProfile = saved && items.find((item) => item.id === expanded && item.name === saved);
   const owners = canReadTeams ? (profileReadData(teams)?.items ?? []) : [];
   const usage =
     canReadRoutes && routes.isSuccess ? profileUsage(routes.data.items, defaultId) : undefined;
@@ -169,9 +172,9 @@ export function MessageProfileList() {
         />
         <MessageProfileForm action={{ kind: "create" }} teams={owners} onSaved={onSaved} />
       </div>
-      {saved && (
+      {savedProfile && (
         <p role="status" className="text-sm wrap-anywhere">
-          {t("messageProfiles.saved", { name: saved })}
+          {t("messageProfiles.saved", { name: savedProfile.name })}
         </p>
       )}
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}
