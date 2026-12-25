@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, type Page, type Request } from "@playwright/test";
 
 import type {
   MessageProfile,
@@ -9,6 +9,7 @@ import type {
   MessageProfilePreview,
   Route,
 } from "../src/api/gen/model";
+import { test } from "./admin-language";
 import {
   alertname,
   buttons,
@@ -250,50 +251,49 @@ test("build Detailed for a mixed RabbitMQ Alert Group and save only the profile"
   expect(csp).toEqual([]);
 });
 
-for (const language of ["en", "ru"]) {
-  test("common and Route settings at 1280 and 360 in " + language, async ({ page }) => {
-    const ru = language === "ru";
-    const login = "message-blocks-" + language;
-    await ensureLocalUser(admin, login, "admin");
-    await signIn(page, login, TEAM_SPEC_PASSWORD);
-    if (ru) {
-      await page.goto("/profile");
-      await page.getByLabel(/^(Language|Язык)$/).selectOption("ru");
-      await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
-    }
-    const writes = edits(page);
-    for (const local of [false, true]) {
-      const name = "message-block-" + (local ? "route-" : "common-") + language;
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await open(page, local);
-      await sample(page, local);
-      await tree(page)
-        .getByRole("button", { name: ru ? "Алерты" : "Alerts", exact: true })
-        .click();
-      const format = field(page, ru ? "Формат алертов" : "Alert format");
-      await expect(format).toHaveValue("d");
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-wide");
-      await page.setViewportSize({ width: 360, height: 720 });
-      await page.locator('[aria-controls="profile-properties"]').click();
-      await expect(format).toBeVisible();
-      await format.focus();
-      await format.press("ArrowUp");
-      await expect(format).toHaveValue("c");
-      await expect(save(page)).toBeEnabled();
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-360");
-      await format.press("ArrowDown");
-      await expect(format).toHaveValue("d");
-      if (local) await panel(page).locator('[data-setting="format"] button').click();
-      await expect(save(page)).toBeDisabled();
-      await page.locator('[aria-controls="profile-preview"]').click();
-      await expect(output(page).getByRole("link")).toContainText(alertname);
-      await expectNoHorizontalScroll(page);
-      await shot(page, name + "-sample");
-    }
-    expect(writes).toEqual([]);
-  });
+for (const language of ["en", "ru"] as const) {
+  test(
+    "common and Route settings at 1280 and 360 in " + language,
+    async ({ page, signInAdmin: signInWithLanguage }) => {
+      const ru = language === "ru";
+      await signInWithLanguage(admin, language);
+      if (ru) {
+        await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
+      }
+      const writes = edits(page);
+      for (const local of [false, true]) {
+        const name = "message-block-" + (local ? "route-" : "common-") + language;
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await open(page, local);
+        await sample(page, local);
+        await tree(page)
+          .getByRole("button", { name: ru ? "Алерты" : "Alerts", exact: true })
+          .click();
+        const format = field(page, ru ? "Формат алертов" : "Alert format");
+        await expect(format).toHaveValue("d");
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-wide");
+        await page.setViewportSize({ width: 360, height: 720 });
+        await page.locator('[aria-controls="profile-properties"]').click();
+        await expect(format).toBeVisible();
+        await format.focus();
+        await format.press("ArrowUp");
+        await expect(format).toHaveValue("c");
+        await expect(save(page)).toBeEnabled();
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-360");
+        await format.press("ArrowDown");
+        await expect(format).toHaveValue("d");
+        if (local) await panel(page).locator('[data-setting="format"] button').click();
+        await expect(save(page)).toBeDisabled();
+        await page.locator('[aria-controls="profile-preview"]').click();
+        await expect(output(page).getByRole("link")).toContainText(alertname);
+        await expectNoHorizontalScroll(page);
+        await shot(page, name + "-sample");
+      }
+      expect(writes).toEqual([]);
+    },
+  );
 }
 
 test("a Route pins inherited values, resets one field and saves only its sparse layer", async ({
