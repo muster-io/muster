@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -583,6 +584,68 @@ func TestProfileThreadPageSample(t *testing.T) {
 		if err != nil || got.Lead == nil || preview.Message.Lead != nil || preview.ThreadEvent.Notice != got.Blocks[0].Text || got.Blocks[0].Text != strings.Join(PageMessage(lang, e.Title, g.TimeZone, g.Status, *e.Page).Lines, "\n") || !strings.Contains(preview.Output, "payments Main") || !strings.Contains(preview.Output, "infra") || !strings.Contains(preview.Output, "alex") {
 			t.Fatalf("page %s %+v %+v %v", lang, preview, got, err)
 		}
+		e.Page.Schedule = strings.Repeat("s", ValueCap)
+		queue = queuedEvents(t, e)
+		queue.Page = &PageInput{Mentioned: true}
+		f.thread.EventData = queue.EventData
+		preview = mustLinkPreview(t, r, in)
+		got, err = r.Reply(t.Context(), nil, g.ID, queue)
+		if err != nil || !preview.Budget.Fits || preview.ThreadEvent.Notice != got.Blocks[0].Text || got.Lead == nil || preview.Message.Lead != nil {
+			t.Fatalf("Page with a long schedule %s: %+v %v", lang, preview.Budget, err)
+		}
+		mustKeep(t, preview.ThreadEvent.Notice, T(lang, "page.notDelivered", Args{"login": Value("@alex"), "messenger": "Telegram"}),
+			"infra", T(lang, "page.important", nil))
+		e.Page.Schedule = "Main"
+		for _, size := range []int{100, 600} {
+			e.Page.Unlinked = nil
+			for i := range size {
+				e.Page.Unlinked = append(e.Page.Unlinked, "person"+strconv.Itoa(i))
+			}
+			queue = queuedEvents(t, e)
+			queue.Page = &PageInput{Mentioned: true}
+			f.thread.EventData = queue.EventData
+			preview := mustLinkPreview(t, r, in)
+			got, err := r.Reply(t.Context(), nil, g.ID, queue)
+			text := preview.ThreadEvent.Notice
+			shown := strings.Count(text, Value("@person"))
+			if err != nil || !preview.Budget.Fits || got.Lead == nil || preview.Message.Lead != nil ||
+				text != got.Blocks[0].Text || strings.Contains(text, "@person") || shown == 0 || (shown == size) != (size == 100) {
+				t.Fatalf("Page %s %d: shown %d, %+v %.180s %v", lang, size, shown, preview.Budget, text, err)
+			}
+			people := make([]string, shown)
+			for i, login := range e.Page.Unlinked[:shown] {
+				people[i] = Value("@" + login)
+			}
+			names := strings.Join(people, ", ")
+			if shown < size {
+				names += " " + T(lang, "alerts.more", Args{"count": strconv.Itoa(size - shown)})
+			}
+			mustKeep(t, text, T(lang, "page.notDeliveredMany", Args{"messenger": "Telegram", "people": names}),
+				T(lang, "page.leadBefore", Args{"step": "2"}), "infra")
+		}
+	}
+}
+
+func TestProfileThreadBudgetAckRemoval(t *testing.T) {
+	for _, lang := range []string{"en", "ru"} {
+		g := linkSample()
+		g.Route.Language, g.Owner = lang, "new owner"
+		r, f := threadFixture(t, g, messageprofiles.Channel{})
+		e := captured(EventAlertsAdded, 11, g.Alerts[0])
+		e.FromStatus, e.Owner = ColourAcknowledged, "Alice @all "+strings.Repeat("x", ValueCap)
+		queue := queuedEvents(t, e)
+		queue.Mentions = []string{mentions.Owner}
+		f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: queue.EventData, Mentions: queue.Mentions, RetentionAlertDetailsDays: 1}
+		in := ProfileRequest{Event: e.Event, TimelineEntryID: threadEntry, PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupHTML, Language: lang}}
+		preview := mustLinkPreview(t, r, in)
+		got, err := r.Reply(t.Context(), nil, g.ID, queue)
+		text := preview.ThreadEvent.Notice
+		if err != nil || !preview.Budget.Fits || text != got.Blocks[0].Text || strings.Contains(text, "new owner") ||
+			strings.Contains(text, "@all") || len(preview.Diagnostics) == 0 || preview.Diagnostics[0].BlockID != "thread_event" {
+			t.Fatalf("Ack removal %s: %+v %.180s %v", lang, preview.Budget, text, err)
+		}
+		short, _ := fitGraphemes(e.Owner, 32, 0)
+		mustKeep(t, text, T(lang, "reply.newAlertsRemoveAck", Args{"owner": Value(short)}))
 	}
 }
 

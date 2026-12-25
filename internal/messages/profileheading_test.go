@@ -112,7 +112,7 @@ func TestProfileIndependentText(t *testing.T) {
 func TestProfileTextGraphemes(t *testing.T) {
 	// Both limits include the ellipsis. Leave only the complete clusters
 	// that fit before it, even when it is the only character left.
-	prefix := strings.Repeat("a", ValueCap-len(ellipsis)-4)
+	prefix := strings.Repeat("界", (ValueCap-len(ellipsis)-4)/len("界"))
 	for _, tc := range []struct {
 		name, raw string
 		limit     int

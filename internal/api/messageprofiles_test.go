@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/connections"
+	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/organization"
@@ -450,5 +452,51 @@ func TestMessageProfileThreadPreviewAPI(t *testing.T) {
 	}
 	if a := post(`"republication":true,`, "{}"); a.status != 200 || len(f.profiles) != 2 || f.profiles[1].Event != messages.Republication {
 		t.Fatalf("pointer %d %s", a.status, a.body)
+	}
+}
+
+type budgetProfileRenderer struct{ fakeTemplates }
+
+func (f *budgetProfileRenderer) PreviewProfile(_ context.Context, in messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, in)
+	return messages.ProfilePreview{Sample: messages.SampleExample,
+		Sections:    []messages.ProfileSection{{ID: in.Blocks[0].ID, Status: "rendered", Output: "heading"}, {ID: in.Blocks[1].ID, Status: "hidden"}},
+		Budget:      messages.ProfileRenderBudget{Used: 300, Limit: in.BridgeLimit, Fits: true, RequestBytes: 800, TitleLength: 8, Basis: "bridge_cached", Unit: "code_points"},
+		Diagnostics: []messages.BlockDiagnostic{{BlockID: in.Blocks[1].ID, Stage: "optional", Reason: "block_removed"}, {BlockID: in.Blocks[0].ID, Stage: "title", Reason: "title_shortened"}}}, nil
+}
+
+func TestMessageProfileBudgetPreviewAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &budgetProfileRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DSAAAAAAAAAAA2", Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA2")}}}
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{PublicID: "CNAAAAAAAAAAA2", Type: connections.TypeBridge,
+		BridgeInfo: json.RawMessage(`{"capabilities":{},"limits":{"max_body_length":723,"edit_max_age_seconds":null}}`)}}}
+	request := `{"channel":"bridge","destination_id":"DSAAAAAAAAAAA2","document":{"blocks":[
+		{"id":"MB0000000000AA","kind":"heading","settings":{}},
+		{"id":"MB0000000000AB","kind":"custom_text","settings":{"text":"demo","priority":"low"}}]}}`
+	preview := func(body string) answer { return x.as(t, fullToken, http.MethodPost, draftPreviewURL, body) }
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	if a := preview(request); a.status != http.StatusForbidden || len(f.profiles) != 0 {
+		t.Fatalf("unauthorized Destination: %d %s", a.status, a.body)
+	}
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "destinations:read"}
+	if a := preview(strings.Replace(request, `"low"`, `"urgent"`, 1)); a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/settings/priority") || len(f.profiles) != 0 {
+		t.Fatalf("bad priority: %d %s", a.status, a.body)
+	}
+	a := preview(request)
+	if a.status != http.StatusOK || len(f.profiles) != 1 || f.profiles[0].BridgeLimit != 723 {
+		t.Fatalf("authorized cache: %d %s %+v", a.status, a.body, f.profiles)
+	}
+	out := a.json(t)
+	d := out["diagnostics"].([]any)
+	b := out["budget"].(map[string]any)
+	if len(d) != 2 || d[0].(map[string]any)["block_id"] != "MB0000000000AB" || d[1].(map[string]any)["block_id"] != "MB0000000000AA" ||
+		b["basis"] != "bridge_cached" || b["request_bytes"] != float64(800) || b["title_length"] != float64(8) || b["blocks"] != nil {
+		t.Fatalf("editor response: %s", a.body)
+	}
+	x.srv.connections = nil
+	if a := preview(strings.Replace(request, "bridge", "telegram", 1)); a.status != http.StatusOK || f.profiles[1].BridgeLimit != 0 {
+		t.Fatalf("non-Bridge request: %d %s", a.status, a.body)
 	}
 }

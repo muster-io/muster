@@ -280,3 +280,39 @@ func TestSafeDataMrkdwn(t *testing.T) {
 		t.Errorf("root template = %q, %v; want %q", out, err, want)
 	}
 }
+
+func TestSafeTemplateURLs(t *testing.T) {
+	const raw = "https://prom.example/graph?g0.expr=up&g0.tab=1"
+	const escaped = "https://prom.example/graph?g0.expr=up&amp;g0.tab=1"
+	d := templates.Data{ExternalURL: raw, AlertGroup: templates.AlertGroup{URL: raw},
+		Alerts: templates.Alerts{{GeneratorURL: raw}, {GeneratorURL: "javascript:alert(1)"}}}
+	for markup, want := range map[Markup]string{
+		MarkupHTML: escaped, MarkupMrkdwn: escaped, MarkupMarkdown: raw, MarkupCommonMark: raw, MarkupPlain: raw,
+	} {
+		root := SafeData(d, markup)
+		line := SafeLine(d.Alerts[0], d.AlertGroup, markup)
+		if root.ExternalURL != want || root.AlertGroup.URL != want || root.Alerts[0].GeneratorURL != want ||
+			root.Alerts[1].GeneratorURL != "" || line.GeneratorURL != want || line.AlertGroup.URL != want {
+			t.Errorf("%s: root %+v, line %+v", markup, root, line)
+		}
+	}
+	// A Route template can pass the prepared value through safeHtml.
+	r := newRenderer(t)
+	out, err := r.execute(TemplateRootMessage, `<a href="{{ (index .Alerts 0).GeneratorURL | safeHtml }}">Source</a>`, SafeData(d, MarkupHTML))
+	if err != nil || out != link(MarkupHTML, "Source", raw) || d.Alerts[0].GeneratorURL != raw {
+		t.Fatalf("Root template: %q, %v", out, err)
+	}
+}
+
+func TestCapKeepsGraphemes(t *testing.T) {
+	for _, c := range []string{"e\u0301", "👩‍💻", "🇫🇷", "🧑🏽"} {
+		prefix := strings.Repeat("x", ValueCap-len(ellipsis)-len(c)+1)
+		if got := Cap(prefix + c + "more"); got != prefix+ellipsis {
+			t.Fatalf("partial cluster %q at byte limit", got[len(prefix):])
+		}
+		exact := strings.Repeat("x", ValueCap-len(c)) + c
+		if Cap(exact) != exact {
+			t.Fatalf("lost exact final cluster %q", c)
+		}
+	}
+}

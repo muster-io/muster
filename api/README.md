@@ -253,6 +253,29 @@ Match `blocks`, `sources` and `sections` by ID. The preview supports Heading, ba
 Description, Labels, Annotations, plain Custom text and button labels. An unavailable section names its
 diagnostic and contributes no text. The preview saves nothing and sends nothing.
 
+### Size of a draft
+
+Use `settings.priority` on Summary, Description, Information, Labels, Annotations, Alerts and
+Custom text. The renderer first removes optional content in `low`, `normal` (default), `high`
+order, using document order for ties. It trims the Alerts list from the end and updates its
+firing and resolved counts together. Next it removes extra links, reduces the assignee list,
+shortens notices and the title and finally uses the protected minimum. The first fit wins.
+An invalid priority or its use on a protected block returns 422 at the offending setting.
+
+Read `budget` for the limit, unit, basis, final size and whether only the minimum remains.
+`diagnostics` lists rendering problems followed by reductions in order. Match `block_id`
+to the original occurrence. The names `thread_event` and `required_service` identify mandatory
+areas when the document has no corresponding block. An omitted occurrence keeps its ID and
+has no output. A failed template still reports its substitution even after a size reduction.
+
+The preview measures rendered sections. Telegram counts UTF-16 units after HTML parsing.
+Slack reports its longest section and block count. For a Bridge, `bridge_cached` uses information
+already cached for the selected Destination and `bridge_floor` uses the protocol minimum of 500.
+The editor reports the size of the encoded envelope including the CommonMark fallback and
+visible blocks. Only `payload` denotes a measurement of the complete outgoing request.
+The request cannot override a channel limit. The same read permissions apply, including
+`destinations:read` for a selected Destination. Preview never contacts a messenger.
+
 ### Links in a draft
 
 Use `{"rules":"all","placement":"beside_alert"}` for the defaults. Select individual rules with

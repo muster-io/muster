@@ -61,6 +61,7 @@ type profileLinks struct {
 	placement string
 	owners    []linkOwner
 	values    map[linkValue]valuePosition
+	bound     map[string]bool
 }
 
 func linkBlock(blocks []messageprofiles.Block) int {
@@ -234,7 +235,7 @@ func (p *ProfilePreview) linkTargets(index int, data profileData) profileLinkTar
 		targets.byID[part.ID] = &part.Block
 		if part.Alerts != nil {
 			targets.alerts = &part.Block
-			for j, a := range data.rows {
+			for j, a := range data.rows[:len(part.Block.Rows)] {
 				if owner := ownerOf(a); owner != (linkOwner{}) {
 					targets.rows[owner] = j
 				}
@@ -246,6 +247,9 @@ func (p *ProfilePreview) linkTargets(index int, data profileData) profileLinkTar
 
 func (t profileLinkTargets) place(set *profileLinks, c links.Candidate, item *ProfileLinkTarget, format Markup) bool {
 	shared := func() bool {
+		if set.bound[c.URL] {
+			return false
+		}
 		t.section.Block.Links = append(t.section.Block.Links, item.ProfileLink)
 		return true
 	}
@@ -275,6 +279,11 @@ func (t profileLinkTargets) place(set *profileLinks, c links.Candidate, item *Pr
 		item.attach(&row.Labels[at.label], at)
 		return true
 	}
+	if set.bound[c.URL] {
+		// Removing an inline value also removes its named alternatives.
+		// Only the same original pair may inherit these URLs.
+		return false
+	}
 	// A legacy Line can already print this Alert's GeneratorURL. Do not
 	// append the same URL again or try to turn custom text into a label.
 	if row.Line != "" && slices.Contains(strings.Fields(row.Line), Escaper(format)(c.URL)) {
@@ -294,6 +303,7 @@ func (p *ProfilePreview) bindLinks(src *Source, in ProfileRequest, data profileD
 	section.Block = ProfileBlock{ID: section.ID, Kind: "links"}
 	section.Links = &ProfileLinkBlock{Placement: set.placement}
 	seen := make(map[string]bool)
+	var placed []links.Candidate
 	for _, candidate := range set.Links {
 		if seen[candidate.URL] {
 			continue
@@ -307,8 +317,18 @@ func (p *ProfilePreview) bindLinks(src *Source, in ProfileRequest, data profileD
 			continue
 		}
 		section.Links.Items = append(section.Links.Items, item)
+		if item.LabelIndex != nil {
+			if set.bound == nil {
+				set.bound = make(map[string]bool)
+			}
+			set.bound[candidate.URL] = true
+		}
+		placed = append(placed, candidate)
 		seen[candidate.URL] = true
 	}
+	// Only surviving candidates may be rebound after a reduction. A
+	// duplicate URL on another Alert cannot replace a discarded owner.
+	set.Links = placed
 	section.rendered(namedProfileLinks(section.Block.Links, in.Format))
 	if len(section.Links.Items) > 0 {
 		section.Status = "rendered"

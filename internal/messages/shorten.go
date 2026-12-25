@@ -241,33 +241,46 @@ func FitAttached(m Message, fits func(Message) bool) Message {
 		return m
 	}
 	prefix := strings.TrimSuffix(*line, title)
-	runes := []rune(title)
-	best := prefix + ellipsis
-	for lo, hi := 1, len(runes)-1; lo <= hi; {
+	*line = prefix + fitShorterTitle(title, func(short string) bool {
+		*line = prefix + short
+		return fits(m)
+	})
+	return m
+}
+
+// Replacing even a single final rune with an ellipsis can save units
+// after escaping or UTF-16 encoding. Force truncation also at the original
+// rune count, since shortNeutral includes the ellipsis in its cap.
+func fitShorterTitle(title string, fits func(string) bool) string {
+	size := utf8.RuneCountInString(title)
+	text := title + ellipsis
+	best := ellipsis
+	for lo, hi := 1, size; lo <= hi; {
 		mid := (lo + hi) / 2
-		// Keep the zero-width space that neutralizes an @ together with it.
-		n := mid
-		if runes[mid-1] == '@' && runes[mid] == '\u200b' {
-			n--
-		}
-		*line = prefix + string(runes[:n]) + ellipsis
-		if fits(m) {
-			best, lo = *line, mid+1
+		short := shortNeutral(text, mid)
+		if fits(short) {
+			best, lo = short, mid+1
 		} else {
 			hi = mid - 1
 		}
 	}
-	*line = best
-	return m
+	return best
 }
 
 // cutEnd removes at least over characters from the end of s, at a character boundary, ending it with "…".
 func cutEnd(s string, over int) string {
-	n := utf8.RuneCountInString(s) - over - utf8.RuneCountInString(ellipsis)
-	if n <= 0 {
-		return ellipsis
+	return shortNeutral(s, max(utf8.RuneCountInString(s)-over, 1))
+}
+
+// Keep the zero-width space that neutralizes an @ together with it.
+// Raw alert values are shortened before neutralizing. A composed title
+// or footer has already been neutralized.
+func shortNeutral(s string, limit int) string {
+	out, whole := fitGraphemes(s, limit, 0)
+	if !whole && strings.HasSuffix(out, "@"+ellipsis) {
+		return strings.TrimSuffix(out, "@"+ellipsis) + ellipsis
 	}
-	return string([]rune(s)[:n]) + ellipsis
+	return out
 }
 
 // cloneMessage copies the parts of m that shortening changes.

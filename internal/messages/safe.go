@@ -6,7 +6,6 @@ package messages
 import (
 	"html"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/muster-io/muster/internal/templates"
 )
@@ -42,16 +41,10 @@ func Neutralize(s string) string {
 	return b.String()
 }
 
-// Cap cuts s to at most ValueCap bytes at a character boundary, ending it with "…".
+// Cap cuts s to at most ValueCap bytes at a grapheme boundary, ending it with "…".
 func Cap(s string) string {
-	if len(s) <= ValueCap {
-		return s
-	}
-	cut := ValueCap - len(ellipsis)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut] + ellipsis
+	out, _ := fitGraphemes(s, 0, ValueCap)
+	return out
 }
 
 // Value is an alert value made safe and neutral: without the characters of Mention tokens, cut to ValueCap, with its
@@ -196,10 +189,14 @@ func Escaper(m Markup) func(string) string {
 	return func(s string) string { return s }
 }
 
-// urlEscaper is the escaper of the URLs of template data in a markup. In mrkdwn a template writes a URL into a link,
-// `<url|text>`, so `<`, `>` and `|` are percent-encoded and `&` becomes `&amp;`, as in the links Muster lays out: a
-// URL can then neither end the link nor open another one (C-24.FR-7). Other markups keep the URL as it is.
+// urlEscaper prepares template URLs as link does for Telegram HTML and Slack mrkdwn.
+// Telegram decodes entities in href attributes. In mrkdwn, percent-encode
+// `<`, `>` and `|` so a URL cannot end the link or open another one (C-24.FR-7).
+// Other markups keep the URL as it is.
 func urlEscaper(m Markup) func(string) string {
+	if m == MarkupHTML {
+		return EscapeHTML
+	}
 	if m == MarkupMrkdwn {
 		return mrkdwnURL.Replace
 	}
@@ -208,7 +205,7 @@ func urlEscaper(m Markup) func(string) string {
 
 // SafeData is the template data d as a template writing markup sees it: every label and annotation value — and the
 // title, summary, Route and Owner of the Alert Group — cut to ValueCap, neutralized and escaped for markup, every
-// generator URL kept only when it is http(s), and in mrkdwn every URL — the generator URLs, ExternalURL and the
+// generator URL kept only when it is http(s), and in HTML and mrkdwn every URL — the generator URLs, ExternalURL and the
 // Alert Group's — escaped for a link.
 func SafeData(d templates.Data, markup Markup) templates.Data {
 	esc, escURL := Escaper(markup), urlEscaper(markup)

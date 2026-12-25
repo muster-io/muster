@@ -19,6 +19,10 @@ import (
 // ProfileRequest selects the same explicit samples as previewTemplate. A draft
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
+	BridgeLimit int
+	// NativePayload, when supplied by an adapter, measures the whole
+	// envelope. The preview without it measures the visible sections.
+	NativePayload                  func(ProfilePreview) ProfilePayload
 	TimelineEntryID, DestinationID string
 	PreviewRequest
 	Blocks           []messageprofiles.Block
@@ -29,6 +33,7 @@ type ProfileRequest struct {
 	attempt          *ProfileAttempt
 	failedRoot       string
 	links            *profileLinks
+	rowLimit         *int
 }
 
 // ProfileSection is the outcome for one block, including empty and hidden blocks.
@@ -37,10 +42,14 @@ type ProfileSection struct {
 	Block                                        ProfileBlock
 	Alerts                                       *AlertListBlock
 	Links                                        *ProfileLinkBlock
+	// Successful Line results, including empty lines. Never execute a template while fitting.
+	lines map[int]string
 }
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
 type ProfilePreview struct {
+	Budget         ProfileRenderBudget
+	Diagnostics    []BlockDiagnostic
 	ThreadEvent    *ThreadPresentation
 	Sample, Output string
 	Sections       []ProfileSection
@@ -156,10 +165,23 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 	}
 	if in.Event == "" {
 		res.service(src, in.Blocks, in.Format)
+		if in.failedRoot != "" {
+			res.fallbackWarning()
+			res.refreshService(in.Format)
+		}
 	}
+	res.compose(in, m)
+	if res.ThreadEvent == nil {
+		res.fitProfile(src, in, data, set, m, nil)
+	}
+	return res
+}
+
+func (p *ProfilePreview) compose(in ProfileRequest, m Message) {
+	p.Message.Blocks = nil
 	var lines []string
-	required := res.Message.RequiredService
-	for i, part := range res.Sections {
+	required := p.Message.RequiredService
+	for i, part := range p.Sections {
 		if required != nil && in.Blocks[i].Kind == "buttons" {
 			lines = append(lines, required.output(in.Format))
 			required = nil
@@ -178,14 +200,13 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 				b := in.Blocks[i]
 				block = ProfileBlock{ID: b.ID, Kind: b.Kind, Text: profileSection(b, m, MarkupPlain, in.Event).Output}
 			}
-			res.Message.Blocks = append(res.Message.Blocks, block)
+			p.Message.Blocks = append(p.Message.Blocks, block)
 		}
 	}
 	if required != nil {
 		lines = append(lines, required.output(in.Format))
 	}
-	res.Output = strings.Join(lines, "\n")
-	return res
+	p.Output = strings.Join(lines, "\n")
 }
 
 func needsProfileContent(b messageprofiles.Block) bool {
@@ -259,7 +280,7 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 			part.Output = profileTextOutput(part.Block, in.Format, resolved)
 		case "alerts":
 			blocks[i].GroupURL, blocks[i].ResolvedStyle = groupURL, style
-			labels.alertRows(b.Settings, &blocks[i], annotations)
+			labels.visibleRows(in.rowLimit, part.lines, b.Settings, &blocks[i], annotations)
 			part.Block = blocks[i]
 			part.Alerts, part.Output = profileAlertText(part.Block, src.Route.Language, in.Format, resolved)
 		case "labels", "annotations":

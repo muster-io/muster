@@ -170,7 +170,7 @@ func profileService(src *Source, s map[string]any, enabled bool) *ServiceBlock {
 		add("assignees", footer(src, lang, named), true)
 	}
 	if src.AttachedTo != nil {
-		add("warning", T(lang, "notice.attachedTo", Args{"number": strconv.FormatInt(src.AttachedTo.Number, 10), "title": Value(src.AttachedTo.Title)}), true)
+		add("warning", attachedNotice(src, false), true)
 	}
 	if !src.MaintenanceUntil.IsZero() {
 		add("maintenance", T(lang, "notice.maintenance", Args{"time": FullTime(src.MaintenanceUntil, src.TimeZone)}), true)
@@ -221,6 +221,14 @@ func profileService(src *Source, s map[string]any, enabled bool) *ServiceBlock {
 	return block
 }
 
+func attachedNotice(src *Source, brief bool) string {
+	title := Value(src.AttachedTo.Title)
+	if brief {
+		title = shortNeutral(title, 32)
+	}
+	return T(src.Route.Language, "notice.attachedTo", Args{"number": strconv.FormatInt(src.AttachedTo.Number, 10), "title": title})
+}
+
 func (b ServiceBlock) output(format Markup) string {
 	var lines []string
 	for _, item := range b.Items {
@@ -244,5 +252,71 @@ func (p *ProfilePreview) service(src *Source, blocks []messageprofiles.Block, fo
 	}
 	if required := profileService(src, nil, false); len(required.Items) > 0 {
 		p.Message.RequiredService = required
+	}
+}
+
+// An unusable legacy template is reported even when the Service block
+// was suppressed. The warning is part of the measured content.
+func (p *ProfilePreview) fallbackWarning() {
+	service, _ := p.serviceArea()
+	if service == nil {
+		service = &ServiceBlock{}
+		p.Message.RequiredService = service
+	}
+	service.Items = append([]ProfileNotice{{Field: "warning", Required: true, Text: T(p.Message.Language, "profile.fallback", nil)}}, service.Items...)
+}
+
+func (p *ProfilePreview) serviceArea() (*ServiceBlock, string) {
+	for _, section := range p.Sections {
+		if s := section.Block.Service; s != nil {
+			return s, section.ID
+		}
+	}
+	return p.Message.RequiredService, "required_service"
+}
+
+func (p *ProfilePreview) refreshService(format Markup) {
+	for i := range p.Sections {
+		s := &p.Sections[i]
+		if s.Block.Service != nil {
+			s.rendered(s.Block.Service.output(format))
+		}
+	}
+}
+
+// Keep the first Assignee with their Team and the exact omitted count.
+// In the last resort, cap each plain name before escaping it.
+func briefAssignees(src *Source, minimum bool) string {
+	if len(src.Assignees) == 0 {
+		return ""
+	}
+	first := src.Assignees[0]
+	if minimum {
+		first.Name, _ = fitGraphemes(first.Name, 32, 0)
+		first.Team, _ = fitGraphemes(first.Team, 32, 0)
+	}
+	sample := *src
+	sample.Assignees = []SourceAssignee{first}
+	text := footer(&sample, src.Route.Language, named)
+	if n := len(src.Assignees) - 1; n > 0 {
+		text += " " + T(src.Route.Language, "alerts.more", Args{"count": strconv.Itoa(n)})
+	}
+	return text
+}
+
+// Keep the temporary C-38 body projection in agreement with a shortened
+// service area. A removed person must not survive in a tokenized footer.
+func (m *Message) fitService(service *ServiceBlock) {
+	m.Notices, m.Footer, m.Owner, m.ChainsStopped = nil, "", "", false
+	m.Assignees, m.Footers, m.FooterUsers, m.FooterPeople = nil, nil, nil, nil
+	if service == nil {
+		return
+	}
+	for _, item := range service.Items {
+		if item.Field == "assignees" {
+			m.Footer = item.Text
+		} else {
+			m.Notices = append(m.Notices, profileWithIcon(item.Icon, item.Text))
+		}
 	}
 }

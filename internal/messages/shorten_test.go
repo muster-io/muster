@@ -246,3 +246,26 @@ func TestShortenAttachedTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestShortenNeutralGraphemes(t *testing.T) {
+	if got := cutEnd("A👩‍💻BCD", 3); got != "A…" {
+		t.Fatalf("split emoji: %q", got)
+	}
+	if got := shortNeutral("a@\u200beveryone", 3); got != "a…" {
+		t.Fatalf("split neutralization: %q", got)
+	}
+	m := Message{Attached: true, Links: []Link{{Text: "Attached to #42 Ae\u0301more"}}}
+	got := FitAttached(m, func(candidate Message) bool {
+		return len([]rune(candidate.Links[0].Text)) <= len([]rune("Attached to #42 Ae…"))
+	})
+	if got.Links[0].Text != "Attached to #42 A…" || m.Links[0].Text == "Attached to #42 A…" {
+		t.Fatalf("partial accent or input changed: %+v", got)
+	}
+	m.Links[0].Text = "Attached to #42 A&"
+	got = FitAttached(m, func(candidate Message) bool {
+		return len(EscapeHTML(candidate.Links[0].Text)) <= len("Attached to #42 A…")
+	})
+	if got.Links[0].Text != "Attached to #42 A…" || m.Links[0].Text != "Attached to #42 A&" {
+		t.Fatalf("discarded a fitting prefix: %+v", got)
+	}
+}

@@ -6622,6 +6622,19 @@ type AuditEntryList struct {
 	NextCursor nullable.Nullable[string] `json:"next_cursor"`
 }
 
+// BlockDiagnostic A rendering problem or a reduction, in occurrence order for rendering and in decision
+// order for fitting. block_id is the original occurrence ID or thread_event or
+// required_service for mandatory content outside a configured occurrence.
+type BlockDiagnostic struct {
+	BlockId string `json:"block_id"`
+
+	// Reason Stable code without source values, template text or executable actions.
+	Reason string `json:"reason"`
+
+	// Stage render, optional, links, assignees, notices, title or minimum.
+	Stage string `json:"stage"`
+}
+
 // BlockSource defines model for BlockSource.
 type BlockSource struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
@@ -9560,7 +9573,9 @@ type MessageBlock struct {
 	// Kind The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs.
 	Kind string `json:"kind"`
 
-	// Settings Values for this block kind in the document's format version. Heading uses show_number
+	// Settings Summary, Description, Information, Labels, Annotations, Alerts and Custom text
+	// accept priority (low, normal by default, high). Equal priorities use document order.
+	// Heading uses show_number
 	// and show_title, both true by default. Summary and Description select an annotation
 	// by source (default the block kind), bold, limit in characters and differences
 	// first (first nonempty), per_alert, hide or unique. Information uses caption and an
@@ -9843,8 +9858,15 @@ type MessageProfileList struct {
 
 // MessageProfilePreview defines model for MessageProfilePreview.
 type MessageProfilePreview struct {
-	Blocks []MessageBlock              `json:"blocks"`
-	Format MessageProfilePreviewFormat `json:"format"`
+	Blocks []MessageBlock `json:"blocks"`
+
+	// Budget Measurement of the final single message. Limits are selected by Muster. The editor
+	// counts rendered sections, with Bridge information from the selected Destination's
+	// cached Connection or the protocol minimum when unavailable. A native adapter can
+	// measure its final envelope including address, actions and Mentions.
+	Budget      ProfileRenderBudget         `json:"budget"`
+	Diagnostics []BlockDiagnostic           `json:"diagnostics"`
+	Format      MessageProfilePreviewFormat `json:"format"`
 
 	// Output The available parts in effective order, escaped for this messenger.
 	Output      string  `json:"output"`
@@ -11085,6 +11107,36 @@ type ProfilePreviewSection struct {
 
 // ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
 type ProfilePreviewSectionStatus string
+
+// ProfileRenderBudget Measurement of the final single message. Limits are selected by Muster. The editor
+// counts rendered sections, with Bridge information from the selected Destination's
+// cached Connection or the protocol minimum when unavailable. A native adapter can
+// measure its final envelope including address, actions and Mentions.
+type ProfileRenderBudget struct {
+	// Basis sections, bridge_cached, bridge_floor or payload.
+	Basis string `json:"basis"`
+
+	// Blocks Number of Slack blocks, up to 50.
+	Blocks *int `json:"blocks,omitempty"`
+
+	// Fits All measured limits hold, including the block count and encoded size when applicable.
+	Fits  bool `json:"fits"`
+	Limit int  `json:"limit"`
+
+	// Minimum Only the independently protected minimum remained.
+	Minimum bool `json:"minimum"`
+
+	// RequestBytes Encoded Bridge size including escaping. Before native assembly, this measures
+	// the editor's envelope with CommonMark fallback and visible sections.
+	RequestBytes *int `json:"request_bytes,omitempty"`
+
+	// TitleLength Bridge title code points without the status emoji, up to 512.
+	TitleLength *int `json:"title_length,omitempty"`
+
+	// Unit code_points, utf16_after_html or longest_section.
+	Unit string `json:"unit"`
+	Used int    `json:"used"`
+}
 
 // ProfileReplacement defines model for ProfileReplacement.
 type ProfileReplacement struct {

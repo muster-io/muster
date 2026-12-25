@@ -51,6 +51,21 @@ func (d profileData) identifier(instance []string, allowed func(string) bool) *s
 	return first
 }
 
+// Limit only the Alerts list, without changing the comparison set or
+// the independent per-Alert Summary, Description and Annotations areas.
+func (p profileLabels) visibleRows(limit *int, lines map[int]string, s map[string]any, block *ProfileBlock, annotations profileAnnotations) {
+	if limit != nil {
+		p.data.rows = p.data.rows[:*limit]
+	}
+	p.alertRows(s, block, annotations)
+	for j, a := range p.data.rows {
+		if line, ok := lines[j]; ok {
+			block.Rows[j] = profileRow(a)
+			block.Rows[j].Line = line
+		}
+	}
+}
+
 func (p profileLabels) alertRows(s map[string]any, block *ProfileBlock, annotations profileAnnotations) {
 	block.Firing, block.Resolved = p.data.firing, p.data.resolved
 	block.Format = cmp.Or(profileString(s["format"]), "b")
@@ -193,7 +208,7 @@ func profileAlertText(b ProfileBlock, lang string, format Markup, emoji string) 
 	}
 	// A singleton without useful data has no list. In a larger group even
 	// an entirely empty first page must account for the eligible Alerts.
-	if len(parts) == 0 && b.Firing+b.Resolved <= 1 {
+	if len(parts) == 0 && b.Firing+b.Resolved <= 1 && (len(b.Rows) != 0 || b.Firing+b.Resolved == 0) {
 		return list, ""
 	}
 	sep := "\n"

@@ -144,6 +144,9 @@ func settingAllowed(kind, key string) bool {
 		}
 		kind = "alerts"
 	}
+	if key == "priority" {
+		return movable(kind) && kind != "links"
+	}
 	return key == "enabled" || slices.Contains(controls[kind], key)
 }
 
@@ -291,6 +294,8 @@ func validateValue(kind, key string, v any, path string) error {
 		valid = slices.Contains([]string{"strike", "emoji"}, s)
 	case "distinct_values":
 		valid = slices.Contains([]string{"count", "unique", "hidden"}, s)
+	case "priority":
+		valid = slices.Contains([]string{"low", "normal", "high"}, s)
 	case "placement":
 		valid = slices.Contains([]string{"shared", "beside_alert", "label"}, s)
 	case "source":

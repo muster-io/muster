@@ -10,7 +10,9 @@ export interface MessageBlock {
   /** The kind of this occurrence, such as `heading`, `labels` or `alerts`. Blocks with the same kind have distinct IDs. */
   kind: string;
   /**
-     * Values for this block kind in the document's format version. Heading uses show_number
+     * Summary, Description, Information, Labels, Annotations, Alerts and Custom text
+     * accept priority (low, normal by default, high). Equal priorities use document order.
+     * Heading uses show_number
      * and show_title, both true by default. Summary and Description select an annotation
      * by source (default the block kind), bold, limit in characters and differences
      * first (first nonempty), per_alert, hide or unique. Information uses caption and an

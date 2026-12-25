@@ -21,6 +21,9 @@ func TestDraftFieldPointers(t *testing.T) {
 		{"/document/blocks/0/settings/show_title", func(d *Draft) {
 			d.Document.Blocks[0].Settings = map[string]any{"show_title": false, "show_number": false}
 		}},
+		{"/document/blocks/0/settings/priority", func(d *Draft) { d.Document.Blocks[0].Settings = map[string]any{"priority": "low"} }},
+		{"/document/blocks/1/settings/priority", func(d *Draft) { d.Document.Blocks[1].Settings["priority"] = "urgent" }},
+		{"/document/blocks/4/settings/priority", func(d *Draft) { d.Document.Blocks[4].Settings = map[string]any{"priority": "normal"} }},
 		{"/document/blocks/1/id", func(d *Draft) { d.Document.Blocks[1].ID = "MP0000000000AA" }},
 		{"/document/blocks/2/id", func(d *Draft) { d.Document.Blocks[2].ID = strings.ToLower(labelsID) }},
 		{"/document/blocks/2/kind", func(d *Draft) { d.Document.Blocks[2].Kind = "unknown" }},
@@ -270,6 +273,18 @@ func TestProfileFieldControls(t *testing.T) {
 		var problem *FieldError
 		if !errors.As(err, &problem) || problem.Pointer != "/route_override/changes/0/settings/"+tc.field {
 			t.Errorf("%s: %v", tc.field, err)
+		}
+	}
+}
+
+func TestProfilePrioritySettings(t *testing.T) {
+	for _, priority := range []string{"low", "normal", "high"} {
+		d := profileDraft()
+		d.Document.Blocks[1].Settings["priority"] = priority
+		d.Route = Override{Changes: []Change{{ID: alertsID, Settings: map[string]any{"priority": priority}}}}
+		got := resolveDraft(t, d)
+		if got.Blocks[1].Settings["priority"] != priority || got.Blocks[3].Settings["priority"] != priority {
+			t.Fatalf("lost priority %s", priority)
 		}
 	}
 }
