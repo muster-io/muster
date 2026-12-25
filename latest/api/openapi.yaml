@@ -69,7 +69,7 @@ tags:
 - name: Links
   description: Lookup tables and Link rules.
 - name: Message profiles
-  description: Presentation of Root messages and Thread replies. The catalogue is available in development mode during the transition.
+  description: Presentation of Root messages and Thread replies. The catalogue is available after Message profile activation.
 - name: Templates
   description: Template preview and dry run.
 - name: Account links
@@ -380,7 +380,8 @@ paths:
         '429':
           $ref: '#/components/responses/TooManyRequests'
       description: The caller and the effective Permissions, narrowed by the token if one is used. Service account tokens
-        get `403` (`service_account_not_allowed`).
+        get `403` (`service_account_not_allowed`). Use `message_profiles_ready` for UI availability and
+        the caller's Permissions for access. A missing readiness field means false.
     put:
       operationId: updateMe
       tags:
@@ -1879,7 +1880,7 @@ paths:
       summary: Read the Organization
       description: Readable by every signed-in identity (the basic read of the Organization needs no Permission). Secrets
         (the outgoing heartbeat URL, proxy passwords) show only `set` and `updated_at`.
-        Presentation settings appear in development mode with `message-profiles:read`.
+        Presentation settings appear after activation with `message-profiles:read`.
       x-permission: authenticated
       x-listener: app
       security:
@@ -1917,10 +1918,10 @@ paths:
         defensive check of the same rules.
         A change is recorded in the Audit log as `organization.updated` with its before/after diff and announced with
         the `organization` hint; Severity levels and Instance labels apply to later evaluations only.
-        In isolated development, a change to severity_label, team_label, instance_labels, time_zone,
+        After profile activation, a change to severity_label, team_label, instance_labels, time_zone,
         workday_start or week_start takes effect on exactly the Alert Groups open at commit. Changing the
         profile default, palette or exclusions preserves existing presentations.
-        During the transition new presentation fields are available in development mode only (501 otherwise).
+        Before activation a request that supplies new presentation fields returns 501.
         Setting the default also requires `message-profiles:read` on the referenced profile. A Team profile
         cannot be the default. Changing the default when local differences need a decision returns 409
         `profile_impact_required`. Omit the new fields to preserve all three settings and the earlier permissions.
@@ -3036,7 +3037,7 @@ paths:
         its stored value; an explicit `null` clears a nullable one. Supplying `message_profile` also requires
         `message-profiles:read`. A token with only `routes:write` can update old fields and receives the old
         view. Contradictory edits or an ambiguous old field return 422 without saving any changes.
-        In isolated development, changes to the legacy layout, labels, language, Snooze durations and
+        After profile activation, changes to the legacy layout, labels, language, Snooze durations and
         root or line template take effect on exactly the Alert Groups open on this Route at commit.
         A reset binds the value at that instant. A field with no unique mapping in any affected pinned
         presentation returns 422 with ambiguous_message_profile_field at the input pointer. Nothing is
@@ -3206,7 +3207,7 @@ paths:
       summary: Move open Alert Groups to the Default route
       description: Adds a `moved_to_default_route` Timeline entry to each moved Alert Group. Afterwards the Route can be deleted.
         A moved Alert Group keeps its Group key values but takes no new Alerts and never reopens; it stays open until its
-        Alerts resolve or a person resolves it. In isolated development the group keeps its pinned
+        Alerts resolve or a person resolves it. After profile activation the group keeps its pinned
         presentation, accepted edits and pending work. Later legacy edits target it on the Default route.
       x-permission: routes:write
       x-listener: app
@@ -3607,7 +3608,7 @@ paths:
       description: Removes the Team's people and Working hours and leaves the Routes and Destinations it owned without an
         owner, each with a new `version`; the Team stays, marked deleted, for what names it, and its slug is free at once.
         A Team that has Schedules or owns Escalation chains is refused with `409` `team_in_use`, which names them in
-        `in_use_by`; its `chain_entries` are removed with it. In development, even an unused Message profile
+        `in_use_by`; its `chain_entries` are removed with it. After activation, even an unused Message profile
         owned by this Team returns 409 team_in_use. Move or delete those profiles first.
       x-permission: teams:write
       x-listener: app
@@ -6719,7 +6720,7 @@ paths:
         destinations:test this requires destinations:read and all permissions of previewMessageProfile,
         including templates:preview. The draft is never saved or copied to the Audit log. The channel
         must match the path Destination. A selected Route must name that Destination. Profile tests
-        are available only in development during the transition and only for ready adapters (501).
+        return 501 before activation or if the adapter is unavailable.
         A stale parent or changed binding returns 412 before dispatch. A successful test restores
         health only for the tested binding. Mattermost checks a press only when buttons are visible.
       x-permission: destinations:test
@@ -7739,7 +7740,7 @@ paths:
       - Message profiles
       summary: Create or copy a Message profile
       description: |
-        Available in development mode during the transition. Requires message-profiles:write.
+        Available after activation. Requires message-profiles:write.
         Supply either an independent document or source_id. Copying additionally requires
         message-profiles:read and rewrites every internal block ID and reference. A copy starts
         with its own name, owner, management mark and content revision. An optional source_etag
@@ -7831,7 +7832,7 @@ paths:
       - Message profiles
       summary: Edit a custom Message profile
       description: |
-        Available in development mode during the transition. Requires both message-profiles:write
+        Available after activation. Requires both message-profiles:write
         and message-profiles:read because the response includes the saved document even for a rename.
         Omitted fields are unchanged. A document replaces all saved presentation settings. A content
         change increments content_revision. A rename or management mark changes only the ETag.
@@ -7892,7 +7893,7 @@ paths:
       - Message profiles
       summary: Analyze a Message profile change
       description: |
-        Available in development mode until activation. Requires message-profiles:read, the initiating
+        Available after activation. Requires message-profiles:read, the initiating
         write permission and the write permission of each affected resource that would change. Reading
         Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
         default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -7949,7 +7950,7 @@ paths:
       - Message profiles
       summary: Confirm a Message profile change
       description: |
-        Available in development mode until activation. Requires message-profiles:read, the initiating
+        Available after activation. Requires message-profiles:read, the initiating
         write permission and the write permission of each affected resource that would change. Reading
         Route differences requires routes:read. Assignments and Route ownership edits require routes:write,
         default changes organization:write, profile transfers and deletions message-profiles:write.
@@ -8009,7 +8010,7 @@ paths:
       - Message profiles
       summary: Resolve and preview a Message profile draft
       description: |
-        Available in development mode during the transition. Nothing is saved, queued or sent.
+        Available after activation. Nothing is saved, queued or sent.
         Requires templates:preview and the read permission of each referenced Message profile, Route,
         Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
         alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
@@ -12461,6 +12462,11 @@ components:
       - permissions
       - theme
       properties:
+        message_profiles_ready:
+          type: boolean
+          description: >-
+            True once Message profile activation has committed for the Organization. Treat an absent
+            field as false. The flag grants no permissions and discloses no upgrade counts.
         user:
           $ref: '#/components/schemas/User'
         permissions:
@@ -16022,8 +16028,8 @@ components:
       type: object
       additionalProperties: false
       description: |
-        In development, a Route including the Default route returns this field only with message-profiles:read.
-        Until activation other builds omit it and return 501 on writes that include it.
+        After activation, a Route including the Default route returns this field only with message-profiles:read.
+        Until activation all servers omit it and return 501 on writes that include it.
         A write needs routes:write and message-profiles:read. Explicit Link rule IDs also require link-rules:read.
         A new Route inherits the Organization default. Select a built-in, an Organization profile or a profile
         of the Route's owning Team. Null profile_id restores inheritance. Omit the choice or either layer on an
@@ -23140,13 +23146,13 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: Live replicas without support for this transition.
+          description: Live replicas with support below 2, including backfill-only replicas.
         draining:
           type: integer
           format: int64
           minimum: 0
           maximum: 1
-          description: One during the initial or last removed replica's safety interval.
+          description: One while waiting for initial support 2 or for the safety interval after an earlier replica.
         legacy_leases:
           type: integer
           format: int64
