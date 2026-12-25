@@ -553,6 +553,13 @@ func (r *Renderer) renderThread(ctx context.Context, db DBTX, res ProfilePreview
 				return res, err
 			}
 			input.count = data.firing + data.resolved
+			// A limit of one can also yield a single displayed row. In
+			// that case the batch still supplies the comparison set.
+			if event == EventAlertsAdded && input.count == 1 && len(data.rows) == 1 {
+				if v := data.rows[0].threadValues; v != nil {
+					data.addedCommon = v.CommonLabels
+				}
+			}
 		}
 		if !input.degraded || rows {
 			in.links, err = r.threadLinks(ctx, db, profileLabels{src: &sample, data: data, exclusions: set.exclusions}, in, preview)

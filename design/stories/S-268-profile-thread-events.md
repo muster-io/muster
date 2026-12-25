@@ -36,6 +36,8 @@ files_touched:
   - internal/links/render.go
   - internal/messageprofiles/validate.go
   - internal/messages/page.go
+  - internal/messages/profilealerts.go
+  - internal/messages/profiledata.go
   - internal/messages/profilelinks.go
   - internal/messages/profilelinks_test.go
   - internal/messages/profilepreview.go
@@ -49,6 +51,7 @@ files_touched:
   - internal/messages/replies.go
   - internal/messages/texts/en.json
   - internal/messages/texts/ru.json
+  - test/e2e/destination_chain_play_test.go
   - test/e2e/pages_test.go
   - test/e2e/profile_labels_and_annotations_test.go
   - test/e2e/thread_presentation_test.go
@@ -110,6 +113,14 @@ Check Reminder actions, no new actions on other replies, and unchanged notificat
 Compare pointer replies after an edit window on a Compact Root without blocks with the previous
 reader and the pinned reader. Verify that the Line template in a collected reply sees the group
 values of each event, even when its display order differs from the queue order.
+
+In `TestProfileThreadAddedIdentifier` compare delivery with Timeline preview after a refire.
+Check Instance labels, multiple differing keys, exclusions, explicit selection, hidden rows and
+the fallback when common labels are unavailable. Limit a batch of two Alerts to one visible row
+and keep the original counts and comparison set. In `TestNewAlertsRemoveAck` require `service: web`
+and the original Mentions. In `TestTelegram` and `TestTelegramThreads` require `b.example.org`.
+In `TestDestinationChainPlay` wait for the first Publication to be marked before taking the
+baseline. Playing from that Alert Group must leave the Page and Link rule metrics unchanged.
 
 Refuse conflicting samples and insufficient permissions. Preview must send nothing and leave the
 queue, Timeline, diagnostics, counters and logs unchanged. For a configured Ack Timeout notice use
@@ -181,6 +192,13 @@ None.
   links. Keep the Ack Timeout template input intact. Share the existing Page Mention lead in
   `internal/messages/page.go` so the worker can notify the original recipients even when the
   captured text is the only usable content.
+- A single new Alert can share the first Route label with the rest of the Alert Group. In
+  `profiledata.go` keep the captured common labels separate from the batch aggregates. In
+  `profilealerts.go` use them for automatic selection after Instance labels and before the Route
+  fallback. This preserves the event values without another membership read.
+- The first Publication triggers a separate transaction that renders the Root message again.
+  The delivery queue may already be empty. In `destination_chain_play_test.go` wait for the
+  transaction to commit so that the Link rule measurement covers only the play.
 - Suggested commit — `feat(messages): render Thread replies from the correct Alert episode`.
 
 ## Coverage

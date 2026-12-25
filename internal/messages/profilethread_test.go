@@ -84,6 +84,86 @@ func TestProfileThreadCapturedEpisodes(t *testing.T) {
 	}
 }
 
+// The single added Alert belongs to a larger group. Only the captured
+// pairs tell us which of its labels identified it when it joined.
+func TestProfileThreadAddedIdentifier(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		thread map[string]any
+		want   string
+	}{
+		{"automatic", nil, "domain: b.example.org"},
+		{"instance", nil, "instance: web-1"},
+		{"exclude", map[string]any{"exclude": []string{"dom*"}}, "zone: rack-3"},
+		{"fallback", map[string]any{"exclude": []string{"dom*", "zone"}}, "cluster: t1"},
+		{"common", nil, "cluster: t1"},
+		{"no_captured_labels", nil, "cluster: t1"},
+		{"explicit", map[string]any{"labels": []string{"team"}}, "team: tg"},
+		{"priority", map[string]any{"label_priority": []string{"zone"}}, "zone: rack-3"},
+		{"hidden", map[string]any{"single": "hidden"}, "New alerts arrived."},
+		{"limited_batch", map[string]any{"limit": 1}, "zone: rack-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := linkSample()
+			g.Route.MessageLabels = []string{"cluster", "team"}
+			g.CommonLabels = map[string]string{"alertname": "CertExpiry", "cluster": "t1", "team": "tg"}
+			in := linkRequest(g, "shared")
+			in.Blocks = in.Blocks[:2]
+			in.Blocks[1].Settings = map[string]any{"format": "a", "labels": "distinguishing", "single": "instance", "order": "identifier"}
+			in.Event, in.TimelineEntryID, in.Thread = EventAlertsAdded, threadEntry, tc.thread
+			r, f := threadFixture(t, g, messageprofiles.Channel{Blocks: in.Blocks, Thread: tc.thread})
+			g.presentation.Labels = g.Route.MessageLabels
+			f.exclusions, g.presentation.Exclusions = []string{"blocked*"}, []string{"blocked*"}
+			f.fail = map[string]error{"ListRenderAlerts": errBoom, "GetProfileAlerts": errBoom, "ListAlertsByFingerprint": errBoom, "GetReplyEntry": errBoom}
+			for i, zone := range []string{"rack-3", "rack-2"} {
+				g.Alerts[i].Labels = map[string]string{"alertname": "CertExpiry", "team": "tg", "cluster": "t1",
+					"absent": "", "blocked_key": "private", "domain": "b.example.org", "zone": zone}
+			}
+			count := 1
+			switch tc.name {
+			case "instance":
+				g.Alerts[0].Labels["instance"] = "web-1"
+			case "common":
+				g.CommonLabels = g.Alerts[0].Labels
+			case "limited_batch":
+				// Both new Alerts have the same domain, but different zones.
+				count = 2
+			}
+			e := captured(EventAlertsAdded, 8, g.Alerts[:count]...)
+			if _, err := r.CaptureThread(t.Context(), nil, g, &e, MarkupHTML); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "no_captured_labels" {
+				e.Values = nil
+			}
+			q := queuedEvents(t, e)
+			f.thread = dbgen.GetThreadPreviewRow{Seq: e.Seq, EventData: q.EventData, RetentionAlertDetailsDays: 90}
+			g.Alerts[0].Episode++
+			g.Alerts[0].Labels["domain"] = "refired.example.org"
+			g.CommonLabels = map[string]string{"domain": "b.example.org"}
+			preview := mustLinkPreview(t, r, in)
+			got, err := r.Reply(t.Context(), nil, g.ID, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{preview.Output, Layout(got, MarkupHTML)} {
+				if !strings.Contains(text, tc.want) || strings.Contains(text, "private") || strings.Contains(text, "refired") {
+					t.Fatalf("want %q in %q", tc.want, text)
+				}
+				if tc.name != "automatic" && strings.Contains(text, "b.example.org") {
+					t.Fatalf("unexpected identifier in %q", text)
+				}
+			}
+			if count == 2 {
+				rows := preview.Sections[1]
+				if rows.Alerts == nil || rows.Alerts.MoreFiring != 1 || rows.Block.Firing != 2 || len(rows.Block.Rows) != 1 || !strings.Contains(Layout(got, MarkupHTML), "New alerts (2)") {
+					t.Fatalf("limited before comparing: %+v %s", rows, Layout(got, MarkupHTML))
+				}
+			}
+		})
+	}
+}
+
 func TestProfileThreadLegacyAndExpiry(t *testing.T) {
 	g := linkSample()
 	style := map[string]any{"labels": []string{"pod"}, "single": "all", "format": "d"}
