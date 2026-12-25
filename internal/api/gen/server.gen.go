@@ -3872,6 +3872,51 @@ func (e ProfileLayer) Valid() bool {
 	}
 }
 
+// Defines values for ProfileLinkKind.
+const (
+	ProfileLinkKindDashboard ProfileLinkKind = "dashboard"
+	ProfileLinkKindLinkRule  ProfileLinkKind = "link_rule"
+	ProfileLinkKindRunbook   ProfileLinkKind = "runbook"
+	ProfileLinkKindSource    ProfileLinkKind = "source"
+)
+
+// Valid indicates whether the value is a known member of the ProfileLinkKind enum.
+func (e ProfileLinkKind) Valid() bool {
+	switch e {
+	case ProfileLinkKindDashboard:
+		return true
+	case ProfileLinkKindLinkRule:
+		return true
+	case ProfileLinkKindRunbook:
+		return true
+	case ProfileLinkKindSource:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProfileLinkBlockPlacement.
+const (
+	ProfileLinkBlockPlacementBesideAlert ProfileLinkBlockPlacement = "beside_alert"
+	ProfileLinkBlockPlacementLabel       ProfileLinkBlockPlacement = "label"
+	ProfileLinkBlockPlacementShared      ProfileLinkBlockPlacement = "shared"
+)
+
+// Valid indicates whether the value is a known member of the ProfileLinkBlockPlacement enum.
+func (e ProfileLinkBlockPlacement) Valid() bool {
+	switch e {
+	case ProfileLinkBlockPlacementBesideAlert:
+		return true
+	case ProfileLinkBlockPlacementLabel:
+		return true
+	case ProfileLinkBlockPlacementShared:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProfilePreviewSectionStatus.
 const (
 	ProfilePreviewSectionStatusEmpty       ProfilePreviewSectionStatus = "empty"
@@ -9532,6 +9577,10 @@ type MessageBlock struct {
 	// name) and repeat (a boolean to display an already shown pair). Labels and Alerts
 	// accept exclude (additional exact or * patterns), inherit_exclusions (default true)
 	// and allow (local exceptions by original name).
+	// Links accepts rules as all (the default) or a list of Link rule public IDs, empty for
+	// no rules. Runbook, Dashboard and Source remain available. Set placement to shared,
+	// beside_alert (default) or label. Alert Groups keep the IDs selected at creation,
+	// including rules whose conditions did not match. On render, skip deleted IDs.
 	// Alerts labels can be distinguishing (default), all_differences, an ordered array of
 	// keys, selected (label_priority or Route labels) or all (selected first, then the rest).
 	// Use format a for one distinguishing or explicitly named label inline with no per-Alert
@@ -10926,6 +10975,38 @@ type ProfileLabelBlock struct {
 // ProfileLayer defines model for ProfileLayer.
 type ProfileLayer string
 
+// ProfileLink A visible link. The target block is Links for a shared link, Labels for an aggregate
+// value or Alerts for a row. Indices are zero-based within the target section, before
+// skipping empty rows. label_index addresses labels.items or rows[row_index].labels.
+// value_index selects a displayed value. Only the first link on a value is inline.
+type ProfileLink struct {
+	// BlockId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	BlockId    PublicId        `json:"block_id"`
+	Href       string          `json:"href"`
+	Inline     bool            `json:"inline"`
+	Kind       ProfileLinkKind `json:"kind"`
+	LabelIndex *int            `json:"label_index,omitempty"`
+
+	// LinkRuleId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	LinkRuleId *PublicId `json:"link_rule_id,omitempty"`
+	Name       string    `json:"name"`
+	RowIndex   *int      `json:"row_index,omitempty"`
+	ValueIndex *int      `json:"value_index,omitempty"`
+}
+
+// ProfileLinkKind defines model for ProfileLink.Kind.
+type ProfileLinkKind string
+
+// ProfileLinkBlock All visible links after URL deduplication, including links rendered in other sections.
+// Group rules always use the shared list. The section output contains shared links only.
+type ProfileLinkBlock struct {
+	Items     []ProfileLink             `json:"items"`
+	Placement ProfileLinkBlockPlacement `json:"placement"`
+}
+
+// ProfileLinkBlockPlacement defines model for ProfileLinkBlock.Placement.
+type ProfileLinkBlockPlacement string
+
 // ProfileNotice defines model for ProfileNotice.
 type ProfileNotice struct {
 	Field    string `json:"field"`
@@ -10967,9 +11048,13 @@ type ProfilePreviewSection struct {
 	Heading *HeaderBlock `json:"heading,omitempty"`
 
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
-	Id            PublicId                    `json:"id"`
-	Information   *InformationBlock           `json:"information,omitempty"`
-	Labels        *ProfileLabelBlock          `json:"labels,omitempty"`
+	Id          PublicId           `json:"id"`
+	Information *InformationBlock  `json:"information,omitempty"`
+	Labels      *ProfileLabelBlock `json:"labels,omitempty"`
+
+	// Links All visible links after URL deduplication, including links rendered in other sections.
+	// Group rules always use the shared list. The section output contains shared links only.
+	Links         *ProfileLinkBlock           `json:"links,omitempty"`
 	Output        string                      `json:"output"`
 	ResolvedCount *int64                      `json:"resolved_count,omitempty"`
 	Rows          *[]ProfileAlertRow          `json:"rows,omitempty"`

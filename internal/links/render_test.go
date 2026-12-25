@@ -437,3 +437,94 @@ func TestSample(t *testing.T) {
 		t.Error("unknown time zones are UTC")
 	}
 }
+
+// TestEvaluateProfileSelection separates the current contents of each rule
+// from the IDs selected before its condition first matched.
+func TestEvaluateProfileSelection(t *testing.T) {
+	ctx := t.Context()
+	f := newFake()
+	s, log := newService(t, f)
+	table, err := s.CreateTable(ctx, by, grafana())
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(in RuleInput) Rule {
+		t.Helper()
+		v, err := s.CreateRule(ctx, by, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	group := create(dashboard())
+	rule := RuleInput{Name: "Pods", Matchers: []Matcher{{Label: "cluster", Op: "=", Value: "other"}}, Scope: Scope{Type: ScopeLabelValue, Label: "pod"},
+		URLTemplate: `{{ lookup "grafana" .Labels.cluster "address" }}/{{ .Value }}/{{ .Labels.namespace }}`}
+	pod := create(rule)
+	bad := create(RuleInput{Name: "Broken", Scope: Scope{Type: ScopeAlertGroup}, URLTemplate: `https://example.org/{{ if eq .Labels.namespace "api" }}{{ index .Alerts 42 }}{{ end }}`})
+	in := highLatency()
+	in.Data.Alerts = append(in.Data.Alerts, templates.Alert{Status: templates.StatusFiring, Labels: templates.KV{"cluster": "prod", "pod": "b", "namespace": "different"}})
+	counter := metrics.TemplateErrors.With(in.Route, "", templateKind)
+	before := counter.Get()
+	eval := func(selection Selection) ProfileResult {
+		t.Helper()
+		got, err := s.EvaluateProfile(ctx, tx{}, in, selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	pinned := Selection{IDs: []string{pod.PublicID, group.PublicID}}
+	pinned.Owners = func([]string) (map[string][]LabelOwner, error) {
+		t.Fatal("an unmatched or deleted scope requested owners")
+		return nil, nil
+	}
+	if got := eval(pinned); got.Failed || len(got.Links) != 3 || got.Links[0].Index != -1 || got.Links[0].Rule != group.PublicID || got.Links[1].Kind != KindRunbook || got.Links[1].Index != 1 || got.Links[2].Kind != KindSource {
+		t.Fatalf("unmatched: %+v", got)
+	}
+	rule.Matchers[0].Value = "prod"
+	if _, err := s.UpdateRule(ctx, by, pod.PublicID, nil, rule); err != nil {
+		t.Fatal(err)
+	}
+	active := pinned
+	active.Owners = func(keys []string) (map[string][]LabelOwner, error) {
+		if len(keys) != 1 || keys[0] != "pod" {
+			t.Fatalf("scope keys %v", keys)
+		}
+		return nil, nil
+	}
+	check := func(host string) {
+		t.Helper()
+		got := eval(active)
+		if got.Failed || len(got.Links) != 4 || got.Links[0].Rule != group.PublicID || got.Links[1].Rule != pod.PublicID || got.Links[1].Index != 0 || got.Links[1].Label != "pod" || got.Links[1].Value != "b" || got.Links[1].URL != host+"/b/api" {
+			t.Fatalf("label scope: %+v", got)
+		}
+	}
+	check("https://grafana.example.org")
+	changed := grafana()
+	changed.Entries[0].Values["address"] = "https://other.example.org"
+	if _, err := s.UpdateTable(ctx, by, table.PublicID, nil, changed); err != nil {
+		t.Fatal(err)
+	}
+	check("https://other.example.org")
+	f.fail["GetLookupCells"] = errors.New("lookup read failure")
+	if got := eval(Selection{IDs: []string{pod.PublicID}, Preview: true}); !got.Failed || len(got.Links) != 2 {
+		t.Fatalf("lookup failure: %+v", got)
+	}
+	delete(f.fail, "GetLookupCells")
+	if got := eval(Selection{IDs: []string{}, Preview: true}); got.Failed || len(got.Links) != 2 {
+		t.Fatalf("no rules: %+v", got)
+	}
+	if got := eval(Selection{IDs: []string{bad.PublicID}, Preview: true}); !got.Failed || len(got.Links) != 2 || before != counter.Get() || strings.Contains(log.String(), "link_rule_failed") {
+		t.Fatalf("preview reported failures: %+v %s", got, log.String())
+	}
+	if err := s.DeleteRule(ctx, by, pod.PublicID, nil); err != nil {
+		t.Fatal(err)
+	}
+	replacement := create(rule)
+	if got := eval(pinned); got.Failed || len(got.Links) != 3 || before != counter.Get() {
+		t.Fatalf("old IDs: %+v", got)
+	}
+	if got := eval(Selection{}); !got.Failed || len(got.Links) != 4 || got.Links[1].Rule != replacement.PublicID || replacement.PublicID == pod.PublicID || counter.Get() != before+1 {
+		t.Fatalf("current IDs: %+v", got)
+	}
+}

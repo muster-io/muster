@@ -42,6 +42,7 @@ type fakeQueries struct {
 	group       *Source
 	profileData *dbgen.GetProfileAlertsRow
 	profileRead dbgen.GetProfileAlertsParams
+	ownerReads  []dbgen.ListProfileLinkOwnersParams
 	exclusions  []string
 	styles      []byte
 	// layout is what routes.message_layout of the group's Route stores, nil for Muster's default.
@@ -154,13 +155,13 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 	return row, f.err("GetGroupIDByPublicID")
 }
 
-func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow,
+func (f *fakeQueries) ListRenderAlerts(_ context.Context, p dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow,
 	error) {
 	var out []dbgen.ListRenderAlertsRow
 	for _, a := range f.group.Alerts {
 		labels, _ := json.Marshal(a.Labels)
 		annotations, _ := json.Marshal(a.Annotations)
-		row := dbgen.ListRenderAlertsRow{Fingerprint: a.Fingerprint, Labels: labels, Annotations: annotations,
+		row := dbgen.ListRenderAlertsRow{AlertID: a.AlertID, Episode: a.Episode, Superseded: a.superseded, Fingerprint: a.Fingerprint, Labels: labels, Annotations: annotations,
 			StartsAt: a.StartsAt, State: "resolved", Total: int64(len(f.group.Alerts)),
 			GeneratorUrl: pgtype.Text{String: a.GeneratorURL, Valid: true}}
 		if a.Firing {
@@ -170,7 +171,35 @@ func (f *fakeQueries) ListRenderAlerts(context.Context, dbgen.ListRenderAlertsPa
 		}
 		out = append(out, row)
 	}
-	return out, f.err("ListRenderAlerts")
+	return out[:min(len(out), int(p.Lim))], f.err("ListRenderAlerts")
+}
+
+// The fake group keeps ListRenderAlerts order, including the tail.
+func (f *fakeQueries) ListProfileLinkOwners(_ context.Context, p dbgen.ListProfileLinkOwnersParams) ([]dbgen.ListProfileLinkOwnersRow, error) {
+	f.ownerReads = append(f.ownerReads, p)
+	var pairs []ownerPair
+	if err := json.Unmarshal(p.Pairs, &pairs); err != nil {
+		return nil, err
+	}
+	var out []dbgen.ListProfileLinkOwnersRow
+	for _, a := range f.group.Alerts {
+		if a.superseded || !a.Firing && !p.ShowResolved {
+			continue
+		}
+		row := dbgen.ListProfileLinkOwnersRow{AlertID: a.AlertID, Episode: a.Episode}
+		pairs = slices.DeleteFunc(pairs, func(pair ownerPair) bool {
+			if a.Labels[pair.Key] != pair.Value {
+				return false
+			}
+			row.Keys = append(row.Keys, pair.Key)
+			return true
+		})
+		if len(row.Keys) > 0 {
+			row.Labels, _ = json.Marshal(a.Labels)
+			out = append(out, row)
+		}
+	}
+	return out, f.err("ListProfileLinkOwners")
 }
 
 func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error) {
@@ -178,7 +207,8 @@ func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAler
 	if f.profileData != nil {
 		return *f.profileData, f.err("GetProfileAlerts")
 	}
-	data := sampleProfileData(f.group.Alerts, p)
+	eligible := slices.DeleteFunc(slices.Clone(f.group.Alerts), func(a SourceAlert) bool { return a.superseded })
+	data := sampleProfileData(eligible, p)
 	var pairs []profileAggregate
 	for _, values := range []map[string]profileAggregate{data.labels, data.annotations} {
 		for _, aggregate := range values {
@@ -1032,8 +1062,16 @@ func TestCheckTemplate(t *testing.T) {
 // fakeLinks give every Alert Group a Link rule's link, a runbook and a source, and render a URL template by its
 // source; fail makes them fail.
 type fakeLinks struct {
-	inputs []links.Input
-	fail   error
+	inputs  []links.Input
+	fail    error
+	profile func(links.DBTX, links.Input, links.Selection) (links.ProfileResult, error)
+}
+
+func (f *fakeLinks) EvaluateProfile(_ context.Context, db links.DBTX, in links.Input, selection links.Selection) (links.ProfileResult, error) {
+	if f.profile != nil {
+		return f.profile(db, in, selection)
+	}
+	return links.ProfileResult{}, f.fail
 }
 
 func (f *fakeLinks) Evaluate(_ context.Context, _ links.DBTX, in links.Input) ([]links.Link, error) {

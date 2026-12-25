@@ -27,6 +27,7 @@ type ProfileRequest struct {
 	Draft            *messageprofiles.Draft
 	attempt          *ProfileAttempt
 	failedRoot       string
+	links            *profileLinks
 }
 
 // ProfileSection is the outcome for one block, including empty and hidden blocks.
@@ -34,6 +35,7 @@ type ProfileSection struct {
 	ID, Status, Output, Diagnostic, TemplateSlot string
 	Block                                        ProfileBlock
 	Alerts                                       *AlertListBlock
+	Links                                        *ProfileLinkBlock
 }
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
@@ -88,13 +90,27 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		}
 		if err == nil && in.Event == EventAckTimeout {
 			if in.AlertGroupID != "" {
-				return r.readRenderAlerts(ctx, tx, src)
+				return r.readRenderAlerts(ctx, tx, src, false)
 			}
 			legacySnapshotOrder(src)
 			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
 		}
+		withLinks := in.Event == "" && linkBlock(in.Blocks) >= 0
+		if err == nil && withLinks && src.ID == 0 {
+			for i := range src.Alerts {
+				src.Alerts[i].sampleIndex = i + 1
+			}
+		}
 		if err == nil && content {
 			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
+		}
+		if err == nil && withLinks {
+			if src.ID != 0 {
+				if err := r.readRenderAlerts(ctx, tx, src, true); err != nil {
+					return err
+				}
+			}
+			in.links, err = r.readProfileLinks(ctx, tx, profileLabels{src: src, data: data, exclusions: set.exclusions}, in.Blocks, true)
 		}
 		return err
 	})
@@ -139,6 +155,7 @@ func (r *Renderer) renderProfile(res ProfilePreview, src *Source, in ProfileRequ
 		r.profileLines(&res, src, in, data)
 	}
 	if in.Event == "" {
+		res.bindLinks(src, in, data)
 		res.service(src, in.Blocks, in.Format)
 	}
 	var lines []string
@@ -190,7 +207,7 @@ func needsProfileContent(b messageprofiles.Block) bool {
 
 func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data profileData, set settings, groupURL string) {
 	blocks := make([]ProfileBlock, len(in.Blocks))
-	labels := profileLabels{src: src, data: data, exclusions: set.exclusions, shown: make(map[profilePair]bool)}
+	labels := profileLabels{src: src, data: data, exclusions: set.exclusions, shown: make(map[profilePair]bool), links: in.links}
 	for i, b := range in.Blocks {
 		blocks[i] = ProfileBlock{ID: b.ID, Kind: b.Kind}
 		if b.Kind == "heading" && p.Sections[i].Status == "rendered" &&
@@ -211,7 +228,8 @@ func (p *ProfilePreview) profileContent(src *Source, in ProfileRequest, data pro
 	}
 	labels.labelBlocks(in.Blocks, blocks)
 	annotations := profileAnnotations{
-		data: data, shared: make(map[profilePair]bool), detailed: make(map[profilePair]bool),
+		withLinks: in.links != nil && len(in.links.Links) > 0,
+		data:      data, shared: make(map[profilePair]bool), detailed: make(map[profilePair]bool),
 		rows: make([]map[profilePair]bool, len(data.rows)),
 	}
 	annotations.annotationBlocks(in.Blocks, blocks)
@@ -284,7 +302,7 @@ func profileSection(b messageprofiles.Block, m Message, format Markup, event str
 		header := profileHeader(m, fields, m.Heading.Title)
 		section.Block = ProfileBlock{ID: b.ID, Kind: b.Kind, Header: header}
 		text = header.output(format)
-	case "summary", "description", "information", "service":
+	case "summary", "description", "information", "service", "links":
 		// These blocks use the complete comparison set or lifecycle state.
 	case "custom_text":
 		if fields["format"] != nil && fields["format"] != "plain" {

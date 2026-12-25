@@ -865,23 +865,105 @@ func (q *Queries) ListAlertsByFingerprint(ctx context.Context, arg ListAlertsByF
 	return items, nil
 }
 
+const listProfileLinkOwners = `-- name: ListProfileLinkOwners :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.id
+    FROM alert_group_alerts m
+    WHERE m.org_id = $1 AND m.alert_group_id = $2
+    ORDER BY m.alert_id, m.episode DESC
+), first_match AS (
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
+           m.state = 'firing' AS firing, m.starts_at, m.id
+    FROM latest m
+    JOIN alerts a ON a.org_id = $1 AND a.id = m.alert_id
+    CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
+    JOIN jsonb_to_recordset($3::jsonb) AS p(key text, value text)
+      ON p.key = l.key AND p.value = l.value
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $4::boolean)
+    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+), owners AS (
+    SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
+    FROM first_match f
+    GROUP BY f.alert_id, f.episode, f.firing, f.starts_at, f.id
+)
+SELECT o.alert_id, o.episode, o.keys, a.labels
+FROM owners o JOIN alerts a ON a.org_id = $1 AND a.id = o.alert_id
+ORDER BY o.firing DESC, o.starts_at DESC, o.id DESC
+`
+
+type ListProfileLinkOwnersParams struct {
+	OrgID        int64
+	AlertGroupID int64
+	Pairs        []byte
+	ShowResolved bool
+}
+
+type ListProfileLinkOwnersRow struct {
+	AlertID int64
+	Episode int64
+	Keys    []string
+	Labels  []byte
+}
+
+// ListProfileLinkOwners is needed only for missing pairs beyond ListRenderAlerts.
+// Resolve all pairs together in the same order as that read. As in GetProfileAlerts,
+// remove superseded memberships before filtering by state. Sort IDs, not labels or
+// annotations, and transfer an owner's labels only once across all matching keys.
+func (q *Queries) ListProfileLinkOwners(ctx context.Context, arg ListProfileLinkOwnersParams) ([]ListProfileLinkOwnersRow, error) {
+	rows, err := q.db.Query(ctx, listProfileLinkOwners,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Pairs,
+		arg.ShowResolved,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListProfileLinkOwnersRow{}
+	for rows.Next() {
+		var i ListProfileLinkOwnersRow
+		if err := rows.Scan(
+			&i.AlertID,
+			&i.Episode,
+			&i.Keys,
+			&i.Labels,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRenderAlerts = `-- name: ListRenderAlerts :many
-SELECT a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+SELECT m.alert_id, m.episode, a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+       ($1::boolean AND EXISTS (
+          SELECT FROM alert_group_alerts later
+          WHERE later.org_id = $2 AND later.alert_group_id = $3
+            AND later.alert_id = m.alert_id AND later.episode > m.episode
+       ))::boolean AS superseded,
        count(*) OVER ()::bigint AS total
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
-WHERE m.org_id = $1 AND m.alert_group_id = $2 AND m.state IN ('firing', 'resolved')
+WHERE m.org_id = $2 AND m.alert_group_id = $3 AND m.state IN ('firing', 'resolved')
 ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
-LIMIT $3
+LIMIT $4
 `
 
 type ListRenderAlertsParams struct {
+	CheckLatest  bool
 	OrgID        int64
 	AlertGroupID int64
 	Lim          int32
 }
 
 type ListRenderAlertsRow struct {
+	AlertID      int64
+	Episode      int64
 	Fingerprint  string
 	Labels       []byte
 	Annotations  []byte
@@ -889,14 +971,21 @@ type ListRenderAlertsRow struct {
 	EndedAt      pgtype.Timestamptz
 	GeneratorUrl pgtype.Text
 	State        string
+	Superseded   bool
 	Total        int64
 }
 
 // ListRenderAlerts lists the Alerts of an Alert Group that a message shows — those still firing in it and those
 // resolved in it, not those that moved on — firing first and newest first, at most lim of them, with how many there
-// are in all.
+// are in all. The profile reader also checks for a later episode, even a
+// move. Keep the full legacy template context and its order unchanged.
 func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsParams) ([]ListRenderAlertsRow, error) {
-	rows, err := q.db.Query(ctx, listRenderAlerts, arg.OrgID, arg.AlertGroupID, arg.Lim)
+	rows, err := q.db.Query(ctx, listRenderAlerts,
+		arg.CheckLatest,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -905,6 +994,8 @@ func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsPara
 	for rows.Next() {
 		var i ListRenderAlertsRow
 		if err := rows.Scan(
+			&i.AlertID,
+			&i.Episode,
 			&i.Fingerprint,
 			&i.Labels,
 			&i.Annotations,
@@ -912,6 +1003,7 @@ func (q *Queries) ListRenderAlerts(ctx context.Context, arg ListRenderAlertsPara
 			&i.EndedAt,
 			&i.GeneratorUrl,
 			&i.State,
+			&i.Superseded,
 			&i.Total,
 		); err != nil {
 			return nil, err

@@ -51,6 +51,7 @@ type Config struct {
 // consumer; *links.Service implements them.
 type Links interface {
 	Evaluate(ctx context.Context, db links.DBTX, in links.Input) ([]links.Link, error)
+	EvaluateProfile(ctx context.Context, db links.DBTX, in links.Input, selection links.Selection) (links.ProfileResult, error)
 	RenderURL(ctx context.Context, db links.DBTX, source string, in links.Input) (string, error)
 }
 
@@ -93,6 +94,7 @@ type queries interface {
 	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (dbgen.GetGroupIDByPublicIDRow,
 		error)
 	ListRenderAlerts(ctx context.Context, arg dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow, error)
+	ListProfileLinkOwners(ctx context.Context, arg dbgen.ListProfileLinkOwnersParams) ([]dbgen.ListProfileLinkOwnersRow, error)
 	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
 		[]dbgen.ListAlertsByFingerprintRow, error)
@@ -273,6 +275,8 @@ func (r RouteRef) layout() LayoutSettings {
 
 // SourceAlert is one Alert of an Alert Group.
 type SourceAlert struct {
+	superseded  bool
+	sampleIndex int
 	// Only an Alert Group read for a profile supplies membership identity.
 	AlertID       int64  `json:"alert_id"`
 	IntegrationID string `json:"integration_id"`
@@ -288,9 +292,9 @@ type SourceAlert struct {
 
 // readRenderAlerts supplies the same bounded context to live templates and
 // read-only notice previews, without evaluating links or touching delivery.
-func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) error {
+func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source, checkLatest bool) error {
 	rows, err := r.q(db).ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: r.orgID,
-		AlertGroupID: src.ID, Lim: ReadAlerts})
+		AlertGroupID: src.ID, Lim: ReadAlerts, CheckLatest: checkLatest})
 	if err != nil {
 		return fmt.Errorf("read the alerts of alert group #%d: %w", src.Number, err)
 	}
@@ -298,6 +302,9 @@ func (r *Renderer) readRenderAlerts(ctx context.Context, db DBTX, src *Source) e
 		src.TotalAlerts = a.Total
 		sa := SourceAlert{Fingerprint: a.Fingerprint, Labels: jsonMap(a.Labels), Annotations: jsonMap(a.Annotations),
 			StartsAt: a.StartsAt.UTC(), GeneratorURL: a.GeneratorUrl.String, Firing: a.State == "firing"}
+		if checkLatest {
+			sa.AlertID, sa.Episode, sa.superseded = a.AlertID, a.Episode, a.Superseded
+		}
 		if a.EndedAt.Valid {
 			t := a.EndedAt.Time.UTC()
 			sa.EndsAt = &t
@@ -317,7 +324,7 @@ func (r *Renderer) withAlerts(ctx context.Context, db DBTX, groupID int64, load 
 	if err != nil {
 		return nil, err
 	}
-	if err := r.readRenderAlerts(ctx, db, src); err != nil {
+	if err := r.readRenderAlerts(ctx, db, src, src.presentation != nil); err != nil {
 		return nil, err
 	}
 	src.Teams = src.teamNames
@@ -370,7 +377,9 @@ func (r *Renderer) withAssignees(ctx context.Context, db DBTX, src *Source, incl
 
 // withLinks computes the links of src through db (C-12.FR-9).
 func (r *Renderer) withLinks(ctx context.Context, db DBTX, src *Source) error {
-	if r.links == nil {
+	// The isolated reader selects the channel's frozen IDs before evaluating
+	// anything, including templates that would report a live failure.
+	if r.links == nil || src.presentation != nil {
 		return nil
 	}
 	var err error
@@ -593,16 +602,9 @@ func (r *Renderer) Root(src *Source, markup Markup) Rendered {
 	return rd
 }
 
-// root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout
-// (C-38.FR-2): its fields, the order of its blocks, the blocks it shows and the other links. A root_message template
-// renders the summary, the description, the key labels and the Alert list as one body, which stands at the place of the
-// first of them in the layout's order (C-38.FR-8); the Fallback template ignores the layout.
-func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
-	lang := language(src.Route.Language)
-	start := r.real.Now()
-	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()
-	layout := src.Route.layout()
-	m, keyID := r.frame(src, lang, sign, layout)
+// adapterFields are shared by both layouts. Bridge commands and Slack
+// menus use Snooze arguments as indices into the pinned Route durations.
+func (m *Message) adapterFields(src *Source, markup Markup) {
 	if markup == MarkupCommonMark || markup == MarkupMrkdwn {
 		m.SnoozeSeconds = slices.Clone(src.Route.SnoozeDurations)
 	}
@@ -614,6 +616,28 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 			m.Assignees = append(m.Assignees, Person{Name: Value(a.Name), Team: Value(a.Team)})
 		}
 	}
+}
+
+// root renders the Root message of src, with its buttons signed when sign is set, in the Route's message layout
+// (C-38.FR-2): its fields, the order of its blocks, the blocks it shows and the other links. A root_message template
+// renders the summary, the description, the key labels and the Alert list as one body, which stands at the place of the
+// first of them in the layout's order (C-38.FR-8); the Fallback template ignores the layout.
+func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
+	// The earlier template still receives its original bounded .Alerts.
+	// Compact fields and rows use only the latest eligible memberships.
+	templateSource := src
+	if src.presentation != nil && slices.ContainsFunc(src.Alerts, func(a SourceAlert) bool { return a.superseded }) {
+		copyOf := *src
+		copyOf.Alerts = slices.DeleteFunc(slices.Clone(src.Alerts), func(a SourceAlert) bool { return a.superseded })
+		copyOf.TotalAlerts -= int64(len(src.Alerts) - len(copyOf.Alerts))
+		src = &copyOf
+	}
+	lang := language(src.Route.Language)
+	start := r.real.Now()
+	defer func() { observe(TemplateRootMessage, r.real.Now().Sub(start)) }()
+	layout := src.Route.layout()
+	m, keyID := r.frame(src, lang, sign, layout)
+	m.adapterFields(src, markup)
 	out := Rendered{KeyID: keyID}
 	// The Fallback template keeps every label in Muster's default frame: the fields of C-29.FR-1 and every link.
 	fallback := func() Message {
@@ -625,7 +649,7 @@ func (r *Renderer) root(src *Source, markup Markup, sign bool) Rendered {
 		return r.fallback(m, src, lang)
 	}
 	if t := src.Route.RootMessage; t != nil {
-		body, err := r.execute(TemplateRootMessage, *t, SafeData(r.data(src), markup))
+		body, err := r.execute(TemplateRootMessage, *t, SafeData(r.data(templateSource), markup))
 		if err != nil {
 			out.Failure = &Failure{Template: TemplateRootMessage, Error: sandboxError(err)}
 			out.Message = fallback()

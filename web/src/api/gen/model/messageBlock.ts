@@ -29,6 +29,10 @@ export interface MessageBlock {
      * name) and repeat (a boolean to display an already shown pair). Labels and Alerts
      * accept exclude (additional exact or * patterns), inherit_exclusions (default true)
      * and allow (local exceptions by original name).
+     * Links accepts rules as all (the default) or a list of Link rule public IDs, empty for
+     * no rules. Runbook, Dashboard and Source remain available. Set placement to shared,
+     * beside_alert (default) or label. Alert Groups keep the IDs selected at creation,
+     * including rules whose conditions did not match. On render, skip deleted IDs.
      * Alerts labels can be distinguishing (default), all_differences, an ordered array of
      * keys, selected (label_priority or Route labels) or all (selected first, then the rest).
      * Use format a for one distinguishing or explicitly named label inline with no per-Alert

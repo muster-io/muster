@@ -282,7 +282,7 @@ func (f *fakeStore) ListLinkRules(_ context.Context, arg dbgen.ListLinkRulesPara
 	}
 	var out []dbgen.ListLinkRulesRow
 	for _, r := range f.rules {
-		if arg.AfterID.Valid && r.ID <= arg.AfterID.Int64 {
+		if arg.RuleIds != nil && !slices.Contains(arg.RuleIds, r.PublicID) || arg.AfterID.Valid && r.ID <= arg.AfterID.Int64 {
 			continue
 		}
 		if len(out) == int(arg.PageSize) {

@@ -170,16 +170,20 @@ type ProfileBlock struct {
 	Information   *InformationBlock `json:"information,omitempty"`
 	Service       *ServiceBlock     `json:"service,omitempty"`
 	Buttons       *ButtonBlock      `json:"buttons,omitempty"`
+	Links         []ProfileLink     `json:"links,omitempty"`
 }
 
 // ProfileValue preserves the source key separately from its display name.
 // A count has no values. An explicitly empty string is a value.
 type ProfileValue struct {
-	Key       string   `json:"key"`
-	Alias     string   `json:"alias,omitempty"`
-	Values    []string `json:"values,omitempty"`
-	Count     int64    `json:"count,omitempty"`
-	Remaining int64    `json:"remaining,omitempty"`
+	Key       string          `json:"key"`
+	Alias     string          `json:"alias,omitempty"`
+	Values    []string        `json:"values,omitempty"`
+	Count     int64           `json:"count,omitempty"`
+	Remaining int64           `json:"remaining,omitempty"`
+	Links     [][]ProfileLink `json:"links,omitempty"`
+	// Compared before applying a cap or neutralizing @, then discarded.
+	annotationURLs map[int]string
 }
 
 // ProfileRow refers to one episode. Only the Integration public ID,
@@ -193,6 +197,7 @@ type ProfileRow struct {
 	Resolved      bool           `json:"resolved"`
 	Labels        []ProfileValue `json:"labels,omitempty"`
 	Annotations   []ProfileValue `json:"annotations,omitempty"`
+	Links         []ProfileLink  `json:"links,omitempty"`
 }
 
 // Lead is the text before and after the Mentions of a message whose Mentions stand in its text, neutral and in the

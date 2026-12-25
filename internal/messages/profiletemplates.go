@@ -210,10 +210,21 @@ func profileButtons(ch messageprofiles.Channel) bool {
 	return slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool { return b.Kind == "buttons" && b.Settings["enabled"] != false })
 }
 
-// ProfileRoot runs only on the isolated reader. A working Route template
-// keeps its original context and frame. Its substitute never calls Root.
+// RootWithoutAttempt renders a template-free pin with the same Link rules
+// as a tracked one. The production reader still uses the original Root.
+func (r *Renderer) RootWithoutAttempt(ctx context.Context, db DBTX, src *Source, markup Markup) (Rendered, error) {
+	if src.presentation == nil {
+		return r.Root(src, markup), nil
+	}
+	return r.profileRoot(ctx, db, src, nil, markup)
+}
+
+// ProfileRoot runs only on the isolated reader with tracked templates.
 func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, markup Markup) (Rendered, error) {
-	src := a.src
+	return r.profileRoot(ctx, db, a.src, a, markup)
+}
+
+func (r *Renderer) profileRoot(ctx context.Context, db DBTX, src *Source, a *ProfileAttempt, markup Markup) (Rendered, error) {
 	p := src.presentation
 	channel := channelName(markup)
 	if channel == "" || src.AttachedTo != nil {
@@ -227,21 +238,30 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	}
 	ch := p.Channels[channel]
 	buttons := profileButtons(ch)
-	if p.Root != "" {
+	layout, ok := p.Layouts[channel]
+	project := p.Legacy || ok && ch.CanProjectCompact(layout.CanShowProfileFields)
+	// Select the layout from the pin alone. Compute links once, after
+	// a successful legacy Root or with the actual displayed rows below.
+	if p.Root != "" || project && p.Line == "" {
 		rd := r.Root(src, markup)
-		a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
+		if p.Root != "" {
+			a.record(templatePart{channel, "", TemplateRootMessage}, p.Root, rd.Failure != nil)
+		}
 		if rd.Failure == nil {
-			// The Route controls only the body. Its success must not
-			// bypass a separately templated Heading or leak label fields.
-			if err := r.profileRootFrame(ctx, db, a, ch, markup, &rd.Message); err != nil {
+			set, err := r.readProfileLinks(ctx, db, profileLabels{src: src}, ch.Blocks, false)
+			if err != nil {
 				return Rendered{}, err
+			}
+			if src.forMarkup(markup).Route.layout().ShowLinks {
+				rd.Message.Links = append(rd.Message.Links, linksOf(set.shared(src, markup), rd.Message.Language)...)
+			}
+			if p.Root != "" {
+				if err := r.profileRootFrame(ctx, db, a, ch, markup, &rd.Message); err != nil {
+					return Rendered{}, err
+				}
 			}
 			return rd, nil
 		}
-	} else if p.Line == "" && !slices.ContainsFunc(ch.Blocks, func(b messageprofiles.Block) bool {
-		return b.Settings["enabled"] != false && b.Settings["template"] != nil
-	}) {
-		return r.Root(src, markup), nil
 	}
 	in := ProfileRequest{PreviewRequest: PreviewRequest{Format: markup}, Blocks: slices.Clone(ch.Blocks), attempt: a, failedRoot: p.Root}
 	if p.Line != "" {
@@ -263,7 +283,12 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	if err != nil {
 		return Rendered{}, err
 	}
+	in.links, err = r.readProfileLinks(ctx, db, profileLabels{src: src, data: data, exclusions: p.Exclusions}, in.Blocks, false)
+	if err != nil {
+		return Rendered{}, err
+	}
 	m, key := r.frame(src, language(src.Route.Language), buttons, LayoutSettings{})
+	m.adapterFields(src, markup)
 	m.StatusStyles = &p.Styles
 	if !buttons {
 		m.Buttons = nil
@@ -271,6 +296,15 @@ func (r *Renderer) ProfileRoot(ctx context.Context, db DBTX, a *ProfileAttempt, 
 	}
 	set := settings{exclusions: p.Exclusions, teamLabel: p.TeamLabel, severityLabel: p.SeverityLabel}
 	out := r.renderProfile(ProfilePreview{}, src, in, data, set, m)
+	if !p.Legacy {
+		// Buttons still come from the signed frame and the Destination.
+		// An editor's button labels must not become a second action list.
+		for _, b := range out.Message.Blocks {
+			if b.Kind != "buttons" {
+				m.Blocks = append(m.Blocks, b)
+			}
+		}
+	}
 	// Until adapters consume semantic blocks, put the ordered visible middle
 	// sections into the existing markup body, retaining Muster's signed frame.
 	var body []string

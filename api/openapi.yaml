@@ -8013,6 +8013,10 @@ paths:
         sort value is last and the Alert ID breaks ties. The Alerts section gives displayed rows
         and a single link for omitted firing and resolved Alerts. Incompatible inline settings
         return 422 with a pointer to the contributing layer and a suggestion to use format D.
+        Links use the draft selection and current Lookup tables. An explicit rule ID requires
+        link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
+        omits that rule and reports link_rule_failed on the Links section only. A preview never
+        records a live template result, error or duration.
         A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
         422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
         and its RouteMessageLayout remain independent.
@@ -23178,6 +23182,10 @@ components:
             name) and repeat (a boolean to display an already shown pair). Labels and Alerts
             accept exclude (additional exact or * patterns), inherit_exclusions (default true)
             and allow (local exceptions by original name).
+            Links accepts rules as all (the default) or a list of Link rule public IDs, empty for
+            no rules. Runbook, Dashboard and Source remain available. Set placement to shared,
+            beside_alert (default) or label. Alert Groups keep the IDs selected at creation,
+            including rules whose conditions did not match. On render, skip deleted IDs.
             Alerts labels can be distinguishing (default), all_differences, an ordered array of
             keys, selected (label_priority or Route labels) or all (selected first, then the rest).
             Use format a for one distinguishing or explicitly named label inline with no per-Alert
@@ -23784,6 +23792,52 @@ components:
           type: string
         substituted:
           type: boolean
+    ProfileLink:
+      type: object
+      required: [kind, name, href, block_id, inline]
+      description: |
+        A visible link. The target block is Links for a shared link, Labels for an aggregate
+        value or Alerts for a row. Indices are zero-based within the target section, before
+        skipping empty rows. label_index addresses labels.items or rows[row_index].labels.
+        value_index selects a displayed value. Only the first link on a value is inline.
+      properties:
+        kind:
+          type: string
+          enum: [link_rule, runbook, dashboard, source]
+        name:
+          type: string
+        href:
+          type: string
+          format: uri
+        link_rule_id:
+          $ref: '#/components/schemas/PublicId'
+        block_id:
+          $ref: '#/components/schemas/PublicId'
+        row_index:
+          type: integer
+          minimum: 0
+        label_index:
+          type: integer
+          minimum: 0
+        value_index:
+          type: integer
+          minimum: 0
+        inline:
+          type: boolean
+    ProfileLinkBlock:
+      type: object
+      required: [placement, items]
+      description: |
+        All visible links after URL deduplication, including links rendered in other sections.
+        Group rules always use the shared list. The section output contains shared links only.
+      properties:
+        placement:
+          type: string
+          enum: [shared, beside_alert, label]
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProfileLink'
     ProfilePreviewSection:
       type: object
       required: [id, status, output]
@@ -23819,6 +23873,8 @@ components:
           $ref: '#/components/schemas/ProfileAnnotationBlock'
         alerts:
           $ref: '#/components/schemas/AlertListBlock'
+        links:
+          $ref: '#/components/schemas/ProfileLinkBlock'
         rows:
           type: array
           items:

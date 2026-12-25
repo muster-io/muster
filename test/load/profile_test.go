@@ -78,7 +78,7 @@ func (q *profileRead) measure(t *testing.T, name string, read func() error) {
 	t.Logf("%s %s %s (client allocations for the sqlc read)", name, result.String(), result.MemString())
 }
 
-// TestIntegrationProfileReadCost compares both sqlc reads on the same
+// TestIntegrationProfileReadCost compares the sqlc reads on the same
 // migrated database. EXPLAIN reports the database work separately from Go
 // allocations. Neither measure represents whole-installation peak memory.
 func TestIntegrationProfileReadCost(t *testing.T) {
@@ -134,13 +134,35 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		read := &profileRead{Pool: pool}
 		q := dbgen.New(read)
 		var old []dbgen.ListRenderAlertsRow
-		read.measure(t, "ListRenderAlerts", func() error {
-			old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts})
-			return err
-		})
-		if len(old) != messages.ReadAlerts || old[0].Total != 1001 || old[len(old)-1].Fingerprint != "fp-1000" {
-			t.Fatal("wrong legacy sample")
+		measureContext := func(name string) {
+			t.Helper()
+			for _, latest := range []bool{false, true} {
+				read.measure(t, fmt.Sprintf("%s/check_latest=%t", name, latest), func() error {
+					old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts, CheckLatest: latest})
+					return err
+				})
+				if len(old) != messages.ReadAlerts || old[0].Total != 1001 || old[len(old)-1].Fingerprint != "fp-1000" || old[0].Superseded {
+					t.Fatal("wrong template sample")
+				}
+			}
 		}
+		measureContext("ListRenderAlerts")
+		measureOwners := func(name string) {
+			t.Helper()
+			var owners []dbgen.ListProfileLinkOwnersRow
+			p := dbgen.ListProfileLinkOwnersParams{OrgID: org.ID, AlertGroupID: groupID, ShowResolved: true,
+				Pairs: []byte(`[{"key":"node","value":"B"},{"key":"pod","value":"pod-1001"}]`)}
+			read.measure(t, name, func() error {
+				owners, err = q.ListProfileLinkOwners(ctx, p)
+				return err
+			})
+			if len(owners) != 1 || owners[0].Episode != 1 || len(owners[0].Keys) != 2 ||
+				!slices.Contains(owners[0].Keys, "node") || !slices.Contains(owners[0].Keys, "pod") || len(owners[0].Labels) >= 1024 {
+				t.Fatalf("wanted one owner with both keys: %+v", owners)
+			}
+			t.Logf("%s owners=%d keys=%d labels=%d bytes", name, len(owners), len(owners[0].Keys), len(owners[0].Labels))
+		}
+		measureOwners("ListProfileLinkOwners")
 		var got dbgen.GetProfileAlertsRow
 		params := dbgen.GetProfileAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: 5, ShowResolved: true,
 			ActiveOrder: "identifier", InstanceLabels: []string{"pod"}, ResolvedOrder: "latest",
@@ -231,10 +253,8 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 		if _, err := pool.Exec(ctx, "ANALYZE alert_group_alerts"); err != nil {
 			t.Fatal(err)
 		}
-		read.measure(t, "ListRenderAlerts/large", func() error {
-			old, err = q.ListRenderAlerts(ctx, dbgen.ListRenderAlertsParams{OrgID: org.ID, AlertGroupID: groupID, Lim: messages.ReadAlerts})
-			return err
-		})
+		measureContext("ListRenderAlerts/large")
+		measureOwners("ListProfileLinkOwners/large")
 		for _, keys := range [][]string{{"reason"}, {}} {
 			params.AnnotationKeys, params.UniqueAnnotationKeys = keys, keys
 			measureProfile(fmt.Sprintf("GetProfileAlerts/unique%v", keys))
@@ -262,5 +282,40 @@ func TestIntegrationProfileReadCost(t *testing.T) {
 				t.Fatalf("wrong aggregate counts for %v: %d firing, %v", keys, got.Firing, distinct)
 			}
 		}
+		// A later episode can hide this owner even when a resolved row
+		// for the old episode would pass the visibility filter.
+		var ownerID int64
+		if err := pool.QueryRow(ctx, `UPDATE alert_group_alerts SET state='resolved', ended_at=$3, resolve_reason='resolved'
+			WHERE org_id=$1 AND alert_group_id=$2 AND alert_id IN (SELECT id FROM alerts WHERE org_id=$1 AND fingerprint='fp-1001')
+			RETURNING alert_id`, org.ID, groupID, now).Scan(&ownerID); err != nil {
+			t.Fatal(err)
+		}
+		checkOwner := func(show bool, episode int64) {
+			t.Helper()
+			owners, err := q.ListProfileLinkOwners(ctx, dbgen.ListProfileLinkOwnersParams{
+				OrgID: org.ID, AlertGroupID: groupID, ShowResolved: show, Pairs: []byte(`[{"key":"node","value":"B"}]`),
+			})
+			if err != nil || episode == 0 && len(owners) != 0 || episode > 0 && (len(owners) != 1 || owners[0].AlertID != ownerID || owners[0].Episode != episode) {
+				t.Fatalf("show resolved %t, expected episode %d: %+v %v", show, episode, owners, err)
+			}
+		}
+		checkOwner(false, 0)
+		checkOwner(true, 1)
+		if _, err := pool.Exec(ctx, `INSERT INTO alert_group_alerts (org_id,alert_group_id,alert_id,episode,state,joined_at,starts_at,annotations)
+			VALUES ($1,$2,$3,2,'firing',$4,$4,'{}')`, org.ID, groupID, ownerID, now); err != nil {
+			t.Fatal(err)
+		}
+		checkOwner(false, 2)
+		if _, err := pool.Exec(ctx, `WITH target AS (
+			INSERT INTO alert_groups (org_id,public_id,number,route_id,group_key_labels,group_key_values,
+				group_key_sha256,title,common_labels,common_annotations,integration_ids,status,severity_level,
+				urgent,firing_alert_count,created_at,last_changed_at)
+			SELECT org_id,'AG0000000000AB',2,route_id,'{alertname}','{"alertname":"New"}',sha256('New'::bytea),'New',
+				'{}','{}',integration_ids,'firing','warning',false,1,$4,$4 FROM alert_groups WHERE org_id=$1 AND id=$2 RETURNING id)
+			UPDATE alert_group_alerts SET state='moved', ended_at=$4, moved_to_alert_group_id=(SELECT id FROM target)
+			WHERE org_id=$1 AND alert_group_id=$2 AND alert_id=$3 AND episode=2`, org.ID, groupID, ownerID, now); err != nil {
+			t.Fatal(err)
+		}
+		checkOwner(true, 0)
 	})
 }

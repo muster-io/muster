@@ -171,9 +171,18 @@ func Ensure(ctx context.Context, store Store, orgID int64, now time.Time) error 
 // builtin builds a complete preset with fresh block IDs. The database keeps the
 // first document, including those IDs, across every subsequent startup.
 func builtin(key string) Document {
+	d := preset(key)
+	for i := range d.Blocks {
+		d.Blocks[i].ID = publicid.New(publicid.MessageBlock)
+	}
+	return d
+}
+
+// Keep the preset's settings independent of each Organization's block IDs.
+func preset(key string) Document {
 	var d Document
 	add := func(kind string, settings map[string]any) {
-		d.Blocks = append(d.Blocks, Block{ID: publicid.New(publicid.MessageBlock), Kind: kind, Settings: settings})
+		d.Blocks = append(d.Blocks, Block{Kind: kind, Settings: settings})
 	}
 	add("heading", map[string]any{"show_number": true, "show_title": true})
 	add("summary", map[string]any{"source": "summary", "differences": "first", "bold": true})

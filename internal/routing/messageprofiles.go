@@ -125,8 +125,23 @@ func (r Route) CompatibilityView() Route {
 }
 
 func layoutFromLegacy(v messageprofiles.Legacy, fallback MessageLayout) MessageLayout {
-	layout := MessageLayout{Order: v.Order, Fields: []LayoutField{}, ShowSummary: v.Summary, ShowDescription: v.Description, ShowLabels: v.ShowLabels, ShowAlerts: v.Alerts, ShowLinks: v.Links, AlertsListed: v.Limit}
-	for _, name := range v.Fields {
+	layout := MessageLayout{Order: v.Order, Fields: layoutFields(v.Fields), ShowSummary: v.Summary, ShowDescription: v.Description, ShowLabels: v.ShowLabels, ShowAlerts: v.Alerts, ShowLinks: v.Links, AlertsListed: v.Limit}
+	if layout.Validate() != nil {
+		layout.Fields = fallback.Fields
+	}
+	return layout
+}
+
+// CanShowProfileFields checks the original Information list before the
+// compatibility view can skip unsupported fields or substitute a fallback.
+func (l MessageLayout) CanShowProfileFields(names []string) bool {
+	l.Fields = layoutFields(names)
+	return len(l.Fields) == len(names) && l.Validate() == nil
+}
+
+func layoutFields(names []string) []LayoutField {
+	fields := make([]LayoutField, 0, len(names))
+	for _, name := range names {
 		f := LayoutField{Field: name}
 		switch {
 		case name == "started_at":
@@ -137,12 +152,9 @@ func layoutFromLegacy(v messageprofiles.Legacy, fallback MessageLayout) MessageL
 		case name != FieldSeverity && name != FieldRoute && name != FieldTeams && name != FieldFiringTotal:
 			continue
 		}
-		layout.Fields = append(layout.Fields, f)
+		fields = append(fields, f)
 	}
-	if layout.Validate() != nil {
-		layout.Fields = fallback.Fields
-	}
-	return layout
+	return fields
 }
 
 func profileSelection(before Route, in *MessageProfileInput) (MessageProfile, messageprofiles.Differences, error) {

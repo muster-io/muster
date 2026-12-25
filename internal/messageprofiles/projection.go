@@ -6,6 +6,7 @@ package messageprofiles
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 )
 
@@ -446,6 +447,37 @@ func (d Draft) common() (Resolved, error) {
 	return resolveChannel(d, "")
 }
 
+// A repeated legacy order and a recipient opened during that order need the
+// same original positions. Restore only the saved moves, retaining settings.
+func (d Differences) beforeLegacyOrder(doc Document) (map[string]Resolved, error) {
+	if len(d.LegacyPositions) == 0 {
+		return nil, nil
+	}
+	layers := make(map[string]Override, len(d.Channels))
+	maps.Copy(layers, d.Channels)
+	for ch, state := range d.LegacyPositions {
+		if ch == "" {
+			state.restore(&d.Route)
+			continue
+		}
+		o := layers[ch]
+		state.restore(&o)
+		layers[ch] = o
+	}
+	d.Channels = layers
+	draft := d.draft(doc)
+	common, err := draft.common()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]Resolved{"": common}
+	err = draft.eachChannel(func(ch string, r Resolved) error {
+		out[ch] = r
+		return nil
+	})
+	return out, err
+}
+
 // A missing part can be removed from an old order by ID. Multiple
 // occurrences of the same part still make a legacy edit ambiguous.
 func noRepeatedParts(next map[string]Resolved) bool {
@@ -484,7 +516,7 @@ func (d *Differences) editOrder(doc Document, change LegacyChange, previous Diff
 			// already pruned of references to the deleted occurrence.
 			if change.Reset && len(d.LegacyPositions) != 0 && noRepeatedParts(next) {
 				for _, key := range append([]string{""}, channels...) {
-					if err := d.orderLayer(doc, key, nil, next[key], previous.layer(key), true, false); err != nil {
+					if err := d.orderLayer(doc, key, nil, next[key], nil, previous.layer(key), true, false); err != nil {
 						return err
 					}
 				}
@@ -500,24 +532,31 @@ func (d *Differences) editOrder(doc Document, change LegacyChange, previous Diff
 			ids[""] = append(ids[""], id)
 		}
 	}
+	var original map[string]Resolved
+	if !change.Reset {
+		original, err = d.beforeLegacyOrder(doc)
+		if err != nil {
+			return err
+		}
+	}
 	// Re-resolve even the channels that only pin extras after the common edit.
 	for _, ch := range append([]string{""}, channels...) {
 		if len(ids[ch]) == 0 {
 			continue
 		}
 		force := ch == "" || len(ids[""]) != len(ids[ch])
-		if err := d.orderLayer(doc, ch, ids[ch], next[ch], previous.layer(ch), change.Reset, force); err != nil {
+		if err := d.orderLayer(doc, ch, ids[ch], next[ch], original, previous.layer(ch), change.Reset, force); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (d *Differences) orderLayer(doc Document, ch string, ids []string, original Resolved, previous Override, reset, force bool) error {
+func (d *Differences) orderLayer(doc Document, ch string, ids []string, current Resolved, before map[string]Resolved, previous Override, reset, force bool) error {
 	layer := d.layer(ch)
 	pins := positions(layer, ids)
 	pinned := len(pins.Order)+len(pins.Changes) > 0
-	if !sameValue(pins, positions(previous, ids)) && (reset && pinned || !reset && !ordered(original, ids)) {
+	if !sameValue(pins, positions(previous, ids)) && (reset && pinned || !reset && !ordered(current, ids)) {
 		return conflict(orderField)
 	}
 	save := func() {
@@ -536,41 +575,63 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 		}
 		return nil
 	}
+	// Compute the target before testing the common merge. Two extra
+	// blocks can keep their relative order even though Links crossed
+	// Alerts. Use the same position as ApplyPinned for a free link line.
+	// A line with a local anchor is absent from full and applyMoves
+	// places it from its own anchor instead.
+	if saved {
+		state.restore(&layer)
+	} else {
+		state = saveOrder(layer)
+		layer.Changes = slices.Clone(layer.Changes)
+	}
+	clearMoves(&layer, ids)
+	original := current
+	if before != nil {
+		original = before[ch]
+	}
+	parts := compactOrder(original, ids, layer)
+	full, err := anchoredOrder(original, parts, &layer, nil)
+	if err != nil {
+		return err
+	}
+	want := ids
+	if line, ok := one(original, "links"); ok && slices.Contains(full, line.ID) && !d.inheritsLinkMove(ch, original, line.ID) {
+		want = slices.DeleteFunc(slices.Clone(full), func(id string) bool {
+			return id != line.ID && !slices.Contains(ids, id)
+		})
+	}
 	extras := middleIDs(original, ids, false)
 	matches := func() bool {
 		draft := d.draft(doc)
 		draft.ProfileChannels = doc.ProfileChannels
 		draft.Thread = doc.Thread
 		r, err := resolveChannel(draft, ch)
-		return err == nil && ordered(r, ids) && slices.Equal(middleIDs(r, ids, false), extras)
+		return err == nil && ordered(r, want) && slices.Equal(middleIDs(r, ids, false), extras)
 	}
 	if !force && !pinned && matches() {
 		return nil
 	}
-	if saved {
-		state.restore(&layer)
-	} else {
+	if !saved {
 		if d.LegacyPositions == nil {
 			d.LegacyPositions = map[string]orderState{}
 		}
-		state = saveOrder(layer)
 		d.LegacyPositions[ch] = state
 	}
-	clearMoves(&layer, ids)
-	full, err := anchoredOrder(original, ids, &layer)
-	if err != nil {
-		return err
-	}
-	// Prefer the existing sparse pins. If the parent merge would reverse
-	// extras, constrain the remaining free positions in this layer as well.
-	layer.Order = nil
-	for _, id := range full {
-		if slices.Contains(ids, id) || slices.Contains(state.Order, id) {
-			layer.Order = append(layer.Order, id)
+	// Keep sparse pins. If the common order displaced a channel's Links,
+	// try pinning that line before constraining unrelated occurrences.
+	tryOrder := func(include []string) bool {
+		layer.Order = nil
+		for _, id := range full {
+			if slices.Contains(include, id) || slices.Contains(state.Order, id) {
+				layer.Order = append(layer.Order, id)
+			}
 		}
+		save()
+		return matches()
 	}
-	save()
-	if matches() {
+	if tryOrder(parts) || !slices.Equal(parts, want) && tryOrder(want) {
 		return nil
 	}
 	layer.Order = full
@@ -584,7 +645,7 @@ func (d *Differences) orderLayer(doc Document, ch string, ids []string, original
 // An anchored occurrence is placed by applyMoves after the order merge.
 // Its position in Order cannot affect that result. Follow each chain to
 // its free root so we can constrain those roots instead of guessing orders.
-func anchoredOrder(r Resolved, ids []string, layer *Override) ([]string, error) {
+func anchoredOrder(r Resolved, ids []string, layer *Override, pos *linkPosition) ([]string, error) {
 	blocks := make(map[string]Block, len(r.Blocks))
 	for _, b := range r.Blocks {
 		blocks[b.ID] = b
@@ -689,7 +750,16 @@ func anchoredOrder(r Resolved, ids []string, layer *Override) ([]string, error) 
 			order = append(order, ids[i:end]...)
 			at = end
 		} else {
-			waiting = append(waiting, freeExtra{id, preferred})
+			after := preferred
+			if pos != nil {
+				if previous, ok := pos.Previous[id]; ok {
+					after = slices.Index(ids, previous) + 1
+					if pair && previous == summary.ID {
+						after++
+					}
+				}
+			}
+			waiting = append(waiting, freeExtra{id, after})
 		}
 	}
 	flush(len(ids))
@@ -835,6 +905,194 @@ func ProjectChannel(c Channel, ch string, previous Legacy, compact *Differences)
 	return v
 }
 
+var compactRoot = preset(Compact)
+
+// Free lines follow their nearest represented predecessor. A Route move
+// can temporarily displace Annotations too, to keep the two lines in order.
+// Only retain IDs, never settings from the parent of a frozen channel.
+type linkPosition struct {
+	Previous map[string]string `json:"previous"`
+	Before   string            `json:"before,omitempty"`
+	After    string            `json:"after,omitempty"`
+}
+
+func linkMove(o Override, id string) (Change, bool) {
+	for _, c := range o.Changes {
+		if c.ID == id && (c.After != "" || c.Before != "") {
+			return c, true
+		}
+	}
+	return Change{}, false
+}
+
+// A channel with no local position must not counteract an explicit
+// move in the common Route with a newly inferred channel order.
+func (d Differences) inheritsLinkMove(ch string, r Resolved, id string) bool {
+	_, moved := linkMove(d.Route, id)
+	return ch != "" && r.Sources[id].Position == RouteCommon && moved
+}
+
+func compactLinkLine(r Resolved) (Block, bool) {
+	n := len(r.Blocks)
+	if n != len(compactRoot.Blocks) || r.Blocks[n-2].Kind != "service" || r.Blocks[n-1].Kind != "buttons" {
+		return Block{}, false
+	}
+	notes, ok := one(r, "annotations")
+	if !ok || notes.Settings["enabled"] != false {
+		return Block{}, false
+	}
+	line, ok := one(r, "links")
+	return line, ok && line.Settings["placement"] == "beside_alert"
+}
+
+func (d Differences) linkPosition(ch string, r Resolved) *linkPosition {
+	line, ok := compactLinkLine(r)
+	if !ok {
+		return nil
+	}
+	layer := d.layer(ch)
+	if d.inheritsLinkMove(ch, r, line.ID) {
+		layer = d.Route
+	}
+	move, anchored := linkMove(layer, line.ID)
+	if !anchored && r.Blocks[len(r.Blocks)-3].ID == line.ID {
+		return nil
+	}
+	ids, ok := layoutIDs(r, legacyOrder(r))
+	if !ok {
+		return nil
+	}
+	pos := &linkPosition{Previous: map[string]string{}, Before: move.Before, After: move.After}
+	var previous string
+	for _, b := range r.Blocks {
+		if slices.Contains(ids, b.ID) {
+			previous = b.ID
+		} else if b.Kind == "annotations" || b.Kind == "links" && !anchored {
+			pos.Previous[b.ID] = previous
+		}
+	}
+	return pos
+}
+
+// The C-38 editor cannot move its trailing link line. Pin that position
+// when moving the four Compact parts, or the sparse order merge can carry
+// Links along with Alerts. Leave explicit Link moves and other layouts alone.
+func compactOrder(r Resolved, ids []string, layer Override) []string {
+	line, ok := compactLinkLine(r)
+	if !ok || len(ids) != 5 || r.Blocks[len(r.Blocks)-3].ID != line.ID {
+		return ids
+	}
+	if _, moved := linkMove(layer, line.ID); moved {
+		return ids
+	}
+	return append(slices.Clip(ids), line.ID)
+}
+
+// CanProjectCompact is the temporary delivery boundary before S-276.
+// The old layout accepts only Compact's blocks and the fields its editor
+// can change. Check the frozen channel, never the availability of a URL.
+func (c Channel) CanProjectCompact(canShowFields func([]string) bool) bool {
+	if len(c.Blocks) != len(compactRoot.Blocks) {
+		return false
+	}
+	// C-38 moves only Information, the text pair, Labels and Alerts.
+	// Its link line always follows all four, including a group rule
+	// when no Alert row has a URL. Disabled Annotations have no output.
+	seenLinks := false
+	for _, b := range c.Blocks {
+		switch b.Kind {
+		case "links":
+			seenLinks = true
+		case "information", "summary", "description", "labels", "alerts":
+			if seenLinks {
+				return false
+			}
+		}
+	}
+	for _, original := range compactRoot.Blocks {
+		i := slices.IndexFunc(c.Blocks, func(b Block) bool { return b.Kind == original.Kind })
+		if i < 0 || original.Kind == "summary" && (i+1 == len(c.Blocks) || c.Blocks[i+1].Kind != "description") {
+			return false
+		}
+		settings := c.Blocks[i].Settings
+		for key, value := range original.Settings {
+			switch (slot{original.Kind, key}) {
+			case slots[fieldsField]:
+				fields, ok := stringList(settings[key])
+				if !ok || !canShowFields(fields) {
+					return false
+				}
+			case slots[limitField], slot{"links", "rules"}, slot{"buttons", "enabled"}:
+				// The pinned limit, selected rule IDs and button flag
+				// are applied independently in the preceding layout.
+			default:
+				if settings[key] != value {
+					return false
+				}
+			}
+		}
+		for key := range settings {
+			if _, ok := original.Settings[key]; !ok && !isLegacySetting(slot{original.Kind, key}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLegacySetting(s slot) bool {
+	for _, editable := range slots {
+		if editable == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Channel) applyOrder(r Resolved, ids []string) error {
+	if c.LinkPosition == nil {
+		// Older pins can still retain their original non-trailing position.
+		c.LinkPosition = (Differences{}).linkPosition("", r)
+	}
+	pos := c.LinkPosition
+	var layer Override
+	if pos == nil {
+		ids = compactOrder(r, ids, layer)
+	} else if pos.Before != "" || pos.After != "" {
+		line, _ := one(r, "links")
+		layer.Changes = []Change{{ID: line.ID, Before: pos.Before, After: pos.After}}
+	}
+	order, err := anchoredOrder(r, ids, &layer, pos)
+	if err != nil {
+		return err
+	}
+	byID := make(map[string]Block, len(r.Blocks))
+	for _, b := range r.Blocks {
+		byID[b.ID] = b
+	}
+	if len(layer.Changes) != 0 {
+		var moves []move
+		for _, change := range layer.Changes {
+			m, err := placement(byID[change.ID], change, "", byID)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(order, m.id) {
+				order = append(order, m.id)
+			}
+			moves = append(moves, m)
+		}
+		order, err = applyMoves(order, moves)
+		if err != nil {
+			return err
+		}
+	}
+	for i, id := range order {
+		c.Blocks[i+1] = byID[id] // Heading is always first
+	}
+	return nil
+}
+
 // ApplyPinned binds against the private, already resolved channel of one
 // recipient, including hidden occurrences. No parent is consulted again.
 func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck) error {
@@ -850,16 +1108,8 @@ func (c *Channel) ApplyPinned(changes []LegacyChange, check PinnedTemplateCheck)
 			if !ok {
 				return ambiguous(change.Field)
 			}
-			order, err := anchoredOrder(r, ids, &Override{})
-			if err != nil {
+			if err := c.applyOrder(r, ids); err != nil {
 				return err
-			}
-			byID := make(map[string]Block, len(order))
-			for _, b := range c.Blocks {
-				byID[b.ID] = b
-			}
-			for i, id := range order {
-				c.Blocks[i+1] = byID[id] // Heading is always first
 			}
 			continue
 		}

@@ -103,15 +103,50 @@ WHERE g.org_id = @org_id AND g.public_id = @public_id;
 
 -- ListRenderAlerts lists the Alerts of an Alert Group that a message shows — those still firing in it and those
 -- resolved in it, not those that moved on — firing first and newest first, at most lim of them, with how many there
--- are in all.
+-- are in all. The profile reader also checks for a later episode, even a
+-- move. Keep the full legacy template context and its order unchanged.
 -- name: ListRenderAlerts :many
-SELECT a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+SELECT m.alert_id, m.episode, a.fingerprint, a.labels, m.annotations, m.starts_at, m.ended_at, a.generator_url, m.state,
+       (@check_latest::boolean AND EXISTS (
+          SELECT FROM alert_group_alerts later
+          WHERE later.org_id = @org_id AND later.alert_group_id = @alert_group_id
+            AND later.alert_id = m.alert_id AND later.episode > m.episode
+       ))::boolean AS superseded,
        count(*) OVER ()::bigint AS total
 FROM alert_group_alerts m
 JOIN alerts a ON a.org_id = m.org_id AND a.id = m.alert_id
 WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND m.state IN ('firing', 'resolved')
 ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
 LIMIT @lim;
+
+-- ListProfileLinkOwners is needed only for missing pairs beyond ListRenderAlerts.
+-- Resolve all pairs together in the same order as that read. As in GetProfileAlerts,
+-- remove superseded memberships before filtering by state. Sort IDs, not labels or
+-- annotations, and transfer an owner's labels only once across all matching keys.
+-- name: ListProfileLinkOwners :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.id
+    FROM alert_group_alerts m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+    ORDER BY m.alert_id, m.episode DESC
+), first_match AS (
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
+           m.state = 'firing' AS firing, m.starts_at, m.id
+    FROM latest m
+    JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
+    CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
+    JOIN jsonb_to_recordset(@pairs::jsonb) AS p(key text, value text)
+      ON p.key = l.key AND p.value = l.value
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
+    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+), owners AS (
+    SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
+    FROM first_match f
+    GROUP BY f.alert_id, f.episode, f.firing, f.starts_at, f.id
+)
+SELECT o.alert_id, o.episode, o.keys, a.labels
+FROM owners o JOIN alerts a ON a.org_id = @org_id AND a.id = o.alert_id
+ORDER BY o.firing DESC, o.starts_at DESC, o.id DESC;
 
 -- ListAlertsByFingerprint lists the Alerts of an Alert Group with the fingerprints a Thread reply names, newest
 -- first.

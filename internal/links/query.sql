@@ -77,6 +77,7 @@ WHERE t.org_id = @org_id AND t.name = @name AND e.key = @key;
 SELECT id, public_id, name, builtin, scope_type, scope_label, url_template, created_at, version, managed_by
 FROM link_rules
 WHERE org_id = @org_id AND (sqlc.narg('after_id')::bigint IS NULL OR id > sqlc.narg('after_id')::bigint)
+  AND (sqlc.narg('rule_ids')::text[] IS NULL OR public_id = ANY(sqlc.narg('rule_ids')::text[]))
 ORDER BY id
 LIMIT @page_size;
 

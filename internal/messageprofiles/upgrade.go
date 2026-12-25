@@ -40,20 +40,30 @@ type Channel struct {
 	Thread           map[string]any `json:"thread"`
 	ThreadLimitSet   bool           `json:"thread_limit_set,omitempty"`
 	AckTimeoutNotice *string        `json:"ack_timeout_notice,omitempty"`
+	LinkPosition     *linkPosition  `json:"link_position,omitempty"`
 }
 
 // Freeze resolves all four channels together. Even a Destination added much
 // later needs no profile, draft, Version history or further defaults to render
 // its blocks. Link rules bind before condition matching. Their definitions stay live.
 func Freeze(doc Document, d Differences, rules []string) (map[string]Channel, error) {
+	original, err := d.beforeLegacyOrder(doc)
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]Channel, len(channels))
-	err := d.draft(doc).eachChannel(func(ch string, r Resolved) error {
+	err = d.draft(doc).eachChannel(func(ch string, r Resolved) error {
 		for _, b := range r.Blocks {
 			if b.Kind == "links" && (b.Settings["rules"] == nil || b.Settings["rules"] == "all") {
 				b.Settings["rules"] = append([]string{}, rules...)
 			}
 		}
-		out[ch] = Channel{Blocks: r.Blocks, Thread: r.Thread, ThreadLimitSet: strings.HasSuffix(r.threadPaths["limit"], "/thread/limit"), AckTimeoutNotice: doc.AckTimeoutNotice}
+		source := r
+		if original != nil {
+			source = original[ch]
+		}
+		out[ch] = Channel{Blocks: r.Blocks, Thread: r.Thread, ThreadLimitSet: strings.HasSuffix(r.threadPaths["limit"], "/thread/limit"),
+			AckTimeoutNotice: doc.AckTimeoutNotice, LinkPosition: d.linkPosition(ch, source)}
 		return nil
 	})
 	if err != nil {

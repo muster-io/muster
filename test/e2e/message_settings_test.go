@@ -224,6 +224,14 @@ func TestRouteSettingsAndLinksRerender(t *testing.T) {
 	h := Start(t, DevProcess)
 	c, dests := newCompact(t, h, h.Replicas[0])
 	route := c.routeOf("Rerender", "rerender", []string{"alertname", "system"}, dests[:2], "")
+	// In the development reader each Alert Group pins its rule IDs at creation.
+	// Start with an unmatched rule so a change can exercise the same Quiet edit.
+	ruleBody := func(category string) string {
+		return `{"name":"Pod","matchers":[{"label":"category","op":"=","value":"` + category + `"}],
+			"scope":{"type":"alert_group"},"url_template":"https://dash.example.org/pods/{{ .Labels.pod }}"}`
+	}
+	ruleID := c.api.json(http.MethodPost, "/api/v1/link-rules", ruleBody("later"), http.StatusCreated)["id"].(string)
+	c.settled()
 	labels := func(pod string) map[string]string {
 		return map[string]string{"category": "rerender", "system": "kubernetes", "severity": "warning", "pod": pod}
 	}
@@ -324,9 +332,7 @@ func TestRouteSettingsAndLinksRerender(t *testing.T) {
 	}
 
 	rule := func() {
-		c.api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"Pod","matchers":[{"label":"category","op":"=",
-			"value":"rerender"}],"scope":{"type":"alert_group"},
-			"url_template":"https://dash.example.org/pods/{{ .Labels.pod }}"}`, http.StatusCreated)
+		c.api.json(http.MethodPut, "/api/v1/link-rules/"+ruleID, ruleBody("rerender"), http.StatusOK, "If-Match", "*")
 	}
 	quiet(t, "a link rule", rule, "https://dash.example.org/pods/", g1, g2)
 	// A rule that no Alert Group matches writes a row, whose run edits nothing.
@@ -335,9 +341,10 @@ func TestRouteSettingsAndLinksRerender(t *testing.T) {
 			"value":"nothing"}],"scope":{"type":"alert_group"},"url_template":"https://none.example.org/"}`,
 			http.StatusCreated)
 	}, "https://dash.example.org/pods/")
-	if n := messageSettingsDone(h, "organization_links"); n != 2 {
-		t.Errorf("%d runs of organization_links, want 2", n)
-	}
+	quiet(t, "a new matching rule outside the pinned selection", func() {
+		c.api.json(http.MethodPost, "/api/v1/link-rules", `{"name":"New","matchers":[],"scope":{"type":"alert_group"},"url_template":"https://new.example.org/"}`, http.StatusCreated)
+	}, "")
+	eventually(t, "all four Link rule changes", func() bool { return messageSettingsDone(h, "organization_links") == 4 })
 }
 
 // TestFooterUserRerender is the Verification of the re-render of open Root messages after a change of whom their
