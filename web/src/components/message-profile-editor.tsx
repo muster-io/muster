@@ -6,6 +6,7 @@
 import { hashKey, type QueryKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { useController, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 
 import { useGetMessageProfile } from "../api/gen/endpoints/message-profiles/message-profiles";
@@ -20,17 +21,24 @@ import {
   useProfileCheck,
 } from "../lib/message-profile-requests";
 import {
+  type EditorDraft,
   type Sample,
+  addBlock,
   assignedProfile,
   editableBlocks,
+  editSettings,
   editorDraft,
   hasOrder,
   moveBlock,
+  referencedBlock,
+  removeBlock,
   resetOrder,
   rootDraft,
   structure,
 } from "../lib/message-profile-state";
+import { draftIssue, issueText, serverIssue } from "../lib/message-profile-validation";
 import {
+  blockName,
   needsLinkRules,
   profileReadData,
   profileUnsupported,
@@ -40,6 +48,7 @@ import {
 } from "../lib/message-profiles";
 import { NoPermission, useCan } from "./app-shell";
 import { ManagedByBadge, ManagedByWarning } from "./managed-by";
+import { MessageBlockActions } from "./message-block-actions";
 import { MessageBlockProperties } from "./message-block-properties";
 import { MessageBlockTree } from "./message-block-tree";
 import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
@@ -147,7 +156,14 @@ function Editor({
   const { t, i18n } = useTranslation();
   const client = useQueryClient();
   const [base, setBase] = useState<Parents>({ profile, route });
-  const [draft, setDraft] = useState(() => editorDraft(profile, route));
+  // Register the draft as one field. Stable block IDs identify each edit and
+  // server error even when a move changes the order of the array.
+  const { control, reset } = useForm<{ draft: EditorDraft }>({
+    defaultValues: { draft: editorDraft(profile, route) },
+  });
+  const {
+    field: { value: draft, onChange: setDraft },
+  } = useController({ name: "draft", control });
   const [context, setContext] = useState<Route>();
   const [selection, setSelection] = useState(profile.document.blocks[0]?.id ?? "");
   const [panel, setPanel] = useState<Panel>("structure");
@@ -194,15 +210,19 @@ function Editor({
   const previewAllowed = canPreview && permitted;
   const choices = useProfileSample(previewAllowed, sample, view);
   const request = rootDraft(base.profile, active, sample, view);
-  const preview = useProfilePreview(request, choices.available && !stale);
+  const localIssue = draftIssue(active, view, route ? "route" : "profile");
+  const preview = useProfilePreview(request, choices.available && !stale && !localIssue);
   const clearDestination = () =>
     setSample({ ...sample, destinationId: null, destinationEtag: undefined });
   const invalidTarget = choices.targetMissing || preview.error instanceof DestinationChanged;
   if (sample.destinationId && invalidTarget) clearDestination();
   const outdated = stale || isStale(preview.error);
+  const refused = isApiError(preview.error) && preview.error.status === 422;
   // A background read can observe a newer parent while an older check is
   // still in flight. Its response must no longer authorize a write.
-  const beginCheck = useProfileCheck(editable && !outdated && !profileUnsupported(preview.error));
+  const beginCheck = useProfileCheck(
+    editable && !localIssue && !outdated && !refused && !profileUnsupported(preview.error),
+  );
   const save = useMutation({
     networkMode: "always",
     retry: false,
@@ -210,7 +230,7 @@ function Editor({
     onSuccess: (updated) => {
       const savedRoute = base.route ? updated.route : undefined;
       setBase({ profile: updated.profile, route: savedRoute });
-      setDraft(editorDraft(updated.profile, savedRoute));
+      reset({ draft: editorDraft(updated.profile, savedRoute) });
     },
     onError: (error) => {
       if (isStale(error)) {
@@ -220,11 +240,17 @@ function Editor({
     },
   });
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
+  const issue =
+    localIssue ?? serverIssue(save.error, request) ?? serverIssue(preview.error, request);
   const effective = preview.result ?? structure(active, view, sample.channel);
+  const invalidBlock = effective.blocks.find((item) => item.id === issue?.id);
   const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
   const source = effective.sources.find((s) => s.id === block?.id);
   const selected = block?.id ?? "";
   const common = editableBlocks(draft, !!route, sample.channel);
+  const target = route ? structure(draft, undefined, sample.channel) : structure(draft);
+  const edited = common.find((item) => item.id === selected);
+  const editedSource = target.sources.find((item) => item.id === edited?.id);
   const update = (next: typeof draft) => {
     if (save.isPending || !editable || held || outdated || next === draft) return;
     save.reset();
@@ -236,6 +262,18 @@ function Editor({
     withResolver: true,
   });
   const panels = useRef<HTMLDivElement>(null);
+  const inspect = (id: string) => {
+    setSelection(id);
+    setPanel("properties");
+    requestAnimationFrame(() => {
+      const panelNode = panels.current?.querySelector<HTMLElement>("#profile-properties");
+      const field =
+        panelNode?.querySelector<HTMLElement>('textarea[aria-invalid="true"]') ??
+        panelNode?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        panelNode?.querySelector<HTMLElement>("select, input, textarea");
+      field?.focus();
+    });
+  };
   useEffect(() => {
     // Only scroll inside a visible panel. Switching panels without changing
     // selection leaves each scroll position intact.
@@ -251,7 +289,7 @@ function Editor({
           rect.top - bounds.top - Math.max(0, (area.clientHeight - rect.height) / 2);
       }
     }
-  }, [selected]);
+  }, [panels, selected]);
   const titles = {
     structure: t("profileEditor.structure"),
     properties: t("profileEditor.properties"),
@@ -309,7 +347,7 @@ function Editor({
             <Button
               type="button"
               data-testid="profile-save"
-              disabled={!dirty || disabled}
+              disabled={!dirty || disabled || !!issue || refused}
               onClick={() => save.mutate(beginCheck())}
             >
               {t("common.save")}
@@ -332,6 +370,25 @@ function Editor({
         </div>
       )}
       {save.isError && !outdated && <ProfileIssues error={save.error} />}
+      {issue && !outdated && (
+        <div
+          className="flex min-w-0 flex-wrap items-center gap-2 text-sm wrap-anywhere text-destructive"
+          aria-live="polite"
+        >
+          {invalidBlock && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal"
+              onClick={() => inspect(invalidBlock.id)}
+            >
+              {t("blockOptions.review", { name: blockName(t, invalidBlock) })}
+            </Button>
+          )}
+          <span>{issueText(t, issue)}</span>
+        </div>
+      )}
       {!route && canReadRoutes && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Label htmlFor="profile-route">{t("profileEditor.context")}</Label>
@@ -407,6 +464,15 @@ function Editor({
           <h2 id="profile-structure-title" className="mb-3 font-semibold">
             {titles.structure}
           </h2>
+          {!route && editable && !disabled && (
+            <MessageBlockActions
+              document={draft.document}
+              onAdd={(added) => {
+                update(addBlock(draft, added));
+                inspect(added.id);
+              }}
+            />
+          )}
           {route && editable && hasOrder(draft.local) && (
             <Button
               type="button"
@@ -440,7 +506,39 @@ function Editor({
           <h2 id="profile-properties-title" className="mb-3 font-semibold">
             {titles.properties}
           </h2>
-          {block && source && <MessageBlockProperties block={block} source={source} />}
+          {block && source && (
+            <MessageBlockProperties
+              key={selected}
+              block={edited ?? block}
+              source={editedSource ?? source}
+              preview={block}
+              previewSource={source}
+              layer={route ? "route" : "profile"}
+              disabled={disabled}
+              issue={issue?.id === selected ? issue : undefined}
+              canReadRules={canReadRules}
+              change={
+                editable && edited
+                  ? (patch) => update(editSettings(draft, !!route, selected, patch))
+                  : undefined
+              }
+              referenced={referencedBlock(draft.document, selected)}
+              onRemove={
+                route
+                  ? undefined
+                  : () => {
+                      const next = removeBlock(draft, selected);
+                      if (next === draft) return;
+                      update(next);
+                      const index = draft.document.blocks.findIndex(
+                        (entry) => entry.id === selected,
+                      );
+                      const neighbor = next.document.blocks[index] ?? next.document.blocks.at(-1);
+                      if (neighbor) inspect(neighbor.id);
+                    }
+              }
+            />
+          )}
         </section>
         <section
           id="profile-preview"
@@ -459,7 +557,9 @@ function Editor({
                 role="tabpanel"
                 aria-labelledby={`profile-channel-tab-${formats[sample.channel]}`}
               >
-                {outdated ? null : !choices.available ? (
+                {outdated ? null : localIssue ? (
+                  <p className="text-sm text-muted-foreground">{t("blockOptions.previewPaused")}</p>
+                ) : !choices.available ? (
                   <p role="status">{t("profileEditor.unavailable")}</p>
                 ) : preview.error ? (
                   <ProfileIssues error={preview.error} />
@@ -473,7 +573,7 @@ function Editor({
                   <p role="status">{t("common.loading")}</p>
                 )}
               </div>
-              {canTest && choices.destination && preview.result && !disabled && (
+              {canTest && choices.destination && preview.result && !disabled && !issue && (
                 <MessageProfileTest
                   key={JSON.stringify(request)}
                   parents={parents}

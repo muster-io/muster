@@ -57,7 +57,8 @@ func (s *Service) templateCheck() func(map[string]any, *BlockSource, bool) error
 			}
 			multiline[k] = multi
 		}
-		if multi && line && (settings["format"] == "a" || settings["format"] == "b") {
+		// An omitted format renders as B in both the Root message and the Thread.
+		if multi && line && (settings["format"] == nil || settings["format"] == "a" || settings["format"] == "b") {
 			path := latestField(source.field("template"), source.field("format"), source.field("enabled"))
 			return invalid(path, "Formats A and B need single-line output. Use D for multiple lines.")
 		}

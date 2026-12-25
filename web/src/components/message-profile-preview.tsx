@@ -127,6 +127,47 @@ export function MessageProfilePreview({
           const text = profileText(result.format, block.kind, section.output);
           const description =
             text.length || section.buttons?.items.length ? prefix + "-" + section.id : undefined;
+          // Keep the actual heading link outside the selection button. Never
+          // turn markup or example data into a navigation target.
+          const heading = section.heading;
+          if (
+            result.sample === "alert_group" &&
+            block.kind === "heading" &&
+            heading &&
+            /^https?:\/\//i.test(heading.url) &&
+            URL.canParse(heading.url)
+          ) {
+            return (
+              <div
+                key={section.id}
+                className={cn(
+                  "flex min-w-0 items-start gap-1 rounded-md border border-transparent px-1 py-1 font-semibold text-primary",
+                  active && "border-primary bg-primary/5",
+                )}
+              >
+                <button
+                  type="button"
+                  data-block={section.id}
+                  aria-label={blockName(t, block)}
+                  aria-describedby={description}
+                  aria-pressed={active}
+                  onClick={() => onSelect(section.id)}
+                  className="rounded-md px-1.5 py-1 hover:bg-muted focus-visible:outline-2"
+                >
+                  {heading.emoji}
+                </button>
+                <a
+                  id={description}
+                  className="min-w-0 py-1 wrap-anywhere underline"
+                  href={heading.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {heading.text}
+                </a>
+              </div>
+            );
+          }
           return (
             <Fragment key={section.id}>
               {block.kind === "buttons" && notices}

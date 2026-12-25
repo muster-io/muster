@@ -25,6 +25,42 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+test.each([
+  { url: "https://muster.example/alert-groups/42", live: true, linked: true },
+  { url: "https://example.org/alert-groups/1", live: false, linked: false },
+  { url: "javascript:void(0)", live: true, linked: false },
+  { url: "", live: true, linked: false },
+])("real heading link and selection are independent for $url", async ({ url, live, linked }) => {
+  const result = profilePreview("🔴 #42 RabbitMQ");
+  result.sample = live ? "alert_group" : "example";
+  const section = result.sections[0];
+  if (!section) throw new Error("Missing Heading");
+  section.heading = {
+    text: "#42 RabbitMQ",
+    url,
+    emoji: "🔴",
+    color: "#cc0000",
+    show_number: true,
+    show_title: true,
+    status: "firing",
+    status_word: "Firing",
+  };
+  const select = vi.fn();
+  await render(<MessageProfilePreview result={result} selected={commonLabels} onSelect={select} />);
+  const heading = page.getByRole("button", { name: "Heading" });
+  await heading.click();
+  expect(select).toHaveBeenCalledWith(section.id);
+  const link = page.getByRole("link");
+  if (linked) {
+    await expect.element(link).toHaveAttribute("href", url);
+    await expect.element(link).toHaveTextContent(section.heading.text);
+    await expect.element(heading).toHaveTextContent("🔴");
+  } else {
+    await expect.element(link).not.toBeInTheDocument();
+    await expect.element(heading).toHaveTextContent("🔴 #42 RabbitMQ");
+  }
+});
+
 function Pending() {
   const [revision, setRevision] = useState("old");
   const { result } = useProfilePreview(
