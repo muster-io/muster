@@ -1721,3 +1721,94 @@ func nullInt(v *int64) pgtype.Int8 {
 	}
 	return pgtype.Int8{Int64: *v, Valid: true}
 }
+
+// TestBinding is read under the Connection lock. Address includes the regular
+// dev route. Bot is a keyed binding to the value, independent of re-encryption.
+// Bridge v1 identifies a bot by its token and returns no stable ID in info.
+type TestBinding struct {
+	ID, Version, ManagedByVersion int64
+	PublicID, Name, Type          string
+	BaseURL, Address              string
+	Proxied                       bool
+	Bot                           logging.Secret `json:"-"`
+}
+
+// TestClient keeps the exact client used for the interactive checks. None of
+// these clients learn an identity or use the cache keyed by Connection version.
+type TestClient struct {
+	Mattermost *mattermost.Client
+	Telegram   *telegram.Client
+	Slack      *slack.Client
+	Bridge     *bridge.Client
+	// Mask removes a bot token echoed in the chat name by a messenger.
+	Mask func(string) string
+}
+
+// MessageTestConnection reads the locked row again even for a recheck at
+// the same revision. Only the initial check needs a client.
+func (s *Service) MessageTestConnection(ctx context.Context, tx pgx.Tx, id, keyID string, build bool) (TestBinding, TestClient, error) {
+	row, err := s.row(ctx, newQueries(tx), id)
+	if err != nil {
+		return TestBinding{}, TestClient{}, err
+	}
+	var c TestClient
+	b, err := s.testBinding(row, keyID, &c)
+	if err != nil || !build {
+		return b, c, err
+	}
+	switch b.Type {
+	case TypeMattermost:
+		c.Mattermost, err = s.client(row)
+	case TypeTelegram:
+		c.Telegram, err = s.telegramClient(row)
+	case TypeSlack:
+		c.Slack, err = s.slackClient(row)
+	case TypeBridge:
+		c.Bridge, err = s.bridgeClient(row)
+	}
+	return b, c, err
+}
+
+func (s *Service) testBinding(row dbgen.GetConnectionRow, keyID string, c *TestClient) (TestBinding, error) {
+	p, err := proxyconf.Parse(row.Proxy)
+	if err != nil {
+		return TestBinding{}, err
+	}
+	token, err := s.cfg.Keyring.OpenSecret(fieldBotToken, storedToken(row))
+	if err != nil {
+		return TestBinding{}, err
+	}
+	if token == "" {
+		return TestBinding{}, errors.New("missing bot token")
+	}
+	c.Mask = func(name string) string { return strings.ReplaceAll(name, string(token), token.String()) }
+	tag, err := s.cfg.Keyring.SignWith(keyring.PurposeMessageTestBot, keyID, []byte(token))
+	if err != nil {
+		return TestBinding{}, err
+	}
+	b := TestBinding{ID: row.ID, PublicID: row.PublicID, Name: row.Name, Type: row.Type, Version: row.Version,
+		ManagedByVersion: row.ManagedByVersion, Proxied: p.Enabled, Bot: logging.Secret(tag)}
+	var route func(string, logging.Secret) string
+	switch row.Type {
+	case TypeMattermost:
+		b.BaseURL, route = row.MattermostServerUrl.String, s.cfg.MattermostRoute
+	case TypeTelegram:
+		b.BaseURL, route = row.TelegramBotApiBaseUrl.String, s.cfg.TelegramRoute
+	case TypeBridge:
+		b.BaseURL, route = row.BridgeBaseUrl.String, s.cfg.BridgeRoute
+	case TypeSlack:
+		b.BaseURL = slack.BaseURL
+		if s.cfg.SlackRoute != nil {
+			b.Address = s.cfg.SlackRoute(token)
+		}
+	default:
+		return TestBinding{}, errors.New("unknown messenger")
+	}
+	if route != nil {
+		b.Address = route(b.BaseURL, token)
+	}
+	if b.Address == "" {
+		b.Address = b.BaseURL
+	}
+	return b, nil
+}

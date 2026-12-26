@@ -96,7 +96,7 @@ const destinationsCursor = "destinations"
 func (s *Server) ListDestinations(ctx context.Context, req gen.ListDestinationsRequestObject) (
 	gen.ListDestinationsResponseObject, error) {
 	p := req.Params
-	f := destinations.ListFilter{Limit: pageSize(p.Limit), Route: p.Route}
+	f := destinations.ListFilter{Limit: pageSize(p.Limit), Route: p.Route, IsTest: p.IsTest}
 	team, user, err := owningTeamQuery(ctx, p.Team)
 	if err != nil {
 		return nil, err
@@ -196,8 +196,8 @@ func (s *Server) CreateDestination(ctx context.Context, req gen.CreateDestinatio
 		Headers: gen.CreateDestination201ResponseHeaders{ETag: &tag, Location: &location}}, nil
 }
 
-// UpdateDestination is updateDestination, with If-Match: saving a Mattermost, Telegram, Bridge or Slack Destination runs
-// its Destination check as createDestination does.
+// UpdateDestination requires If-Match. A change confined to the marks
+// of a messenger Destination skips its Destination check.
 func (s *Server) UpdateDestination(ctx context.Context, req gen.UpdateDestinationRequestObject) (
 	gen.UpdateDestinationResponseObject, error) {
 	r, err := destinationRequester(ctx)
@@ -792,7 +792,7 @@ func destinationInputOf(body gen.DestinationInput) (destinations.Input, error) {
 		Limiter: destinations.Limiter{Limit: int64(m.Limiter.Limit), PerSeconds: int64(m.Limiter.PerSeconds)},
 		Mattermost: &destinations.MattermostInput{Connection: m.ConnectionId, TeamID: m.TeamId,
 			ChannelID: m.ChannelId}, OwningTeamID: owningTeamOf(m.OwningTeamId),
-		ManagedBy: managedByIn(m.ManagedBy)}, nil
+		ManagedBy: managedByIn(m.ManagedBy), IsTest: m.IsTest}, nil
 }
 
 // telegramDestinationInputOf is the Input of a Telegram Destination's body: its Connection and its channel (C-14.FR-2).
@@ -811,7 +811,7 @@ func telegramDestinationInputOf(body gen.DestinationInput) (destinations.Input, 
 		Buttons:      destinationButtonsInputOf(t.Buttons),
 		Limiter:      destinations.Limiter{Limit: int64(t.Limiter.Limit), PerSeconds: int64(t.Limiter.PerSeconds)},
 		Telegram:     &destinations.TelegramInput{Connection: t.ConnectionId, ChannelID: t.ChannelId},
-		OwningTeamID: owningTeamOf(t.OwningTeamId), ManagedBy: managedByIn(t.ManagedBy)}, nil
+		OwningTeamID: owningTeamOf(t.OwningTeamId), ManagedBy: managedByIn(t.ManagedBy), IsTest: t.IsTest}, nil
 }
 
 // bridgeDestinationInputOf is the Input of a Bridge Destination's body: its Connection and its channel id
@@ -831,7 +831,7 @@ func bridgeDestinationInputOf(body gen.DestinationInput) (destinations.Input, er
 		Buttons:      destinationButtonsInputOf(b.Buttons),
 		Limiter:      destinations.Limiter{Limit: int64(b.Limiter.Limit), PerSeconds: int64(b.Limiter.PerSeconds)},
 		Bridge:       &destinations.BridgeInput{Connection: b.ConnectionId, ChannelID: b.ChannelId},
-		OwningTeamID: owningTeamOf(b.OwningTeamId), ManagedBy: managedByIn(b.ManagedBy)}, nil
+		OwningTeamID: owningTeamOf(b.OwningTeamId), ManagedBy: managedByIn(b.ManagedBy), IsTest: b.IsTest}, nil
 }
 
 // slackDestinationInputOf is the Input of a Slack Destination's body: its Connection and its channel id (C-24.FR-3).
@@ -850,16 +850,25 @@ func slackDestinationInputOf(body gen.DestinationInput) (destinations.Input, err
 		Buttons:      destinationButtonsInputOf(sl.Buttons),
 		Limiter:      destinations.Limiter{Limit: int64(sl.Limiter.Limit), PerSeconds: int64(sl.Limiter.PerSeconds)},
 		Slack:        &destinations.SlackInput{Connection: sl.ConnectionId, ChannelID: sl.ChannelId},
-		OwningTeamID: owningTeamOf(sl.OwningTeamId), ManagedBy: managedByIn(sl.ManagedBy)}, nil
+		OwningTeamID: owningTeamOf(sl.OwningTeamId), ManagedBy: managedByIn(sl.ManagedBy), IsTest: sl.IsTest}, nil
 }
 
 // webhookInputOf is the Input of an outgoing webhook's body: its mode, the request of the events mode, the requests of
 // the template mode and its proxy.
 func webhookInputOf(body gen.DestinationInput) (destinations.Input, error) {
-	w, err := body.AsWebhookDestinationInput()
-	if err != nil {
+	// The generated webhook variant ignores sibling fields. Retain the
+	// presence of is_test so even false or null gets a field problem.
+	var w struct {
+		gen.WebhookDestinationInput
+		IsTest json.RawMessage `json:"is_test"`
+	}
+	raw, err := body.MarshalJSON()
+	if err != nil || json.Unmarshal(raw, &w) != nil {
 		return destinations.Input{}, fieldProblem(http.StatusBadRequest, "", fieldInvalidFormat,
 			"The body is not an outgoing webhook Destination.")
+	}
+	if w.IsTest != nil {
+		return destinations.Input{}, destinations.ErrWebhookTestMark
 	}
 	set, err := mentionSettingsOf(w.Mentions)
 	if err != nil {
@@ -1123,7 +1132,7 @@ func destinationOf(d destinations.Destination) (gen.Destination, error) {
 			TeamName: nullableString(d.MattermostTeamName), ChannelName: nullableString(d.MattermostChannelName),
 			Mentions: l1, MentionEntries: entries, MentionWarnings: warnings, Buttons: buttonSet, Limiter: limiter, Health: healthOf(d.Health), Routes: routes,
 			Teams: teamRefs, TemplateError: templateError, CreatedAt: d.CreatedAt, Etag: &tag, OwningTeam: owner,
-			OwningTeamId: ownerID, ManagedBy: managedBy})
+			OwningTeamId: ownerID, ManagedBy: managedBy, IsTest: &d.IsTest})
 	case destinations.TypeTelegram:
 		err = out.FromTelegramDestination(gen.TelegramDestination{Id: d.PublicID, Name: d.Name,
 			Type: gen.TelegramDestinationTypeTelegram, ConnectionId: deref(d.Connection),
@@ -1133,21 +1142,21 @@ func destinationOf(d destinations.Destination) (gen.Destination, error) {
 			DiscussionGroupTitle: nullableString(d.TelegramDiscussionGroupTitle),
 			Mentions:             l1, MentionEntries: entries, MentionWarnings: warnings, Buttons: buttonSet, Limiter: limiter, Health: healthOf(d.Health), Routes: routes,
 			Teams: teamRefs, TemplateError: templateError, CreatedAt: d.CreatedAt, Etag: &tag, OwningTeam: owner,
-			OwningTeamId: ownerID, ManagedBy: managedBy})
+			OwningTeamId: ownerID, ManagedBy: managedBy, IsTest: &d.IsTest})
 	case destinations.TypeBridge:
 		err = out.FromBridgeDestination(gen.BridgeDestination{Id: d.PublicID, Name: d.Name,
 			Type: gen.BridgeDestinationTypeBridge, ConnectionId: deref(d.Connection),
 			ChannelId: deref(d.BridgeChannelID), ChannelName: nullableString(d.BridgeChannelName),
 			Mentions: l1, MentionEntries: entries, MentionWarnings: warnings, Buttons: buttonSet, Limiter: limiter, Health: healthOf(d.Health), Routes: routes,
 			Teams: teamRefs, TemplateError: templateError, CreatedAt: d.CreatedAt, Etag: &tag, OwningTeam: owner,
-			OwningTeamId: ownerID, ManagedBy: managedBy})
+			OwningTeamId: ownerID, ManagedBy: managedBy, IsTest: &d.IsTest})
 	case destinations.TypeSlack:
 		err = out.FromSlackDestination(gen.SlackDestination{Id: d.PublicID, Name: d.Name,
 			Type: gen.SlackDestinationTypeSlack, ConnectionId: deref(d.Connection),
 			ChannelId: deref(d.SlackChannelID), ChannelName: nullableString(d.SlackChannelName),
 			Mentions: l1, MentionEntries: entries, MentionWarnings: warnings, Buttons: buttonSet, Limiter: limiter, Health: healthOf(d.Health), Routes: routes,
 			Teams: teamRefs, TemplateError: templateError, CreatedAt: d.CreatedAt, Etag: &tag, OwningTeam: owner,
-			OwningTeamId: ownerID, ManagedBy: managedBy})
+			OwningTeamId: ownerID, ManagedBy: managedBy, IsTest: &d.IsTest})
 	case destinations.TypeWebhook:
 		var w gen.WebhookDestination
 		if w, err = webhookOf(d); err == nil {

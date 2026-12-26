@@ -135,6 +135,8 @@ type Destination struct {
 	OwningTeam *TeamRef
 	// ManagedBy is the tool that keeps the Destination as code, nil for none (C-33.FR-11).
 	ManagedBy *string
+	// IsTest marks a messenger Destination for editor tests. It grants no permission.
+	IsTest bool
 }
 
 // TeamRef names the Team that owns a Destination: its internal id, public_id, name and slug, and whether it was
@@ -157,6 +159,7 @@ type Page struct {
 // public_id) and owned by a Team the User TeamUser is in, "My Teams", when set, after the id After, at most Limit.
 type ListFilter struct {
 	Type     *string
+	IsTest   *bool // either value selects only messenger Destinations
 	Health   *string
 	Route    *string
 	Team     *string
@@ -205,7 +208,7 @@ func New(orgID int64, store Store) *Service {
 func (s *Service) List(ctx context.Context, f ListFilter) (Page, error) {
 	limit := min(max(f.Limit, 1), 1000)
 	p := dbgen.ListDestinationsParams{OrgID: s.orgID, PageSize: int32(limit) + 1,
-		Type: text(f.Type), Health: text(f.Health), AfterID: nullInt(f.After)}
+		Type: text(f.Type), IsTest: nullBool(f.IsTest), Health: text(f.Health), AfterID: nullInt(f.After)}
 	if f.Route != nil {
 		// A Route that cannot exist has no Destinations.
 		id, ok := routeID(*f.Route)
@@ -432,7 +435,7 @@ func destinationOf(r dbgen.GetDestinationRow) Destination {
 			PreviousActiveSince: timeOf(r.PreviousSigningSecretSince)},
 		MentionEntries: []mentions.Entry{}, LimiterLimit: r.LimiterLimit, LimiterPerSeconds: r.LimiterPerSeconds,
 		Health:    Health{State: r.Health, Since: timeOf(r.BrokenSince), Reason: textOf(r.BrokenReason)},
-		CreatedAt: r.CreatedAt.UTC(), Version: r.Version, ManagedBy: managedby.Of(r.ManagedBy)}
+		CreatedAt: r.CreatedAt.UTC(), Version: r.Version, ManagedBy: managedby.Of(r.ManagedBy), IsTest: r.IsTest}
 	if r.TelegramChannelChatID.Valid {
 		id := fmt.Sprint(r.TelegramChannelChatID.Int64)
 		d.TelegramChannelChatID = &id
@@ -503,4 +506,11 @@ func nullInt(v *int64) pgtype.Int8 {
 		return pgtype.Int8{}
 	}
 	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
+func nullBool(v *bool) pgtype.Bool {
+	if v == nil {
+		return pgtype.Bool{}
+	}
+	return pgtype.Bool{Bool: *v, Valid: true}
 }

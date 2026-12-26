@@ -107,7 +107,7 @@ SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d
        d.limiter_per_seconds, d.health, d.broken_since, d.broken_reason, d.template_error_since, d.template_error,
        d.created_at, d.version, d.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name,
        t.slug AS owning_team_slug, (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, d.buttons,
-       o.buttons AS organization_buttons, d.managed_by
+       o.buttons AS organization_buttons, d.managed_by, d.is_test
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
@@ -165,6 +165,7 @@ type GetDestinationRow struct {
 	Buttons                      []byte
 	OrganizationButtons          []byte
 	ManagedBy                    pgtype.Text
+	IsTest                       bool
 }
 
 // GetDestination reads a Destination that is not deleted.
@@ -216,6 +217,7 @@ func (q *Queries) GetDestination(ctx context.Context, arg GetDestinationParams) 
 		&i.Buttons,
 		&i.OrganizationButtons,
 		&i.ManagedBy,
+		&i.IsTest,
 	)
 	return i, err
 }
@@ -537,12 +539,12 @@ func (q *Queries) GetTestRunUser(ctx context.Context, arg GetTestRunUserParams) 
 const insertBridgeDestination = `-- name: InsertBridgeDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, bridge_channel_id, bridge_channel_name, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     $1, $2, 'bridge', $3, $4, $5, $6, $7, $8,
-    $9, $10::jsonb, $11::text, 'healthy', $12::timestamptz,
-    $12::timestamptz
+    $9, $10::jsonb, $11::text, $12, 'healthy', $13::timestamptz,
+    $13::timestamptz
 )
 RETURNING id
 `
@@ -559,6 +561,7 @@ type InsertBridgeDestinationParams struct {
 	LimiterPerSeconds int64
 	Buttons           []byte
 	ManagedBy         pgtype.Text
+	IsTest            bool
 	Now               time.Time
 }
 
@@ -577,6 +580,7 @@ func (q *Queries) InsertBridgeDestination(ctx context.Context, arg InsertBridgeD
 		arg.LimiterPerSeconds,
 		arg.Buttons,
 		arg.ManagedBy,
+		arg.IsTest,
 		arg.Now,
 	)
 	var id int64
@@ -678,13 +682,13 @@ func (q *Queries) InsertDestinationUpdate(ctx context.Context, arg InsertDestina
 const insertMattermostDestination = `-- name: InsertMattermostDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, mattermost_team_id, mattermost_channel_id, mattermost_team_name,
-    mattermost_channel_name, mentions, limiter_limit, limiter_per_seconds, buttons, managed_by, health, created_at,
+    mattermost_channel_name, mentions, limiter_limit, limiter_per_seconds, buttons, managed_by, is_test, health, created_at,
     updated_at
 )
 VALUES (
     $1, $2, 'mattermost', $3, $4, $5, $6, $7, $8,
-    $9, $10, $11, $12::jsonb, $13::text,
-    'healthy', $14::timestamptz, $14::timestamptz
+    $9, $10, $11, $12::jsonb, $13::text, $14,
+    'healthy', $15::timestamptz, $15::timestamptz
 )
 RETURNING id
 `
@@ -703,6 +707,7 @@ type InsertMattermostDestinationParams struct {
 	LimiterPerSeconds int64
 	Buttons           []byte
 	ManagedBy         pgtype.Text
+	IsTest            bool
 	Now               time.Time
 }
 
@@ -723,6 +728,7 @@ func (q *Queries) InsertMattermostDestination(ctx context.Context, arg InsertMat
 		arg.LimiterPerSeconds,
 		arg.Buttons,
 		arg.ManagedBy,
+		arg.IsTest,
 		arg.Now,
 	)
 	var id int64
@@ -733,12 +739,12 @@ func (q *Queries) InsertMattermostDestination(ctx context.Context, arg InsertMat
 const insertSlackDestination = `-- name: InsertSlackDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, slack_channel_id, slack_channel_name, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     $1, $2, 'slack', $3, $4, $5, $6, $7, $8,
-    $9, $10::jsonb, $11::text, 'healthy', $12::timestamptz,
-    $12::timestamptz
+    $9, $10::jsonb, $11::text, $12, 'healthy', $13::timestamptz,
+    $13::timestamptz
 )
 RETURNING id
 `
@@ -755,6 +761,7 @@ type InsertSlackDestinationParams struct {
 	LimiterPerSeconds int64
 	Buttons           []byte
 	ManagedBy         pgtype.Text
+	IsTest            bool
 	Now               time.Time
 }
 
@@ -773,6 +780,7 @@ func (q *Queries) InsertSlackDestination(ctx context.Context, arg InsertSlackDes
 		arg.LimiterPerSeconds,
 		arg.Buttons,
 		arg.ManagedBy,
+		arg.IsTest,
 		arg.Now,
 	)
 	var id int64
@@ -784,12 +792,12 @@ const insertTelegramDestination = `-- name: InsertTelegramDestination :one
 INSERT INTO destinations (
     org_id, public_id, type, name, connection_id, telegram_channel_id, telegram_channel_chat_id,
     telegram_discussion_chat_id, telegram_channel_title, telegram_discussion_group_title, mentions, limiter_limit,
-    limiter_per_seconds, buttons, managed_by, health, created_at, updated_at
+    limiter_per_seconds, buttons, managed_by, is_test, health, created_at, updated_at
 )
 VALUES (
     $1, $2, 'telegram', $3, $4, $5, $6, $7,
     $8, $9, $10, $11, $12,
-    $13::jsonb, $14::text, 'healthy', $15::timestamptz, $15::timestamptz
+    $13::jsonb, $14::text, $15, 'healthy', $16::timestamptz, $16::timestamptz
 )
 RETURNING id
 `
@@ -809,6 +817,7 @@ type InsertTelegramDestinationParams struct {
 	LimiterPerSeconds    int64
 	Buttons              []byte
 	ManagedBy            pgtype.Text
+	IsTest               bool
 	Now                  time.Time
 }
 
@@ -830,6 +839,7 @@ func (q *Queries) InsertTelegramDestination(ctx context.Context, arg InsertTeleg
 		arg.LimiterPerSeconds,
 		arg.Buttons,
 		arg.ManagedBy,
+		arg.IsTest,
 		arg.Now,
 	)
 	var id int64
@@ -1168,34 +1178,37 @@ SELECT d.id, d.public_id, d.type, d.name, c.public_id AS connection_public_id, d
        d.limiter_per_seconds, d.health, d.broken_since, d.broken_reason, d.template_error_since, d.template_error,
        d.created_at, d.version, d.owning_team_id, t.public_id AS owning_team_public_id, t.name AS owning_team_name,
        t.slug AS owning_team_slug, (t.deleted_at IS NOT NULL)::boolean AS owning_team_deleted, d.buttons,
-       o.buttons AS organization_buttons, d.managed_by
+       o.buttons AS organization_buttons, d.managed_by, d.is_test
 FROM destinations d
 JOIN organizations o ON o.id = d.org_id
 LEFT JOIN connections c ON c.org_id = d.org_id AND c.id = d.connection_id
 LEFT JOIN teams t ON t.org_id = d.org_id AND t.id = d.owning_team_id
 WHERE d.org_id = $1 AND d.deleted_at IS NULL
   AND ($2::text IS NULL OR d.type = $2::text)
-  AND ($3::text IS NULL OR d.health = $3::text)
-  AND ($4::text IS NULL
+  AND ($3::boolean IS NULL
+       OR (d.type IN ('mattermost', 'telegram', 'slack', 'bridge') AND d.is_test = $3::boolean))
+  AND ($4::text IS NULL OR d.health = $4::text)
+  AND ($5::text IS NULL
        OR EXISTS (SELECT 1
                   FROM route_destinations rd
                   JOIN routes r ON r.org_id = rd.org_id AND r.id = rd.route_id
-                  WHERE rd.org_id = d.org_id AND rd.destination_id = d.id AND r.public_id = $4::text
+                  WHERE rd.org_id = d.org_id AND rd.destination_id = d.id AND r.public_id = $5::text
                     AND r.deleted_at IS NULL))
-  AND ($5::text IS NULL OR t.public_id = $5::text)
-  AND ($6::bigint IS NULL
+  AND ($6::text IS NULL OR t.public_id = $6::text)
+  AND ($7::bigint IS NULL
        OR EXISTS (SELECT 1
                   FROM team_users tu
                   WHERE tu.org_id = d.org_id AND tu.team_id = d.owning_team_id
-                    AND tu.user_id = $6::bigint))
-  AND ($7::bigint IS NULL OR d.id > $7::bigint)
+                    AND tu.user_id = $7::bigint))
+  AND ($8::bigint IS NULL OR d.id > $8::bigint)
 ORDER BY d.id
-LIMIT $8
+LIMIT $9
 `
 
 type ListDestinationsParams struct {
 	OrgID    int64
 	Type     pgtype.Text
+	IsTest   pgtype.Bool
 	Health   pgtype.Text
 	Route    pgtype.Text
 	Team     pgtype.Text
@@ -1249,6 +1262,7 @@ type ListDestinationsRow struct {
 	Buttons                      []byte
 	OrganizationButtons          []byte
 	ManagedBy                    pgtype.Text
+	IsTest                       bool
 }
 
 // SPDX-License-Identifier: AGPL-3.0-only
@@ -1258,12 +1272,13 @@ type ListDestinationsRow struct {
 // stores the L1 default, nobody, for the replicas of 0.1 of a rolling update (C-28.FR-5); the Mention entries are
 // internal/mentions'.
 // ListDestinations reads a page of the Destinations that are not deleted, in id order after a cursor, filtered by
-// type, health, the public_id of a Route that is not deleted, and the public_id of the Team that owns them or a User
+// type, test mark, health, the public_id of a live Route, and the public_id of the Team that owns them or a User
 // in the Team that owns them.
 func (q *Queries) ListDestinations(ctx context.Context, arg ListDestinationsParams) ([]ListDestinationsRow, error) {
 	rows, err := q.db.Query(ctx, listDestinations,
 		arg.OrgID,
 		arg.Type,
+		arg.IsTest,
 		arg.Health,
 		arg.Route,
 		arg.Team,
@@ -1323,6 +1338,7 @@ func (q *Queries) ListDestinations(ctx context.Context, arg ListDestinationsPara
 			&i.Buttons,
 			&i.OrganizationButtons,
 			&i.ManagedBy,
+			&i.IsTest,
 		); err != nil {
 			return nil, err
 		}
@@ -1848,23 +1864,25 @@ func (q *Queries) RecordDestinationTestStep(ctx context.Context, arg RecordDesti
 
 const setDestinationMark = `-- name: SetDestinationMark :exec
 UPDATE destinations
-SET managed_by = $1::text, updated_at = $2::timestamptz, version = version + 1
-WHERE org_id = $3 AND id = $4 AND deleted_at IS NULL
+SET managed_by = $1::text, is_test = coalesce($2::boolean, is_test),
+    updated_at = $3::timestamptz, version = version + 1
+WHERE org_id = $4 AND id = $5 AND deleted_at IS NULL AND type IN ('mattermost', 'telegram', 'slack', 'bridge')
 `
 
 type SetDestinationMarkParams struct {
 	ManagedBy pgtype.Text
+	IsTest    pgtype.Bool
 	Now       time.Time
 	OrgID     int64
 	ID        int64
 }
 
-// SetDestinationMark writes the mark of the tool that keeps a Destination as code, or none, for a save of a Mattermost,
-// Telegram, Bridge or Slack Destination that changes nothing else (C-33.FR-11), with a new version: what its last
-// Destination check found and its health stay as they are, since no check ran.
+// A save changing only managed_by or is_test keeps the last check and health intact.
+// Either mark can change independently or both in the same version and audit entry.
 func (q *Queries) SetDestinationMark(ctx context.Context, arg SetDestinationMarkParams) error {
 	_, err := q.db.Exec(ctx, setDestinationMark,
 		arg.ManagedBy,
+		arg.IsTest,
 		arg.Now,
 		arg.OrgID,
 		arg.ID,
@@ -1935,16 +1953,18 @@ func (q *Queries) SetTelegramAbsences(ctx context.Context, arg SetTelegramAbsenc
 
 const updateBridgeDestination = `-- name: UpdateBridgeDestination :exec
 UPDATE destinations
-SET name = $1, connection_id = $2, bridge_channel_id = $3,
-    bridge_channel_name = $4, limiter_limit = $5,
-    limiter_per_seconds = $6, buttons = $7::jsonb,
-    managed_by = $8::text, updated_at = $9::timestamptz, version = version + 1
-WHERE org_id = $10 AND id = $11 AND type = 'bridge'
+SET name = $1, connection_id = $2, is_test = coalesce($3::boolean, is_test),
+    bridge_channel_id = $4,
+    bridge_channel_name = $5, limiter_limit = $6,
+    limiter_per_seconds = $7, buttons = $8::jsonb,
+    managed_by = $9::text, updated_at = $10::timestamptz, version = version + 1
+WHERE org_id = $11 AND id = $12 AND type = 'bridge'
 `
 
 type UpdateBridgeDestinationParams struct {
 	Name              string
 	ConnectionID      pgtype.Int8
+	IsTest            pgtype.Bool
 	ChannelID         pgtype.Text
 	ChannelName       pgtype.Text
 	LimiterLimit      int64
@@ -1962,6 +1982,7 @@ func (q *Queries) UpdateBridgeDestination(ctx context.Context, arg UpdateBridgeD
 	_, err := q.db.Exec(ctx, updateBridgeDestination,
 		arg.Name,
 		arg.ConnectionID,
+		arg.IsTest,
 		arg.ChannelID,
 		arg.ChannelName,
 		arg.LimiterLimit,
@@ -1977,17 +1998,19 @@ func (q *Queries) UpdateBridgeDestination(ctx context.Context, arg UpdateBridgeD
 
 const updateMattermostDestination = `-- name: UpdateMattermostDestination :exec
 UPDATE destinations
-SET name = $1, connection_id = $2, mattermost_team_id = $3,
-    mattermost_channel_id = $4, mattermost_team_name = $5, mattermost_channel_name = $6,
-    limiter_limit = $7, limiter_per_seconds = $8,
-    buttons = $9::jsonb, managed_by = $10::text,
-    updated_at = $11::timestamptz, version = version + 1
-WHERE org_id = $12 AND id = $13
+SET name = $1, connection_id = $2, is_test = coalesce($3::boolean, is_test),
+    mattermost_team_id = $4,
+    mattermost_channel_id = $5, mattermost_team_name = $6, mattermost_channel_name = $7,
+    limiter_limit = $8, limiter_per_seconds = $9,
+    buttons = $10::jsonb, managed_by = $11::text,
+    updated_at = $12::timestamptz, version = version + 1
+WHERE org_id = $13 AND id = $14
 `
 
 type UpdateMattermostDestinationParams struct {
 	Name              string
 	ConnectionID      pgtype.Int8
+	IsTest            pgtype.Bool
 	TeamID            pgtype.Text
 	ChannelID         pgtype.Text
 	TeamName          pgtype.Text
@@ -2007,6 +2030,7 @@ func (q *Queries) UpdateMattermostDestination(ctx context.Context, arg UpdateMat
 	_, err := q.db.Exec(ctx, updateMattermostDestination,
 		arg.Name,
 		arg.ConnectionID,
+		arg.IsTest,
 		arg.TeamID,
 		arg.ChannelID,
 		arg.TeamName,
@@ -2024,16 +2048,18 @@ func (q *Queries) UpdateMattermostDestination(ctx context.Context, arg UpdateMat
 
 const updateSlackDestination = `-- name: UpdateSlackDestination :exec
 UPDATE destinations
-SET name = $1, connection_id = $2, slack_channel_id = $3,
-    slack_channel_name = $4, limiter_limit = $5,
-    limiter_per_seconds = $6, buttons = $7::jsonb,
-    managed_by = $8::text, updated_at = $9::timestamptz, version = version + 1
-WHERE org_id = $10 AND id = $11 AND type = 'slack'
+SET name = $1, connection_id = $2, is_test = coalesce($3::boolean, is_test),
+    slack_channel_id = $4,
+    slack_channel_name = $5, limiter_limit = $6,
+    limiter_per_seconds = $7, buttons = $8::jsonb,
+    managed_by = $9::text, updated_at = $10::timestamptz, version = version + 1
+WHERE org_id = $11 AND id = $12 AND type = 'slack'
 `
 
 type UpdateSlackDestinationParams struct {
 	Name              string
 	ConnectionID      pgtype.Int8
+	IsTest            pgtype.Bool
 	ChannelID         pgtype.Text
 	ChannelName       pgtype.Text
 	LimiterLimit      int64
@@ -2051,6 +2077,7 @@ func (q *Queries) UpdateSlackDestination(ctx context.Context, arg UpdateSlackDes
 	_, err := q.db.Exec(ctx, updateSlackDestination,
 		arg.Name,
 		arg.ConnectionID,
+		arg.IsTest,
 		arg.ChannelID,
 		arg.ChannelName,
 		arg.LimiterLimit,
@@ -2066,18 +2093,20 @@ func (q *Queries) UpdateSlackDestination(ctx context.Context, arg UpdateSlackDes
 
 const updateTelegramDestination = `-- name: UpdateTelegramDestination :exec
 UPDATE destinations
-SET name = $1, connection_id = $2, telegram_channel_id = $3,
-    telegram_channel_chat_id = $4, telegram_discussion_chat_id = $5,
-    telegram_channel_title = $6, telegram_discussion_group_title = $7,
-    limiter_limit = $8, limiter_per_seconds = $9,
-    buttons = $10::jsonb, managed_by = $11::text,
-    updated_at = $12::timestamptz, version = version + 1
-WHERE org_id = $13 AND id = $14 AND type = 'telegram'
+SET name = $1, connection_id = $2, is_test = coalesce($3::boolean, is_test),
+    telegram_channel_id = $4,
+    telegram_channel_chat_id = $5, telegram_discussion_chat_id = $6,
+    telegram_channel_title = $7, telegram_discussion_group_title = $8,
+    limiter_limit = $9, limiter_per_seconds = $10,
+    buttons = $11::jsonb, managed_by = $12::text,
+    updated_at = $13::timestamptz, version = version + 1
+WHERE org_id = $14 AND id = $15 AND type = 'telegram'
 `
 
 type UpdateTelegramDestinationParams struct {
 	Name                 string
 	ConnectionID         pgtype.Int8
+	IsTest               pgtype.Bool
 	ChannelID            pgtype.Text
 	ChannelChatID        pgtype.Int8
 	DiscussionChatID     pgtype.Int8
@@ -2098,6 +2127,7 @@ func (q *Queries) UpdateTelegramDestination(ctx context.Context, arg UpdateTeleg
 	_, err := q.db.Exec(ctx, updateTelegramDestination,
 		arg.Name,
 		arg.ConnectionID,
+		arg.IsTest,
 		arg.ChannelID,
 		arg.ChannelChatID,
 		arg.DiscussionChatID,

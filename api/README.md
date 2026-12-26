@@ -373,6 +373,41 @@ visible blocks.
 The request cannot override a channel limit. The same read permissions apply, including
 `destinations:read` for a selected Destination. Preview never contacts a messenger.
 
+### Check the target of an Editor test session
+
+A Mattermost, Telegram, Slack or Bridge Destination includes `is_test`. Previously saved Destinations
+and new ones created without this field start with false. Set it with `destinations:write` and the
+usual `If-Match` on update. Omit the field to preserve it or send false to clear it. An update that
+changes only this mark, `managed_by` or both advances the ETag and records the changes in the Audit log.
+It skips the Destination check and leaves Broken unchanged. Outgoing webhooks reject `is_test`.
+
+Use `GET /destinations?is_test=true` for marked Destinations or `is_test=false` for ordinary messenger
+Destinations. Either filter excludes Outgoing webhooks and combines with the other list filters.
+
+Send `POST /message-test-targets/preview` with a real Destination ID and a fresh ID for this editor.
+
+```json
+{"destination_id":"DS0000000000AA","editor_id":"af7a9b27-8d54-4d36-b630-05c9d8d61995"}
+```
+
+The request requires `destinations:test`, `destinations:read` and `templates:preview` together.
+It makes interactive reads through the saved Connection to verify the bot and actual address.
+It sends no message and leaves Broken and the delivery queues unchanged. Show `destination_name`,
+`connection_id` and `chat_id` with the applicable team or workspace and linked Telegram
+`discussion_chat_id`. Treat messenger names and titles as untrusted text. When `confirmation_required`
+is true, show the ordinary Destination warning and require explicit acknowledgement before opening a session.
+
+To recheck the selection, repeat the request with the returned `confirmation`. A changed actor,
+editor, revision, bot, address or checked capability invalidates the proof. On
+`409 message_test_target_changed` discard it and check the target again. On
+`409 message_test_target_unavailable` the server could not verify a usable target. A successful check
+confers no future permissions. An edit or removal can still fail because of the message age, address
+or current rights. Never infer a message ID after an uncertain result.
+
+`GET /me` and `PUT /me` expose `message_tests_ready` separately from `message_profiles_ready`.
+Keep session actions disabled when the field is absent or false, or the server returns 501.
+The isolated development environment can check a target before activation without enabling sessions.
+
 ### Send a draft to a Destination
 
 `DestinationTestRequest` has two closed variants. In the generated Go client use

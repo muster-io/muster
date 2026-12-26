@@ -18,6 +18,7 @@ export const ListDestinationsQueryParams = zod.object({
   "cursor": zod.string().optional().describe('Opaque cursor from `next_cursor` of the previous page. Offsets are not supported.'),
   "limit": zod.int().min(1).max(listDestinationsQueryLimitMax).default(listDestinationsQueryLimitDefault).describe('Page size (`api.page_size`).'),
   "type": zod.enum(['mattermost', 'telegram', 'webhook', 'bridge', 'slack']).optional().describe('Filter by type.'),
+  "is_test": zod.boolean().optional().describe('Select marked (true) or ordinary (false) messenger Destinations. Both values exclude\nOutgoing webhooks. Omit this filter to include all types.\n'),
   "health": zod.enum(['healthy', 'broken']).optional().describe('Filter by health.'),
   "route": zod.string().optional().describe('Only Destinations of this Route (`public_id`).'),
   "team": zod.string().optional().describe('Only what this Team owns (its `public_id`), or with `mine` what the Teams of the calling User own — "My Teams". A Service account has no Teams, so its `mine` is refused with `422` `unsupported`. A value that names no Team, or a deleted one, matches nothing.')
@@ -242,6 +243,7 @@ export const listDestinationsResponseItemsItemFiveTwoRoutesItemIdRegExp = new Re
 export const ListDestinationsResponse = zod.object({
   "items": zod.array(zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(listDestinationsResponseItemsItemOneOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -458,6 +460,7 @@ export const ListDestinationsResponse = zod.object({
   "type": zod.enum(['mattermost'])
 })),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(listDestinationsResponseItemsItemTwoOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -952,6 +955,7 @@ export const ListDestinationsResponse = zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(listDestinationsResponseItemsItemFourOneConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -1166,6 +1170,7 @@ export const ListDestinationsResponse = zod.object({
   "type": zod.enum(['bridge'])
 })),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(listDestinationsResponseItemsItemFiveOneConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),
@@ -1494,6 +1499,7 @@ export const createDestinationBodyFiveManagedByRegExp = new RegExp('^[a-z0-9][a-
 
 export const CreateDestinationBody = zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationBodyOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -1557,6 +1563,7 @@ export const CreateDestinationBody = zod.union([zod.object({
   "managed_by": zod.string().max(createDestinationBodyOneManagedByMax).regex(createDestinationBodyOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
 }),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationBodyTwoConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -1743,6 +1750,7 @@ export const CreateDestinationBody = zod.union([zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationBodyFourConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -1805,6 +1813,7 @@ export const CreateDestinationBody = zod.union([zod.object({
   "managed_by": zod.string().max(createDestinationBodyFourManagedByMax).regex(createDestinationBodyFourManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
 }).describe('A Bridge Destination (C-22.FR-3) is a channel of the bridge\'s messenger, named by its id. Saving it runs the bridge\'s `checkChannel`, which posts nothing, and keeps the channel\'s name the bridge answers.'),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationBodyFiveConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),
@@ -1865,7 +1874,7 @@ export const CreateDestinationBody = zod.union([zod.object({
   "per_seconds": zod.int().min(1)
 }).describe('`destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.'),
   "managed_by": zod.string().max(createDestinationBodyFiveManagedByMax).regex(createDestinationBodyFiveManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
-}).describe('A Slack Destination (C-24.FR-3) is a public or private channel of its Slack Connection\'s workspace, named by its id. Saving it runs `conversations.info`, which posts nothing, refuses an unknown or archived channel and one without the bot, and keeps the channel\'s name.')]).describe('A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`.')
+}).describe('A Slack Destination (C-24.FR-3) is a public or private channel of its Slack Connection\'s workspace, named by its id. Saving it runs `conversations.info`, which posts nothing, refuses an unknown or archived channel and one without the bot, and keeps the channel\'s name.')]).describe('A Destination as written. The type selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`. Only messenger Destinations accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.')
 
 
 export const createDestinationResponseDestinationOneOneConnectionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -2086,6 +2095,7 @@ export const createDestinationResponseDestinationFiveTwoRoutesItemIdRegExp = new
 export const CreateDestinationResponse = zod.object({
   "destination": zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationResponseDestinationOneOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -2302,6 +2312,7 @@ export const CreateDestinationResponse = zod.object({
   "type": zod.enum(['mattermost'])
 })),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationResponseDestinationTwoOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -2796,6 +2807,7 @@ export const CreateDestinationResponse = zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationResponseDestinationFourOneConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -3010,6 +3022,7 @@ export const CreateDestinationResponse = zod.object({
   "type": zod.enum(['bridge'])
 })),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(createDestinationResponseDestinationFiveOneConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),
@@ -3454,6 +3467,7 @@ export const getDestinationResponseFiveTwoRoutesItemIdRegExp = new RegExp('^[A-H
 
 export const GetDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(getDestinationResponseOneOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -3670,6 +3684,7 @@ export const GetDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['mattermost'])
 })),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(getDestinationResponseTwoOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -4164,6 +4179,7 @@ export const GetDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(getDestinationResponseFourOneConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -4378,6 +4394,7 @@ export const GetDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['bridge'])
 })),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(getDestinationResponseFiveOneConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),
@@ -4593,7 +4610,7 @@ export const GetDestinationResponse = zod.union([zod.object({
 }))]).describe('A Destination; `type` selects the variant.')
 
 /**
- * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection.
+ * Replaces the writable fields. Requires `If-Match`; a stale ETag gets `412`. An omitted optional field keeps its stored value; an explicit `null` clears a nullable one. An omitted Secret field keeps the stored Secret. `null` on a proxy `password` clears it. Saving a Mattermost, Telegram, Bridge or Slack Destination runs the Destination check as `createDestination` does and refuses a failing one with `destination_check_failed`; an update that moves a Bridge Destination to a Connection whose stored `info` declares only the role `gateway` is refused with `gateway_only`. One that keeps a Connection that became a gateway alone after the Destination was saved is not, but its Destination check fails as that bridge answers it, so such a Destination can only be deleted or moved to another Connection. Changing only `is_test`, `managed_by` or both on a messenger Destination skips the Destination check, preserves Broken and records the change in the Audit log.
  * @summary Update Destination
  */
 export const updateDestinationPathDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -4715,6 +4732,7 @@ export const updateDestinationBodyFiveManagedByRegExp = new RegExp('^[a-z0-9][a-
 
 export const UpdateDestinationBody = zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationBodyOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -4778,6 +4796,7 @@ export const UpdateDestinationBody = zod.union([zod.object({
   "managed_by": zod.string().max(updateDestinationBodyOneManagedByMax).regex(updateDestinationBodyOneManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
 }),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationBodyTwoConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -4964,6 +4983,7 @@ export const UpdateDestinationBody = zod.union([zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationBodyFourConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -5026,6 +5046,7 @@ export const UpdateDestinationBody = zod.union([zod.object({
   "managed_by": zod.string().max(updateDestinationBodyFourManagedByMax).regex(updateDestinationBodyFourManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
 }).describe('A Bridge Destination (C-22.FR-3) is a channel of the bridge\'s messenger, named by its id. Saving it runs the bridge\'s `checkChannel`, which posts nothing, and keeps the channel\'s name the bridge answers.'),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationBodyFiveConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),
@@ -5086,7 +5107,7 @@ export const UpdateDestinationBody = zod.union([zod.object({
   "per_seconds": zod.int().min(1)
 }).describe('`destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.'),
   "managed_by": zod.string().max(updateDestinationBodyFiveManagedByMax).regex(updateDestinationBodyFiveManagedByRegExp).nullish().describe('The name of the tool that keeps the object as code, such as `terraform`, or null when none does (C-33.FR-11) — 1 to 32 characters, lowercase letters, digits, `.`, `_` and `-`, starting with a letter or a digit; another value is refused with `422` `invalid_format` at `/managed_by`. A mark only, recorded in the Audit log like any field; the mark itself changes no behaviour of Muster and never causes a write to be refused. Omitted on a creation, none; omitted on an update, kept; `null` clears it. Reads always carry it.')
-}).describe('A Slack Destination (C-24.FR-3) is a public or private channel of its Slack Connection\'s workspace, named by its id. Saving it runs `conversations.info`, which posts nothing, refuses an unknown or archived channel and one without the bot, and keeps the channel\'s name.')]).describe('A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`.')
+}).describe('A Slack Destination (C-24.FR-3) is a public or private channel of its Slack Connection\'s workspace, named by its id. Saving it runs `conversations.info`, which posts nothing, refuses an unknown or archived channel and one without the bot, and keeps the channel\'s name.')]).describe('A Destination as written. The type selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`. Only messenger Destinations accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.')
 
 
 export const updateDestinationResponseOneOneConnectionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -5306,6 +5327,7 @@ export const updateDestinationResponseFiveTwoRoutesItemIdRegExp = new RegExp('^[
 
 export const UpdateDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['mattermost']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationResponseOneOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "team_id": zod.string(),
@@ -5522,6 +5544,7 @@ export const UpdateDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['mattermost'])
 })),zod.object({
   "type": zod.enum(['telegram']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationResponseTwoOneConnectionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "channel_id": zod.string().describe('Telegram chat id or `@username` of the channel. Comments must be enabled on the channel.'),
@@ -6016,6 +6039,7 @@ export const UpdateDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['webhook'])
 })),zod.object({
   "type": zod.enum(['bridge']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationResponseFourOneConnectionIdRegExp).describe('A Bridge Connection.'),
   "channel_id": zod.string().describe('The channel as its messenger names it, an opaque string of up to 512 characters; surrounding white space is trimmed.'),
@@ -6230,6 +6254,7 @@ export const UpdateDestinationResponse = zod.union([zod.object({
   "type": zod.enum(['bridge'])
 })),zod.object({
   "type": zod.enum(['slack']),
+  "is_test": zod.boolean().optional().describe('Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.'),
   "name": zod.string().min(1),
   "connection_id": zod.string().regex(updateDestinationResponseFiveOneConnectionIdRegExp).describe('A Slack Connection.'),
   "channel_id": zod.string().describe('The channel\'s id as Slack shows it in the channel\'s details — `C…`, or `G…` for a private channel of an older workspace — in upper-case letters and digits, kept as entered without surrounding white space. Any other id, such as a direct chat\'s `D…`, a user\'s `U…` or a `#name`, is refused with `invalid_format`.'),

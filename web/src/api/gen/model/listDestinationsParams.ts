@@ -24,6 +24,11 @@ limit?: LimitParameter;
  */
 type?: DestinationType;
 /**
+ * Select marked (true) or ordinary (false) messenger Destinations. Both values exclude
+ * Outgoing webhooks. Omit this filter to include all types.
+ */
+is_test?: boolean;
+/**
  * Filter by health.
  */
 health?: HealthState;

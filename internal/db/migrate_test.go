@@ -31,6 +31,7 @@ import (
 	deliverydb "github.com/muster-io/muster/internal/delivery/dbgen"
 	keyringdb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
+	editordb "github.com/muster-io/muster/internal/messagetests/dbgen"
 )
 
 func TestMain(m *testing.M) {
@@ -2768,18 +2769,18 @@ func TestIntegrationMigrate(t *testing.T) {
 		var out bytes.Buffer
 		log := logging.New(&out, logging.LevelInfo)
 		if err := d.CheckSchema(t.Context(), log); err == nil ||
-			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (95)") {
+			!strings.Contains(err.Error(), "database schema version 0 is older than this binary needs (96)") {
 			t.Errorf("CheckSchema before migrating: %v", err)
 		}
 		out.Reset()
 		if err := d.Migrate(t.Context(), log); err != nil {
 			t.Fatalf("Migrate: %v", err)
 		}
-		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":95`) {
+		if !strings.Contains(out.String(), `"event":"migrations_applied","from":0,"to":96`) {
 			t.Errorf("logged %s", out.String())
 		}
 		out.Reset()
-		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":95`) {
+		if err := d.Migrate(t.Context(), log); err != nil || !strings.Contains(out.String(), `"event":"migrations_current","version":96`) {
 			t.Errorf("Migrate again: %v, logged %s", err, out.String())
 		}
 		if err := d.CheckSchema(t.Context(), log); err != nil {
@@ -2795,10 +2796,10 @@ func TestIntegrationMigrate(t *testing.T) {
 			out.Reset()
 			err := f(t.Context(), log)
 			var se *SchemaError
-			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (95)" {
+			if !errors.As(err, &se) || err.Error() != "database schema version 999 is newer than this binary knows (96)" {
 				t.Errorf("%s on version 999: %v", name, err)
 			}
-			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":95`) {
+			if !strings.Contains(out.String(), `"event":"schema_too_new","database_version":999,"known_version":96`) {
 				t.Errorf("%s logged %s", name, out.String())
 			}
 		}
@@ -8326,6 +8327,110 @@ func TestIntegrationProfileActivationMigration(t *testing.T) {
 		e.exec(t, "BEGIN; SET LOCAL muster.message_profile_writer = '2'; "+queue+"; COMMIT")
 		if e.count(t, "SELECT count(*) FROM profile_template_results") != 2 {
 			t.Fatal("missing marked template result")
+		}
+	})
+}
+
+// The last support-2 replica may already be gone when the editor history
+// trigger is installed. C-44 is active and its writer must keep working.
+func TestIntegrationTestDestinationsMigration(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		ctx := t.Context()
+		e := newMigrationEnv(t, s, versionBefore(t, 96))
+		e.exec(t, `INSERT INTO connections (org_id,public_id,type,name,mattermost_server_url,
+			bot_token_ciphertext,bot_token_key_id,bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+			SELECT id,'CNAAAAAAAAAAA1','mattermost','bot','https://mm.example.org',
+				'x','k1',created_at,1000,1,created_at,created_at FROM organizations;
+			INSERT INTO destinations (org_id,public_id,type,name,connection_id,mattermost_team_id,
+				mattermost_channel_id,mentions,limiter_limit,limiter_per_seconds,health,created_at,updated_at)
+			SELECT org_id,'DSAAAAAAAAAAA1','mattermost','ops',id,'team','ch','{}',1000,1,'healthy',created_at,created_at
+			FROM connections;
+			INSERT INTO destinations (org_id,public_id,type,name,webhook_mode,webhook_events_config,
+				signing_secret_ciphertext,signing_secret_key_id,signing_secret_updated_at,mentions,limiter_limit,
+				limiter_per_seconds,health,created_at,updated_at)
+			SELECT id,'DSAAAAAAAAAAA2','webhook','hook','events','{}','\x00','k1',created_at,'{}',1,1,
+				'healthy',created_at,created_at FROM organizations;
+			UPDATE message_profile_upgrade SET phase='active'`)
+		var orgID int64
+		if err := e.d.Pool.QueryRow(ctx, "SELECT id FROM organizations").Scan(&orgID); err != nil {
+			t.Fatal(err)
+		}
+		registrations := keyringdb.New(e.d.Pool)
+		start := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+		r := keyringdb.RecordReplicaParams{
+			ReplicaID: "previous", Version: "dev", KeyIds: []string{"key"}, StartedAt: start, RefreshedAt: start, MessageProfilePhase: 2,
+		}
+		const columns = `SELECT count(*) FROM information_schema.columns
+			WHERE (table_name = 'destinations' AND column_name = 'is_test')
+			   OR (table_name = 'message_profile_upgrade' AND column_name IN ('editor_ready','editor_since','editor_legacy_at'))
+			   OR (table_name = 'message_profile_drain' AND column_name = 'editor_claim_revision')`
+		const guards = `SELECT count(*) FROM pg_trigger WHERE tgenabled = 'O'
+			AND tgname IN ('replica_editor_history','editor_retained_claim')`
+		for pass := range 2 {
+			if e.count(t, columns) != 0 || e.count(t, guards) != 0 {
+				t.Fatal("editor state on schema 95")
+			}
+			if err := registrations.RecordReplica(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			if pass == 1 {
+				// Repeat with no remaining record to seed the new history.
+				if err := registrations.DeleteReplica(ctx, r.ReplicaID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.step(t, 1)
+			if e.count(t, columns) != 5 || e.count(t, guards) != 3 ||
+				e.count(t, `SELECT count(*) FROM destinations WHERE NOT is_test`) != 2 ||
+				e.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active'
+					AND NOT editor_ready AND editor_since IS NULL AND editor_legacy_at='-infinity'`) != 1 {
+				t.Fatal("lost active profiles, marked an existing Destination or skipped the initial drain")
+			}
+			_, err := e.d.Pool.Exec(ctx, "UPDATE destinations SET is_test=true WHERE type='webhook'")
+			if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.ConstraintName != "destinations_test_messenger_check" {
+				t.Fatalf("marked Outgoing webhook: %v", err)
+			}
+			e.exec(t, `UPDATE destinations SET is_test=true WHERE type='mattermost';
+				UPDATE destinations SET name='renamed',version=version+1 WHERE type='mattermost'`)
+			if e.count(t, "SELECT count(*) FROM destinations WHERE name='renamed' AND is_test") != 1 {
+				t.Fatal("previous writer cleared the marker")
+			}
+			if pass == 0 {
+				// The original upsert predates the new trigger. Only its
+				// removal after expansion can preserve this refresh.
+				if err := registrations.DeleteReplica(ctx, r.ReplicaID); err != nil {
+					t.Fatal(err)
+				}
+				if e.count(t, `SELECT count(*) FROM message_profile_upgrade
+					WHERE editor_legacy_at='2026-10-05 12:00:00+00' AND editor_since IS NULL`) != 1 {
+					t.Fatal("lost pre-expansion refresh on removal")
+				}
+				e.step(t, -1)
+			}
+		}
+
+		// The first support-3 registration starts one interval. Removing
+		// and re-registering that replica must not reset the cutoff.
+		r.ReplicaID, r.MessageProfilePhase = "current", 3
+		r.StartedAt = start.Add(time.Hour)
+		for _, delta := range []time.Duration{0, time.Minute} {
+			r.RefreshedAt = r.StartedAt.Add(delta)
+			if err := registrations.RecordReplica(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			if delta == 0 {
+				if err := registrations.DeleteReplica(ctx, r.ReplicaID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		for _, offset := range []time.Duration{-time.Microsecond, 0} {
+			ok, err := editordb.New(e.d.Pool).EditorActivationCandidate(ctx, editordb.EditorActivationCandidateParams{
+				OrgID: orgID, ReplicaID: r.ReplicaID, LiveSince: r.StartedAt.Add(offset),
+			})
+			if err != nil || ok != (offset == 0) {
+				t.Fatalf("initial editor drain at offset %s: eligible %t, %v", offset, ok, err)
+			}
 		}
 	})
 }

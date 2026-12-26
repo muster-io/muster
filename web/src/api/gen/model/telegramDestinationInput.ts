@@ -15,6 +15,8 @@ import type { TelegramDestinationInputType } from './telegramDestinationInputTyp
  */
 export interface TelegramDestinationInput {
   type: TelegramDestinationInputType;
+  /** Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value. */
+  is_test?: boolean;
   /** @minLength 1 */
   name: string;
   connection_id: PublicId;

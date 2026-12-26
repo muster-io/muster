@@ -251,9 +251,11 @@
   [`0093_thread_presentation_data`](../../internal/db/migrations/0093_thread_presentation_data.up.sql)
   (Thread event values, C-44.FR-14),
   [`0094_telegram_publications`](../../internal/db/migrations/0094_telegram_publications.up.sql)
-  (the original Telegram channel and discussion, C-44.AC-17) and
+  (the original Telegram channel and discussion, C-44.AC-17),
   [`0095_profile_activation`](../../internal/db/migrations/0095_profile_activation.up.sql)
-  (replica drain and the switch to the saved presentation, C-44.FR-22 and FR-32), in
+  (replica drain and the switch to the saved presentation, C-44.FR-22 and FR-32) and
+  [`0096_test_destinations`](../../internal/db/migrations/0096_test_destinations.up.sql)
+  (test Destinations and separate Editor test session readiness, C-45.FR-4 and FR-11), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -378,7 +380,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Organization | `organizations`, `outbound_policies`, `alert_group_counters` | organization; `alert_group_counters` only `groups` | — |
 | Message profiles | `message_profiles` | messageprofiles | Built-ins are permanent |
 | Alert Group presentations | `alert_group_presentations`, `alert_group_presentation_changes` | groups | with the Alert Group summary |
-| Message profile upgrade | `message_profile_upgrade`, `message_profile_dirty`, `message_profile_drain` | groups, keyring, database triggers | a completed sweep clears its checkpoint |
+| Message profile upgrade | `message_profile_upgrade`, `message_profile_dirty`, `message_profile_drain` | groups, keyring, messagetests, database triggers | a completed sweep clears its checkpoint |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
 | Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `destination_test_presses`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination; `destination_test_presses` destinations, called by the interactive path of each messenger | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row; `destination_test_presses` with their run |
@@ -1165,6 +1167,13 @@ Serves C-11.FR-18, C-12.FR-8, C-13, C-14, C-15, C-18, C-22, C-24;
   composite foreign key `(connection_id, type) REFERENCES connections (id, type)` guarantees that a Mattermost
   Destination posts through a Mattermost Connection, a Telegram one through a Telegram Connection, a Bridge one
   through a Bridge Connection and a Slack one through a Slack Connection; an outgoing webhook has no Connection.
+  Migration 0096 adds `is_test`, false for existing rows and on creation unless explicitly set.
+  The `destinations_test_messenger_check` constraint allows true only for the four messengers.
+  Older updates leave the column untouched. A change to this mark alone or together with `managed_by`
+  advances the same version and records one Audit log diff without a Destination check, health change
+  or re-render. The mark grants no access. A target check reads the current Destination and Connection,
+  verifies the actual bot and address, then checks the binding under share locks before returning a proof.
+  No target check creates an Editor test session or stores a draft.
   Outgoing webhooks keep their request templates as `jsonb` (`webhook_events_config`, `webhook_template_config`,
   matching `WebhookEventsConfig` and `WebhookTemplateConfig`), their own proxy, and the current and previous Signing
   secrets (the previous one with `previous_signing_secret_since`, shown as "still signs since"); a `CHECK` requires a
@@ -1623,6 +1632,36 @@ legacy settings walks and live claims. The last checkpoints and the phase can co
 No enqueue, edit, owner change or acknowledgement of a Publication follows from the switch.
 Keep the C-11 retry evidence of uncertain requests. Only after commit can a new request use
 the new API and delivery reader.
+
+Migration 0096 adds an independent `message_profile_upgrade.editor_ready` gate, initially false.
+The Message profile phase remains `active` after activation. Writer 2 and replica support of at least 2
+continue to serve those operations. Replica support 3 is reserved for a server with all Editor test
+session operations. The server introducing 0096 still advertises 2. No session tables exist at 0096.
+
+An existing Organization starts with `editor_since` null. Its first supporting registration or refresh
+sets that field to the supplied real time. Allow a full live interval from then even if the previous
+replica removed its row before expansion. A fresh Organization starts with `-infinity` for that check.
+The `replica_editor_history` trigger preserves the greatest refresh below support 3 in `editor_legacy_at`,
+including on replacement and removal. A returning incompatible replica closes the gate atomically
+with its registration or refresh. Its later removal cannot shorten the drain.
+
+Before scanning the queues, briefly lock the phase exclusively in a separate transaction to drain
+writers that could have seen an earlier open gate. Release it and read retained leases outside
+the pending indexes and `message_profile_drain.editor_claim_revision` in the same snapshot.
+During the transition from active profiles
+to editor readiness, a new or changed retained lease advances this counter under the writer's
+existing phase lock. The singleton avoids upgrading that lock after the writer has locked
+queue rows. Removal of a retained lease can only delay one check. Recheck the revision and each
+owner's latest unexpired deadline at activation. Advance the revision on activation too, so a scan
+cannot survive an intervening open and close. Ordinary pending changes never write the counter.
+Once ready, neither queue maintains it.
+
+Registration and removal take the existing key-share phase locks. Activation takes the exclusive
+phase lock and checks again in a separate statement with a fresh snapshot. It requires an active
+profile phase, a live supporting caller, no live earlier replica, elapsed drains, complete preparation
+and no claim with an unknown or earlier owner. The gate can open only on commit. Editor session writes
+and operation claims must check the committed gate under a share lock in the same transaction.
+That lock also conflicts with the update closing the gate. These checks do not enqueue delivery.
 
 Root Snooze actions read the effective document in the same snapshot as the current message
 binding. An optional private `snooze_button_revisions` object in that document maps a changed

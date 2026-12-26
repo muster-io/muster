@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,6 +55,7 @@ import (
 	"github.com/muster-io/muster/internal/mentions"
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
+	"github.com/muster-io/muster/internal/messagetests"
 	"github.com/muster-io/muster/internal/metrics"
 	"github.com/muster-io/muster/internal/notificationrules"
 	"github.com/muster-io/muster/internal/oidc"
@@ -1313,6 +1315,11 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// Every replica has both paths before registration. Each request or
 	// transaction follows the committed phase of its Organization.
 	profiles := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
+	var tests api.MessageTests
+	if p.opts.Development {
+		tests = &messagetests.Service{OrgID: orgID, Pool: pool, Business: p.clocks.Business, Keys: p.keyring,
+			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget}
+	}
 	p.routes.SetMessageProfiles(profiles)
 	p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
 	settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
@@ -1347,6 +1354,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Templates:       p.renderer,
 		Links:           linkService,
 		MessageProfiles: profiles,
+		MessageTests:    tests,
 		ProfileUpgrade:  profiles,
 		AccountLinks:    p.links,
 		GatewayContacts: p.gatewayContacts,
@@ -1892,5 +1900,26 @@ func (p *process) rechecker() oidc.Rechecker {
 			return p.signIn, p.signIn != nil && orgID == p.orgID
 		},
 		Log: p.log,
+	}
+}
+
+// devMessageTestTarget runs before the first interactive read. Only direct
+// requests to the local fakes are allowed, after applying the usual dev routes.
+func devMessageTestTarget(b connections.TestBinding) bool {
+	if b.Proxied {
+		return false
+	}
+	address := strings.TrimSuffix(b.Address, "/")
+	switch b.Type {
+	case connections.TypeMattermost:
+		return address == "http://"+devmode.MattermostAddr || address == "http://"+devmode.MattermostSecondAddr
+	case connections.TypeTelegram:
+		return address == "http://"+devmode.TelegramAddr
+	case connections.TypeSlack:
+		return b.Address == devmode.SlackBaseURL
+	case connections.TypeBridge:
+		return address == "http://"+devmode.BridgeAddr
+	default:
+		return false
 	}
 }

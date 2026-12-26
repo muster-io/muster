@@ -2813,6 +2813,30 @@ func (e MessageProfileUpgradeStatusPhase) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestTargetChannel.
+const (
+	MessageTestTargetChannelBridge     MessageTestTargetChannel = "bridge"
+	MessageTestTargetChannelMattermost MessageTestTargetChannel = "mattermost"
+	MessageTestTargetChannelSlack      MessageTestTargetChannel = "slack"
+	MessageTestTargetChannelTelegram   MessageTestTargetChannel = "telegram"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestTargetChannel enum.
+func (e MessageTestTargetChannel) Valid() bool {
+	switch e {
+	case MessageTestTargetChannelBridge:
+		return true
+	case MessageTestTargetChannelMattermost:
+		return true
+	case MessageTestTargetChannelSlack:
+		return true
+	case MessageTestTargetChannelTelegram:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for Messenger.
 const (
 	MessengerBridge     Messenger = "bridge"
@@ -7012,6 +7036,9 @@ type BridgeDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter `destination.bridge.limiter`: the form proposes 30 requests per minute, sends and edits together, or half of the Connection's `info.limits.send_per_second_per_channel` when its info has it.
 	Limiter Limiter `json:"limiter"`
 
@@ -7055,6 +7082,9 @@ type BridgeDestinationInput struct {
 
 	// ConnectionId A Bridge Connection.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter `destination.bridge.limiter`: the form proposes 30 requests per minute, sends and edits together, or half of the Connection's `info.limits.send_per_second_per_channel` when its info has it.
 	Limiter Limiter `json:"limiter"`
@@ -7822,7 +7852,7 @@ type DestinationHealth struct {
 	State  HealthState                  `json:"state"`
 }
 
-// DestinationInput A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`.
+// DestinationInput A Destination as written. The type selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`. Only messenger Destinations accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.
 type DestinationInput struct {
 	union json.RawMessage
 }
@@ -9403,6 +9433,9 @@ type MattermostDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
 
@@ -9446,6 +9479,9 @@ type MattermostDestinationInput struct {
 
 	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
@@ -9501,6 +9537,9 @@ type MattermostLinkStarted struct {
 type Me struct {
 	// MessageProfilesReady True once Message profile activation has committed for the Organization. Treat an absent field as false. The flag grants no permissions and discloses no upgrade counts.
 	MessageProfilesReady *bool `json:"message_profiles_ready,omitempty"`
+
+	// MessageTestsReady True when this server and the Organization are ready for Editor test sessions. Independent of the marker and permissions. A missing field or a failed check means false. This can return to false during a rolling update.
+	MessageTestsReady *bool `json:"message_tests_ready,omitempty"`
 
 	// Permissions Effective Permissions of the caller, narrowed by the token if one is used.
 	Permissions []Permission `json:"permissions"`
@@ -10190,6 +10229,79 @@ type MessageStatusStylesInput struct {
 	Resolved     StatusStyleInput `json:"resolved"`
 	Snoozed      StatusStyleInput `json:"snoozed"`
 	Storm        StatusStyleInput `json:"storm"`
+}
+
+// MessageTestCapabilities Eligibility at the time of the target check. Each operation checks current rights, age and
+// the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
+// discussion copy. No channel guarantees recovery of an unknown message by a local key.
+type MessageTestCapabilities struct {
+	// DeleteMaxAgeSeconds Upper age bound for removal when known. Omission gives no guarantee of removal.
+	DeleteMaxAgeSeconds *int64 `json:"delete_max_age_seconds,omitempty"`
+	DeleteReply         bool   `json:"delete_reply"`
+	DeleteRoot          bool   `json:"delete_root"`
+
+	// EditMaxAgeSeconds Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
+	EditMaxAgeSeconds *int64 `json:"edit_max_age_seconds,omitempty"`
+	EditReply         bool   `json:"edit_reply"`
+	EditRoot          bool   `json:"edit_root"`
+	Publish           bool   `json:"publish"`
+	Reply             bool   `json:"reply"`
+}
+
+// MessageTestTarget defines model for MessageTestTarget.
+type MessageTestTarget struct {
+	// Capabilities Eligibility at the time of the target check. Each operation checks current rights, age and
+	// the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
+	// discussion copy. No channel guarantees recovery of an unknown message by a local key.
+	Capabilities MessageTestCapabilities  `json:"capabilities"`
+	Channel      MessageTestTargetChannel `json:"channel"`
+
+	// ChatId The channel ID used for a Root message. A numeric chat ID for Telegram.
+	ChatId string `json:"chat_id"`
+
+	// ChatName Current display name from the messenger, when available.
+	ChatName *string `json:"chat_name,omitempty"`
+
+	// Confirmation Opaque proof bound to the Organization, actor, editor, Destination and Connection revisions, bot, actual address and checked capabilities. Every use requires current permissions.
+	Confirmation string `json:"confirmation"`
+
+	// ConfirmationRequired True for an ordinary Destination. Show a warning and require explicit acknowledgement.
+	ConfirmationRequired bool `json:"confirmation_required"`
+
+	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	ConnectionId PublicId `json:"connection_id"`
+
+	// DestinationEtag The quoted ETag of the checked Destination.
+	DestinationEtag string `json:"destination_etag"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId   PublicId `json:"destination_id"`
+	DestinationName string   `json:"destination_name"`
+
+	// DiscussionChatId Numeric ID of the linked Telegram discussion group for replies.
+	DiscussionChatId *string `json:"discussion_chat_id,omitempty"`
+
+	// DiscussionName Current Telegram discussion group title, when available.
+	DiscussionName *string `json:"discussion_name,omitempty"`
+	IsTest         bool    `json:"is_test"`
+
+	// TeamId The Mattermost team or Slack workspace ID.
+	TeamId *string `json:"team_id,omitempty"`
+}
+
+// MessageTestTargetChannel defines model for MessageTestTarget.Channel.
+type MessageTestTargetChannel string
+
+// MessageTestTargetInput defines model for MessageTestTargetInput.
+type MessageTestTargetInput struct {
+	// Confirmation Optional opaque proof from a previous check of this target in this editor.
+	Confirmation *string `json:"confirmation,omitempty"`
+
+	// DestinationId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	DestinationId PublicId `json:"destination_id"`
+
+	// EditorId A fresh client-generated ID for this editor instance. Confers no access by itself.
+	EditorId string `json:"editor_id"`
 }
 
 // Messenger defines model for Messenger.
@@ -12790,6 +12902,9 @@ type SlackDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter `destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.
 	Limiter Limiter `json:"limiter"`
 
@@ -12833,6 +12948,9 @@ type SlackDestinationInput struct {
 
 	// ConnectionId A Slack Connection.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter `destination.slack.limiter`: the form proposes 30 requests per minute, sends and edits together.
 	Limiter Limiter `json:"limiter"`
@@ -13481,6 +13599,9 @@ type TelegramDestination struct {
 	// Id Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	Id PublicId `json:"id"`
 
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
+
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
 
@@ -13524,6 +13645,9 @@ type TelegramDestinationInput struct {
 
 	// ConnectionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	ConnectionId PublicId `json:"connection_id"`
+
+	// IsTest Mark this Destination for editor tests. Defaults to false on creation. Omit on update to preserve the mark or set false to clear it. Reads include the current value.
+	IsTest *bool `json:"is_test,omitempty"`
 
 	// Limiter A rate limit of `limit` calls per `per_seconds`.
 	Limiter Limiter `json:"limiter"`
@@ -15353,6 +15477,10 @@ type ListDestinationsParams struct {
 	// Type Filter by type.
 	Type *DestinationType `form:"type,omitempty" json:"type,omitempty"`
 
+	// IsTest Select marked (true) or ordinary (false) messenger Destinations. Both values exclude
+	// Outgoing webhooks. Omit this filter to include all types.
+	IsTest *bool `form:"is_test,omitempty" json:"is_test,omitempty"`
+
 	// Health Filter by health.
 	Health *HealthState `form:"health,omitempty" json:"health,omitempty"`
 
@@ -16097,6 +16225,9 @@ type CreateMessageProfileJSONRequestBody = CreateMessageProfileInput
 
 // UpdateMessageProfileJSONRequestBody defines body for UpdateMessageProfile for application/json ContentType.
 type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
+
+// PreviewMessageTestTargetJSONRequestBody defines body for PreviewMessageTestTarget for application/json ContentType.
+type PreviewMessageTestTargetJSONRequestBody = MessageTestTargetInput
 
 // UpdateOidcSettingsJSONRequestBody defines body for UpdateOidcSettings for application/json ContentType.
 type UpdateOidcSettingsJSONRequestBody = OidcSettingsInput
@@ -18779,6 +18910,9 @@ type ServerInterface interface {
 	// UpdateMessageProfile Edit a custom Message profile
 	// (PUT /message-profiles/{profile_id})
 	UpdateMessageProfile(w http.ResponseWriter, r *http.Request, profileId MessageProfileId, params UpdateMessageProfileParams)
+	// PreviewMessageTestTarget Check the actual Destination for an Editor test session
+	// (POST /message-test-targets/preview)
+	PreviewMessageTestTarget(w http.ResponseWriter, r *http.Request)
 	// GetOidcSettings Read OIDC settings
 	// (GET /oidc-settings)
 	GetOidcSettings(w http.ResponseWriter, r *http.Request)
@@ -21532,6 +21666,19 @@ func (siw *ServerInterfaceWrapper) ListDestinations(w http.ResponseWriter, r *ht
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "type"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "type", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "is_test" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "is_test", r.URL.Query(), &params.IsTest, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "is_test"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "is_test", Err: err})
 		}
 		return
 	}
@@ -24618,6 +24765,20 @@ func (siw *ServerInterfaceWrapper) UpdateMessageProfile(w http.ResponseWriter, r
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.UpdateMessageProfile(w, r, profileId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// PreviewMessageTestTarget operation middleware
+func (siw *ServerInterfaceWrapper) PreviewMessageTestTarget(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.PreviewMessageTestTarget(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -28085,6 +28246,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPut+" "+options.BaseURL+"/message-profiles/{profile_id}", wrapper.UpdateMessageProfile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes/preview", wrapper.AnalyzeMessageProfileChange)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-changes", wrapper.ApplyMessageProfileChange)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-targets/preview", wrapper.PreviewMessageTestTarget)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-previews", wrapper.PreviewMessageProfile)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/template-previews", wrapper.PreviewTemplate)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/me/account-links", wrapper.ListMyAccountLinks)
@@ -43898,6 +44060,178 @@ func (response UpdateMessageProfile501ApplicationProblemPlusJSONResponse) VisitU
 	return err
 }
 
+type PreviewMessageTestTargetRequestObject struct {
+	Body *PreviewMessageTestTargetJSONRequestBody
+}
+
+type PreviewMessageTestTargetResponseObject interface {
+	VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error
+}
+
+type PreviewMessageTestTarget200JSONResponse MessageTestTarget
+
+func (response PreviewMessageTestTarget200JSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget400ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget401ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget403ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget404ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget409ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget422ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget429ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget501ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageTestTarget503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageTestTarget503ApplicationProblemPlusJSONResponse) VisitPreviewMessageTestTargetResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type GetOidcSettingsRequestObject struct {
 }
 
@@ -53732,6 +54066,9 @@ type StrictServerInterface interface {
 	// UpdateMessageProfile Edit a custom Message profile
 	// (PUT /message-profiles/{profile_id})
 	UpdateMessageProfile(ctx context.Context, request UpdateMessageProfileRequestObject) (UpdateMessageProfileResponseObject, error)
+	// PreviewMessageTestTarget Check the actual Destination for an Editor test session
+	// (POST /message-test-targets/preview)
+	PreviewMessageTestTarget(ctx context.Context, request PreviewMessageTestTargetRequestObject) (PreviewMessageTestTargetResponseObject, error)
 	// GetOidcSettings Read OIDC settings
 	// (GET /oidc-settings)
 	GetOidcSettings(ctx context.Context, request GetOidcSettingsRequestObject) (GetOidcSettingsResponseObject, error)
@@ -58037,6 +58374,37 @@ func (sh *strictHandler) UpdateMessageProfile(w http.ResponseWriter, r *http.Req
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(UpdateMessageProfileResponseObject); ok {
 		if err := validResponse.VisitUpdateMessageProfileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// PreviewMessageTestTarget operation middleware
+func (sh *strictHandler) PreviewMessageTestTarget(w http.ResponseWriter, r *http.Request) {
+	var request PreviewMessageTestTargetRequestObject
+
+	var body PreviewMessageTestTargetJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.PreviewMessageTestTarget(ctx, request.(PreviewMessageTestTargetRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "PreviewMessageTestTarget")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(PreviewMessageTestTargetResponseObject); ok {
+		if err := validResponse.VisitPreviewMessageTestTargetResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

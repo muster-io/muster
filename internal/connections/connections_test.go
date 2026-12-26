@@ -2131,3 +2131,15 @@ func TestMattermostDevRoute(t *testing.T) {
 		t.Fatalf("a blocked request reached the fake: %d, want %d", got, n)
 	}
 }
+
+func TestMessageTestBindingRedaction(t *testing.T) {
+	b := connections.TestBinding{PublicID: "CNAAAAAAAAAAA1", Type: connections.TypeBridge, Bot: logging.Secret(botToken)}
+	data, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("Bot")) || bytes.Contains(data, []byte(botToken)) ||
+		strings.Contains(fmt.Sprintf("%+v %#v", b, b), botToken) {
+		t.Fatal("a private bot binding was exposed")
+	}
+}

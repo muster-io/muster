@@ -32,7 +32,14 @@ func TestMain(m *testing.M) {
 	os.Exit(dbtest.Main(ctx, m))
 }
 
+// The original presentation and rolling tests require a pre-profile writer.
+// The expansion and marker checks below run for both verified pairs.
 func forEachServer(t *testing.T, run func(*testing.T, dbtest.Server)) {
+	t.Helper()
+	forUpgradePair(t, true, run)
+}
+
+func forUpgradePair(t *testing.T, legacyOnly bool, run func(*testing.T, dbtest.Server)) {
 	t.Helper()
 	if previous.digest != "" && candidate.digest != "" {
 		t.Logf("previous=%s candidate=%s", previous, candidate)
@@ -40,11 +47,17 @@ func forEachServer(t *testing.T, run func(*testing.T, dbtest.Server)) {
 	if inputError != nil {
 		t.Fatalf("refused before PostgreSQL startup: %v", inputError)
 	}
+	if legacyOnly && previous.revision == profileRelease {
+		t.Skipf("requires v0.2.5 %s, selected C-44 %s", baseline, previous.revision)
+	}
 	dbtest.ForEach(t, run)
 }
 
 func migrate(t *testing.T, exe artifact, url string) {
 	t.Helper()
+	if err := exe.verify(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	//nolint:gosec // G204: the executable passed the upgrade preflight in TestMain.
@@ -57,7 +70,8 @@ func migrate(t *testing.T, exe artifact, url string) {
 
 // TestUpgradeMigrations never reverses the shared running installation.
 func TestUpgradeMigrations(t *testing.T) {
-	forEachServer(t, func(t *testing.T, server dbtest.Server) {
+	forUpgradePair(t, false, func(t *testing.T, server dbtest.Server) {
+		start := previous.previousSchema()
 		url := server.NewDatabase(t)
 		cfg := config.Database{URL: logging.Secret(url), SSLMode: "disable"}
 		d, err := db.Open(t.Context(), cfg, cfg)
@@ -69,6 +83,7 @@ func TestUpgradeMigrations(t *testing.T) {
 		check := func(want uint) {
 			t.Helper()
 			checkSchema(t, d.Pool, want)
+			checkEditorExpansion(t, d.Pool, want)
 			var profiles, choices bool
 			var validated uint
 			err := d.Pool.QueryRow(t.Context(), `SELECT to_regclass('message_profiles') IS NOT NULL,
@@ -112,10 +127,10 @@ func TestUpgradeMigrations(t *testing.T) {
 			}
 		}
 		migrate(t, previous, url)
-		check(baselineSchema)
+		check(start)
 		migrate(t, candidate, url)
 		check(tip)
-		for step := tip; step > baselineSchema; step-- {
+		for step := tip; step > start; step-- {
 			if err := d.ReverseExpansion(t.Context(), step-1); err != nil {
 				t.Fatalf("down from %d: %v", step, err)
 			}

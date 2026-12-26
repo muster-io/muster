@@ -39,10 +39,14 @@ const (
 	PurposeGatewayContactCode Purpose = "gateway-contact-code"
 	// PurposeMessageProfileChange binds a confirmed plan to a single acting credential.
 	PurposeMessageProfileChange Purpose = "message-profile-change"
+	// PurposeMessageTestTarget signs the address and capabilities checked for an editor.
+	PurposeMessageTestTarget Purpose = "message-test-target"
+	// PurposeMessageTestBot binds the bot even when the protocol has no bot ID.
+	PurposeMessageTestBot Purpose = "message-test-bot"
 )
 
 var purposes = []Purpose{PurposeEncryption, PurposeButtonSignature, PurposeCSRF, PurposeMattermostCallback,
-	PurposeGatewayContactCode, PurposeMessageProfileChange}
+	PurposeGatewayContactCode, PurposeMessageProfileChange, PurposeMessageTestTarget, PurposeMessageTestBot}
 
 const (
 	keyIDPrefix = "k-"

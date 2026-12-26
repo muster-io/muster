@@ -2292,3 +2292,29 @@ func TestDirectMessageConnections(t *testing.T) {
 		t.Fatal("the messenger cannot look up its Connection without a Destination")
 	}
 }
+
+func TestDevMessageTestTarget(t *testing.T) {
+	for _, b := range []connections.TestBinding{
+		{Type: connections.TypeMattermost, Address: "http://" + devmode.MattermostAddr},
+		{Type: connections.TypeMattermost, Address: "http://" + devmode.MattermostSecondAddr + "/"},
+		{Type: connections.TypeTelegram, Address: devmode.TelegramRoute("https://api.telegram.org", devmode.TelegramConnectionBotToken)},
+		{Type: connections.TypeSlack, Address: devmode.SlackBaseURL},
+		{Type: connections.TypeBridge, Address: devmode.BridgeRoute(devmode.BridgeRouteURL, devmode.BridgeConnectionBotToken)},
+	} {
+		if !devMessageTestTarget(b) {
+			t.Errorf("refused %s fake at %q", b.Type, b.Address)
+		}
+		for _, address := range []string{"", "https://example.org", b.Address + "@example.org", b.Address + "/gateway"} {
+			if devMessageTestTarget(connections.TestBinding{Address: address, Type: b.Type}) {
+				t.Errorf("accepted %s at %q", b.Type, address)
+			}
+		}
+		b.Proxied = true
+		if devMessageTestTarget(b) {
+			t.Errorf("accepted a proxy for %s", b.Type)
+		}
+	}
+	if devMessageTestTarget(connections.TestBinding{Type: connections.TypeBridge, Address: "http://" + devmode.MattermostAddr}) {
+		t.Error("accepted the wrong fake")
+	}
+}

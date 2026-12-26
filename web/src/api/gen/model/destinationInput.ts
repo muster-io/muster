@@ -9,6 +9,6 @@ import type { TelegramDestinationInput } from './telegramDestinationInput';
 import type { WebhookDestinationInput } from './webhookDestinationInput';
 
 /**
- * A Destination as written; `type` selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`.
+ * A Destination as written. The type selects the variant and cannot change on update. Routes and Teams attach it through their `destination_entries`. Only messenger Destinations accept `is_test`. Supplying it on an Outgoing webhook returns 422 at `/is_test`.
  */
 export type DestinationInput = MattermostDestinationInput | TelegramDestinationInput | WebhookDestinationInput | BridgeDestinationInput | SlackDestinationInput;

@@ -24,6 +24,10 @@ const (
 	// during backfill and the transaction-local writer after activation.
 	MessageProfilePhase = 2
 
+	// MessageTestPhase is reserved for replicas supporting every Editor
+	// test session operation. Until then all registration paths advertise 2.
+	MessageTestPhase = 3
+
 	// KeyRecordRefresh is replica.key_record_refresh: how often a replica refreshes its record.
 	KeyRecordRefresh = 30 * time.Second
 	// LiveExpiry is replica.live_expiry: a replica is live while its record is younger.
