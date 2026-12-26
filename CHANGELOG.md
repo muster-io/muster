@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.2.6](https://github.com/muster-io/muster/compare/v0.2.5...v0.2.6) (2026-12-26)
+
+
+### Features
+
+* **messages:** activate profiles and reconcile existing Root messages ([#1056](https://github.com/muster-io/muster/issues/1056)) ([cd29e0f](https://github.com/muster-io/muster/commit/cd29e0f3c2e3ef0673ea0b05a3172ed986d720d3))
+* **messages:** assign a Message profile to a Route and preserve the old REST view ([#1040](https://github.com/muster-io/muster/issues/1040)) ([f99f001](https://github.com/muster-io/muster/commit/f99f001eed8b77d7fc1220fd0ee9d35c8b4f6673))
+* **messages:** bind Link rules to displayed values and Alerts ([#1049](https://github.com/muster-io/muster/issues/1049)) ([b60a83c](https://github.com/muster-io/muster/commit/b60a83c43944be042fb6cc4c14356e7a8325e61f))
+* **messages:** compute Group Labels, Common Labels and annotations across the whole Alert Group ([#1045](https://github.com/muster-io/muster/issues/1045)) ([435a416](https://github.com/muster-io/muster/commit/435a416e33b03186680d160650a4dbbd8cc94eae))
+* **messages:** confirm profile changes and bulk replacements atomically ([#1041](https://github.com/muster-io/muster/issues/1041)) ([8e5ec24](https://github.com/muster-io/muster/commit/8e5ec2434b999c9f21544c7d4062123340156877))
+* **messages:** create independent profiles and choose the Organization defaults ([#1039](https://github.com/muster-io/muster/issues/1039)) ([fbea71a](https://github.com/muster-io/muster/commit/fbea71a6fc952466703578e6a64262e1d83bb2e9))
+* **messages:** keep a protected minimum when blocks fail or a message is too long ([#1051](https://github.com/muster-io/muster/issues/1051)) ([a6fd089](https://github.com/muster-io/muster/commit/a6fd089ba8f1c5091817685dd1bcd9ff6795a3ac))
+* **messages:** negotiate structured Bridge blocks and independent Thread editing ([#1055](https://github.com/muster-io/muster/issues/1055)) ([1fe6015](https://github.com/muster-io/muster/commit/1fe6015afebfb0ecae514d04e40cdc55f343fb37))
+* **messages:** order and format the Alerts inside a message ([#1046](https://github.com/muster-io/muster/issues/1046)) ([10b9733](https://github.com/muster-io/muster/commit/10b97335ec7b982a4d614b5670e7c8b95ab8003c))
+* **messages:** pin complete presentation at Alert Group creation ([#1043](https://github.com/muster-io/muster/issues/1043)) ([54c4a83](https://github.com/muster-io/muster/commit/54c4a83dcb8679747f64b98bcaa9600327d470ad))
+* **messages:** preserve the recipients and order of legacy edits ([#1044](https://github.com/muster-io/muster/issues/1044)) ([fb0838a](https://github.com/muster-io/muster/commit/fb0838a4d2860c417454b8b836fd053132ee6683))
+* **messages:** read the built-in Message profiles and their status styles ([#1036](https://github.com/muster-io/muster/issues/1036)) ([e60f46a](https://github.com/muster-io/muster/commit/e60f46a36d7ee391e51a84fd858af0cb1964908e))
+* **messages:** render existing templates and track independent failures ([#1048](https://github.com/muster-io/muster/issues/1048)) ([8ff1789](https://github.com/muster-io/muster/commit/8ff1789072e5c55a01c8c5a486ef94eab0d1499f))
+* **messages:** render Slack profile blocks and notification text ([#1054](https://github.com/muster-io/muster/issues/1054)) ([782dd75](https://github.com/muster-io/muster/commit/782dd75383ae7f5f939d668103c3b86c529af67a))
+* **messages:** render Telegram profiles and address channel comments ([#1053](https://github.com/muster-io/muster/issues/1053)) ([3c91385](https://github.com/muster-io/muster/commit/3c91385cf00a969b11f9d1b1f0f81f22f0821056))
+* **messages:** render the linked heading, independent text, time and service information ([#1047](https://github.com/muster-io/muster/issues/1047)) ([89d83e7](https://github.com/muster-io/muster/commit/89d83e7851be05ad5c16feb8f6d58fc8cf9f8028))
+* **messages:** render Thread replies from the correct Alert episode ([#1050](https://github.com/muster-io/muster/issues/1050)) ([58f6cff](https://github.com/muster-io/muster/commit/58f6cff4264e05ea7646297c2de82f5c5b70b33a))
+* **messages:** resolve four layers and preview an unsaved Message profile ([#1038](https://github.com/muster-io/muster/issues/1038)) ([a0bc99b](https://github.com/muster-io/muster/commit/a0bc99ba5a28f63f27221d47650561dd13c9c839))
+* **messages:** send a C-38 test of a Message profile to Mattermost ([#1052](https://github.com/muster-io/muster/issues/1052)) ([096fee7](https://github.com/muster-io/muster/commit/096fee7dc01f504cc29e0c076bc2ca11530ca02a))
+* **web:** configure block content, order, visibility and shortening ([#1059](https://github.com/muster-io/muster/issues/1059)) ([5f37555](https://github.com/muster-io/muster/commit/5f37555b3a542700925c8098756eedb48957ca4a))
+* **web:** confirm assignment changes and incompatible Team ownership ([#1061](https://github.com/muster-io/muster/issues/1061)) ([b724113](https://github.com/muster-io/muster/commit/b724113501851f07a913f76431b0640fb371b449))
+* **web:** edit structure beside a live Message profile preview ([#1058](https://github.com/muster-io/muster/issues/1058)) ([66a0ebf](https://github.com/muster-io/muster/commit/66a0ebf72d7443163d7575aed292baa9b6244fbc))
+* **web:** open the Message profile catalogue and select an Organization default ([#1057](https://github.com/muster-io/muster/issues/1057)) ([eea3c00](https://github.com/muster-io/muster/commit/eea3c00c17b2e5df1278ff9e9f18d5f49ae17ec9))
+* **web:** override channel and Route structure and transfer templates ([#1060](https://github.com/muster-io/muster/issues/1060)) ([7742e9c](https://github.com/muster-io/muster/commit/7742e9c46d427d65f7e35dc2d32262be1364f88f))
+
+
+### Bug Fixes
+
+* **messages:** align delivered profile details with previews and explain invalid edits ([#1063](https://github.com/muster-io/muster/issues/1063)) ([905ab81](https://github.com/muster-io/muster/commit/905ab81c0c8945d53e6865593e55bf32da974162))
+
 ## [0.2.5](https://github.com/muster-io/muster/compare/v0.2.4...v0.2.5) (2026-12-22)
 
 
