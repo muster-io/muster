@@ -5,6 +5,7 @@ package requestlog
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/url"
@@ -33,6 +34,10 @@ func maskPreview(value any, parent string) any {
 		for name, child := range v {
 			key := previewKey(name)
 			switch {
+			case parent == "aliases":
+				// Alias keys are user-defined Label and Annotation names,
+				// including code or session. Only the values are display text.
+				v[name] = maskPreview(child, key)
 			case key == "value" && (parent == "elements" || parent == "options" || parent == "initialoption"),
 				key == "id" && parent == "actions", key == "data" && parent == "buttons",
 				key == "integration", key == "context", key == "actionid", key == "callbackdata",
@@ -57,11 +62,14 @@ func maskPreview(value any, parent string) any {
 var (
 	previewPunctuation = strings.NewReplacer("_", "", "-", "", ".", "", "\\", "", "\u200b", "")
 	previewUserInfo    = regexp.MustCompile(`(?i)(https?://)[^/?#\s<>"'|]+@`)
-	previewToken       = regexp.MustCompile(`(?i)\b(?:xox[baprs]-|xapp-|(?:bot)?[0-9]{5,}:)[a-z0-9_-]{8,}|\b(?:bearer|basic)\s+[^\s<>"'|]+`)
+	previewToken       = regexp.MustCompile(`(?i)\b(?:xox[baprs]-|xapp-|(?:bot)?[0-9]{5,}:)[a-z0-9_-]{8,}|\bbearer\s+[^\s<>"'|]+`)
+	previewBasic       = regexp.MustCompile(`(?i)\bbasic[ \t]+[a-z0-9+/]+={0,2}`)
 	// Match parameter names before unescaping them. Keep ordinary query
 	// parameters and HTML entities verbatim, including in link captions.
-	previewParam      = regexp.MustCompile(`(?i)(?:[?&#;]|%3f|%26|%23)(?:amp;)?([^=&?#;\s<>"'|]+?)(?:=|%3d)[^&#\s<>"'|)]*`)
-	previewAssignment = regexp.MustCompile(`(?i)\b(?:authorization|cookie|password|api[_-]?key|(?:access[_-]?)?token|signature|secret|callback[_-]?data)["']?\s*[:=]\s*["']?[^\s"'&<>|)]+`)
+	// Parentheses can occur anywhere in a query value, including before
+	// more credentials. Only a final Markdown delimiter can be restored.
+	previewParam      = regexp.MustCompile(`(?i)(?:[?&#;]|%3f|%26|%23)(?:amp;)?([^=&?#;\s<>"'|]+?)(?:=|%3d)[^&#\s<>"'|]*`)
+	previewAssignment = regexp.MustCompile(`(?i)\b(?:authorization|cookie|password|api[_-]?key|(?:access[_-]?)?token|signature|secret|callback[_-]?data)["']?\s*[:=]\s*["']?(?:basic[ \t]+)?[^\s"'&<>|]+`)
 )
 
 func previewKey(key string) string {
@@ -85,6 +93,23 @@ func previewText(s string) string {
 	s = maskShape(s)
 	s = previewUserInfo.ReplaceAllString(s, "$1")
 	s = previewToken.ReplaceAllString(s, redacted)
+	s = previewBasic.ReplaceAllStringFunc(s, func(part string) string {
+		// Basic credentials encode user:password. Leave ordinary phrases
+		// such as "Basic checks failed" intact.
+		token := strings.TrimSpace(part[len("Basic"):])
+		raw, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(token, "="))
+		if err == nil && bytes.ContainsRune(raw, ':') {
+			return redacted
+		}
+		return part
+	})
+	markdown := strings.Contains(s, "](")
+	maskValue := func(part string, start int) string {
+		if markdown && strings.HasSuffix(part, ")") {
+			return part[:start] + redacted + ")"
+		}
+		return part[:start] + redacted
+	}
 	s = previewParam.ReplaceAllStringFunc(s, func(param string) string {
 		idx := previewParam.FindStringSubmatchIndex(param)
 		key, err := url.QueryUnescape(param[idx[2]:idx[3]])
@@ -95,9 +120,9 @@ func previewText(s string) string {
 		if param[idx[3]] == '%' {
 			end += 2
 		}
-		return param[:end] + redacted
+		return maskValue(param, end)
 	})
 	return previewAssignment.ReplaceAllStringFunc(s, func(part string) string {
-		return part[:strings.IndexAny(part, ":=")+1] + redacted
+		return maskValue(part, strings.IndexAny(part, ":=")+1)
 	})
 }

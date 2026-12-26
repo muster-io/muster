@@ -464,18 +464,26 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	destination := deref(b.DestinationId)
 	if send {
 		destination = sendTo
+	}
+	if b.DestinationEtag != nil && destination == "" {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldRequired, "Select a Destination.")
+	}
+	// Read the Organization version before any inherited buttons. They
+	// must agree with the styles and exclusions in the render snapshot.
+	var target previewTarget
+	if send || simulation != nil {
 		organization, err := s.organization.Get(ctx)
 		if err != nil {
 			return nil, err
 		}
 		access.OrganizationVersion = organization.Version
+		target.buttons = organization.Buttons
 	}
-	if b.DestinationEtag != nil && destination == "" {
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldRequired, "Select a Destination.")
-	}
-	target, err := s.previewTarget(ctx, destination, b.Channel == "bridge")
-	if err != nil {
-		return nil, err
+	if destination != "" || simulation == nil {
+		target, err = s.previewTarget(ctx, destination, b.Channel == "bridge")
+		if err != nil {
+			return nil, err
+		}
 	}
 	// The channel can change without a Route edit. Bind the browser's choice
 	// to the same version that DraftAccess checks again before dispatch.
@@ -579,6 +587,13 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 			if current.destination.Version != d.Version || !bytes.Equal(current.info, originalInfo) {
 				return nil, errPreconditionFailed
 			}
+		}
+		current, err := s.organization.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if current.Version != access.OrganizationVersion {
+			return nil, errPreconditionFailed
 		}
 		if err := simulationResults(&out, &preview, input, target.info); err != nil {
 			return nil, err
@@ -1060,4 +1075,50 @@ func simulationPayload(result *messages.ProfilePreview, in messages.ProfileReque
 		}
 	}
 	return technical, nil
+}
+
+// A syntactically valid date-time may name a day that does not exist.
+// After a strict decoding error only, revisit the bounded body retained
+// by the OpenAPI validator. Use the same time decoder as the generated
+// request and report the field without echoing the supplied value.
+func previewTimeError(r *http.Request) string {
+	if r.GetBody == nil {
+		return ""
+	}
+	body, err := r.GetBody()
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = body.Close() }()
+	var fields struct {
+		Source struct {
+			Alertmanager struct {
+				Alerts []struct {
+					StartsAt json.RawMessage `json:"startsAt"`
+				} `json:"alerts"`
+			} `json:"alertmanager"`
+		} `json:"source"`
+		Simulation struct {
+			StartedAt  json.RawMessage `json:"started_at"`
+			ResolvedAt json.RawMessage `json:"resolved_at"`
+		} `json:"simulation"`
+	}
+	if json.NewDecoder(body).Decode(&fields) != nil {
+		return ""
+	}
+	invalid := func(raw json.RawMessage) bool {
+		return len(raw) != 0 && json.Unmarshal(raw, new(time.Time)) != nil
+	}
+	for i, a := range fields.Source.Alertmanager.Alerts {
+		if invalid(a.StartsAt) {
+			return fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
+		}
+	}
+	if invalid(fields.Simulation.StartedAt) {
+		return "/simulation/started_at"
+	}
+	if invalid(fields.Simulation.ResolvedAt) {
+		return "/simulation/resolved_at"
+	}
+	return ""
 }

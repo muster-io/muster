@@ -423,6 +423,12 @@ func New(cfg Config) (*Server, error) {
 	strict := gen.NewStrictHandlerWithOptions(s, []gen.StrictMiddlewareFunc{notImplemented, withOIDCState},
 		gen.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+				if op := infoFrom(r.Context()).operation; op != nil && op.id == "previewMessageProfile" {
+					if path := previewTimeError(r); path != "" {
+						writeProblem(w, r, fieldProblem(http.StatusBadRequest, path, fieldInvalidFormat, "Supply a valid RFC 3339 timestamp."))
+						return
+					}
+				}
 				writeProblem(w, r, fieldProblem(http.StatusBadRequest, "", fieldInvalidFormat,
 					"The request body is not valid JSON of the expected type."))
 			},

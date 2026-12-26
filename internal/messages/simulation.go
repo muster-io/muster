@@ -205,16 +205,23 @@ func (v *Simulation) sampleMembership(src *Source, now time.Time) error {
 	for i := range src.Alerts {
 		a := &src.Alerts[i]
 		a.sampleIndex = i + 1
+		wasFiring := a.Firing
 		if v.ResolvedCount != nil {
 			a.Firing = int64(i) < src.TotalAlerts-*v.ResolvedCount
 		} else if v.ResolvedIndices != nil {
 			a.Firing = !selected[int64(i)]
 		}
+		// Alertmanager can set a future expiry even on a firing Alert.
+		// Only a transition replaces the source timestamp.
+		if a.Firing != wasFiring {
+			if a.Firing {
+				a.EndsAt = nil
+			} else {
+				a.EndsAt = &now
+			}
+		}
 		if a.Firing {
 			src.FiringCount++
-			a.EndsAt = nil
-		} else if a.EndsAt == nil && (v.ResolvedCount != nil || v.ResolvedIndices != nil) {
-			a.EndsAt = &now
 		}
 	}
 	return nil

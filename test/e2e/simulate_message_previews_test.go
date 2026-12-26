@@ -33,8 +33,8 @@ func TestSimulateMessagePreviews(t *testing.T) {
 	route := c.route("To B", "other", dests, func(p profileJSON) { p["language"] = "ru" })
 	_, tag := impactRoute(t, h, api, route).read()
 	labels := []map[string]string{
-		{"category": "from", "pod": "east", "severity": "warning"},
-		{"category": "from", "pod": "west", "severity": "warning"},
+		{"category": "from", "pod": "east", "severity": "warning", "code": "503"},
+		{"category": "from", "pod": "west", "severity": "warning", "code": "503"},
 	}
 	group := c.fire("from", "PreviewSource", map[string]string{"summary": "source values"}, labels...)
 	c.root(c.number(group))
@@ -51,7 +51,7 @@ func TestSimulateMessagePreviews(t *testing.T) {
 		previewBlock("AB", "information", profileJSON{"fields": []string{"route", "firing_total"}}),
 		previewBlock("AC", "alerts", profileJSON{"limit": 5, "format": "d", "labels": []string{"pod"}, "show_resolved": true}),
 		previewBlock("AD", "links", profileJSON{"rules": []any{rule["id"]}, "placement": "label"}),
-		previewBlock("AE", "custom_text", profileJSON{"text": "[open](https://example.org/?token=private-content)"}),
+		previewBlock("AE", "custom_text", profileJSON{"text": "[open](https://example.org/?token=private-content(part)synthetic-tail&panel=42)"}),
 		previewBlock("AF", "buttons", profileJSON{}),
 	}}
 	source := profileJSON{"alert_group_id": group}
@@ -99,7 +99,7 @@ func TestSimulateMessagePreviews(t *testing.T) {
 			}
 		}
 		raw := draftJSON(t, root)
-		for _, hidden := range []string{"private-content", `"callback_data"`, `"action_id"`, `"integration":`, `"alert_id":`} {
+		for _, hidden := range []string{"private-content", "synthetic-tail", `"callback_data"`, `"action_id"`, `"integration":`, `"alert_id":`} {
 			if strings.Contains(raw, hidden) {
 				t.Fatalf("unsafe %s result: %s", channel, hidden)
 			}
@@ -107,6 +107,28 @@ func TestSimulateMessagePreviews(t *testing.T) {
 	}
 
 	heading := previewBlock("AA", "heading", profileJSON{})
+	ordinaryDoc := profileJSON{"blocks": []profileJSON{heading,
+		previewBlock("AB", "labels", profileJSON{"labels": []string{"code"}, "aliases": profileJSON{"code": "Status"}}),
+		previewBlock("AC", "custom_text", profileJSON{"text": "Basic checks failed"}),
+	}}
+	for i, channel := range []string{"mattermost", "telegram", "slack", "bridge"} {
+		d := profileJSON{"channel": channel, "document": ordinaryDoc, "destination_id": dests[i], "alert_group_id": group}
+		ordinary := preview(d)
+		delete(d, "alert_group_id")
+		d["source"] = source
+		explicit := preview(d)
+		for _, key := range []string{"blocks", "sections", "output", "sources", "thread", "required_service"} {
+			if !reflect.DeepEqual(ordinary[key], explicit[key]) {
+				t.Fatalf("%s changed %s: %v / %v", channel, key, ordinary[key], explicit[key])
+			}
+		}
+		if !strings.Contains(explicit["output"].(string), "Basic checks failed") ||
+			!strings.Contains(draftJSON(t, explicit["technical"]), "Basic checks failed") ||
+			!strings.Contains(draftJSON(t, explicit["blocks"]), `"code":"Status"`) {
+			t.Fatalf("%s lost ordinary content: %v", channel, explicit)
+		}
+	}
+
 	plain := profileJSON{"blocks": []profileJSON{heading, previewBlock("AB", "alerts", profileJSON{"show_resolved": true})}}
 	for _, example := range []string{"single_alert", "mixed_statuses", "long_content", "unavailable_link"} {
 		d := profileJSON{"channel": "bridge", "document": plain, "source": profileJSON{"example": example},
@@ -128,6 +150,26 @@ func TestSimulateMessagePreviews(t *testing.T) {
 	if jsonOut["sample"] != "alertmanager" || !strings.Contains(jsonOut["output"].(string), "JSONInput") ||
 		jsonOut["reply"].(profileJSON)["thread_event"].(profileJSON)["kind"] != "alerts_added" {
 		t.Fatalf("JSON sample %v", jsonOut)
+	}
+	// A firing Alert can have a future endsAt. Only changing its
+	// membership should replace that time in template data.
+	expiring := threadAlert("Expiring", "expiring", "pod", "expiry", start)
+	expires := start.Add(24 * time.Hour)
+	expiring["endsAt"] = expires
+	expiry := profileJSON{"channel": "telegram", "document": profileJSON{"blocks": []profileJSON{heading,
+		previewBlock("AB", "custom_text", profileJSON{"template": "{{ (index .Alerts 0).EndsAt }}"}),
+	}}, "source": profileJSON{"alertmanager": profileJSON{"groupKey": "expiry", "status": "firing", "alerts": []profileJSON{expiring}}}}
+	readEnd := func() string {
+		t.Helper()
+		return preview(expiry)["sections"].([]any)[1].(profileJSON)["output"].(string)
+	}
+	original := readEnd()
+	expiry["simulation"] = profileJSON{"event": "reminder"}
+	reminder := readEnd()
+	expiry["simulation"] = profileJSON{"resolved_indices": []int{0}}
+	resolved := readEnd()
+	if original != expires.String() || reminder != original || resolved == original || resolved == "" || strings.Contains(resolved, "0001-01-01") {
+		t.Fatalf("webhook endsAt: source %q, reminder %q, resolved %q", original, reminder, resolved)
 	}
 	degraded := preview(profileJSON{"channel": "bridge", "source": profileJSON{"example": "single_alert"}, "document": profileJSON{"blocks": []profileJSON{
 		heading, previewBlock("AB", "custom_text", profileJSON{"priority": "low", "text": strings.Repeat("x", 600)}),

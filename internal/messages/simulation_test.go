@@ -183,3 +183,36 @@ func TestSimulationReadFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulationWebhookTemplateEndsAt(t *testing.T) {
+	r := withFake(t, &fakeQueries{})
+	future := t0.Add(4 * time.Hour)
+	const template = "{{ (index .Alerts 0).EndsAt }}"
+	for _, c := range []struct {
+		status   string
+		event    string
+		selected []int64
+		want     time.Time
+	}{
+		{ColourFiring, "", nil, future},
+		{ColourFiring, EventAckTimeout, nil, future},
+		{ColourFiring, EventAlertsAdded, []int64{}, future},
+		{ColourFiring, EventAckTimeout, []int64{0}, t0},
+		{ColourResolved, EventAckTimeout, []int64{}, time.Time{}},
+	} {
+		data := templates.Data{Status: ColourFiring, Alerts: templates.Alerts{{
+			Status: c.status, Labels: templates.KV{"alertname": "Expiry"}, StartsAt: t0.Add(-time.Hour), EndsAt: future,
+		}}}
+		in := ProfileRequest{Simulation: &Simulation{Webhook: &data, Event: c.event, ResolvedIndices: c.selected},
+			PreviewRequest: PreviewRequest{Format: MarkupPlain}, AckTimeoutNotice: new(template),
+			Blocks: []messageprofiles.Block{{ID: "header", Kind: "heading"},
+				{ID: "expiry", Kind: "custom_text", Settings: map[string]any{"template": template}}}}
+		got := mustLinkPreview(t, r, in)
+		if got.Sections[1].Output != c.want.String() || !data.Alerts[0].EndsAt.Equal(future) {
+			t.Fatalf("want end %s for %+v, got %s", c.want, c, got.Output)
+		}
+		if c.event == EventAckTimeout && (got.Reply == nil || !strings.Contains(got.Reply.Output, c.want.String())) {
+			t.Fatalf("notice lost the Alert end: %+v", got.Reply)
+		}
+	}
+}

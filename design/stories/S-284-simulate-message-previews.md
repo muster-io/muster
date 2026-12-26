@@ -10,6 +10,7 @@ files_touched:
   - api/openapi.yaml
   - api/README.md
   - .redocly.lint-ignore.yaml
+  - internal/api/server.go
   - internal/api/messageprofiles.go
   - internal/api/messageprofiles_test.go
   - internal/api/destinations.go
@@ -82,17 +83,21 @@ issue: 1013
 2. Reject ambiguous samples and event selectors, simulation without a source and either new field in
    `testDestination.profile_draft` before any send. Validate nested Alertmanager data and time and count
    combinations. Check each required permission before reading the protected data. Exercise field pointers,
-   the app body limit, missing rights and unchanged requests in API tests.
+   the app body limit, missing rights and unchanged requests in API tests. Include impossible calendar
+   dates rejected by the generated decoder and check their exact field paths before rendering.
 3. Use one read-only snapshot. Take values from A, presentation, language and limits from the draft and
    selected context B. Apply simulation once to a private copy. Render the Root message and optional supported
    Thread reply independently from that state, without replacing simulated membership with a later read.
    Test both results, latest episodes, moved and resolved Alerts, sorting, time, counts, retention and fallback.
    Bound explicit resizing at 1000 Alerts and the additional copies at 1 MiB. Check original counts and
    aggregates beyond 1000, including an override of resolved membership without resizing. Compare ordinary
-   reads with the original results, including Link rule owners, when simulation is absent.
+   reads with the original results, including Link rule owners, when simulation is absent. Check that a
+   concurrent Organization change cannot mix inherited buttons with later styles or exclusions. Preserve
+   an Alert's supplied end time until its membership state changes.
 4. Build the four channel payloads with the adapters without network calls. Remove working actions, callback
    data, credentials, signatures and sensitive link parameters, including inside visible text and nested Layout.
    Test both messages, Bridge with and without Layout, assumed limits, masking and the rule 5 probe.
+   Include parentheses in sensitive query values and ordinary text and aliases in all four channels.
 5. Prove the cases below in `test/e2e/simulate_message_previews_test.go` and finish with `make ci e2e-go`.
 
 ## Verification
@@ -121,7 +126,9 @@ None.
 ## Notes
 
 - The shared draft also reaches the Destination test. Guard that consumer against silent fallback to the
-  default example. The existing app middleware already provides body limits and field problems. The renderer
+  default example. The app middleware provides body limits and schema problems. A calendar date can pass
+  the schema's format check and fail in the strict decoder. The server's request error handler identifies
+  those fields for this operation while keeping the generated time types and the other operations intact. The renderer
   and adapter entry points are already wired. The additional read, Thread path, masking and tests cover the
   two results and the new technical views. The aggregate and Link rule owner queries need the same
   membership selection as the bounded rows. Reusing `AlertmanagerWebhook` for validated input removes
