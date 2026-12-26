@@ -165,7 +165,11 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 				}
 			}
 		}
-		data, err := s.prepareDocument(ctx, q, by, doc, in.SourceID != "")
+		draft := Draft{Document: doc}
+		if id != "" && in.Document == nil {
+			draft.profileSettings = storedSettings
+		}
+		data, err := s.prepareDocument(ctx, q, by, draft, in.SourceID != "")
 		if err != nil {
 			return err
 		}
@@ -221,8 +225,7 @@ func (s *Service) write(ctx context.Context, by Requester, id string, version *i
 	return out, nil
 }
 
-func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, doc Document, copying bool) ([]byte, error) {
-	draft := Draft{Document: doc}
+func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, draft Draft, copying bool) ([]byte, error) {
 	rules := draft.RuleIDs()
 	if len(rules) > 0 && !by.CanReadRules {
 		return nil, ErrRuleRead
@@ -239,7 +242,7 @@ func (s *Service) prepareDocument(ctx context.Context, q Queries, by Requester, 
 			return nil, fieldError(rulePointer(draft, found), "unknown_id", "No such Link rule.")
 		}
 	}
-	return encodeDocument(doc, copying)
+	return encodeDocument(draft.Document, copying)
 }
 
 // walkSettings visits common and channel-local fields, including sparse edits.

@@ -125,6 +125,7 @@ func layoutIDsExcept(r Resolved, order []string, removed map[string]bool) ([]str
 // Channel choices do not silently become common values. Missing or repeated
 // slots keep their old value and can still be returned unchanged.
 func Project(d Draft, v, defaults Legacy, compact bool) Legacy {
+	d.profileSettings, d.routeSettings = storedSettings, storedSettings
 	r, err := d.common()
 	if err != nil {
 		return v
@@ -449,7 +450,7 @@ func (d Draft) common() (Resolved, error) {
 
 // A repeated legacy order and a recipient opened during that order need the
 // same original positions. Restore only the saved moves, retaining settings.
-func (d Differences) beforeLegacyOrder(doc Document, policy settingPolicy) (map[string]Resolved, error) {
+func (d Differences) beforeLegacyOrder(doc Document) (map[string]Resolved, error) {
 	if len(d.LegacyPositions) == 0 {
 		return nil, nil
 	}
@@ -466,7 +467,6 @@ func (d Differences) beforeLegacyOrder(doc Document, policy settingPolicy) (map[
 	}
 	d.Channels = layers
 	draft := d.draft(doc)
-	draft.settings = policy
 	common, err := draft.common()
 	if err != nil {
 		return nil, err
@@ -535,7 +535,7 @@ func (d *Differences) editOrder(doc Document, change LegacyChange, previous Diff
 	}
 	var original map[string]Resolved
 	if !change.Reset {
-		original, err = d.beforeLegacyOrder(doc, draftSettings)
+		original, err = d.beforeLegacyOrder(doc)
 		if err != nil {
 			return err
 		}

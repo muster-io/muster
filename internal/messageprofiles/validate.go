@@ -436,7 +436,7 @@ func (s *BlockSource) inlineConflict(field settingField, perAlert *BlockSource) 
 func ReadableChannels(frozen map[string]Channel) bool {
 	for _, ch := range channels {
 		c := frozen[ch]
-		d := Draft{Document: Document{Blocks: c.Blocks}, Thread: c.Thread, settings: storedSettings}
+		d := Draft{Document: Document{Blocks: c.Blocks}, Thread: c.Thread, profileSettings: storedSettings}
 		if len(c.Blocks) == 0 || d.validateIDs() != nil {
 			return false
 		}

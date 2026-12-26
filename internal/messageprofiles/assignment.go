@@ -30,8 +30,11 @@ type Differences struct {
 	LegacyPositions map[string]orderState `json:"legacy_positions,omitempty"`
 }
 
+// Reconstructing a presentation combines persisted layers. A caller taking
+// fresh settings must select draft validation for the submitted layers.
 func (d Differences) draft(doc Document) Draft {
-	return Draft{Document: doc, Route: d.Route, RouteChannels: d.Channels}
+	return Draft{Document: doc, Route: d.Route, RouteChannels: d.Channels,
+		profileSettings: storedSettings, routeSettings: storedSettings, channelSettings: storedSettings}
 }
 
 func (d Differences) clone() (Differences, error) {
@@ -151,7 +154,16 @@ func (s *Service) CheckRoute(ctx context.Context, tx dbgen.DBTX, doc Document, d
 	if len(rules) > 0 && !canReadRules {
 		return ErrRuleRead
 	}
-	if err := s.validateDocument(d.draft(doc)); err != nil {
+	// Validate new formats at their input layer. A previously accepted
+	// format in the parent must not prevent fixing the Route, or vice versa.
+	draft := d.draft(doc)
+	if len(submitted.Route.Blocks) > 0 || len(submitted.Route.Changes) > 0 {
+		draft.routeSettings = draftSettings
+	}
+	if submitted.Channels != nil {
+		draft.channelSettings = draftSettings
+	}
+	if err := s.validateDocument(draft); err != nil {
 		return err
 	}
 	if len(rules) == 0 {

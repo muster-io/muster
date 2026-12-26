@@ -57,14 +57,12 @@ type Channel struct {
 // later needs no profile, draft, Version history or further defaults to render
 // its blocks. Link rules bind before condition matching. Their definitions stay live.
 func Freeze(doc Document, d Differences, rules []string) (map[string]Channel, error) {
-	original, err := d.beforeLegacyOrder(doc, storedSettings)
+	original, err := d.beforeLegacyOrder(doc)
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]Channel, len(channels))
-	draft := d.draft(doc)
-	draft.settings = storedSettings
-	err = draft.eachChannel(func(ch string, r Resolved) error {
+	err = d.draft(doc).eachChannel(func(ch string, r Resolved) error {
 		for _, b := range r.Blocks {
 			if b.Kind == "links" && (b.Settings["rules"] == nil || b.Settings["rules"] == "all") {
 				b.Settings["rules"] = append([]string{}, rules...)

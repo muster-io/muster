@@ -48,6 +48,8 @@ func TestStoredCustomTextDelivery(t *testing.T) {
 		{"id": "MB000000000002", "kind": "custom_text", "settings": profileJSON{"enabled": false, "text": "Disabled", "format": "plain"}},
 		{"id": "MB000000000003", "kind": "custom_text", "settings": profileJSON{"text": "Unsupported"}},
 		{"id": "MB000000000004", "kind": "custom_text", "settings": profileJSON{"text": "KeptText"}},
+		{"id": "MB000000000007", "kind": "information", "settings": profileJSON{"fields": []string{"started_at"}}},
+		{"id": "MB000000000008", "kind": "alerts", "settings": profileJSON{"limit": 12}},
 		{"id": "MB000000000005", "kind": "service", "settings": profileJSON{}},
 		{"id": "MB000000000006", "kind": "buttons", "settings": profileJSON{}},
 	}}
@@ -60,11 +62,25 @@ func TestStoredCustomTextDelivery(t *testing.T) {
 	}
 	profileFieldError(t, profileRoutePut(rt, c.api, assign("markdow")), "/message_profile/route_channels/mattermost/changes/0/settings/format")
 	savedProfileRoute(rt, assign("plain"))
-	h.exec(t, fmt.Sprintf(`BEGIN;
-        SET LOCAL muster.message_profile_writer = '2';
-        UPDATE message_profiles SET document=jsonb_set(document, '{blocks,1,settings,format}', '"htm"') WHERE public_id='%s';
-		UPDATE routes SET message_overrides=jsonb_set(message_overrides, '{route_channels,mattermost,changes,0,settings,format}', '"markdow"') WHERE public_id='%s';
-        COMMIT`, p["id"], route))
+	checkProjection := func() {
+		t.Helper()
+		current, _ := rt.read()
+		_, fields, listed, _ := layoutOf(t, current)
+		if current["own_message_layout"] != false || listed != float64(12) || !slices.Equal(fields, []string{"started"}) {
+			t.Fatalf("stored profile lost in projection: %v", current["message_layout"])
+		}
+	}
+	checkProjection()
+	storeEarlierFormats := func() {
+		t.Helper()
+		h.exec(t, fmt.Sprintf(`BEGIN;
+			SET LOCAL muster.message_profile_writer = '2';
+			UPDATE message_profiles SET document=jsonb_set(document, '{blocks,1,settings,format}', '"htm"') WHERE public_id='%s';
+			UPDATE routes SET message_overrides=jsonb_set(message_overrides, '{route_channels,mattermost,changes,0,settings,format}', '"markdow"') WHERE public_id='%s';
+			COMMIT`, p["id"], route))
+	}
+	storeEarlierFormats()
+	checkProjection()
 	fire := func(key string) (string, string) {
 		t.Helper()
 		g := c.fire(key, key, nil, map[string]string{"category": "stored"})
@@ -85,6 +101,41 @@ func TestStoredCustomTextDelivery(t *testing.T) {
 			strings.Contains(a.Text, "Acknowledged by admin") && slices.Contains(actionNames(a), "Unack")
 	})
 	fire("NextStored")
+
+	// A successful Route template takes its fields from the frozen layout.
+	templated := c.routeOf("Stored template", "templated", []string{"alertname"}, []string{dest}, "TemplateBody")
+	savedProfileRoute(impactRoute(t, h, c.api, templated), func(m profileJSON) {
+		m["message_profile"] = profileJSON{"profile_id": p["id"]}
+	})
+	g := c.fire("withtemplate", "WithTemplate", nil, map[string]string{"category": "templated"})
+	a := c.root(c.number(g)).attachment(t)
+	if !strings.Contains(a.Text, "TemplateBody") || fieldTitles(a) != "Started" {
+		t.Fatalf("template frame: %s / %s", a.Text, fieldTitles(a))
+	}
+	if h.count(t, `SELECT count(*) FROM alert_group_presentations p JOIN alert_groups g ON g.id=p.alert_group_id
+		WHERE g.public_id='`+g+`' AND p.document#>>'{layouts,mattermost,alerts_listed}'='12'`) != 1 {
+		t.Fatal("missing pinned alert limit")
+	}
+
+	// Each document can be repaired first, without an impact reset. New
+	// input is strict even while another stored layer contains a typo.
+	fixProfile := func() {
+		t.Helper()
+		current := readProfile(c.api, p)
+		c.api.json(http.MethodPut, profileURL(p), draftJSON(t, profileJSON{"document": doc}), http.StatusOK, "If-Match", current["etag"].(string))
+		checkProjection()
+	}
+	fixRoute := func() {
+		t.Helper()
+		profileFieldError(t, profileRoutePut(rt, c.api, assign("wrong")), "/message_profile/route_channels/mattermost/changes/0/settings/format")
+		savedProfileRoute(rt, assign("plain"))
+		checkProjection()
+	}
+	fixProfile()
+	fixRoute()
+	storeEarlierFormats()
+	fixRoute()
+	fixProfile()
 }
 
 // Exercise the real group clock, dispatcher and Destination set. No preview
