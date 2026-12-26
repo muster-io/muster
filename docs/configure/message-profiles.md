@@ -90,6 +90,14 @@ order, switches and limits, including choices that matched the old defaults. The
 Summary and Description together. The list of labels remains independent, including an explicitly empty
 list. Language and existing templates stay in place. There is no need to open and save each Route.
 
+**Check existing Telegram templates.** Muster now escapes URLs for Telegram HTML before the template runs.
+This includes `.GeneratorURL` on each Alert, `.ExternalURL` in a Root message and `.AlertGroup.URL` in
+both Root message and Alert line templates. If a template applies `| html` to one of these fields,
+[preview the Telegram HTML](messages-and-templates.md#edit-a-routes-message) with a URL containing two
+query parameters. A second escape turns `&amp;` into `&amp;amp;` and can change the link target. Remove the
+extra `| html` from that field, for example `{{ .GeneratorURL }}` in an Alert line, and check that the
+link keeps both parameters before saving.
+
 ## Make Detailed the default
 
 Use an Admin account. In the [example above](#upgrade-from-025), History already has a layout of its
@@ -265,9 +273,10 @@ blocks for Root messages and Thread replies. Thread editing is a separate capabi
 
 The server upgrade and the UI steps work independently of the provider. Check the schema of the
 [provider](https://github.com/muster-io/terraform-provider-muster) you have installed before adding profile
-attributes. Keep them omitted on earlier servers or while activation is pending. The provider needs
-`system-status:read`, access to read the profiles and the appropriate read and write permissions on
-affected resources. A Service account uses the upgrade status endpoint directly.
+attributes. Keep them omitted on earlier servers or while activation is pending. The provider's Service
+account needs `system-status:read` to check the upgrade status, `message-profiles:read` to read profiles
+and `routes:read` to see affected Routes. Check write access for every resource that will change.
+Selecting Link rules by ID also requires `link-rules:read`.
 
 With a provider that supports Message profiles, start with the existing singleton settings omitted.
 In a configured workspace, declare the resources you intend to manage.
@@ -281,8 +290,9 @@ data "muster_message_profile_builtin" "compact" {
 }
 ```
 
-If these resources are new to your state, import them before changing a choice. Use `tofu` in place of
-`terraform` for OpenTofu.
+If these resources are new to your state, import them before changing a choice or the Default route's
+owning Team. This applies even when the Route inherits its profile. Use `tofu` in place of `terraform`
+for OpenTofu.
 
 ```sh
 terraform import muster_organization.this default
@@ -299,9 +309,15 @@ and after a UI edit. A UI edit shows a warning and retains the mark.
 
 To enforce Compact, add `message_profile = { profile_id = data.muster_message_profile_builtin.compact.id }`
 inside the Default route resource. Use `message_profile = { inherit = true }` to explicitly restore
-inheritance. An omitted or null `profile_id` in the provider preserves the choice. Set local differences
-in a separate plan. Omitting a layer keeps it, while `route_override = {}` clears that layer. Manage custom
-profiles with `muster_message_profile`. Keep block IDs stable and retain the intended order.
+inheritance. Omitting both `inherit` and `profile_id` or setting both to null preserves the choice.
+Set local differences in a separate plan. Omitting a layer keeps it, while `route_override = {}` clears
+that layer. Manage custom profiles with `muster_message_profile`. Keep block IDs stable and retain the
+intended order.
+
+When turning on `own_message_labels`, make sure any explicit Labels block selections on the Route and
+its channels agree with `message_labels`. Turning it off resets those selections. Remove them from the
+configuration for that apply, then set any you want to keep in a separate plan. The Alerts block has
+its own independent selection.
 
 Review each proposed loss, replacement and change of ownership. Applying the saved plan confirms those
 effects. If a UI edit intervenes, the CLI can report that Muster changed or that the final plan differs

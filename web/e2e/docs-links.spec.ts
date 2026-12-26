@@ -11,12 +11,12 @@
 // the link reads «Руководство» in Russian; and the pages keep no horizontal scrollbar at 360 px. "Learn more" in the
 // editor of Notification rule sequences opens their page at the section of the editor.
 
-import { type Browser, type BrowserContext, type Page, expect, test } from "@playwright/test";
+import { type Browser, type BrowserContext, type Page, expect } from "@playwright/test";
 
+import { test } from "./admin-language";
 import {
   type Api,
   adminApi,
-  chooseLanguage,
   expectNoHorizontalScroll,
   fakeIntegration,
   fam,
@@ -52,6 +52,7 @@ interface Named {
   name: string;
 }
 
+let admin: Api;
 const ids = {
   integration: "",
   alertGroup: "",
@@ -59,7 +60,6 @@ const ids = {
   route: "",
   connections: {} as Record<string, string>,
   destinations: {} as Record<string, string>,
-  ruAdmin: "",
 };
 
 /** The site's pages the context opened, with whether the request carried a Referer. */
@@ -115,6 +115,7 @@ async function expectGuide(
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
+  admin = await adminApi();
   ids.integration = await fakeIntegration("docs-links");
   await fam("PUT", "/groups/dl", {
     receiver: "docs-links",
@@ -127,8 +128,7 @@ test.beforeAll(async () => {
   });
   await notify(ids.integration, "dl", { reason: "first notification" });
 
-  const admin = await adminApi();
-  try {
+  await test.step("Find the example data and set up the Destinations and Viewer", async () => {
     await removeDestinations(admin);
     const alerts = await admin.call<{ items: { alert_group?: { id: string } }[] }>(
       "GET",
@@ -209,33 +209,21 @@ test.beforeAll(async () => {
       token: viewer.token,
       password: "docs-viewer-1",
     });
-    const ru = await admin.createUser("docs-admin-ru", "admin");
-    ids.ruAdmin = ru.id;
-    await admin.call("POST", "/api/v1/password-setups", {
-      token: ru.token,
-      password: "docs-admin-ru-1",
-    });
-  } finally {
-    await admin.dispose();
-  }
+  });
 });
 
 test.afterAll(async () => {
-  const admin = await adminApi();
   try {
     await removeDestinations(admin);
-    if (ids.ruAdmin !== "") {
-      await admin.call("DELETE", `/api/v1/users/${ids.ruAdmin}`);
-    }
   } finally {
     await admin.dispose();
   }
 });
 
-async function removeDestinations(admin: Api): Promise<void> {
-  const list = await admin.call<{ items: Named[] }>("GET", "/api/v1/destinations?limit=500");
+async function removeDestinations(api: Api): Promise<void> {
+  const list = await api.call<{ items: Named[] }>("GET", "/api/v1/destinations?limit=500");
   for (const d of list.items.filter((x) => DESTINATIONS.includes(x.name))) {
-    await admin.call("DELETE", `/api/v1/destinations/${d.id}`);
+    await api.call("DELETE", `/api/v1/destinations/${d.id}`);
   }
 }
 
@@ -515,13 +503,13 @@ async function narrow(browser: Browser): Promise<void> {
   await context.close();
 }
 
-test("the link reads «Руководство» in Russian", async ({ browser }) => {
-  const context = await browser.newContext();
-  const page = await context.newPage();
+test("the link reads «Руководство» in Russian", async ({
+  page,
+  context,
+  signInAdmin: signInWithLanguage,
+}) => {
   await answerSite(context);
-  await signIn(page, "docs-admin-ru", "docs-admin-ru-1");
-  await page.goto("/profile");
-  await page.getByLabel("Language").selectOption("ru");
+  await signInWithLanguage(admin, "ru");
   await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
   await page.goto("/routes");
   await expect(
@@ -543,7 +531,6 @@ test("the link reads «Руководство» in Russian", async ({ browser })
   await page.goto("/routes");
   await page.setViewportSize({ width: 360, height: 740 });
   await expectNoHorizontalScroll(page);
-  await context.close();
 });
 
 test("no link outside an active, full session: sign-in, password setup, TOTP enrolment and prompt, no Permission", async ({
@@ -558,10 +545,10 @@ test("no link outside an active, full session: sign-in, password setup, TOTP enr
   await expect(page.getByLabel("Login")).toBeVisible();
   await expect(siteLinks(page)).toHaveCount(0);
 
-  const admin = await adminApi();
-  await admin.setTotpPolicy("everyone");
+  const totpAdmin = await adminApi();
+  await totpAdmin.setTotpPolicy("everyone");
   try {
-    const user = await admin.createUser("docs-totp");
+    const user = await totpAdmin.createUser("docs-totp");
     // The password setup page.
     await page.goto(`/password-setup#token=${user.token}`);
     await expect(page.getByLabel("New password")).toBeVisible();
@@ -594,8 +581,8 @@ test("no link outside an active, full session: sign-in, password setup, TOTP enr
     await expect(page.getByText("Enter the code from your authenticator app.")).toBeVisible();
     await expect(siteLinks(page)).toHaveCount(0);
   } finally {
-    await admin.setTotpPolicy("nobody");
-    await admin.dispose();
+    await totpAdmin.setTotpPolicy("nobody");
+    await totpAdmin.dispose();
   }
   await context.close();
 
@@ -626,16 +613,13 @@ for (const language of ["en", "ru"] as const) {
   test(
     "the catalogue, both profile editors and the earlier layout open their own guide in " +
       language,
-    async ({ page, context }) => {
+    async ({ page, context, signInAdmin: signInWithLanguage }) => {
       test.setTimeout(120_000);
       const ru = language === "ru";
       const requests = await answerSite(context);
       const csp = watchCsp(page);
       if (ru) {
-        await signIn(page, "docs-admin-ru", "docs-admin-ru-1");
-        await page.goto("/profile");
-        const languageChoice = page.getByLabel(/^(Language|Язык)$/);
-        if ((await languageChoice.inputValue()) !== "ru") await chooseLanguage(page, "ru");
+        await signInWithLanguage(admin, language);
         await expect(page.getByRole("navigation", { name: "Основная" })).toBeVisible();
       } else {
         await signIn(page, "docs-viewer", "docs-viewer-1");
