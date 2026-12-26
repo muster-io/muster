@@ -175,14 +175,19 @@ export async function acquireTab(
   };
 }
 
-// The navigation entry describes the entire document. A reload of a copied
-// catalogue followed by an SPA link is not a reload of the editor.
+// The navigation entry describes the entire document, before any SPA links.
+// A Route's Layout and its profile editor share a path and differ by query.
 export function editorReload(
   navigation: Pick<PerformanceNavigationTiming, "type" | "name">,
   url: string,
 ) {
+  if (navigation.type !== "reload") return false;
+  const initial = new URL(navigation.name);
+  const editor = new URL(url);
   return (
-    navigation.type === "reload" && new URL(navigation.name).pathname === new URL(url).pathname
+    initial.origin === editor.origin &&
+    initial.pathname === editor.pathname &&
+    initial.search === editor.search
   );
 }
 

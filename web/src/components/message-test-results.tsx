@@ -278,22 +278,33 @@ function Actions(props: ResultsProps & { operations: MessageTestOperation[] }) {
     removals.some((item) => item.state === "started");
   const pendingCleanup = removals.some((item) => item.state === "accepted");
   const previous = interrupted && submissions[interrupted.slot];
-  const repeat =
-    lost ??
-    (pendingCleanup ? cleanup : previous?.id === interrupted?.id ? previous?.input : undefined);
-  if (props.needsDraft) return <p>{t("messageTests.draftRequired")}</p>;
-  if (repeat || started || interrupted || pendingCleanup) {
+  const repeat = pendingCleanup
+    ? cleanup
+    : (lost ?? (previous?.id === interrupted?.id ? previous?.input : undefined));
+  if (props.needsDraft || repeat || started || interrupted || pendingCleanup) {
+    // A lost send needs its original preview for replay only. Cleanup uses
+    // the session's confirmed addresses and a separately reviewed revision.
+    const canClean =
+      !started &&
+      !interrupted &&
+      !pendingCleanup &&
+      session.known_message_count > 0 &&
+      (props.needsDraft || (lost && "slot" in lost));
+    if (canClean && props.reviewed) return <CleanupControls {...props} />;
     const canRepeat = repeat && (!("draft" in repeat) || (current && sameDraft(repeat, draft)));
     return (
       <>
         {lost && <p role="alert">{t("messageTests.lost")}</p>}
-        {started || !repeat ? (
+        {props.needsDraft ? (
+          <p>{canClean ? t("messageTests.repeatDraft") : t("messageTests.draftRequired")}</p>
+        ) : started || !repeat ? (
           <p>{t("messageTests.checkProgress")}</p>
         ) : canRepeat ? (
           <RepeatAction input={repeat} submit={submit} />
         ) : (
           <p>{t("messageTests.draftRequired")}</p>
         )}
+        {canClean && <CleanupControls {...props} />}
       </>
     );
   }

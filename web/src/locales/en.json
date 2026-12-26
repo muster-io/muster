@@ -2974,6 +2974,7 @@
     "removedOrAbsent": "Removed or already absent. Bridge cannot distinguish these outcomes.",
     "repeat": "Repeat original request",
     "repeatCleanup": "Repeat original cleanup",
+    "repeatDraft": "Repeating the send requires the original draft and preview. You can still remove messages with known addresses.",
     "replaceRisk": "Send a new message for {{name}}? The previous message may remain and people may receive a duplicate.",
     "restore": "Continue this test session? Starting a new one leaves the earlier messages in place.",
     "retryable": "Temporary failure. Review cleanup to try again.",

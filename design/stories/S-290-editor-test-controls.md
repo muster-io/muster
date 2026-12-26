@@ -95,9 +95,12 @@ issue: 1019
    `known_message_count`, remaining time and **Continue** or **Start new** first. Never grant automatic
    control on ambiguity. Require a direct reload of this editor document for automatic continuation.
    Test leaving the editor by full navigation, duplicating the catalogue, reloading the copy and returning
-   through a client-side link. Start new leaves old messages untouched. Check a User switch, lost rights,
-   failed reads and late results. A delayed or retried GET must preserve any newer Destination, channel
-   and Timeline selection. Show the checked session separately until the User selects its target again.
+   through a client-side link. Repeat with a Route's Layout and profile editor sharing one path.
+   Reloading Layout then opening the editor requires a choice. Directly reloading the editor with
+   `?profile=true` continues its own session. Start new leaves old messages untouched. Check a User
+   switch, lost rights, failed reads and late results. A delayed or retried GET must preserve any newer
+   Destination, channel and Timeline selection. Show the checked session separately until the User
+   selects its target again.
 5. Use only the successful current `preview.request` with the selected Destination and ETag. Test changed
    input during a check, A to B to A, invalid JSON, stale parents and a late result. Keep C-38's
    `profile-test` selector and original request separate. For a Thread reply require a confirmed current
@@ -117,6 +120,9 @@ issue: 1019
    preview allow an explicit repeat or a newly confirmed replacement. Exercise reload after an unsupported
    edit, an unknown send and an interrupted request. Changed input and restoration alone issue no writes.
 6. Read the session for each new cleanup decision. Confirm its `cleanup_revision` with a fresh key.
+   Lose the browser response to a successful Bridge publication and reload with a different sample.
+   Allow manual cleanup of confirmed addresses without the original preview. Require a fresh decision,
+   never replay publication, and keep new cleanup blocked while a send or cleanup is accepted or started.
    After a lost answer read again and allow an explicit repeat with the original revision and key.
    Recheck after 409 or 403, including a subsequent grant of source access. If the request was already
    accepted, allow only an explicit repeat with its original key and revision, even after reload or

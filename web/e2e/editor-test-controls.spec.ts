@@ -60,9 +60,11 @@ const sessions = "/api/v1/message-test-sessions";
 const checkPath = "/api/v1/message-test-targets/preview";
 const panel = (page: Page) => page.getByTestId("editor-tests");
 const profile = () => "/message-profiles/" + seed.profile.id;
-const route = () => "/routes/" + seed.route.id + "/message-layout?profile=true";
-const storage = () => "muster.editor.test." + seed.profile.id;
-const stored = (tab: Page) => tab.evaluate((key) => sessionStorage.getItem(key), storage());
+const layout = () => "/routes/" + seed.route.id + "/message-layout";
+const route = () => layout() + "?profile=true";
+const storage = (scope = seed.profile.id) => "muster.editor.test." + scope;
+const stored = (tab: Page, scope?: string) =>
+  tab.evaluate((key) => sessionStorage.getItem(key), storage(scope));
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
@@ -213,8 +215,8 @@ async function openSession(page: Page, language: Language, ordinary = false) {
 
 // Keep interception active until the browser finishes recovery. Removing the
 // last route at abort time can race the session GET issued by that abort.
-// Each GET repeats three interactive Mattermost checks with separate limiter
-// waits. Observe both real responses before measuring the UI transition.
+// On Mattermost each GET repeats three interactive checks with separate
+// limiter waits. Observe both real responses before measuring the UI transition.
 async function loseRootResponse(page: Page, language: Language, id: string) {
   const sessionPath = sessions + "/" + id;
   const operationPath = sessionPath + "/operations";
@@ -576,6 +578,86 @@ for (const language of ["en", "ru"] as const) {
     },
   );
 }
+
+test("a direct Route editor reload continues and a copied Layout asks before resuming", async ({
+  page,
+  signInAdmin,
+}) => {
+  await signInAdmin(admin);
+  await page.goto(route());
+  await choose(page, "bridge");
+  const { id } = await openSession(page, "en");
+  const owner = observe(page);
+  await page.reload();
+  await expect(button(page, "review", "en")).toBeVisible();
+  await expect(button(page, "proceed", "en")).toHaveCount(0);
+  await expect(page.locator("#profile-target")).toHaveValue(seed.destination("bridge"));
+  expect(owner.reads).toContain(sessions + "/" + id);
+  expect(owner.writes).toEqual([]);
+
+  await page.goto(layout());
+  await expect(page.locator('a[href="' + route() + '"]')).toBeVisible();
+  const reference = await stored(page, seed.route.id);
+  expect(reference?.includes('"reload":true')).toBe(true);
+  const opened = page.waitForEvent("popup");
+  await page.evaluate((path) => {
+    window.open(path, "_blank");
+  }, layout());
+  const copy = await opened;
+  await copy.waitForURL("**" + layout());
+  expect(reference !== null && (await stored(copy, seed.route.id)) === reference).toBe(true);
+  await copy.reload();
+  const link = copy.locator('a[href="' + route() + '"]');
+  await expect(link).toBeVisible();
+  const log = observe(copy);
+  await enter(link);
+  await expect(button(copy, "proceed", "en")).toBeVisible();
+  await expect(button(copy, "restart", "en")).toBeVisible();
+  await expect(button(copy, "review", "en")).toHaveCount(0);
+  await expect(button(copy, "send", "en")).toHaveCount(0);
+  expect(await copy.evaluate(() => performance.getEntriesByType("navigation")[0]?.name)).toBe(
+    page.url(),
+  );
+  expect(log.reads).toContain(sessions + "/" + id);
+  expect(log.writes).toEqual([]);
+  await copy.close();
+});
+
+test("Bridge cleanup after a lost browser response uses known addresses with a different sample", async ({
+  page,
+  signInAdmin,
+}) => {
+  await signInAdmin(admin);
+  const before = (await creates("bridge")).length;
+  const original = await liveBridgeIds();
+  const log = observe(page);
+  await page.goto(route());
+  await choose(page, "bridge");
+  const { id } = await openSession(page, "en");
+  await loseRootResponse(page, "en", id);
+  expect(await liveBridgeIds()).toHaveLength(original.length + 1);
+  await page.reload();
+  await expect(page.locator("#profile-target")).toHaveValue(seed.destination("bridge"));
+  await page.locator("#preview-source").selectOption("single_alert");
+  await expect.poll(() => log.latest()?.source?.example).toBe("single_alert");
+  await expect(panel(page)).toContainText("You can still remove messages with known addresses");
+  await expect(button(page, "repeat", "en")).toHaveCount(0);
+  await expect(button(page, "send", "en")).toHaveCount(0);
+  await expect(button(page, "update", "en")).toHaveCount(0);
+  const path = sessions + "/" + id;
+  expect(log.writes).toEqual([checkPath, sessions, path + "/operations"]);
+  const result = await cleanup(page, "en");
+  expect(result.items.map((item) => [item.slot, item.state])).toEqual([
+    ["root", "removed_or_absent"],
+  ]);
+  expect(result.remaining_count).toBe(0);
+  await reminder(page);
+  await expect(button(page, "repeat", "en")).toHaveCount(0);
+  await expect(button(page, "update", "en")).toHaveCount(0);
+  expect(log.writes).toEqual([checkPath, sessions, path + "/operations", path + "/cleanup"]);
+  expect((await creates("bridge")).length).toBe(before + 1);
+  expect(await liveBridgeIds()).toEqual(original);
+});
 
 test("Telegram removes the publication and its verified discussion copy separately", async ({
   page,

@@ -517,6 +517,94 @@ test("browser response loss checks MS and MT then repeats only the exact POST af
   expect(writes()[1]?.body).toEqual(writes()[0]?.body);
 });
 
+test("cleanup of a confirmed address survives a lost send response, reload and a different preview", async () => {
+  const original = await active(opened);
+  original.wire.answer = (path) => {
+    if (path !== sendPath) return undefined;
+    original.wire.session = published;
+    return Promise.reject(new TypeError("offline"));
+  };
+  await button("Send Root message").click();
+  await expect.element(repeat()).toBeVisible();
+  const resumed = await reopen(original);
+  await resumed.change({ ...testDraft, source: { example: "single_alert" } });
+  await expect.element(page.getByText(/You can still remove messages/)).toBeVisible();
+  await expect.element(repeat()).not.toBeInTheDocument();
+  await expect.element(button("Update Root message")).not.toBeInTheDocument();
+  await review().click();
+  await expect.element(remove()).toBeVisible();
+  await button("Cancel").click();
+  await resumed.change(testDraft);
+  await expect.element(repeat()).toBeVisible();
+  await resumed.change({ ...testDraft, source: undefined }, false);
+  resumed.wire.session = { ...published, cleanup_revision: "fresh" };
+  await review().click();
+  await expect.element(remove()).toBeVisible();
+  expect(calls.slice(-2).map((call) => call.path)).toEqual([read, sendPath + "/" + rootSent.id]);
+  expect(writes()).toHaveLength(1);
+  resumed.wire.answer = (path) => {
+    if (path !== cleanupPath) return undefined;
+    const cleanup = cleanupState({ ...rootAddress, state: "unsupported" });
+    resumed.wire.session = { ...published, cleanup, cleanup_revision: "complete" };
+    return reply(200, cleanup);
+  };
+  await remove().click();
+  await expect.element(page.getByTestId("editor-test-cleanup")).toBeVisible();
+  await resumed.change(testDraft);
+  await expect.element(repeat()).not.toBeInTheDocument();
+  await expect.element(button("Update Root message")).not.toBeInTheDocument();
+  expect(writes().map((call) => call.path)).toEqual([sendPath, cleanupPath]);
+  expect(writes()[1]?.body).toEqual({
+    editor_id: original.editor,
+    operation_key: expect.any(String),
+    cleanup_revision: "fresh",
+  });
+});
+
+test.each(["accepted", "started"] as const)(
+  "a lost response to an %s edit keeps cleanup blocked even with known addresses",
+  async (state) => {
+    const { wire, change } = await active(published);
+    wire.answer = (path) => {
+      if (path !== sendPath) return undefined;
+      wire.session = { ...published, last_operation: { ...rootSent, intent: "update", state } };
+      return Promise.reject(new TypeError("offline"));
+    };
+    await button("Update Root message").click();
+    await expect
+      .element(page.getByTestId("editor-test-operation"))
+      .toMatchTextContent(state === "accepted" ? "Accepted" : "In progress");
+    await expect.element(review()).not.toBeInTheDocument();
+    await change({ ...testDraft, language: "ru" });
+    await expect.element(repeat()).not.toBeInTheDocument();
+    await expect.element(review()).not.toBeInTheDocument();
+    await expect.element(remove()).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  },
+);
+
+test.each(["accepted", "started"] as const)(
+  "cleanup review after a lost send stops if the fresh read finds %s removal",
+  async (state) => {
+    const { wire } = await active(opened);
+    wire.answer = (path) => {
+      if (path !== sendPath) return undefined;
+      wire.session = published;
+      return Promise.reject(new TypeError("offline"));
+    };
+    await button("Send Root message").click();
+    await expect.element(repeat()).toBeVisible();
+    wire.session = { ...published, cleanup: cleanupState({ ...rootAddress, state }) };
+    await review().click();
+    await expect.element(page.getByTestId("editor-test-cleanup")).toBeVisible();
+    await expect.element(review()).not.toBeInTheDocument();
+    await expect.element(remove()).not.toBeInTheDocument();
+    await expect.element(repeat()).not.toBeInTheDocument();
+    await expect.element(repeatCleanup()).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+  },
+);
+
 test("only an interrupted accepted request can continue, while started can only be read", async () => {
   const { wire } = await active(opened);
   wire.answer = (path) => {

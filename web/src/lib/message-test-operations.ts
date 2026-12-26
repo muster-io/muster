@@ -389,6 +389,11 @@ export function useTestOperations({
         };
         pending.messages = [...history.messages.filter((item) => item.slot !== slot), entry];
       } else {
+        // Confirming cleanup ends the offer to repeat a lost send. Keep its
+        // key in case a concurrent acceptance appears on the next read.
+        pending.messages = history.messages.map((entry) =>
+          entry.phase === "sent" ? { ...entry, phase: "check" } : entry,
+        );
         pending.cleanup = {
           operation_key,
           cleanup_revision: input.cleanup_revision,

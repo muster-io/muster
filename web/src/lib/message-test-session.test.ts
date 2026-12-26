@@ -57,6 +57,14 @@ test("reloading the catalogue never counts as a direct reload of its editor", ()
   expect(editorReload({ name: editor, type: "reload" }, editor)).toBe(true);
 });
 
+test("reloading Layout and following the Route profile link needs a restoration choice", () => {
+  const layout = new URL("/routes/RT000000000001/message-layout", location.href).href;
+  const editor = layout + "?profile=true";
+  expect(editorReload({ name: layout, type: "reload" }, editor)).toBe(false);
+  expect(editorReload({ name: layout + "?profile=false", type: "reload" }, editor)).toBe(false);
+  expect(editorReload({ name: editor, type: "reload" }, editor)).toBe(true);
+});
+
 test("only a verified lock owner persists bounded recovery metadata for the same session", async () => {
   const original = await tab();
   const allowed = { operation_key: testKey(), phase: "check" as const, cleanup_revision: "first" };
