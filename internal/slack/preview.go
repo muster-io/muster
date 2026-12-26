@@ -36,3 +36,21 @@ func PreviewFit(m messages.Message) messages.Fit {
 	fit.Length = sectionBound.size(messages.Layout(out, messages.MarkupMrkdwn))
 	return fit
 }
+
+// SimulationPayload uses the notification text, controls and nested blocks
+// of chat.postMessage. No signed values are created.
+func SimulationPayload(version, channel string) func(messages.ProfilePreview) messages.ProfilePayload {
+	l := look{channel: channel, version: strings.TrimPrefix(version, "v")}
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		m := p.Message
+		m.Buttons = slices.Clone(m.Buttons)
+		for i := range m.Buttons {
+			m.Buttons[i].ActionID = "preview"
+		}
+		wire := profileRequest(m, l)
+		if m.Kind == messages.KindReply {
+			wire.ThreadTS = "preview"
+		}
+		return measuredProfile(wire)
+	}
+}

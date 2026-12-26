@@ -57,3 +57,17 @@ func measuredMessage(out outgoing, m messages.Message, signed bool) messages.Pro
 	}
 	return payload
 }
+
+// SimulationPayload addresses Thread replies to the discussion group,
+// using a placeholder for the forwarded message.
+func SimulationPayload(channel, discussion string) func(messages.ProfilePreview) messages.ProfilePayload {
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		out := profileMessage(p.Message, writer{}, "", false, false)
+		out.ChatID = chatRef(channel)
+		if p.Message.Kind == messages.KindReply {
+			out.ChatID = chatRef(discussion)
+			out.ReplyParameters = &replyParameters{MessageID: 0}
+		}
+		return measuredMessage(quiet(out), p.Message, false)
+	}
+}

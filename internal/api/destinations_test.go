@@ -2475,3 +2475,17 @@ func TestSlackDestinationProfileDraft(t *testing.T) {
 		t.Fatalf("check %+v %v", profiles.access, err)
 	}
 }
+
+func TestDestinationRefusesSimulatedDraft(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	render := &fakeTemplates{}
+	x.srv.templates, x.srv.messageProfiles = render, &fakeProfiles{}
+	x.srv.tokens.(*fakeTokens).idents[fullToken].Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	for key, value := range map[string]string{"source": `{"example":"single_alert"}`, "simulation": `{"status":"resolved"}`} {
+		body := `{"profile_draft":` + strings.TrimSuffix(minimalDraft, "}") + `,"` + key + `":` + value + `}}`
+		a := x.as(t, fullToken, http.MethodPost, "/api/v1/destinations/"+mattermostID+"/tests", body)
+		if a.status != http.StatusUnprocessableEntity || !strings.Contains(string(a.body), "/profile_draft/"+key) || len(render.profiles) != 0 || len(fd.sources) != 0 {
+			t.Fatalf("unexpected test for %s: %d %s, %+v", key, a.status, a.body, fd.test)
+		}
+	}
+}

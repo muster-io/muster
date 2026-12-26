@@ -16,5 +16,3 @@ api/openapi.yaml:
     - '#/paths/~1health~1live/get/responses'
     - '#/paths/~1health~1ready/get/responses'
     - '#/paths/~1metrics/get/responses'
-  no-unused-components:
-    - '#/components/schemas/AlertmanagerWebhook'

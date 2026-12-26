@@ -190,6 +190,7 @@ func (f *fakeQueries) ListProfileLinkOwners(_ context.Context, p dbgen.ListProfi
 	}
 	var out []dbgen.ListProfileLinkOwnersRow
 	for _, a := range f.group.Alerts {
+		a.Firing = fakePreviewFiring(a, p.PreviewResolvedFrom, p.PreviewResolvedIds)
 		if a.superseded || !a.Firing && !p.ShowResolved {
 			continue
 		}
@@ -215,6 +216,9 @@ func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAler
 		return *f.profileData, f.err("GetProfileAlerts")
 	}
 	eligible := slices.DeleteFunc(slices.Clone(f.group.Alerts), func(a SourceAlert) bool { return a.superseded })
+	for i, a := range eligible {
+		eligible[i].Firing = fakePreviewFiring(a, p.PreviewResolvedFrom, p.PreviewResolvedIds)
+	}
 	data := sampleProfileData(eligible, p)
 	var pairs []profileAggregate
 	for _, values := range []map[string]profileAggregate{data.labels, data.annotations} {
@@ -2297,4 +2301,57 @@ func TestProfileWebhookInput(t *testing.T) {
 		current.RequestLanguage() != old.RequestLanguage() || current.Route.Language != "en" {
 		t.Fatalf("old %q webhook %q messenger %q, languages %q/%q", before, after, pinned, current.RequestLanguage(), current.Route.Language)
 	}
+}
+
+func fakePreviewFiring(a SourceAlert, from int64, ids []int64) bool {
+	if from > 0 {
+		return a.AlertID < from
+	}
+	if ids != nil {
+		return !slices.Contains(ids, a.AlertID)
+	}
+	return a.Firing
+}
+
+func (f *fakeQueries) previewRows() []SourceAlert {
+	eligible := slices.DeleteFunc(slices.Clone(f.group.Alerts), func(a SourceAlert) bool { return a.superseded })
+	slices.SortFunc(eligible, func(a, b SourceAlert) int { return cmp.Compare(a.AlertID, b.AlertID) })
+	return eligible
+}
+
+func (f *fakeQueries) GetPreviewMembership(_ context.Context, p dbgen.GetPreviewMembershipParams) (dbgen.GetPreviewMembershipRow, error) {
+	var group dbgen.GetPreviewMembershipRow
+	rows := f.previewRows()
+	for i, a := range rows {
+		if a.Firing {
+			group.Firing++
+		} else {
+			group.Resolved++
+		}
+		if int64(len(rows)-i) == p.ResolvedCount {
+			group.ResolvedFrom = a.AlertID
+		}
+		if slices.Contains(p.ResolvedIndices, int64(i)) {
+			group.ResolvedIds = append(group.ResolvedIds, a.AlertID)
+		}
+	}
+	return group, f.err("GetPreviewMembership")
+}
+
+func (f *fakeQueries) ListPreviewAlerts(_ context.Context, p dbgen.ListPreviewAlertsParams) ([]dbgen.ListPreviewAlertsRow, error) {
+	rows := f.previewRows()
+	for i, a := range rows {
+		rows[i].Firing = fakePreviewFiring(a, p.PreviewResolvedFrom, p.PreviewResolvedIds)
+	}
+	if !p.SourceOrder {
+		legacySnapshotOrder(&Source{Alerts: rows})
+	}
+	var out []dbgen.ListPreviewAlertsRow
+	for _, a := range rows[:min(len(rows), int(p.Lim))] {
+		labels, _ := json.Marshal(a.Labels)
+		annotations, _ := json.Marshal(a.Annotations)
+		out = append(out, dbgen.ListPreviewAlertsRow{AlertID: a.AlertID, Episode: a.Episode, Labels: labels,
+			Fingerprint: a.Fingerprint, Annotations: annotations, StartsAt: a.StartsAt, Firing: a.Firing})
+	}
+	return out, f.err("ListPreviewAlerts")
 }

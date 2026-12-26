@@ -137,7 +137,7 @@ func (r *Renderer) readBatchLinks(ctx context.Context, db DBTX, labels profileLa
 		}
 		selection.Owners = func(keys []string) (map[string][]links.LabelOwner, error) {
 			missing := labels.missingPairs(keys, displayed, sample.Alerts, blocks, out.placement)
-			return out.resolveOwners(ctx, r.q(db), r.orgID, src.ID, showResolved, tail, missing)
+			return out.resolveOwners(ctx, r.q(db), r.orgID, src, showResolved, tail, missing)
 		}
 	}
 	result, err := r.links.EvaluateProfile(ctx, db, in, selection)

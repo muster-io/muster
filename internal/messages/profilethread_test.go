@@ -805,3 +805,35 @@ func TestProfileThreadPageTextPriority(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulationThreadSharesSelection(t *testing.T) {
+	g := linkSample()
+	f := &fakeQueries{group: g, fail: map[string]error{"ListRenderAlerts": errBoom, "GetThreadPreview": errBoom}}
+	r, _ := linkRenderer(t, f)
+	in := linkRequest(g, "label")
+	in.Blocks[1].Settings["show_resolved"] = false
+	in.Simulation = &Simulation{Event: EventAlertsAdded, ResolvedIndices: []int64{1}}
+	for _, count := range []*int{nil, new(2)} {
+		in.Simulation.AlertCount = count
+		out := mustLinkPreview(t, r, in)
+		if out.ThreadEvent != nil || out.Reply == nil || out.Reply.ThreadEvent.Kind != EventAlertsAdded ||
+			out.Reply.Message.Kind != KindReply || out.Message.Kind != KindRoot || out.State.Firing != 1 ||
+			!strings.Contains(out.Output, g.Title) || strings.Contains(out.Reply.Output, g.Title) {
+			t.Fatalf("root %s, reply %+v", out.Output, out.Reply)
+		}
+		for _, result := range []ProfilePreview{out, *out.Reply} {
+			if strings.Contains(result.Output, "west") || !strings.Contains(result.Output, "east") || !result.Budget.Fits {
+				t.Fatalf("wrong membership or budget: %+v", result)
+			}
+		}
+	}
+	in.Simulation.AlertCount = nil
+	for _, event := range []string{EventAckTimeout, EventReminder, Republication} {
+		in.Simulation.Event = event
+		got := mustLinkPreview(t, r, in)
+		if got.Reply == nil || got.Reply.ThreadEvent.Kind != event || got.Reply.Output == "" || got.Output == "" ||
+			got.Reply.ThreadEvent.TimelineEntryID != "" || len(f.internal) != 0 {
+			t.Fatalf("event %s: %+v", event, got)
+		}
+	}
+}

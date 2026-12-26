@@ -120,6 +120,65 @@ WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND m.state IN (
 ORDER BY m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
 LIMIT @lim;
 
+-- GetPreviewMembership counts all current Alerts before visibility and display limits.
+-- Resolve the last N by a single boundary in Alert ID order. Return individual IDs only
+-- for explicitly selected positions. Neither positions nor IDs cross the API boundary
+-- on output. A moved latest episode never makes an earlier one eligible.
+-- name: GetPreviewMembership :one
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.state
+    FROM alert_group_alerts m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+    ORDER BY m.alert_id, m.episode DESC
+), numbered AS MATERIALIZED (
+    SELECT l.alert_id, l.state, row_number() OVER (ORDER BY l.alert_id) - 1 AS pos
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
+), totals AS (
+    SELECT count(*) FILTER (WHERE state = 'firing')::bigint AS firing,
+           count(*) FILTER (WHERE state = 'resolved')::bigint AS resolved
+    FROM numbered
+)
+SELECT t.firing, t.resolved,
+       coalesce((SELECT n.alert_id FROM numbered n
+                 WHERE n.pos = t.firing + t.resolved - @resolved_count::bigint), 0)::bigint AS resolved_from,
+       ARRAY(SELECT n.alert_id FROM numbered n
+             WHERE n.pos IN (SELECT unnest(@resolved_indices::bigint[]))
+             ORDER BY n.pos)::bigint[] AS resolved_ids
+FROM totals t;
+
+-- ListPreviewAlerts reads a bounded prefix for explicit resizing (source_order) or
+-- the C-12 sample for links and notices after a membership change. Apply the same
+-- selection to the full aggregates and link owners below. A positive boundary means
+-- a suffix, a non-NULL array an exact set (including empty). Zero and NULL together
+-- keep the stored state, including for every ordinary render.
+-- name: ListPreviewAlerts :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.id, m.alert_id, m.state, m.starts_at
+    FROM alert_group_alerts m
+    WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
+    ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.id, l.alert_id, l.starts_at,
+           CASE WHEN @preview_resolved_from::bigint > 0 THEN l.alert_id < @preview_resolved_from
+                WHEN @preview_resolved_ids::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest(@preview_resolved_ids::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
+), sample AS (
+    SELECT s.id, s.alert_id, s.firing, s.starts_at
+    FROM selected s
+    ORDER BY CASE WHEN @source_order::boolean THEN s.alert_id END, s.firing DESC, s.starts_at DESC, s.id DESC
+    LIMIT @lim
+)
+SELECT s.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels,
+       m.annotations, a.generator_url, s.starts_at, m.ended_at, s.firing::boolean AS firing
+FROM sample s
+JOIN alert_group_alerts m ON m.org_id = @org_id AND m.alert_group_id = @alert_group_id AND m.id = s.id
+JOIN alerts a ON a.org_id = @org_id AND a.id = s.alert_id
+JOIN integrations i ON i.org_id = @org_id AND i.id = a.integration_id
+ORDER BY CASE WHEN @source_order::boolean THEN s.alert_id END, s.firing DESC, s.starts_at DESC, s.id DESC;
+
 -- ListProfileLinkOwners is needed only for missing pairs beyond ListRenderAlerts.
 -- Resolve all pairs together in the same order as that read. As in GetProfileAlerts,
 -- remove superseded memberships before filtering by state. Sort IDs, not labels or
@@ -130,16 +189,22 @@ WITH latest AS (
     FROM alert_group_alerts m
     WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
     ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.id, l.alert_id, l.episode, l.starts_at,
+           CASE WHEN @preview_resolved_from::bigint > 0 THEN l.alert_id < @preview_resolved_from
+                WHEN @preview_resolved_ids::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest(@preview_resolved_ids::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
 ), first_match AS (
-    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
-           m.state = 'firing' AS firing, m.starts_at, m.id
-    FROM latest m
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode, m.firing, m.starts_at, m.id
+    FROM selected m
     JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
     CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
     JOIN jsonb_to_recordset(@pairs::jsonb) AS p(key text, value text)
       ON p.key = l.key AND p.value = l.value
-    WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
-    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+    WHERE m.firing OR @show_resolved::boolean
+    ORDER BY l.key, l.value, m.firing DESC, m.starts_at DESC, m.id DESC
 ), owners AS (
     SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
     FROM first_match f
@@ -259,13 +324,21 @@ WITH latest AS (
     FROM alert_group_alerts m
     WHERE m.org_id = @org_id AND m.alert_group_id = @alert_group_id
     ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.alert_id, l.episode, l.starts_at, l.ended_at, l.annotations,
+           CASE WHEN @preview_resolved_from::bigint > 0 THEN l.alert_id < @preview_resolved_from
+                WHEN @preview_resolved_ids::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest(@preview_resolved_ids::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
 ), eligible AS MATERIALIZED (
     SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations, a.generator_url,
-           m.starts_at, m.ended_at, m.state = 'firing' AS firing
-    FROM latest m
+           m.starts_at, CASE WHEN NOT m.firing THEN coalesce(m.ended_at, sqlc.narg('preview_at')::timestamptz) END AS ended_at,
+           m.firing
+    FROM selected m
     JOIN alerts a ON a.org_id = @org_id AND a.id = m.alert_id
     JOIN integrations i ON i.org_id = @org_id AND i.id = a.integration_id
-    WHERE m.state = 'firing' OR (m.state = 'resolved' AND @show_resolved::boolean)
+    WHERE m.firing OR @show_resolved::boolean
 ), label_values AS MATERIALIZED (
     -- Reuse these exact counts for identifier selection and label aggregates.
     SELECT l.key, l.value, count(*) AS occurrences

@@ -107,3 +107,22 @@ func TestPreviewFit(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulationPayload(t *testing.T) {
+	render := SimulationPayload("v1.2.3", "chat")
+	head := &messages.HeaderBlock{Text: "heading", URL: "https://m.example.org", Color: "#ff0000", Status: "firing"}
+	p := messages.ProfilePreview{Message: messages.Message{Kind: messages.KindRoot, Colour: messages.ColourFiring, Language: "en",
+		Blocks: []messages.ProfileBlock{{Kind: "heading", Header: head}, {Kind: "custom_text", Text: "body"}}}}
+	got, want := render(p), ProfilePayload("v1.2.3", "chat", false)(p)
+	if string(got.Request) != string(want.Request) || !strings.Contains(got.Body, "body") {
+		t.Fatalf("root differs: %s, want %s", got.Request, want.Request)
+	}
+	p.Message.Kind = messages.KindReply
+	p.Message.Blocks = []messages.ProfileBlock{{Kind: "thread_event", Text: "reply"}}
+	reply := render(p)
+	var wire map[string]any
+	if err := json.Unmarshal(reply.Request, &wire); err != nil || !strings.Contains(reply.Body, "reply") ||
+		wire["thread_ts"] != "preview" || wire["channel"] != "chat" {
+		t.Fatalf("wrong reply request: %s, %v", reply.Request, err)
+	}
+}

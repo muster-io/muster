@@ -131,6 +131,7 @@ func (r *Renderer) loadProfileData(ctx context.Context, q queries, src *Source, 
 		return sampleProfileData(src.Alerts, p), nil
 	}
 	p.OrgID, p.AlertGroupID = r.orgID, src.ID
+	p.PreviewResolvedFrom, p.PreviewResolvedIds, p.PreviewAt = src.selection.from, src.selection.ids, src.selection.at
 	row, err := q.GetProfileAlerts(ctx, p)
 	if err != nil {
 		return profileData{}, fmt.Errorf("read Alert Group #%d for its Message profile: %w", src.Number, err)

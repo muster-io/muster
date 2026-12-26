@@ -20,6 +20,7 @@ import (
 // ProfileRequest selects the same explicit samples as previewTemplate. A draft
 // without a sample must never pick a recent Stored Snapshot on its own.
 type ProfileRequest struct {
+	Simulation  *Simulation
 	Test        bool
 	prepare     bool
 	BridgeLimit int
@@ -51,6 +52,8 @@ type ProfileSection struct {
 
 // ProfilePreview contains only safe text and editor diagnostics, never an action ID.
 type ProfilePreview struct {
+	State          *PreviewState
+	Reply          *ProfilePreview
 	Budget         ProfileRenderBudget
 	Diagnostics    []BlockDiagnostic
 	ThreadEvent    *ThreadPresentation
@@ -139,8 +142,13 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 		case in.SnapshotID != "":
 			src, err = r.snapshotSample(ctx, q, in.SnapshotID, set)
 			res.Sample = SampleStoredSnapshot
+		case in.Simulation != nil:
+			src, res.Sample, err = r.simulationSource(in.Simulation, set)
 		default:
 			src = r.example(set)
+		}
+		if err == nil && in.Simulation != nil {
+			res.State, err = r.simulate(ctx, q, src, in, set)
 		}
 		if err == nil && ThreadSupported(in.Event) {
 			res, err = r.previewThread(ctx, tx, src, in, set, res)
@@ -156,12 +164,24 @@ func (r *Renderer) PreviewProfile(ctx context.Context, in ProfileRequest) (Profi
 			data, err = r.loadProfileData(ctx, q, src, in.Blocks, set.exclusions)
 		}
 		if err == nil && withLinks {
-			if src.ID != 0 {
+			if src.ID != 0 && in.Simulation == nil {
 				if err := r.readRenderAlerts(ctx, tx, src, true); err != nil {
 					return err
 				}
 			}
 			in.links, err = r.readProfileLinks(ctx, tx, profileLabels{src: src, data: data, exclusions: set.exclusions}, in.Blocks, true)
+		}
+		if err == nil && in.Simulation != nil && in.Simulation.Event != "" {
+			// A notice can reorder and limit its sample. Preserve the
+			// independent display order of the Root message.
+			reply, sample := in, *src
+			reply.Event = in.Simulation.Event
+			sample.Alerts = slices.Clone(src.Alerts)
+			result, err := r.previewThread(ctx, tx, &sample, reply, set, ProfilePreview{Sample: res.Sample})
+			if err != nil {
+				return err
+			}
+			res.Reply = &result
 		}
 		return err
 	})

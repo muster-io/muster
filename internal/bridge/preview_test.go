@@ -96,3 +96,44 @@ func TestPreviewFitter(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulationPayload(t *testing.T) {
+	info := validInfo(t, set("capabilities", "structured_blocks", true))
+	render := SimulationPayload(info, "chat")
+	head := &messages.HeaderBlock{Text: "heading", URL: "https://m.example.org", Color: "#ff0000", Status: "firing"}
+	p := messages.ProfilePreview{Message: messages.Message{Kind: messages.KindRoot, Colour: messages.ColourFiring, Language: "en",
+		Blocks: []messages.ProfileBlock{{Kind: "heading", Header: head}, {Kind: "custom_text", Text: "body"}}}}
+	got, want := render(p), ProfilePayload(info, "chat", false)(p)
+	if string(got.Request) != string(want.Request) || !strings.Contains(got.Body, "body") {
+		t.Fatalf("root differs: %s, want %s", got.Request, want.Request)
+	}
+	p.Message.Kind = messages.KindReply
+	p.Message.Blocks = []messages.ProfileBlock{{Kind: "thread_event", Text: "reply"}}
+	reply := render(p)
+	var wire map[string]any
+	if err := json.Unmarshal(reply.Request, &wire); err != nil || !strings.Contains(reply.Body, "reply") ||
+		wire["thread_ref"] != "preview" || wire["layout"] == nil || wire["body"] != "reply" {
+		t.Fatalf("wrong reply request: %s, %v", reply.Request, err)
+	}
+}
+
+func TestSimulationLayoutAvailability(t *testing.T) {
+	info := validInfo(t, set("capabilities", "structured_blocks", true))
+	for _, c := range []struct {
+		raw     []byte
+		layout  any
+		assumed bool
+		reason  string
+	}{
+		{nil, nil, true, "no_cached_info"},
+		{[]byte("invalid"), nil, true, "no_cached_info"},
+		{validInfo(t, set("capabilities", "structured_blocks", false)), nil, false, "structured_blocks_unsupported"},
+		{info, nil, false, "no_visible_blocks"},
+		{info, map[string]any{}, false, ""},
+	} {
+		assumed, reason := PreviewLayout(c.raw, map[string]any{"layout": c.layout})
+		if assumed != c.assumed || reason != c.reason {
+			t.Fatalf("layout %v %s, want %v %s", assumed, reason, c.assumed, c.reason)
+		}
+	}
+}

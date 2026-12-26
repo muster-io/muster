@@ -7,7 +7,7 @@ import type { AlertState } from './alertState';
 import type { Labels } from './labels';
 
 /**
- * Alertmanager webhook payload, a Snapshot, as Muster expects to read it during processing: the payload of Alertmanager (version 4), and the payload of the webhook contact point of Grafana Alerting (version `"1"`), whose built-in Alertmanager sends the same format with additions. Fields this schema does not name are ignored, Grafana's `title`, `message`, `state` and `appVersion` and its per-alert fields included. It documents the payload only: the ingestion endpoints do not validate against it and store the body as received, so a payload that differs in details, or is not JSON at all, is a processing error of that Snapshot, never a rejected request.
+ * Alertmanager webhook payload, a Snapshot, as Muster expects to read it during processing: the payload of Alertmanager (version 4), and the payload of the webhook contact point of Grafana Alerting (version `"1"`), whose built-in Alertmanager sends the same format with additions. Fields this schema does not name are ignored, Grafana's `title`, `message`, `state` and `appVersion` and its per-alert fields included. Message profile previews validate the supplied JSON. The ingestion endpoints do not validate against this schema and store the body as received, so a payload that differs in details, or is not JSON at all, is a processing error of that Snapshot, never a rejected ingestion request.
  */
 export interface AlertmanagerWebhook {
   /** `"4"` from Alertmanager, `"1"` from Grafana's webhook contact point. Not read. */

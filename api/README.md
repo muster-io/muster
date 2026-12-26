@@ -35,8 +35,8 @@ server that implements it stays AGPL-3.0-only (ADR-0001).
   `public_id` or `null`. The stream starts with `retry: 3000`; when the session ends the server closes it and the
   reconnect gets `401`, which stops `EventSource`.
 - **Ingestion is not typed.** The two ingestion operations take any bytes (`*/*`, binary) and the handler stores the raw
-  body, so they are excluded from request validation and never answer `400`. `AlertmanagerWebhook` documents the payload
-  that processing expects; it is referenced by nothing, which is the one lint warning about a component.
+  body, so they are excluded from request validation and never answer `400`. `AlertmanagerWebhook` documents what
+  processing expects. The draft preview uses that schema to validate supplied Alertmanager JSON on the app listener.
 
 ## The Bridge protocol (`bridge.yaml`)
 
@@ -241,8 +241,9 @@ A confirmed switch preserves unrelated configuration, management marks and exist
 `POST /message-profile-previews` takes `templates:preview` and the read permission for every
 referenced Message profile, Route, Destination or explicit Link rule. For an Alert Group or Stored Snapshot also
 include `alert-groups:read` and `alerts:read`. A Stored Snapshot additionally needs `stored-snapshots:read`.
-Omitting both sample IDs always selects the built-in example. The independent `POST /template-previews` request
-keeps its existing sample selection, permissions and `message_layout`.
+The checks include token scopes. An explicit `source` selects data for a simulated preview. Without `source`,
+use either `alert_group_id` or `stored_snapshot_id`, or omit both to select the original built-in example.
+The independent `POST /template-previews` request keeps its sample selection, permissions and `message_layout`.
 
 Use a saved `profile_id`, an unsaved `document` or both. Send the saved `profile_etag` when replacing its
 common blocks. Pass `route_etag` with `route_id` to check the Route revision. Stale validators return 412.
@@ -278,6 +279,76 @@ Match `blocks`, `sources` and `sections` by ID. The preview supports Heading, ba
 Description, Labels, Annotations, plain Custom text and button labels. An unavailable section names its
 diagnostic and contributes no text. The preview saves nothing and sends nothing.
 
+### Simulate an Alert Group
+
+Add `source` to the draft for a Root message with an optional Thread reply. Supply exactly one member.
+
+| Member of `source` | Value |
+|---|---|
+| `example` | `single_alert`, `mixed_statuses`, `long_content` or `unavailable_link` |
+| `alert_group_id` | Public ID of an accessible Alert Group of any Route within `retention.alert_details` |
+| `alertmanager` | An Alertmanager webhook object, with `groupKey`, `status` and at least one Alert in `alerts` |
+
+Each supplied Alert has a status, nonempty labels and an RFC 3339 `startsAt`. Use nonblank names and
+string values in labels and annotations. When given, `endsAt` must be an RFC 3339 timestamp at or after
+`startsAt`, except for a firing Alert's zero end time. No example or supplied webhook is stored or ingested.
+
+For **Profile only**, send the profile draft without Route layers. For **Effective on Route**, include the
+chosen `route_id`, its ETag and its draft layers. The Alert Group can belong to a different Route. It
+contributes data only. The chosen context controls the language, settings and restrictions. An explicit
+`language` still takes precedence. A selected Destination must match `channel`.
+
+For example, this draft shows the third Alert as resolved and includes the Reminder.
+
+```json
+{
+  "channel": "telegram",
+  "document": {
+    "blocks": [
+      {"id": "MB0000000000AA", "kind": "heading", "settings": {}},
+      {"id": "MB0000000000AB", "kind": "alerts", "settings": {"show_resolved": true}}
+    ]
+  },
+  "source": {"example": "mixed_statuses"},
+  "simulation": {
+    "status": "acknowledged",
+    "started_at": "2026-10-04T10:00:00Z",
+    "alert_count": 3,
+    "resolved_indices": [2],
+    "event": "reminder"
+  }
+}
+```
+
+Omit `simulation` to keep the source values. Alert Group status is independent of the Alerts' states.
+Set `resolved_at` only for a Resolved Alert Group, at or after its start. A new resolution defaults to the
+business clock. No simulation advances the clock.
+
+Set `alert_count` to resize the sample to 1 through 1000 Alerts. Keep the first Alerts or repeat them in
+order. Additional copies together are limited to 1 MiB of Alert data. Without resizing, even a larger
+Alert Group keeps its full comparison set. Use source order for examples and webhooks, and stable Alert
+ID order after selecting the latest episodes and excluding moves for a real Alert Group. To override
+membership, choose `resolved_count` for the last N Alerts or `resolved_indices` for a list of distinct
+zero-based positions. Positions refer to the resized sample before filtering and display sorting. All
+other Alerts are firing. An empty list removes every resolution in the simulation.
+
+The top-level `output`, `sections`, `diagnostics`, `budget` and `technical` describe the Root message.
+Read `sample` and `state` for the source, effective language, status, times and counts. Select one
+`simulation.event` to get `reply` with its own results and `thread_event`. Both messages use one
+read-only snapshot. Each `technical.payload` is the sanitized adapter request body for display, copy
+and download. Read Bridge Body from `payload.body` and Layout from `payload.layout`. If Layout is absent,
+`technical.layout_unavailable_reason` distinguishes missing cached information, unsupported structured
+blocks and no visible blocks. With no usable Bridge information, `technical.assumed_limits` is true and
+the body limit is 500 code points. The server masks sensitive links, credentials and signatures and
+removes active callback data before returning the payload. A payload cannot authorize a send.
+
+Omit all five top-level selectors `alert_group_id`, `stored_snapshot_id`, `event`, `timeline_entry_id`
+and `republication` when using `source`. Mixing them or sending `simulation` alone returns 422.
+An empty or ambiguous `source` object returns 400. A missing or foreign Alert Group returns 404.
+Expired details return 422 at `/source/alert_group_id`. Invalid structure (400) and inconsistent
+values (422) include field pointers in `errors`, for example `/source/alertmanager/alerts/0/endsAt`
+or `/simulation/resolved_indices/1`. A request over 1 MiB returns 413.
+
 ### Size of a draft
 
 Use `settings.priority` on Summary, Description, Information, Labels, Annotations, Alerts and
@@ -293,11 +364,12 @@ to the original occurrence. The names `thread_event` and `required_service` iden
 areas when the document has no corresponding block. An omitted occurrence keeps its ID and
 has no output. A failed template still reports its substitution even after a size reduction.
 
-The preview measures rendered sections. Telegram counts UTF-16 units after HTML parsing.
+The budget measures the adapter request when `basis` is `payload`, before masking it for export.
+Older previews can also measure rendered sections. Telegram counts UTF-16 units after HTML parsing.
 Slack reports its longest section and block count. For a Bridge, `bridge_cached` uses information
 already cached for the selected Destination and `bridge_floor` uses the protocol minimum of 500.
 The editor reports the size of the encoded envelope including the CommonMark fallback and
-visible blocks. Only `payload` denotes a measurement of the complete outgoing request.
+visible blocks.
 The request cannot override a channel limit. The same read permissions apply, including
 `destinations:read` for a selected Destination. Preview never contacts a messenger.
 
@@ -309,8 +381,9 @@ The request cannot override a channel limit. The same read permissions apply, in
 
 Send `POST /destinations/{destination_id}/tests` with the body
 `{"profile_draft":{"channel":"mattermost","profile_id":"MP0000000000AA"}}`, substituting a real profile ID.
-The nested object accepts the same Root message sample, document, differences and parent ETags as
-`POST /message-profile-previews`. Omit `source` and both outer layout fields. A server that still
+The nested object accepts the original Root message sample IDs, document, differences and parent ETags
+of `POST /message-profile-previews`. Supplying `profile_draft.source` or `profile_draft.simulation` returns
+422 before sending. Omit the outer `source` and both outer layout fields for a draft. A server that still
 requires `source` rejects this request without posting. The original `source` form still needs only
 `destinations:test`. After activation the new form is available on Mattermost, Telegram, Slack
 and Bridge. A Slack test posts one Quiet Root message to the checked channel.
@@ -398,7 +471,7 @@ buttons follow the Destination and current status. Their preview has no executab
 
 ### Thread previews
 
-In `previewMessageProfile`, set `event` to preview a Thread reply. Add `alert_group_id` and
+Without `source`, set `event` in `previewMessageProfile` to preview a Thread reply alone. Add `alert_group_id` and
 `timeline_entry_id` using the lifecycle entry's public `id` (`TE`) from that Alert Group's Timeline.
 This selects just that event even in a batch. The event name, entry and Alert Group must match.
 A missing match gives 404. The usual sample permissions and retention apply. A captured Page also
@@ -496,11 +569,11 @@ output-options:
 
 Run against this file, in a scratch module that is not part of the repository.
 
-- **Redocly CLI, recommended ruleset:** valid, no errors, 10 warnings: `operation-2xx-response` on the three OIDC
-  redirect operations (they answer `302` only) — and, from S-167, on `createUserGatewayContact`, which answers `403`
-  only, since no Admin sets the contact of another User — `operation-4xx-response` on `/health/live`, `/health/ready`, `/metrics`
-  and `/openapi.yaml`, which have no error answers, and on `mattermostAction`, which answers `200` to every request,
-  and `no-unused-components` for `AlertmanagerWebhook` (documentation of the raw ingestion body).
+- The **Redocly CLI recommended ruleset** passed the spike. The ignore list covers nine warnings.
+  `operation-2xx-response` applies to the three OIDC redirects (302 only) and `createUserGatewayContact`
+  (403 only, since no Admin sets another User's contact). `operation-4xx-response` applies to `/health/live`,
+  `/health/ready`, `/metrics` and `/openapi.yaml`, which have no error answers, and to `mattermostAction`,
+  which answers 200 to every request.
 - **oapi-codegen v2.8.0:** `std-http-server` + `strict-server` + `models` (about 33,000 lines) and, separately, `client` +
   `models` (about 47,000 lines) both generate, `go build ./...` and `go vet ./...` pass. kin-openapi v0.149.0 loads and
   validates the document as 3.1.2.

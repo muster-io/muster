@@ -258,6 +258,65 @@ func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPubl
 	return i, err
 }
 
+const getPreviewMembership = `-- name: GetPreviewMembership :one
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.alert_id, m.state
+    FROM alert_group_alerts m
+    WHERE m.org_id = $3 AND m.alert_group_id = $4
+    ORDER BY m.alert_id, m.episode DESC
+), numbered AS MATERIALIZED (
+    SELECT l.alert_id, l.state, row_number() OVER (ORDER BY l.alert_id) - 1 AS pos
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
+), totals AS (
+    SELECT count(*) FILTER (WHERE state = 'firing')::bigint AS firing,
+           count(*) FILTER (WHERE state = 'resolved')::bigint AS resolved
+    FROM numbered
+)
+SELECT t.firing, t.resolved,
+       coalesce((SELECT n.alert_id FROM numbered n
+                 WHERE n.pos = t.firing + t.resolved - $1::bigint), 0)::bigint AS resolved_from,
+       ARRAY(SELECT n.alert_id FROM numbered n
+             WHERE n.pos IN (SELECT unnest($2::bigint[]))
+             ORDER BY n.pos)::bigint[] AS resolved_ids
+FROM totals t
+`
+
+type GetPreviewMembershipParams struct {
+	ResolvedCount   int64
+	ResolvedIndices []int64
+	OrgID           int64
+	AlertGroupID    int64
+}
+
+type GetPreviewMembershipRow struct {
+	Firing       int64
+	Resolved     int64
+	ResolvedFrom int64
+	ResolvedIds  []int64
+}
+
+// GetPreviewMembership counts all current Alerts before visibility and display limits.
+// Resolve the last N by a single boundary in Alert ID order. Return individual IDs only
+// for explicitly selected positions. Neither positions nor IDs cross the API boundary
+// on output. A moved latest episode never makes an earlier one eligible.
+func (q *Queries) GetPreviewMembership(ctx context.Context, arg GetPreviewMembershipParams) (GetPreviewMembershipRow, error) {
+	row := q.db.QueryRow(ctx, getPreviewMembership,
+		arg.ResolvedCount,
+		arg.ResolvedIndices,
+		arg.OrgID,
+		arg.AlertGroupID,
+	)
+	var i GetPreviewMembershipRow
+	err := row.Scan(
+		&i.Firing,
+		&i.Resolved,
+		&i.ResolvedFrom,
+		&i.ResolvedIds,
+	)
+	return i, err
+}
+
 const getPreviewRoute = `-- name: GetPreviewRoute :one
 SELECT id, public_id, name, language, snooze_durations_seconds, group_key, message_labels, message_layout,
        template_root_message, template_line
@@ -310,13 +369,21 @@ WITH latest AS (
     FROM alert_group_alerts m
     WHERE m.org_id = $2 AND m.alert_group_id = $3
     ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.alert_id, l.episode, l.starts_at, l.ended_at, l.annotations,
+           CASE WHEN $4::bigint > 0 THEN l.alert_id < $4
+                WHEN $5::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest($5::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
 ), eligible AS MATERIALIZED (
     SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations, a.generator_url,
-           m.starts_at, m.ended_at, m.state = 'firing' AS firing
-    FROM latest m
+           m.starts_at, CASE WHEN NOT m.firing THEN coalesce(m.ended_at, $6::timestamptz) END AS ended_at,
+           m.firing
+    FROM selected m
     JOIN alerts a ON a.org_id = $2 AND a.id = m.alert_id
     JOIN integrations i ON i.org_id = $2 AND i.id = a.integration_id
-    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $1::boolean)
+    WHERE m.firing OR $1::boolean
 ), label_values AS MATERIALIZED (
     -- Reuse these exact counts for identifier selection and label aggregates.
     SELECT l.key, l.value, count(*) AS occurrences
@@ -325,28 +392,28 @@ WITH latest AS (
 ), identifier AS (
     SELECT l.key
     FROM label_values l
-    WHERE l.key = ANY($4::text[]) OR NOT EXISTS (
-        SELECT 1 FROM unnest($5::text[]) AS x(mask)
+    WHERE l.key = ANY($7::text[]) OR NOT EXISTS (
+        SELECT 1 FROM unnest($8::text[]) AS x(mask)
         WHERE l.key LIKE replace(replace(replace(replace(x.mask, '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') ESCAPE '!')
     GROUP BY l.key
     HAVING count(*) > 1 OR sum(l.occurrences) < (SELECT count(*) FROM eligible)
-    ORDER BY array_position($6::text[], l.key) NULLS LAST, l.key COLLATE "C"
+    ORDER BY array_position($9::text[], l.key) NULLS LAST, l.key COLLATE "C"
     LIMIT 1
 ), keyed AS (
     SELECT e.alert_id, e.firing, e.starts_at, e.ended_at,
            e.labels ->> CASE WHEN e.firing THEN
-                CASE $7::text WHEN 'identifier' THEN (SELECT key FROM identifier)
-                     WHEN 'label' THEN $8::text END
-           ELSE CASE $9::text WHEN 'identifier' THEN (SELECT key FROM identifier)
-                     WHEN 'label' THEN $10::text END END AS sort_value
+                CASE $10::text WHEN 'identifier' THEN (SELECT key FROM identifier)
+                     WHEN 'label' THEN $11::text END
+           ELSE CASE $12::text WHEN 'identifier' THEN (SELECT key FROM identifier)
+                     WHEN 'label' THEN $13::text END END AS sort_value
     FROM eligible e
 ), ordered AS MATERIALIZED (
     -- Sort only keys and IDs. The same position selects the first annotation
     -- and the bounded rows. Empty strings sort before missing keys.
     SELECT k.alert_id, row_number() OVER (ORDER BY k.firing DESC,
-        CASE WHEN k.firing AND $7::text = 'oldest' THEN k.starts_at END,
-        CASE WHEN k.firing AND $7::text = 'newest' THEN k.starts_at END DESC,
-        CASE WHEN NOT k.firing AND $9::text = 'latest' THEN k.ended_at END DESC NULLS LAST,
+        CASE WHEN k.firing AND $10::text = 'oldest' THEN k.starts_at END,
+        CASE WHEN k.firing AND $10::text = 'newest' THEN k.starts_at END DESC,
+        CASE WHEN NOT k.firing AND $12::text = 'latest' THEN k.ended_at END DESC NULLS LAST,
         CASE WHEN k.sort_value IS NOT NULL THEN coalesce((
             SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
                    THEN '0' || lpad(length(ltrim(part[1], '0'))::text, 10, '0') || ltrim(part[1], '0')
@@ -361,8 +428,8 @@ WITH latest AS (
     -- A NULL array selects all keys, an empty array selects none. Keep exact
     -- counts for every key without collecting unrequested annotation text.
     SELECT true, n.key, n.value, count(*), min(o.pos),
-           ($11::text[] IS NULL
-            OR n.key = ANY($11::text[]))
+           ($14::text[] IS NULL
+            OR n.key = ANY($14::text[]))
     FROM eligible e JOIN ordered o ON o.alert_id = e.alert_id
     CROSS JOIN LATERAL jsonb_each_text(e.annotations) AS n(key, value)
     GROUP BY n.key, n.value
@@ -372,7 +439,7 @@ WITH latest AS (
     SELECT d.annotation, d.key, d.value, d.occurrences, d.first_pos, d.collect_unique, min(first_pos) OVER (PARTITION BY d.annotation, d.key) AS earliest,
            min(first_pos) FILTER (WHERE d.value <> '') OVER (PARTITION BY d.annotation, d.key) AS first_text_pos,
            row_number() OVER (PARTITION BY d.annotation, d.key ORDER BY
-        CASE WHEN (NOT d.annotation AND $12::bigint > 0) OR d.collect_unique
+        CASE WHEN (NOT d.annotation AND $15::bigint > 0) OR d.collect_unique
          THEN (SELECT string_agg(CASE WHEN part[1] ~ '^[0-9]'
                    THEN '0' || lpad(length(ltrim(part[1], '0'))::text, 10, '0') || ltrim(part[1], '0')
                    ELSE part[1] END, '' ORDER BY ord)
@@ -382,19 +449,19 @@ WITH latest AS (
 ), aggregates AS (
     SELECT annotation, key, sum(occurrences)::bigint AS present, count(*) AS distinct_count,
            max(value) FILTER (WHERE first_pos = earliest AND (
-              $13::text[] IS NULL OR key = ANY($13::text[]))) AS first_value,
+              $16::text[] IS NULL OR key = ANY($16::text[]))) AS first_value,
            -- A present empty annotation is significant to Annotations. Text
            -- needs the first nonempty value only when it differs from first_value.
            max(value) FILTER (WHERE first_pos = first_text_pos AND first_pos <> earliest
-              AND key = ANY($14::text[])) AS first_text,
+              AND key = ANY($17::text[])) AS first_text,
            array_agg(value ORDER BY rank) FILTER (WHERE collect_unique
-              OR (NOT annotation AND (rank = 1 OR rank <= $12::bigint))) AS samples
+              OR (NOT annotation AND (rank = 1 OR rank <= $15::bigint))) AS samples
     FROM ranked
     GROUP BY annotation, key
 ), displayed AS (
     SELECT e.alert_id, e.integration_id, e.fingerprint, e.episode, e.labels, e.annotations, e.generator_url,
            e.starts_at, e.ended_at, e.firing, o.pos
-    FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT $15) o ON o.alert_id = e.alert_id
+    FROM eligible e JOIN (SELECT alert_id, pos FROM ordered ORDER BY pos LIMIT $18) o ON o.alert_id = e.alert_id
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
@@ -410,6 +477,9 @@ type GetProfileAlertsParams struct {
 	ShowResolved         bool
 	OrgID                int64
 	AlertGroupID         int64
+	PreviewResolvedFrom  int64
+	PreviewResolvedIds   []int64
+	PreviewAt            pgtype.Timestamptz
 	AllowedKeys          []string
 	ExcludedKeys         []string
 	InstanceLabels       []string
@@ -440,6 +510,9 @@ func (q *Queries) GetProfileAlerts(ctx context.Context, arg GetProfileAlertsPara
 		arg.ShowResolved,
 		arg.OrgID,
 		arg.AlertGroupID,
+		arg.PreviewResolvedFrom,
+		arg.PreviewResolvedIds,
+		arg.PreviewAt,
 		arg.AllowedKeys,
 		arg.ExcludedKeys,
 		arg.InstanceLabels,
@@ -1054,22 +1127,121 @@ func (q *Queries) ListLegacyThreadAlerts(ctx context.Context, arg ListLegacyThre
 	return items, nil
 }
 
+const listPreviewAlerts = `-- name: ListPreviewAlerts :many
+WITH latest AS (
+    SELECT DISTINCT ON (m.alert_id) m.id, m.alert_id, m.state, m.starts_at
+    FROM alert_group_alerts m
+    WHERE m.org_id = $1 AND m.alert_group_id = $2
+    ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.id, l.alert_id, l.starts_at,
+           CASE WHEN $4::bigint > 0 THEN l.alert_id < $4
+                WHEN $5::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest($5::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
+), sample AS (
+    SELECT s.id, s.alert_id, s.firing, s.starts_at
+    FROM selected s
+    ORDER BY CASE WHEN $3::boolean THEN s.alert_id END, s.firing DESC, s.starts_at DESC, s.id DESC
+    LIMIT $6
+)
+SELECT s.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels,
+       m.annotations, a.generator_url, s.starts_at, m.ended_at, s.firing::boolean AS firing
+FROM sample s
+JOIN alert_group_alerts m ON m.org_id = $1 AND m.alert_group_id = $2 AND m.id = s.id
+JOIN alerts a ON a.org_id = $1 AND a.id = s.alert_id
+JOIN integrations i ON i.org_id = $1 AND i.id = a.integration_id
+ORDER BY CASE WHEN $3::boolean THEN s.alert_id END, s.firing DESC, s.starts_at DESC, s.id DESC
+`
+
+type ListPreviewAlertsParams struct {
+	OrgID               int64
+	AlertGroupID        int64
+	SourceOrder         bool
+	PreviewResolvedFrom int64
+	PreviewResolvedIds  []int64
+	Lim                 int32
+}
+
+type ListPreviewAlertsRow struct {
+	AlertID       int64
+	Episode       int64
+	IntegrationID string
+	Fingerprint   string
+	Labels        []byte
+	Annotations   []byte
+	GeneratorUrl  pgtype.Text
+	StartsAt      time.Time
+	EndedAt       pgtype.Timestamptz
+	Firing        bool
+}
+
+// ListPreviewAlerts reads a bounded prefix for explicit resizing (source_order) or
+// the C-12 sample for links and notices after a membership change. Apply the same
+// selection to the full aggregates and link owners below. A positive boundary means
+// a suffix, a non-NULL array an exact set (including empty). Zero and NULL together
+// keep the stored state, including for every ordinary render.
+func (q *Queries) ListPreviewAlerts(ctx context.Context, arg ListPreviewAlertsParams) ([]ListPreviewAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listPreviewAlerts,
+		arg.OrgID,
+		arg.AlertGroupID,
+		arg.SourceOrder,
+		arg.PreviewResolvedFrom,
+		arg.PreviewResolvedIds,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListPreviewAlertsRow{}
+	for rows.Next() {
+		var i ListPreviewAlertsRow
+		if err := rows.Scan(
+			&i.AlertID,
+			&i.Episode,
+			&i.IntegrationID,
+			&i.Fingerprint,
+			&i.Labels,
+			&i.Annotations,
+			&i.GeneratorUrl,
+			&i.StartsAt,
+			&i.EndedAt,
+			&i.Firing,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProfileLinkOwners = `-- name: ListProfileLinkOwners :many
 WITH latest AS (
     SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.id
     FROM alert_group_alerts m
     WHERE m.org_id = $1 AND m.alert_group_id = $2
     ORDER BY m.alert_id, m.episode DESC
+), selected AS (
+    SELECT l.id, l.alert_id, l.episode, l.starts_at,
+           CASE WHEN $3::bigint > 0 THEN l.alert_id < $3
+                WHEN $4::bigint[] IS NULL THEN l.state = 'firing'
+                ELSE l.alert_id NOT IN (SELECT unnest($4::bigint[])) END AS firing
+    FROM latest l
+    WHERE l.state IN ('firing', 'resolved')
 ), first_match AS (
-    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode,
-           m.state = 'firing' AS firing, m.starts_at, m.id
-    FROM latest m
+    SELECT DISTINCT ON (l.key, l.value) l.key, m.alert_id, m.episode, m.firing, m.starts_at, m.id
+    FROM selected m
     JOIN alerts a ON a.org_id = $1 AND a.id = m.alert_id
     CROSS JOIN LATERAL jsonb_each_text(a.labels) AS l(key, value)
-    JOIN jsonb_to_recordset($3::jsonb) AS p(key text, value text)
+    JOIN jsonb_to_recordset($5::jsonb) AS p(key text, value text)
       ON p.key = l.key AND p.value = l.value
-    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $4::boolean)
-    ORDER BY l.key, l.value, m.state = 'firing' DESC, m.starts_at DESC, m.id DESC
+    WHERE m.firing OR $6::boolean
+    ORDER BY l.key, l.value, m.firing DESC, m.starts_at DESC, m.id DESC
 ), owners AS (
     SELECT f.alert_id, f.episode, f.firing, f.starts_at, f.id, array_agg(f.key)::text[] AS keys
     FROM first_match f
@@ -1081,10 +1253,12 @@ ORDER BY o.firing DESC, o.starts_at DESC, o.id DESC
 `
 
 type ListProfileLinkOwnersParams struct {
-	OrgID        int64
-	AlertGroupID int64
-	Pairs        []byte
-	ShowResolved bool
+	OrgID               int64
+	AlertGroupID        int64
+	PreviewResolvedFrom int64
+	PreviewResolvedIds  []int64
+	Pairs               []byte
+	ShowResolved        bool
 }
 
 type ListProfileLinkOwnersRow struct {
@@ -1102,6 +1276,8 @@ func (q *Queries) ListProfileLinkOwners(ctx context.Context, arg ListProfileLink
 	rows, err := q.db.Query(ctx, listProfileLinkOwners,
 		arg.OrgID,
 		arg.AlertGroupID,
+		arg.PreviewResolvedFrom,
+		arg.PreviewResolvedIds,
 		arg.Pairs,
 		arg.ShowResolved,
 	)

@@ -76,3 +76,17 @@ func measuredPost(p post) messages.ProfilePayload {
 	}
 	return payload
 }
+
+// SimulationPayload measures the same Quiet post or reply as the worker,
+// with an inert parent reference and no Connection callback.
+func SimulationPayload(version, publicURL, channel string) func(messages.ProfilePreview) messages.ProfilePayload {
+	l := previewLook(version, publicURL)
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		wire := profilePost(p.Message, l, nil)
+		wire.ChannelID = channel
+		if p.Message.Kind == messages.KindReply {
+			wire.RootID = "preview"
+		}
+		return measuredPost(wire)
+	}
+}

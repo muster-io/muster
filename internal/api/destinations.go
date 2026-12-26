@@ -315,6 +315,12 @@ func (s *Server) TestDestination(ctx context.Context, req gen.TestDestinationReq
 	}
 	var source destinations.Source
 	if input.ProfileDraft.Channel != "" {
+		if input.ProfileDraft.Source != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/profile_draft/source", fieldInvalidFormat, "This source is for previews only.")
+		}
+		if input.ProfileDraft.Simulation != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/profile_draft/simulation", fieldInvalidFormat, "Simulation is for previews only.")
+		}
 		if b.MessageLayout.IsSpecified() || b.RouteId.IsSpecified() {
 			return nil, fieldProblem(http.StatusBadRequest, "/profile_draft", fieldInvalidFormat, "Omit the outer message_layout and route_id for a draft.")
 		}

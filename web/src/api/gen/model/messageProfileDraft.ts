@@ -4,9 +4,11 @@
  */
 import type { Language } from './language';
 import type { LifecycleEvent } from './lifecycleEvent';
+import type { MessagePreviewSource } from './messagePreviewSource';
 import type { MessageProfileDocument } from './messageProfileDocument';
 import type { MessageProfileDraftChannel } from './messageProfileDraftChannel';
 import type { MessageProfileDraftThread } from './messageProfileDraftThread';
+import type { PreviewSimulation } from './previewSimulation';
 import type { ProfileChannels } from './profileChannels';
 import type { ProfileOverride } from './profileOverride';
 import type { PublicId } from './publicId';
@@ -16,7 +18,11 @@ import type { PublicId } from './publicId';
  * Explicit draft thread and profile_channels replace the corresponding document fields.
  * A draft based on a saved profile with changed common blocks must include its profile_etag.
  * A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
- * values returned by the individual reads. Omit event and republication to preview the Root message.
+ * values returned by the individual reads.
+ * For an explicit preview choose source and optionally simulation. Omit the legacy selectors
+ * alert_group_id, stored_snapshot_id, event, timeline_entry_id and republication in this case.
+ * Otherwise omit both source and simulation. The original selectors choose a single result,
+ * the Root message by default or the reply for event or republication.
  * A Thread inherits the Alerts settings. Its optional placement and links_enabled override
  * how the selected Links appear without changing which Link rules are selected.
  */
@@ -32,6 +38,8 @@ export interface MessageProfileDraft {
   route_override?: ProfileOverride;
   route_channels?: ProfileChannels;
   language?: Language;
+  source?: MessagePreviewSource;
+  simulation?: PreviewSimulation;
   alert_group_id?: PublicId;
   stored_snapshot_id?: PublicId;
   destination_id?: PublicId;

@@ -545,3 +545,136 @@ func (f *fakeProfiles) CheckDraft(_ context.Context, a messageprofiles.DraftAcce
 	f.access = &a
 	return f.writeErr
 }
+
+func TestSimulationPermissionsBeforeReads(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	profiles, render := &fakeProfiles{}, &fakeTemplates{}
+	x.srv.messageProfiles, x.srv.templates = profiles, render
+	const body = `{"channel":"telegram","source":{"alert_group_id":"AG0000000000AA"},
+		"profile_id":"MP0000000000AA","route_id":"RT0000000000AA","destination_id":"DS0000000000AA",
+		"route_channels":{"bridge":{"blocks":[{"id":"MB0000000000AB","kind":"links","settings":{"rules":["KRAAAAAAAAAAAA"]}}]}}}`
+	all := []auth.Permission{"templates:preview", "alerts:read", "alert-groups:read", "routes:read",
+		"message-profiles:read", "destinations:read", "link-rules:read"}
+	for _, token := range []string{fullToken, serviceToken} {
+		for i, skipped := range all {
+			tokens.idents[token].Permissions = append(append([]auth.Permission{}, all[:i]...), all[i+1:]...)
+			a := x.as(t, token, http.MethodPost, draftPreviewURL, body)
+			if a.status != http.StatusForbidden || !strings.Contains(string(a.body), string(skipped)) ||
+				strings.Contains(string(a.body), "0000000000AA") || profiles.reads != 0 || len(render.profiles) != 0 {
+				t.Fatalf("missing %s: %d %s", skipped, a.status, a.body)
+			}
+		}
+	}
+}
+
+const simulationJSON = `"source":{"alertmanager":{"groupKey":"sample","status":"firing","alerts":[
+	{"status":"firing","labels":{"pod":"a"},"annotations":{"summary":"up"},"startsAt":"2026-10-12T03:00:00Z","endsAt":"0001-01-01T00:00:00Z"}]}}`
+
+func TestSimulationProblems(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &fakeTemplates{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "alert-groups:read", "alerts:read", "destinations:read"}
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DS0000000000AA", Type: destinations.TypeBridge, Version: 2}}}
+	post := func(fields string) answer {
+		return x.as(t, fullToken, http.MethodPost, draftPreviewURL, strings.TrimSuffix(minimalDraft, "}")+","+fields+"}")
+	}
+	const example = `"source":{"example":"single_alert"}`
+	const prefix = "/source/alertmanager/alerts/0/"
+	for _, c := range []struct {
+		fields string
+		status int
+		path   string
+	}{
+		{`"source":{}`, 400, "/source"},
+		{`"source":{"example":"single_alert","alert_group_id":"AG0000000000AA"}`, 400, "/source"},
+		{`"simulation":{}`, 422, "/simulation"},
+		{example + `,"alert_group_id":"AG0000000000AA"`, 422, "/alert_group_id"},
+		{example + `,"stored_snapshot_id":"SS0000000000AA"`, 422, "/stored_snapshot_id"},
+		{example + `,"event":"reminder"`, 422, "/event"},
+		{example + `,"timeline_entry_id":"TE0000000000AA"`, 422, "/timeline_entry_id"},
+		{example + `,"republication":false`, 422, "/republication"},
+		{example + `,"simulation":{"resolved_indices":[],"resolved_count":0}`, 422, "/simulation/resolved_indices"},
+		{example + `,"simulation":{"alert_count":1001}`, 400, "/simulation/alert_count"},
+		{example + `,"destination_id":"DS0000000000AA"`, 422, "/destination_id"},
+		{example + `,"destination_id":"DS0000000000AA","destination_etag":"\"1\""`, 412, ""},
+		{`"source":{"alertmanager":{"groupKey":"a","status":"firing","alerts":[]}}`, 422, "/source/alertmanager/alerts"},
+		{strings.Replace(simulationJSON, `"sample"`, `""`, 1), 422, "/source/alertmanager/groupKey"},
+		{strings.Replace(simulationJSON, `"pod":"a"`, "", 1), 422, prefix + "labels"},
+		{strings.Replace(simulationJSON, `"pod"`, `" "`, 1), 422, prefix + "labels/"},
+		{strings.Replace(simulationJSON, `"pod":"a"`, `"pod":false`, 1), 400, prefix + "labels"},
+		{strings.Replace(simulationJSON, `"summary"`, `""`, 1), 422, prefix + "annotations/"},
+		{strings.Replace(simulationJSON, `"up"`, "123", 1), 400, prefix + "annotations"},
+		{strings.Replace(simulationJSON, `"alerts"`, `"groupLabels":{" ":"x"},"alerts"`, 1), 422, "/source/alertmanager/groupLabels/"},
+		{strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", "0001-01-01T00:00:00Z", 1), 422, prefix + "startsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "bad", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2025-01-01T00:00:00Z", 1), 422, prefix + "endsAt"},
+		{strings.ReplaceAll(simulationJSON, "firing", "resolved"), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, `"up"`, `"`+strings.Repeat("x", 1<<20)+`"`, 1), 413, ""},
+	} {
+		a := post(c.fields)
+		if a.status != c.status || !strings.Contains(string(a.body), c.path) || len(f.profiles) != 0 {
+			t.Errorf("want %d at %s: %d %s", c.status, c.path, a.status, a.body)
+		}
+	}
+	f.profileErr = messages.ErrDetailsRemoved
+	if a := post(`"source":{"alert_group_id":"AG0000000000AA"}`); a.status != 422 || !strings.Contains(string(a.body), "/source/alert_group_id") {
+		t.Fatalf("expired: %d %s", a.status, a.body)
+	}
+	f.profileErr = messages.ErrNotFound
+	if a := post(`"source":{"alert_group_id":"AG0000000000AA"}`); a.status != 404 || strings.Contains(string(a.body), "AG0000000000AA") {
+		t.Fatalf("foreign: %d %s", a.status, a.body)
+	}
+}
+
+type simulationRenderer struct{ fakeTemplates }
+
+func (f *simulationRenderer) PreviewProfile(_ context.Context, in messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, in)
+	s := in.Simulation
+	const text = "sample https://example.org/?secret=never-show"
+	head := &messages.HeaderBlock{Text: text, Emoji: "🟢", Color: "#009900", Status: "firing", URL: "https://example.org"}
+	part := messages.ProfileBlock{ID: "MB0000000000AA", Kind: "heading", Header: head}
+	root := messages.ProfilePreview{Sample: "alertmanager", State: &messages.PreviewState{Status: s.Status, Language: "en", Firing: 1, StartedAt: s.Webhook.Alerts[0].StartsAt},
+		Output: text, Sections: []messages.ProfileSection{{ID: part.ID, Block: part, Output: text, Status: "rendered"}},
+		Message: messages.Message{Kind: messages.KindRoot, Language: "en", Blocks: []messages.ProfileBlock{part}}}
+	root.Budget = messages.MeasureProfile(in.Format, in.BridgeLimit, in.NativePayload(root))
+	reply := messages.ProfilePreview{ThreadEvent: &messages.ThreadPresentation{Kind: s.Event, Notice: text},
+		Sections: []messages.ProfileSection{{ID: part.ID, Status: "hidden"}},
+		Message:  messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "thread_event", Text: text}}}}
+	reply.Budget = messages.MeasureProfile(in.Format, in.BridgeLimit, in.NativePayload(reply))
+	root.Reply = &reply
+	return root, nil
+}
+
+func TestSimulationPayloadAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &simulationRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	for i, channel := range []string{"telegram", "bridge", "slack", "mattermost"} {
+		body := strings.TrimSuffix(strings.Replace(minimalDraft, "telegram", channel, 1), "}") + "," + simulationJSON +
+			`,"simulation":{"status":"firing","resolved_indices":[],"event":"reminder"}}`
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusOK || len(f.profiles) != i+1 || strings.Contains(string(a.body), "never-show") {
+			t.Fatalf("%s: %d %s", channel, a.status, a.body)
+		}
+		in := f.profiles[i]
+		if in.Test || in.Event != "" || in.Simulation.ResolvedIndices == nil || in.Simulation.Webhook.Alerts[0].Labels["pod"] != "a" {
+			t.Fatalf("wrong input %+v", in)
+		}
+		root := a.json(t)
+		reply := root["reply"].(map[string]any)
+		if root["sample"] != "alertmanager" || root["state"].(map[string]any)["firing_count"] != float64(1) ||
+			root["thread_event"] != nil || reply["thread_event"].(map[string]any)["kind"] != "reminder" {
+			t.Fatalf("wrong result %s", a.body)
+		}
+		for _, result := range []map[string]any{root, reply} {
+			tech := result["technical"].(map[string]any)
+			if tech["assumed_limits"] != (channel == "bridge") || len(tech["payload"].(map[string]any)) == 0 ||
+				result["budget"].(map[string]any)["basis"] != "payload" || result["diagnostics"] == nil {
+				t.Fatalf("bad payload %s", a.body)
+			}
+		}
+	}
+}
