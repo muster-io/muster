@@ -33,11 +33,16 @@ func maskPreview(value any, parent string) any {
 	case map[string]any:
 		for name, child := range v {
 			key := previewKey(name)
+			// Display maps use Label, Annotation and field names as keys.
+			// Keep those keys, even code or label:rotation_token, and mask
+			// the display strings just like other rendered content.
+			if display, ok := child.(map[string]any); ok && parent == "settings" && (key == "aliases" || key == "captions" || key == "icons") {
+				for field, text := range display {
+					display[field] = maskPreview(text, "")
+				}
+				continue
+			}
 			switch {
-			case parent == "aliases":
-				// Alias keys are user-defined Label and Annotation names,
-				// including code or session. Only the values are display text.
-				v[name] = maskPreview(child, key)
 			case key == "value" && (parent == "elements" || parent == "options" || parent == "initialoption"),
 				key == "id" && parent == "actions", key == "data" && parent == "buttons",
 				key == "integration", key == "context", key == "actionid", key == "callbackdata",

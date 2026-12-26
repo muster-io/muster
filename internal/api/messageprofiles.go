@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -923,6 +924,17 @@ func previewSimulation(b *gen.MessageProfileDraft) (*messages.Simulation, error)
 		}
 		return nil, nil
 	}
+	// The schema sees the last repeated JSON member. encoding/json can
+	// merge several source objects, so enforce one choice after decoding.
+	choices := 0
+	for _, set := range []bool{b.Source.Example != nil, b.Source.AlertGroupId != nil, b.Source.Alertmanager != nil} {
+		if set {
+			choices++
+		}
+	}
+	if choices != 1 {
+		return nil, fieldProblem(http.StatusBadRequest, "/source", fieldInvalidFormat, "Choose exactly one preview source.")
+	}
 	for _, selector := range []struct {
 		path string
 		set  bool
@@ -953,6 +965,10 @@ func previewSimulation(b *gen.MessageProfileDraft) (*messages.Simulation, error)
 	}
 	return in, nil
 }
+
+// endsAt is a string in the shared webhook schema. time.Parse alone also
+// accepts single-digit hours, comma fractions and out-of-range offsets.
+var previewEndTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
 
 // Use the generated webhook types and the shared template data. Ingestion,
 // routing and Stored Snapshots are deliberately absent from this path.
@@ -1006,7 +1022,8 @@ func previewWebhook(w *gen.AlertmanagerWebhook) (*templates.Data, error) {
 		if a.EndsAt != nil {
 			var err error
 			end, err = time.Parse(time.RFC3339, *a.EndsAt)
-			if err != nil || end.Before(a.StartsAt) && (a.Status != "firing" || !end.IsZero()) {
+			if err != nil || !previewEndTime.MatchString(*a.EndsAt) ||
+				end.Before(a.StartsAt) && (a.Status != "firing" || !end.IsZero()) {
 				return nil, invalid(path+"endsAt", "Supply an RFC 3339 timestamp at or after startsAt, or a zero end for a firing Alert.")
 			}
 		}

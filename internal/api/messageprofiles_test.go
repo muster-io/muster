@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
@@ -588,6 +589,9 @@ func TestSimulationProblems(t *testing.T) {
 		path   string
 	}{
 		{`"source":{}`, 400, "/source"},
+		{example + "," + simulationJSON, 400, "/source"},
+		{simulationJSON + "," + example, 400, "/source"},
+		{example + `,"source":{"alert_group_id":"AG0000000000AA"}`, 400, "/source"},
 		{`"source":{"example":"single_alert","alert_group_id":"AG0000000000AA"}`, 400, "/source"},
 		{`"simulation":{}`, 422, "/simulation"},
 		{example + `,"alert_group_id":"AG0000000000AA"`, 422, "/alert_group_id"},
@@ -609,12 +613,20 @@ func TestSimulationProblems(t *testing.T) {
 		{strings.Replace(simulationJSON, `"alerts"`, `"groupLabels":{" ":"x"},"alerts"`, 1), 422, "/source/alertmanager/groupLabels/"},
 		{strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", "0001-01-01T00:00:00Z", 1), 422, prefix + "startsAt"},
 		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "bad", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T4:00:00Z", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00,1Z", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00-24:00", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00-00:60", 1), 422, prefix + "endsAt"},
 		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2025-01-01T00:00:00Z", 1), 422, prefix + "endsAt"},
 		{strings.ReplaceAll(simulationJSON, "firing", "resolved"), 422, prefix + "endsAt"},
 		{strings.Replace(simulationJSON, `"up"`, `"`+strings.Repeat("x", 1<<20)+`"`, 1), 413, ""},
 	} {
 		a := post(c.fields)
-		if a.status != c.status || !strings.Contains(string(a.body), c.path) || len(f.profiles) != 0 {
+		want := c.path
+		if want == "/source" || want == prefix+"endsAt" {
+			want = `"pointer":"` + want + `"`
+		}
+		if a.status != c.status || !strings.Contains(string(a.body), want) || len(f.profiles) != 0 {
 			t.Errorf("want %d at %s: %d %s", c.status, c.path, a.status, a.body)
 		}
 	}
@@ -693,6 +705,30 @@ func TestSimulationPayloadAPI(t *testing.T) {
 				result["budget"].(map[string]any)["basis"] != "payload" || result["diagnostics"] == nil {
 				t.Fatalf("bad payload %s", a.body)
 			}
+		}
+	}
+}
+
+func TestSimulationWebhookEndTimes(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &simulationRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	for i, tc := range []struct {
+		end  string
+		want time.Time
+	}{
+		{"0001-01-01T00:00:00Z", time.Time{}},
+		{"2026-10-12T09:15:00.123400+05:30", time.Date(2026, 10, 12, 3, 45, 0, 123400000, time.UTC)},
+	} {
+		source := strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", tc.end, 1)
+		body := strings.TrimSuffix(minimalDraft, "}") + "," + source + `,"simulation":{"status":"firing","event":"reminder"}}`
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusOK || len(f.profiles) != i+1 {
+			t.Fatalf("valid endsAt %s: %d %s", tc.end, a.status, a.body)
+		}
+		if got := f.profiles[i].Simulation.Webhook.Alerts[0].EndsAt; got != tc.want {
+			t.Fatalf("endsAt %s: got %v, want %v", tc.end, got, tc.want)
 		}
 	}
 }

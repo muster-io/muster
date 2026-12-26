@@ -70,7 +70,12 @@ func TestPreviewText(t *testing.T) {
 
 func TestPreviewKeepsOrdinaryTextAndAliases(t *testing.T) {
 	input := []byte(`{
-		"settings":{"aliases":{"code":"Status","action":"Action type","token":"Access kind"},"text":"Basic checks failed"},
+		"settings":{
+			"aliases":{"code":"Status","action":"Action type","token":"Access kind"},
+			"captions":{"label:rotation_token":"Rotation","label:session":"session ?token=hidden-value"},
+			"icons":{"label:rotation_token":"↻","label:session":"icon ?token=hidden-value"},
+			"text":"Basic checks failed"
+		},
 		"headers":{"Authorization":"Basic hidden-value","Proxy-Authorization":"Bearer hidden-value"},
 		"event":{"type":"account_link","code":"hidden-value","token":"hidden-value"},
 		"body":"Basic YWJjOmRlZg==",
@@ -88,6 +93,7 @@ func TestPreviewKeepsOrdinaryTextAndAliases(t *testing.T) {
 		t.Fatalf("service credentials survived: %s", encoded)
 	}
 	for _, text := range []string{`"code":"Status"`, `"action":"Action type"`, `"token":"Access kind"`,
+		`"label:rotation_token":"Rotation"`, `"label:rotation_token":"↻"`, "session ?token=[redacted]", "icon ?token=[redacted]",
 		`"layout":null`, "Basic checks failed", "account_link"} {
 		if !strings.Contains(string(encoded), text) {
 			t.Fatalf("lost %s: %s", text, encoded)
