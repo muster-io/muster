@@ -139,6 +139,7 @@ for (const language of ["en", "ru"] as const) {
 
       await page.setViewportSize({ width: 360, height: 740 });
       await previewTab(page).click();
+      await page.locator("#profile-language").selectOption(language);
       await source.selectOption("mixed_statuses");
       await source.selectOption("single_alert");
       await source.selectOption("mixed_statuses");
@@ -153,13 +154,19 @@ for (const language of ["en", "ru"] as const) {
       await expect(toggle).toHaveAttribute("aria-expanded", "false");
       await page.locator("#preview-event").selectOption("reminder");
       const reply = page.getByTestId("profile-reply");
-      await expect(reply).toContainText(ru ? "Напоминание" : "Reminder");
-      await expect(reply.getByTestId("thread-output")).toBeVisible();
+      const output = reply.getByTestId("thread-output");
+      await expect(output).toContainText(
+        ru
+          ? "Напоминание: Alex, вы ещё работаете над этим?"
+          : "Reminder: Alex, are you still on it?",
+      );
       await expect(root).toBeHidden();
       expect(latest()).toMatchObject({
         source: { example: "mixed_statuses" },
         simulation: { status: "acknowledged", event: "reminder" },
       });
+      await output.evaluate((node) => node.scrollIntoView({ block: "center" }));
+      await expect(output).toBeInViewport({ ratio: 1 });
       await expectNoHorizontalScroll(page);
       await shot(page, "interactive-reply-" + language);
 

@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
+import { useGetDestination } from "../api/gen/endpoints/destinations/destinations";
 import {
   getGetMessageProfileQueryKey,
   getListMessageProfilesQueryKey,
@@ -20,6 +21,7 @@ import {
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
+import { applyHint } from "../lib/live";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
 import { alertGroup } from "../test/fixtures/alert-groups";
 import { mattermostDestination } from "../test/fixtures/destinations";
@@ -74,8 +76,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function DestinationRead() {
+  const query = useGetDestination(opsTarget.id, { query: { retry: false } });
+  if (!query.data || query.data.type === "webhook") return null;
+  return <DestinationProfilePreview destination={query.data} dirty readError={query.error} />;
+}
+
 interface Options {
-  destination?: boolean;
+  destination?: boolean | "live";
   route?: Route;
   profile?: MessageProfile;
   directId?: string;
@@ -138,6 +146,7 @@ async function show({
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => {
+        if (destination === "live") return <DestinationRead />;
         if (destination && route) {
           const target = mattermostDestination({ routes: [{ id: route.id, name: route.name }] });
           return <DestinationProfilePreview destination={target} dirty />;
@@ -1965,3 +1974,262 @@ test("an earlier actor's pending real sample cannot enter the new session", asyn
   await expect.element(page.getByText("Earlier actor only")).not.toBeInTheDocument();
   expect(writes()).toEqual([]);
 });
+
+test.each(["common", "channel"])(
+  "Profile only keeps additions to the Route %s layer editable by ID",
+  async (layer) => {
+    await show({ route: opsRoute, permissions: testers });
+    await page.getByLabelText("Preview mode").selectOptions("profile");
+    await page.getByLabelText("Settings layer").selectOptions(layer);
+    await previewSource().selectOptions("single_alert");
+    const add = tree().getByLabelText("Add block");
+    const block = tree().getByRole("button", { name: "Custom text", exact: true });
+    await add.selectOptions("custom_text");
+    await expect.element(block).toHaveAttribute("aria-pressed", "true");
+    const removed = block.element().getAttribute("data-block");
+    await property("Text").fill("Temporary");
+    await page.getByRole("button", { name: "Remove block" }).click();
+    await expect.element(block).not.toBeInTheDocument();
+    await expect.element(save()).toBeDisabled();
+
+    await add.selectOptions("custom_text");
+    await expect.element(block).toHaveAttribute("aria-pressed", "true");
+    const id = block.element().getAttribute("data-block");
+    expect(id).toMatch(/^MB/);
+    expect(id).not.toBe(removed);
+    await alertsButton().click();
+    await block.click();
+    await property("Text").fill("Only here");
+    await expect.element(page.getByTestId("block-properties")).toMatchTextContent(id ?? "");
+    await expect.poll(latest).toMatchObject({ source: { example: "single_alert" } });
+    await expect.element(output()).toBeVisible();
+    expect(latest()).not.toHaveProperty("route_id");
+    expect(latest()).not.toHaveProperty("route_override");
+    expect(latest()).not.toHaveProperty("route_channels");
+    expect(latest()).toMatchObject({ document: operations.document });
+    await expect.element(property("Text")).toHaveValue("Only here");
+    await save().click();
+    await expect.poll(() => writes().length).toBe(1);
+    const local = { blocks: [{ id, kind: "custom_text", settings: { text: "Only here" } }] };
+    expect(writes()[0]).toMatchObject({
+      path: routeUrl,
+      method: "PUT",
+      body: {
+        message_profile:
+          layer === "common"
+            ? { route_override: local }
+            : { route_channels: { mattermost: local } },
+      },
+    });
+  },
+);
+
+test.each([
+  { layer: "common", when: "during" },
+  { layer: "channel", when: "during" },
+  { layer: "common", when: "after" },
+  { layer: "channel", when: "after" },
+])(
+  "Profile only switched $when the Route PUT keeps the $layer field error",
+  async ({ layer, when }) => {
+    const put = delayedReply();
+    await show({
+      route: opsRoute,
+      permissions: testers,
+      respond: (_path, method) => (method === "PUT" ? put.response : undefined),
+    });
+    const mode = page.getByLabelText("Preview mode");
+    const settings = page.getByLabelText("Settings layer");
+    const channel = page.getByLabelText("Channel", { exact: true });
+    await tree().getByRole("button", { name: "Common Labels" }).click();
+    await property("Block caption").fill("Common edit");
+    await settings.selectOptions("channel");
+    await channel.selectOptions("telegram");
+    await property("Block caption").fill("Channel edit");
+    await channel.selectOptions("mattermost");
+    await alertsButton().click();
+    await save().click();
+    await expect.poll(() => writes().length).toBe(1);
+    expect(writes()[0]?.body).toMatchObject({
+      message_profile: {
+        route_override: { changes: [{ id: commonLabels, settings: { caption: "Common edit" } }] },
+        route_channels: {
+          telegram: { changes: [{ id: commonLabels, settings: { caption: "Channel edit" } }] },
+        },
+      },
+    });
+    if (when === "during") await mode.selectOptions("profile");
+    const path = layer === "common" ? "route_override" : "route_channels/telegram";
+    const pointer = "/message_profile/" + path + "/changes/0/settings/caption";
+    put.finish(reply(422, problem(422, { errors: [{ pointer, code: "invalid_format" }] })));
+    await expect.element(page.getByText(pointer)).toBeVisible();
+    if (when === "after") await mode.selectOptions("profile");
+    await page.getByRole("button", { name: "Check Common Labels" }).click();
+    await expect.element(mode).toHaveValue("profile");
+    await expect.element(settings).toHaveValue(layer);
+    if (layer === "channel") await expect.element(channel).toHaveValue("telegram");
+    const caption = property("Block caption");
+    await expect.element(caption).toHaveValue(layer === "common" ? "Common edit" : "Channel edit");
+    await expect.element(caption).toHaveAttribute("aria-invalid", "true");
+    await expect.element(caption).toHaveFocus();
+    await expect.element(save()).toBeDisabled();
+    await caption.fill("Corrected");
+    await expect.element(save()).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+  },
+);
+
+const privateBody = {
+  groupKey: "preview",
+  status: "firing",
+  alerts: [
+    { status: "firing", labels: { alertname: "PrivateExample" }, startsAt: "2026-12-21T09:00:00Z" },
+  ],
+};
+const privateInput = JSON.stringify(privateBody);
+const destinationRoute = () => page.getByLabelText("Preview on Route");
+const destinationMode = () => page.getByLabelText("Preview mode");
+const pasted = () => page.getByLabelText("Alertmanager JSON", { exact: true });
+const eventPicker = () => page.getByLabelText("Thread event");
+const previewCalls = () => calls.filter((call) => call.path === preview).length;
+
+async function enterDestinationPreview(mode: string) {
+  await destinationRoute().selectOptions(opsRoute.id);
+  await destinationMode().selectOptions(mode);
+  await previewSource().selectOptions("alertmanager");
+  await pasted().fill(privateInput);
+  await eventPicker().selectOptions("reminder");
+  await expect.poll(latest).toMatchObject({
+    destination_id: opsTarget.id,
+    source: { alertmanager: privateBody },
+    simulation: { event: "reminder" },
+  });
+  await expect.element(output()).toBeVisible();
+}
+
+test.each(["route", "profile"])(
+  "a live Route unlink stops a pending Destination preview in %s mode and keeps its input",
+  async (mode) => {
+    const late = delayedReply();
+    let pending = false;
+    let current = opsRoute;
+    const { client } = await show({
+      destination: true,
+      route: opsRoute,
+      permissions: testers,
+      respond: (path) => {
+        if (path === routeUrl) return reply(200, current);
+        if (pending && path === preview) return late.response;
+        return undefined;
+      },
+    });
+    await enterDestinationPreview(mode);
+    pending = true;
+    await page.getByLabelText("Alert Group status").selectOptions("acknowledged");
+    await expect.poll(latest).toMatchObject({ simulation: { status: "acknowledged" } });
+    const before = previewCalls();
+    current = { ...opsRoute, etag: '"2"', destinations: [], destination_ids: [] };
+    applyHint(client, { type: "route", id: opsRoute.id });
+    await expect.element(page.getByRole("alert")).toMatchTextContent("no longer sends here");
+    pending = false;
+    late.finish(reply(200, profilePreview("Detached response")));
+    await late.response;
+    await expect.poll(() => client.isFetching()).toBe(0);
+    await expect.element(output()).not.toBeInTheDocument();
+    await expect.element(page.getByText("Detached response")).not.toBeInTheDocument();
+    expect(previewCalls()).toBe(before);
+    current = { ...opsRoute, etag: '"3"' };
+    applyHint(client, { type: "route", id: opsRoute.id });
+    await expect.element(output()).toMatchTextContent("HighErrorRate");
+    await expect.element(destinationMode()).toHaveValue(mode);
+    await expect.element(pasted()).toHaveValue(privateInput);
+    await expect.element(eventPicker()).toHaveValue("reminder");
+    await expect.element(page.getByLabelText("Alert Group status")).toHaveValue("acknowledged");
+    expect(previewCalls()).toBe(before + 1);
+    if (mode === "route") expect(latest()).toMatchObject({ route_etag: '"3"' });
+    else expect(latest()).not.toHaveProperty("route_id");
+    expect(writes()).toEqual([]);
+  },
+);
+
+test("a transient Destination read failure pauses preview and preserves the same user's choices", async () => {
+  const target = mattermostDestination({ routes: [{ id: opsRoute.id, name: opsRoute.name }] });
+  let failed = false;
+  const { client } = await show({
+    destination: "live",
+    route: opsRoute,
+    permissions: testers,
+    respond: (path) =>
+      path === targets + "/" + target.id
+        ? failed
+          ? reply(503, problem(503))
+          : reply(200, target)
+        : undefined,
+  });
+  await enterDestinationPreview("profile");
+  const before = previewCalls();
+  failed = true;
+  applyHint(client, { type: "destination", id: target.id });
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expect.element(output()).not.toBeInTheDocument();
+  await expect.element(destinationRoute()).toHaveValue(opsRoute.id);
+  const reads = calls.length;
+  applyHint(client, { type: "route", id: opsRoute.id });
+  await expect.poll(() => client.isFetching()).toBe(0);
+  expect(calls).toHaveLength(reads);
+  expect(previewCalls()).toBe(before);
+  failed = false;
+  applyHint(client, { type: "destination", id: target.id });
+  await expect.element(output()).toBeVisible();
+  await expect.element(destinationRoute()).toHaveValue(opsRoute.id);
+  await expect.element(destinationMode()).toHaveValue("profile");
+  await expect.element(pasted()).toHaveValue(privateInput);
+  await expect.element(eventPicker()).toHaveValue("reminder");
+  expect(latest()).not.toHaveProperty("route_id");
+  expect(previewCalls()).toBe(before + 1);
+  expect(writes()).toEqual([]);
+});
+
+test.each(["actor", "permission", "refusal"])(
+  "a Destination preview clears private inputs on a change of %s",
+  async (change) => {
+    const target = mattermostDestination({ routes: [{ id: opsRoute.id, name: opsRoute.name }] });
+    let refused = false;
+    const { client } = await show({
+      destination: "live",
+      route: opsRoute,
+      permissions: testers,
+      respond: (path) =>
+        path === targets + "/" + target.id
+          ? refused
+            ? reply(403, problem(403))
+            : reply(200, target)
+          : undefined,
+    });
+    await enterDestinationPreview("profile");
+    const before = previewCalls();
+    if (change === "actor") {
+      seedSession(client, SERGEY, "admin", testers);
+    } else if (change === "permission") {
+      seedSession(client, PETR, "admin", readers);
+      await expect.element(destinationRoute()).not.toBeInTheDocument();
+      seedSession(client, PETR, "admin", testers);
+    } else {
+      refused = true;
+      applyHint(client, { type: "destination", id: target.id });
+      await expect.element(destinationRoute()).not.toBeInTheDocument();
+      refused = false;
+      applyHint(client, { type: "destination", id: target.id });
+    }
+    await expect.element(destinationRoute()).toHaveValue("");
+    await expect.element(output()).not.toBeInTheDocument();
+    expect(previewCalls()).toBe(before);
+    await destinationRoute().selectOptions(opsRoute.id);
+    await expect.element(destinationMode()).toHaveValue("route");
+    await expect.element(previewSource()).toHaveValue("single_alert");
+    await previewSource().selectOptions("alertmanager");
+    await expect.element(pasted()).toHaveValue("");
+    await expect.element(eventPicker()).toHaveValue("");
+    expect(writes()).toEqual([]);
+  },
+);

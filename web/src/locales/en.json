@@ -2799,6 +2799,7 @@
     "count": "Resolved Alerts, counting from the end",
     "counts": "Firing · {{firing}}   Resolved · {{resolved}}",
     "destination": "Message profile preview",
+    "detached": "This Route no longer sends here. Choose another Route.",
     "effective": "Effective on Route · {{name}}",
     "end": "Resolved at (UTC)",
     "event": "Thread event",

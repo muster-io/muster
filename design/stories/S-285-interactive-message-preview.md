@@ -17,6 +17,8 @@ files_touched:
   - web/src/components/message-preview-controls.tsx
   - web/src/components/destination-profile-preview.tsx
   - web/src/routes/destinations.$destinationId.tsx
+  - web/src/lib/message-profile-requests.ts
+  - web/src/lib/message-profile-validation.ts
   - web/src/lib/message-preview.ts
   - web/src/lib/message-preview.test.ts
   - web/src/locales/en.json
@@ -55,7 +57,10 @@ issue: 1014
 2. Keep the save target and draft independent of the preview context. On a Destination, choose an
    explicit Route among its references and resolve its assigned profile. Apply the C-44 read and preview
    rights independently of the old test. Keep the original sample, Timeline and C-38 send on their own
-   input path. Never send a simulation through that path.
+   input path. Never send a simulation through that path. Test edits in Route and Route channel
+   layers in Profile only. Resolve a refused field against the submitted PUT even if preview mode
+   changed in the meantime. Verify that a refreshed Route still includes the Destination and pause
+   on failed reads without losing same-user input on a transient error.
 3. Offer the four built-ins, an Alert Group from any Route and unsaved Alertmanager JSON. Check field
    errors, status, UTC times, counts, resolved positions and one supported event. Hide the previous
    result on every revision, including A to B to A, user, access and target changes. Exercise late
@@ -67,7 +72,7 @@ issue: 1014
 
 Use Playwright against `muster dev` in English and Russian at desktop width and 360 px. Check keyboard focus, no page-level horizontal scroll and visible result text.
 
-Open Profile only, select Mixed statuses, switch to Effective on Route and choose a real Alert Group from another Route. Collapse Root message and select Reminder. Paste malformed JSON and verify the inline error and that no send occurs.
+Open Profile only, select Mixed statuses, switch to Effective on Route and choose a real Alert Group from another Route. Collapse Root message and select Reminder. Check the reply text itself in the 360 px viewport in both languages. Paste malformed JSON and verify the inline error and that no send occurs.
 
 **Failure check.** Invalid JSON identifies the field. An expired real example cannot leave another user's result on screen. Changing an input during a request invalidates even a late successful response.
 
@@ -82,6 +87,9 @@ None.
   C-16 panel is mounted only for a user with test permission and handles its own samples. Reuse the Thread labels and keep transient input outside the saved layers.
   The original S-218 editor and the catalogue were checked with the visual editor and viewer Playwright
   scenarios at both widths in English and Russian and the read-only editor component tests.
+- The request helper sends sparse Route sections. Resolve pointers using only the submitted layers
+  in the validator. Capture the same input for both operations because
+  Profile only omits local layers and cannot resolve a field pointer into a Route update.
 - Reuse the visual editor configuration before its first delivery. The visual editor checks the
   exact number of posts containing its own marker across the shared fake messengers. The interactive
   preview needs only a real Alert Group from the other Route, using the registered receiver.

@@ -468,9 +468,11 @@ function DestinationView({ destinationId }: { destinationId: string }) {
                   slackBot={connection?.type === "slack" ? connection.bot_name : null}
                 />
               ) : null}
-              {!query.isError && (
-                <DestinationProfilePreview destination={destination} dirty={dirty} />
-              )}
+              <DestinationProfilePreview
+                destination={destination}
+                dirty={dirty}
+                readError={query.error}
+              />
               {canTest && (
                 <TestAndPreview key={destination.id} destination={destination} dirty={dirty} />
               )}

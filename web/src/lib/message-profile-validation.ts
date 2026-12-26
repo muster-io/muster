@@ -377,9 +377,14 @@ export function draftIssue(draft: EditorDraft, route?: Route, owner: ProfileLaye
   return undefined;
 }
 
+type SubmittedLayers = Pick<
+  MessageProfileDraft,
+  "document" | "thread" | "profile_channels" | "route_override" | "route_channels"
+>;
+
 // Resolve the server's JSON pointer in the submitted layer, never against the
 // reordered preview. Errors elsewhere remain visible in the editor's report.
-export function serverIssue(error: unknown, request: MessageProfileDraft): BlockIssue | undefined {
+export function serverIssue(error: unknown, request: SubmittedLayers): BlockIssue | undefined {
   if (!isApiError(error) || error.status !== 422) return undefined;
   for (const item of error.errors ?? []) {
     const path = item.pointer

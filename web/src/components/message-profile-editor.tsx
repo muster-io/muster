@@ -17,6 +17,7 @@ import { editLayer } from "../lib/message-profile-layers";
 import {
   DestinationChanged,
   type Parents,
+  type SubmittedOrder,
   refreshParents,
   saveOrder,
   useProfileCheck,
@@ -28,6 +29,7 @@ import {
   editorDraft,
   hasOrder,
   rootDraft,
+  routeOrderInput,
   structure,
   threadStyle,
 } from "../lib/message-profile-state";
@@ -276,7 +278,7 @@ function Editor({
   const save = useMutation({
     networkMode: "always",
     retry: false,
-    mutationFn: (signal: AbortSignal) => saveOrder(client, parents, draft, !!base.route, signal),
+    mutationFn: (input: SubmittedOrder) => saveOrder(client, parents, input),
     onSuccess: (updated) => {
       const savedRoute = base.route ? updated.route : undefined;
       setBase({ profile: updated.profile, route: savedRoute });
@@ -290,8 +292,12 @@ function Editor({
     },
   });
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
+  const submitted = save.variables;
+  const layers = submitted?.routeInput?.message_profile;
   const issue =
-    localIssue ?? serverIssue(save.error, request) ?? serverIssue(preview.error, request);
+    localIssue ??
+    (submitted && serverIssue(save.error, { document: submitted.document, ...layers })) ??
+    serverIssue(preview.error, request);
   const effective =
     preview.result ??
     structure(previewRoute ? active : { document: active.document }, previewRoute, sample.channel);
@@ -317,14 +323,21 @@ function Editor({
       !!sample.event !== !!reviewThread)
       ? undefined
       : issue;
-  const block = effective.blocks.find((b) => b.id === selection) ?? effective.blocks[0];
-  const source = effective.sources.find((s) => s.id === block?.id);
-  const selected = block?.id ?? "";
+  // A selected Route block is still editable in Profile only, where it
+  // has no preview values. A preview-only addition remains inspectable.
   const target = editLayer(draft, layer, sample.channel);
+  const selected =
+    target.blocks.some((b) => b.id === selection) ||
+    effective.blocks.some((b) => b.id === selection)
+      ? selection
+      : (target.blocks[0]?.id ?? effective.blocks[0]?.id ?? "");
+  const block = effective.blocks.find((b) => b.id === selected);
+  const source = effective.sources.find((s) => s.id === selected);
   const persisted =
     !base.route && editLayer(editorDraft(base.profile), layer, sample.channel).owns(selected);
   const edited = target.blocks.find((item) => item.id === selected);
-  const editedSource = target.sources.find((item) => item.id === edited?.id);
+  const inspected = edited ?? block;
+  const inspectedSource = (edited && target.sources.find((item) => item.id === selected)) ?? source;
   const update = (next: typeof draft) => {
     if (save.isPending || !editable || held || outdated || next === draft) return;
     save.reset();
@@ -490,7 +503,14 @@ function Editor({
               type="button"
               data-testid="profile-save"
               disabled={!dirty || disabled || !!issue || refused}
-              onClick={() => save.mutate(beginCheck())}
+              onClick={() =>
+                save.mutate({
+                  signal: beginCheck(),
+                  document: draft.document,
+                  routeInput:
+                    base.route && routeOrderInput(base.route, draft.local, draft.channels),
+                })
+              }
             >
               {t("common.save")}
             </Button>
@@ -698,12 +718,12 @@ function Editor({
               }
             />
           ) : (
-            block &&
-            source && (
+            inspected &&
+            inspectedSource && (
               <MessageBlockProperties
                 key={[layer, sample.channel, selected].join("/")}
-                block={edited ?? block}
-                source={editedSource ?? source}
+                block={inspected}
+                source={inspectedSource}
                 preview={block}
                 previewSource={source}
                 layer={layer}

@@ -11,6 +11,7 @@ import { useSession } from "../lib/api";
 import { editorDraft, rootDraft } from "../lib/message-profile-state";
 import {
   needsLinkRules,
+  profileReadData,
   referencesRules,
   useMessageProfilesReady,
   useProfileCatalogue,
@@ -29,6 +30,7 @@ import { NativeSelect, NativeSelectOption } from "./ui/native-select";
 interface Props {
   destination: Exclude<Destination, { type: "webhook" }>;
   dirty: boolean;
+  readError?: unknown;
 }
 
 // The existing Destination test requires separate permission. Its input
@@ -41,10 +43,13 @@ export function DestinationProfilePreview(props: Props) {
   const destinations = useCan("destinations:read");
   const preview = useCan("templates:preview");
   if (!ready || !profiles || !routes || !destinations || !preview) return null;
+  // Keep only transient failures mounted. A refusal or removal, like a
+  // different actor or target, ends this private editing context.
+  if (!profileReadData({ data: props.destination, error: props.readError })) return null;
   return <ChooseRoute key={[session?.user.id, props.destination.id].join("/")} {...props} />;
 }
 
-function ChooseRoute({ destination, dirty }: Props) {
+function ChooseRoute({ destination, dirty, readError }: Props) {
   const { t } = useTranslation();
   const [routeId, setRouteId] = useState("");
   const [effective, setEffective] = useState(true);
@@ -54,8 +59,15 @@ function ChooseRoute({ destination, dirty }: Props) {
   // A Destination can belong to more than one Route. Do not guess a
   // presentation, even if there is only one reference today.
   const id = destination.routes.some((r) => r.id === routeId) ? routeId : "";
-  const read = useGetRoute(id, { query: { enabled: !!id, retry: false } });
-  const route = id && read.isSuccess && !read.isFetching ? read.data : undefined;
+  const read = useGetRoute(id, { query: { enabled: !!id && !readError, retry: false } });
+  // A Route change refreshes getRoute independently of the Destination's
+  // cached references. Gate the parent reads and preview on the current link.
+  const current = !readError && id && read.isSuccess && !read.isFetching ? read.data : undefined;
+  const route = current?.destinations.some(
+    (d) => d.id === destination.id && d.type === destination.type,
+  )
+    ? current
+    : undefined;
   const assignment = route?.message_profile;
   const inherited = !!assignment && !assignment.profile_id;
   const catalogue = useProfileCatalogue(inherited);
@@ -89,7 +101,8 @@ function ChooseRoute({ destination, dirty }: Props) {
         )
       : { channel: destination.type };
   const model = useInteractivePreview(form, root, !!profile && !denied);
-  const error = read.error || (inherited && catalogue.error) || (profileId && parent.error);
+  const error =
+    readError || read.error || (inherited && catalogue.error) || (profileId && parent.error);
 
   return (
     <section
@@ -121,6 +134,8 @@ function ChooseRoute({ destination, dirty }: Props) {
       {id &&
         (error ? (
           <ProfileIssues error={error} />
+        ) : current && !route ? (
+          <p role="alert">{t("messagePreview.detached")}</p>
         ) : route && !assignment ? (
           <p role="status">{t("messageProfiles.unavailable")}</p>
         ) : route && profile ? (
