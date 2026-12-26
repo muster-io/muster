@@ -35,6 +35,7 @@ import type {
   Session,
   TemplatePreviewRequest,
 } from "../api/gen/model";
+import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { draftOf } from "../lib/message-layout";
@@ -160,6 +161,7 @@ async function renderPage(permissions: Permission[] = ["routes:read", "routes:wr
     ended: false,
   };
   queryClient.setQueryData(SESSION_QUERY_KEY, read);
+  queryClient.setQueryData(getGetMeQueryKey(), { message_profiles_ready: true });
   const root = createRootRoute({ component: () => <Outlet /> });
   const editor = createRoute({
     getParentRoute: () => root,
@@ -348,6 +350,27 @@ describe("the page", () => {
       .toBeVisible();
     await expect.element(button("Apply to the Route")).toBeEnabled();
   });
+
+  test.each(["/message_layout/show_labels", "/message_layout/order", "/message_labels"])(
+    "an ambiguous %s points to the profile without discarding the draft",
+    async (pointer) => {
+      await renderPage(["routes:read", "routes:write", "message-profiles:read"]);
+      await alertsInput().fill("15");
+      server.refuse = {
+        status: 422,
+        errors: [{ pointer, code: "ambiguous_message_profile_field" }],
+      };
+      await button("Apply to the Route").click();
+      const failure = page.getByTestId("layout-failure");
+      await expect.element(failure.getByText(en.fieldErrors.ambiguousMessageProfile)).toBeVisible();
+      await expect
+        .element(failure.getByRole("link"))
+        .toHaveAttribute("href", `/routes/${LAYOUT_ROUTE_ID}/message-layout?profile=true`);
+      await i18n.changeLanguage("ru");
+      await expect.element(failure.getByText(ru.fieldErrors.ambiguousMessageProfile)).toBeVisible();
+      await expect.element(alertsInput()).toHaveValue(15);
+    },
+  );
 
   test("shows the server's out_of_range and too_long at their fields", async () => {
     await renderPage();

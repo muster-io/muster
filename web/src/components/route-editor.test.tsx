@@ -124,6 +124,7 @@ interface Server {
   route: Route;
   getStatus: number;
   putStatus: number;
+  errors?: { pointer: string; code: string }[];
   puts: { ifMatch: string | null; body: Record<string, unknown> }[];
 }
 
@@ -160,7 +161,12 @@ beforeEach(async () => {
         });
         return server.putStatus === 200
           ? reply(200, { ...server.route, etag: '"9"' })
-          : reply(server.putStatus, { type: "about:blank", title: "x", status: server.putStatus });
+          : reply(server.putStatus, {
+              type: "about:blank",
+              title: "x",
+              status: server.putStatus,
+              errors: server.errors,
+            });
       }
       return server.getStatus === 200
         ? reply(200, server.route)
@@ -297,6 +303,34 @@ describe("the page of a Route", () => {
     );
     expect(queryClient.getQueryData(key)).toEqual(second);
     expect(queryClient.getQueryData(getGetRouteQueryKey(first.id))).toEqual(server.route);
+  });
+
+  test("an ambiguous label setting explains how to edit the profile and keeps the draft", async () => {
+    server.route = routeOf({ message_profile: { profile_id: null } });
+    server.putStatus = 422;
+    server.errors = [{ pointer: "/message_labels", code: "ambiguous_message_profile_field" }];
+    await renderEditor([
+      "routes:read",
+      "routes:write",
+      "destinations:read",
+      "message-profiles:read",
+    ]);
+    const name = page.getByRole("textbox", { name: "Name", exact: true });
+    await name.fill("Pending name");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect
+      .element(page.getByText(i18n.t("fieldErrors.ambiguousMessageProfile")))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: i18n.t("profileEditor.openRoute") }))
+      .toBeVisible();
+    await i18n.changeLanguage("ru");
+    await expect
+      .element(page.getByText(i18n.t("fieldErrors.ambiguousMessageProfile")))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: i18n.t("routes.fields.name"), exact: true }))
+      .toHaveValue("Pending name");
   });
 
   test("a save sends the version it was read at, with the Destinations and the option as shown", async () => {

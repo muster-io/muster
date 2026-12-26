@@ -526,6 +526,8 @@ func (r *Renderer) groupSample(ctx context.Context, db DBTX, groupID int64) (*So
 		KeyValues: jsonMap(g.GroupKeyValues), CommonLabels: jsonMap(g.CommonLabels),
 		CommonAnnotations: jsonMap(g.CommonAnnotations), FiringCount: g.FiringAlertCount, ReopenCount: g.ReopenCount,
 		ResolvedByKind: g.ResolvedByKind.String, ResolveReason: g.ResolveReason.String,
+		ResolvedAt: timeOf(g.ResolvedAt), AcknowledgedAt: timeOf(g.AcknowledgedAt),
+		ResolveReasonText: g.ResolveReasonText.String, Escalating: g.Escalating,
 		SnoozeUntil: timeOf(g.SnoozeUntil), SnoozeNoEnd: g.SnoozeNoEnd, Unclaimed: g.Unclaimed,
 		StartedAt: g.CreatedAt.UTC(), TimeZone: g.TimeZone, WorkdayStart: g.WorkdayStart, WeekStart: g.WeekStart,
 		InstanceLabels: g.InstanceLabels, Owner: g.OwnerName, SnoozedBy: g.SnoozedByName, ResolvedBy: g.ResolvedByName,

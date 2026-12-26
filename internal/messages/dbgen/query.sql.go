@@ -214,11 +214,7 @@ func (q *Queries) FinishProfileAttempt(ctx context.Context, arg FinishProfileAtt
 }
 
 const getGroupIDByPublicID = `-- name: GetGroupIDByPublicID :one
-SELECT g.id, g.resolved_at, g.acknowledged_at, g.resolve_reason_text, o.retention_alert_details_days,
-       (g.status = 'firing' AND EXISTS (
-           SELECT 1 FROM escalation_runs er
-           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
-             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
+SELECT g.id, g.resolved_at, o.retention_alert_details_days,
        (SELECT coalesce(max(per_type.ends_at), '0001-01-01 00:00:00+00')
         FROM (SELECT per_object.object_type, min(per_object.ends_at) AS ends_at
               FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
@@ -241,10 +237,7 @@ type GetGroupIDByPublicIDParams struct {
 type GetGroupIDByPublicIDRow struct {
 	ID                        int64
 	ResolvedAt                pgtype.Timestamptz
-	AcknowledgedAt            pgtype.Timestamptz
-	ResolveReasonText         pgtype.Text
 	RetentionAlertDetailsDays int64
-	Escalating                bool
 	MaintenanceUntil          time.Time
 }
 
@@ -259,10 +252,7 @@ func (q *Queries) GetGroupIDByPublicID(ctx context.Context, arg GetGroupIDByPubl
 	err := row.Scan(
 		&i.ID,
 		&i.ResolvedAt,
-		&i.AcknowledgedAt,
-		&i.ResolveReasonText,
 		&i.RetentionAlertDetailsDays,
-		&i.Escalating,
 		&i.MaintenanceUntil,
 	)
 	return i, err
@@ -318,15 +308,15 @@ const getProfileAlerts = `-- name: GetProfileAlerts :one
 WITH latest AS (
     SELECT DISTINCT ON (m.alert_id) m.alert_id, m.episode, m.state, m.starts_at, m.ended_at, m.annotations
     FROM alert_group_alerts m
-    WHERE m.org_id = $1 AND m.alert_group_id = $2
+    WHERE m.org_id = $2 AND m.alert_group_id = $3
     ORDER BY m.alert_id, m.episode DESC
 ), eligible AS MATERIALIZED (
     SELECT m.alert_id, m.episode, i.public_id AS integration_id, a.fingerprint, a.labels, m.annotations, a.generator_url,
            m.starts_at, m.ended_at, m.state = 'firing' AS firing
     FROM latest m
-    JOIN alerts a ON a.org_id = $1 AND a.id = m.alert_id
-    JOIN integrations i ON i.org_id = $1 AND i.id = a.integration_id
-    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $3::boolean)
+    JOIN alerts a ON a.org_id = $2 AND a.id = m.alert_id
+    JOIN integrations i ON i.org_id = $2 AND i.id = a.integration_id
+    WHERE m.state = 'firing' OR (m.state = 'resolved' AND $1::boolean)
 ), label_values AS MATERIALIZED (
     -- Reuse these exact counts for identifier selection and label aggregates.
     SELECT l.key, l.value, count(*) AS occurrences
@@ -408,15 +398,18 @@ WITH latest AS (
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
+       -- The Information block counts the whole group, even if the list hides resolved rows.
+       CASE WHEN $1::boolean THEN count(*)
+            ELSE (SELECT count(*) FROM latest WHERE state IN ('firing', 'resolved')) END::bigint AS total,
        coalesce((SELECT jsonb_agg(v) FROM aggregates v), '[]'::jsonb)::jsonb AS pairs,
        coalesce((SELECT jsonb_agg(d ORDER BY d.pos) FROM displayed d), '[]'::jsonb)::jsonb AS alerts
 FROM eligible
 `
 
 type GetProfileAlertsParams struct {
+	ShowResolved         bool
 	OrgID                int64
 	AlertGroupID         int64
-	ShowResolved         bool
 	AllowedKeys          []string
 	ExcludedKeys         []string
 	InstanceLabels       []string
@@ -434,6 +427,7 @@ type GetProfileAlertsParams struct {
 type GetProfileAlertsRow struct {
 	Firing   int64
 	Resolved int64
+	Total    int64
 	Pairs    []byte
 	Alerts   []byte
 }
@@ -443,9 +437,9 @@ type GetProfileAlertsRow struct {
 // resurrect an older episode of a moved or hidden Alert.
 func (q *Queries) GetProfileAlerts(ctx context.Context, arg GetProfileAlertsParams) (GetProfileAlertsRow, error) {
 	row := q.db.QueryRow(ctx, getProfileAlerts,
+		arg.ShowResolved,
 		arg.OrgID,
 		arg.AlertGroupID,
-		arg.ShowResolved,
 		arg.AllowedKeys,
 		arg.ExcludedKeys,
 		arg.InstanceLabels,
@@ -463,6 +457,7 @@ func (q *Queries) GetProfileAlerts(ctx context.Context, arg GetProfileAlertsPara
 	err := row.Scan(
 		&i.Firing,
 		&i.Resolved,
+		&i.Total,
 		&i.Pairs,
 		&i.Alerts,
 	)
@@ -473,7 +468,12 @@ const getRenderGroup = `-- name: GetRenderGroup :one
 
 
 SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status, g.severity_level, g.urgent,
-       g.title_from_group_key, g.group_key_labels,
+       g.title_from_group_key, g.group_key_labels, g.resolved_at, g.acknowledged_at, g.resolve_reason_text,
+       (g.status = 'firing' AND EXISTS (
+           SELECT 1 FROM escalation_runs er
+           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
+             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
+
        g.group_key_values, g.common_labels, g.common_annotations, g.firing_alert_count, g.reopen_count,
        g.resolved_by_kind, g.resolve_reason, g.snooze_until, g.snooze_no_end, g.unclaimed, g.created_at,
        r.id AS route_id, r.public_id AS route_public_id, r.name AS route_name, r.language,
@@ -538,6 +538,10 @@ type GetRenderGroupRow struct {
 	Urgent                   bool
 	TitleFromGroupKey        bool
 	GroupKeyLabels           []string
+	ResolvedAt               pgtype.Timestamptz
+	AcknowledgedAt           pgtype.Timestamptz
+	ResolveReasonText        pgtype.Text
+	Escalating               bool
 	GroupKeyValues           []byte
 	CommonLabels             []byte
 	CommonAnnotations        []byte
@@ -612,6 +616,10 @@ func (q *Queries) GetRenderGroup(ctx context.Context, arg GetRenderGroupParams) 
 		&i.Urgent,
 		&i.TitleFromGroupKey,
 		&i.GroupKeyLabels,
+		&i.ResolvedAt,
+		&i.AcknowledgedAt,
+		&i.ResolveReasonText,
+		&i.Escalating,
 		&i.GroupKeyValues,
 		&i.CommonLabels,
 		&i.CommonAnnotations,

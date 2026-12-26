@@ -454,6 +454,8 @@ export function fieldErrorText(t: TFunction, code: string): string {
       return t("fieldErrors.duplicate");
     case "out_of_range":
       return t("fieldErrors.outOfRange");
+    case "ambiguous_message_profile_field":
+      return t("fieldErrors.ambiguousMessageProfile");
     case "retention_order":
       return t("fieldErrors.retentionOrder");
     default:

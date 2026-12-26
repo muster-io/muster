@@ -86,6 +86,24 @@ func TestDraftFieldPointers(t *testing.T) {
 	}
 }
 
+func TestCustomTextFormats(t *testing.T) {
+	d := profileDraft()
+	settings := map[string]any{"text": "custom"}
+	d.Document.Blocks[2] = Block{ID: notesID, Kind: "custom_text", Settings: settings}
+	for _, format := range []string{"plain", "markdown", "html", "commonmark", "mrkdwn"} {
+		settings["format"] = format
+		if _, err := Resolve(d, "telegram"); err != nil {
+			t.Errorf("%s: %v", format, err)
+		}
+	}
+	settings["format"] = "markdow"
+	_, err := Resolve(d, "telegram")
+	var field *FieldError
+	if !errors.As(err, &field) || field.Pointer != "/document/blocks/2/settings/format" {
+		t.Fatalf("unsupported format: %v", err)
+	}
+}
+
 func TestDraftCombination(t *testing.T) {
 	for key, bad := range map[string]any{"labels": "all_differences", "template": "first\nsecond", "annotations": []any{"note"}} {
 		d := profileDraft()

@@ -46,6 +46,7 @@ import { MessageLabelsEditor, type MessageLabelsValue, sameLabels } from "./mess
 import { MessageLayoutBlocks, blockName } from "./message-layout-blocks";
 import { MessageLayoutFields } from "./message-layout-fields";
 import { MessageLayoutPreviewPane } from "./message-layout-preview-pane";
+import { RouteProfileLink } from "./route-policy-message";
 import { PREVIEW_QUERY_KEY } from "./template-preview";
 import { Alert, AlertDescription } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -276,6 +277,10 @@ function LayoutForm({
       const found: Issues = {};
       let rest = false;
       for (const item of err.errors ?? []) {
+        if (item.code === "ambiguous_message_profile_field") {
+          rest = true;
+          continue;
+        }
         switch (layoutPointerOf(item.pointer)) {
           case "fields":
             found.fields ??= item.code;
@@ -383,6 +388,9 @@ function LayoutForm({
         onRemove={readOnly ? undefined : () => setRemoveTemplate(true)}
       />
     ) : undefined;
+  const ambiguous =
+    isApiError(failure) &&
+    failure.errors?.some((item) => item.code === "ambiguous_message_profile_field");
   const alertsError = issues.alertsListed;
   // The refusals of blocks that are hidden, which therefore cannot show them in place.
   const hiddenIssues = HIDABLE.flatMap((block) => {
@@ -467,7 +475,16 @@ function LayoutForm({
       )}
       {failure !== null && !stale && (
         <Alert variant="destructive" data-testid="layout-failure">
-          <AlertDescription className="text-current">{problemText(t, failure)}</AlertDescription>
+          <AlertDescription className="text-current">
+            {ambiguous ? (
+              <>
+                <span>{t("fieldErrors.ambiguousMessageProfile")}</span>
+                <RouteProfileLink routeId={base.id} />
+              </>
+            ) : (
+              problemText(t, failure)
+            )}
+          </AlertDescription>
         </Alert>
       )}
       {hiddenIssues.length > 0 && (

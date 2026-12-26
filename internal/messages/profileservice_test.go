@@ -78,6 +78,24 @@ func TestProfileInformationPriority(t *testing.T) {
 	}
 }
 
+func TestProfileInformationIncludesHiddenResolved(t *testing.T) {
+	g := source(ColourFiring, 3)
+	g.Alerts[2].Firing = false
+	r := withFake(t, &fakeQueries{group: g})
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, Format: MarkupPlain},
+		Blocks: []messageprofiles.Block{
+			{ID: "info", Kind: "information", Settings: map[string]any{"fields": []string{"firing_total"}}},
+			{ID: "alerts", Kind: "alerts", Settings: map[string]any{"show_resolved": false}},
+		}}
+	for _, want := range []string{"1 / 3", "0 / 3"} {
+		p, err := r.PreviewProfile(t.Context(), in)
+		if err != nil || !strings.Contains(p.Sections[0].Output, want) {
+			t.Fatalf("expected %s, got %+v, %v", want, p, err)
+		}
+		g.Status, g.Alerts[0].Firing = ColourResolved, false
+	}
+}
+
 func TestProfileAutomaticResolution(t *testing.T) {
 	g := source(ColourResolved, 1)
 	g.ResolvedByKind = "system"

@@ -39,6 +39,7 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	// firing period. Keep this Route's timer outside the two clock jumps.
 	savedProfileRoute(impactRoute(t, h, api, route), func(o profileJSON) {
 		o["policy"].(profileJSON)["ack_timeout"].(profileJSON)["first_interval_seconds"] = 3600
+		o["message_profile"] = profileJSON{"profile_id": profiles["detailed"]["id"]}
 	})
 	advanceAll := func(seconds int) {
 		t.Helper()
@@ -104,6 +105,26 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 			if seconds/60 != minutes {
 				t.Fatalf("elapsed at %d min: %ds", minutes, seconds)
 			}
+		}
+		// The same Root must show the clock used by preview, including after Reopen.
+		live := c.post(root.ID).attachment(t).Text
+		if minutes > 0 {
+			if !strings.Contains(live, "Duration: "+messages.Duration("en", seconds)) || !strings.Contains(live, "Resolved:") {
+				t.Fatalf("original Root after %d minutes: %q", minutes, live)
+			}
+			sample := post(profileJSON{"document": profileJSON{"blocks": []profileJSON{
+				{"id": "MB0000000000AA", "kind": "heading", "settings": profileJSON{}},
+				{"id": "MB0000000000AB", "kind": "information", "settings": profileJSON{"fields": []string{"firing_total"}}},
+				{"id": "MB0000000000AC", "kind": "alerts", "settings": profileJSON{"show_resolved": false}},
+			}}})
+			if !strings.Contains(sample["output"].(string), "0 / 2") {
+				t.Fatalf("resolved Alerts missing from total: %v", sample)
+			}
+		} else if strings.Contains(live, "Duration:") || strings.Contains(live, "Resolved:") {
+			t.Fatalf("resolution fields on open Root: %q", live)
+		}
+		if status == "acknowledged" && !strings.Contains(live, "Acknowledged at ") {
+			t.Fatalf("missing acknowledgement time: %q", live)
 		}
 		for _, lang := range []string{"en", "ru"} {
 			for _, key := range []string{"compact", "detailed"} {
@@ -172,6 +193,10 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 		profileFieldError(t, a, "/document/blocks/4/settings/icons/started_at")
 	}
 	delete(info, "icons")
+	bad := profileJSON{"name": "Wrong markup", "document": profileJSON{"blocks": []profileJSON{
+		blocks[0], {"id": "MB0000000000AH", "kind": "custom_text", "settings": profileJSON{"text": "notice", "format": "markdow"}},
+	}}}
+	profileFieldError(t, api.do(http.MethodPost, messageProfilesURL, draftJSON(t, bad)), "/document/blocks/1/settings/format")
 	advanceAll(1200)
 	notify("resolved", "resolved")
 	check("resolved", 20)
@@ -196,7 +221,7 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 	// warning after manual resolution while the source Alert still fires.
 	group = c.fire("controls", "Controls", map[string]string{}, map[string]string{"category": "head", "cluster": "controls"})
 	title = c.alertGroup(group)["title"].(string)
-	c.root(c.number(group))
+	root = c.root(c.number(group))
 	c.command(group, "acknowledge")
 	check("acknowledged", 0)
 	c.command(group, "unacknowledge")

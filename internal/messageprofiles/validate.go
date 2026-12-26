@@ -281,8 +281,8 @@ func validateValue(kind, key string, v any, path string) error {
 			valid = slices.Contains([]string{"a", "b", "c", "d"}, s)
 		case "labels":
 			valid = slices.Contains([]string{"inline", "lines", "values"}, s)
-		default:
-			valid = isString && s != ""
+		case "custom_text":
+			valid = slices.Contains([]string{"plain", "markdown", "html", "commonmark", "mrkdwn"}, s)
 		}
 	case "single":
 		valid = slices.Contains([]string{"hidden", "instance", "all"}, s)

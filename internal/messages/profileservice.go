@@ -100,7 +100,7 @@ func (p profileLabels) information(s map[string]any, set settings) *InformationB
 			caption, value = T(lang, "field.route", nil), Value(src.Route.Name)
 		case "firing_total":
 			caption = T(lang, "field.firingTotal", nil)
-			value = fmt.Sprintf("%d / %d", p.data.firing, p.data.firing+p.data.resolved)
+			value = fmt.Sprintf("%d / %d", p.data.firing, p.data.total)
 		default:
 			key, ok := strings.CutPrefix(name, "label:")
 			if !ok || !p.allowed(s, key) {
