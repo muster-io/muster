@@ -277,10 +277,6 @@ function LayoutForm({
       const found: Issues = {};
       let rest = false;
       for (const item of err.errors ?? []) {
-        if (item.code === "ambiguous_message_profile_field") {
-          rest = true;
-          continue;
-        }
         switch (layoutPointerOf(item.pointer)) {
           case "fields":
             found.fields ??= item.code;
@@ -389,8 +385,9 @@ function LayoutForm({
       />
     ) : undefined;
   const ambiguous =
-    isApiError(failure) &&
-    failure.errors?.some((item) => item.code === "ambiguous_message_profile_field");
+    Object.values(issues).includes("ambiguous_message_profile_field") ||
+    (isApiError(failure) &&
+      failure.errors?.some((item) => item.code === "ambiguous_message_profile_field"));
   const alertsError = issues.alertsListed;
   // The refusals of blocks that are hidden, which therefore cannot show them in place.
   const hiddenIssues = HIDABLE.flatMap((block) => {
@@ -473,7 +470,7 @@ function LayoutForm({
           </AlertDescription>
         </Alert>
       )}
-      {failure !== null && !stale && (
+      {(ambiguous || failure !== null) && !stale && (
         <Alert variant="destructive" data-testid="layout-failure">
           <AlertDescription className="text-current">
             {ambiguous ? (

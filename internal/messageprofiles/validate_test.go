@@ -104,6 +104,32 @@ func TestCustomTextFormats(t *testing.T) {
 	}
 }
 
+func TestStoredCustomTextFormats(t *testing.T) {
+	d := profileDraft()
+	settings := map[string]any{"text": "custom", "format": "markdow", "enabled": false}
+	d.Document.Blocks[2] = Block{ID: notesID, Kind: "custom_text", Settings: settings}
+	d.RouteChannels = map[string]Override{"slack": {Changes: []Change{{ID: notesID, Settings: map[string]any{"format": "mrkdwnn", "enabled": true}}}}}
+	frozen, err := Freeze(d.Document, Differences{Channels: d.RouteChannels}, nil)
+	if err != nil || !ReadableChannels(frozen) {
+		t.Fatalf("stored formats broke delivery: %v", err)
+	}
+	for ch, want := range map[string]string{"slack": "mrkdwnn", "telegram": "markdow"} {
+		if got := frozen[ch].Blocks[2].Settings["format"]; got != want {
+			t.Fatalf("%s: format changed to %v", ch, got)
+		}
+	}
+	settings["format"] = "plain"
+	if _, err := Resolve(d, "telegram"); err == nil || !strings.Contains(err.Error(), "/route_channels/slack/changes/0/settings/format") {
+		t.Fatalf("accepted bad Route override: %v", err)
+	}
+	for _, bad := range []any{"", 42, "bad\x00format"} {
+		frozen["slack"].Blocks[2].Settings["format"] = bad
+		if ReadableChannels(frozen) {
+			t.Fatalf("invalid stored format accepted: %v", bad)
+		}
+	}
+}
+
 func TestDraftCombination(t *testing.T) {
 	for key, bad := range map[string]any{"labels": "all_differences", "template": "first\nsecond", "annotations": []any{"note"}} {
 		d := profileDraft()

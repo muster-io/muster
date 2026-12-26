@@ -652,7 +652,7 @@ func checkMattermost(t *testing.T, h *Harness, active bool) {
 		"Snooze 24 h", "Until tomorrow 09:00", "Until Monday 09:00"}) ||
 		!strings.Contains(ea.Text, "\nAcknowledged by ") || edited.Message != "" ||
 		ea.Title != ackTitle || ea.Fallback != fmt.Sprintf("🟠 #%d DiskFull", n) ||
-		active && (ea.TitleLink != att.TitleLink || len(ea.Fields) != 0 || ea.Text != att.Text+"\nAcknowledged by admin") {
+		active && (ea.TitleLink != att.TitleLink || len(ea.Fields) != 0 || ea.Text != att.Text+"\nAcknowledged by admin"+h.ackTimeLine(t, g, active)) {
 		t.Errorf("edited post %q: %+v", edited.Message, ea)
 	}
 	e.alert("d1", "i2", `{"team":"db","cluster":"a","disk":"i2"}`, "")

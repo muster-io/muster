@@ -917,8 +917,9 @@ func checkSeveralConnectionsTelegramSameChat(t *testing.T, h *Harness, active bo
 	pb2 := e.tgPostOf(g2, tdb)
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g2+"/acknowledge", "", http.StatusOK)
 	e.settle()
+	aliceTime := h.ackTimeLine(t, g2, active)
 	eventually(t, "the footer of bot B's post", func() bool {
-		return aliceTelegramFooter(e.tgMessage(faketelegram.ChannelID, pb2).Text, active)
+		return aliceTelegramFooter(e.tgMessage(faketelegram.ChannelID, pb2).Text, aliceTime)
 	})
 
 	// C-17.FR-2: the ack timeout notices of a new Alert Group, each a reply to its own copy from its own bot.

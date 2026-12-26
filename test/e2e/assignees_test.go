@@ -298,7 +298,7 @@ func checkAssignees(t *testing.T, h *Harness, active bool) {
 			t.Fatalf("expected only ivan's linked account: %+v", list)
 		}
 		checkAssigneeService(t, root.Envelope.Layout, root.Envelope.Body,
-			"Assignees: [@ivan](muster-mention:m1) (devops), petr (payments)")
+			"Assignees: [@ivan](muster-mention:m1) (devops), petr (payments)\nEscalation in progress")
 	} else {
 		checkAssigneeLayout(t, root)
 	}
@@ -319,14 +319,15 @@ func checkAssignees(t *testing.T, h *Harness, active bool) {
 	e.waitAssignees(g)
 	stopped := "Acknowledged by @ivan · Escalation chains stopped"
 	if active {
-		stopped = "Acknowledged by @ivan\nEscalation chains stopped"
+		timing := h.ackTimeLine(t, g, active) + "\nEscalation chains stopped"
+		stopped = "Acknowledged by @ivan" + timing
 		eventually(t, "the edited Bridge Service block", func() bool {
 			m := b.waitIn(fakebridge.ChannelAlerts, "KubernetesContainerOOMKilled")
 			return m.ID == root.ID && len(m.Edits) > 0 && m.Edits[len(m.Edits)-1].Status == "acknowledged"
 		})
 		edits := b.waitIn(fakebridge.ChannelAlerts, "KubernetesContainerOOMKilled").Edits
 		edit := edits[len(edits)-1]
-		checkAssigneeService(t, edit.Layout, edit.Body, "Acknowledged by ivan\nEscalation chains stopped")
+		checkAssigneeService(t, edit.Layout, edit.Body, "Acknowledged by ivan"+timing)
 	}
 	eventually(t, "the acknowledgement in the Root message", func() bool {
 		return strings.Contains(e.rootText(g, "ch-payments-notice"), stopped)

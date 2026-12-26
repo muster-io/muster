@@ -423,7 +423,7 @@ func checkSlack(t *testing.T, h *Harness, active bool) {
 		wantFields := []string{"*Severity*", "*Route*", "*Started*"}
 		wantBody := slackEscaped + "\ncluster=a · team=sl\n<" + devmode.PublicURL + "/alert-groups/" + g + "|Open in Muster>"
 		wantText := summary + " <!here>"
-		var ackText string
+		var ackPrefix, ackSuffix string
 		if active {
 			wantTypes = []string{"section", "section", "section", "section", "context", "actions"}
 			heading, wantFields, wantBody = slackEscaped, []string{s.compactStarted(g)}, "cluster: a · team: sl\npod: i1"
@@ -449,7 +449,8 @@ func checkSlack(t *testing.T, h *Harness, active bool) {
 			info := slackEscaped + "\n" + wantFields[0] + "\n" + wantBody + "\n"
 			menu := " · Resolve · Snooze… (1h, 4h, 24h, Until tomorrow 09:00, Until Monday 09:00)"
 			wantText = top + "\n" + info + version.Elements[0].label() + "\nAck" + menu
-			ackText = "🟠 " + link + "\n" + info + "Acknowledged by admin\n" + version.Elements[0].label() + "\nUnack" + menu
+			ackPrefix = "🟠 " + link + "\n" + info + "Acknowledged by admin"
+			ackSuffix = "\n" + version.Elements[0].label() + "\nUnack" + menu
 		}
 		body := root.body(t)
 		if root.Text != wantText || body != wantBody || strings.Contains(body, "<https://evil") ||
@@ -498,7 +499,7 @@ func checkSlack(t *testing.T, h *Harness, active bool) {
 		_, hasAttachments := edit["attachments"]
 		editTextOK := !strings.Contains(edit["text"].(string), "<")
 		if active {
-			editTextOK = edit["text"] == ackText
+			editTextOK = edit["text"] == ackPrefix+h.ackTimeLine(t, g, active)+ackSuffix
 		}
 		if !hasBlocks || !hasAttachments || edit["ts"] != root.TS || !editTextOK {
 			t.Errorf("the edit %v", edit)

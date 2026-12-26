@@ -89,9 +89,19 @@ func validateKind(kind string, kinds map[string]bool, i int, layer Layer, path s
 	return nil
 }
 
+// Earlier profiles accepted arbitrary non-empty custom text formats. Delivery
+// must keep skipping just that block when it cannot render the format, even
+// when another channel or a disabled block carries it. Drafts stay strict.
+type settingPolicy uint8
+
+const (
+	draftSettings settingPolicy = iota
+	storedSettings
+)
+
 // applySettings only copies explicit values. Reset removes an edit before applying
 // the layer and therefore restores the inherited value and its original source.
-func applySettings(kind string, dst map[string]any, sources map[string]Layer, paths map[string]string,
+func (policy settingPolicy) applySettings(kind string, dst map[string]any, sources map[string]Layer, paths map[string]string,
 	values map[string]any, reset []string, layer Layer, path, resetPath string) error {
 	skip := map[string]bool{}
 	for i, key := range reset {
@@ -115,7 +125,7 @@ func applySettings(kind string, dst map[string]any, sources map[string]Layer, pa
 				return err
 			}
 			v = rules
-		} else if err := validateValue(kind, key, v, p); err != nil {
+		} else if err := policy.validateValue(kind, key, v, p); err != nil {
 			return err
 		}
 		dst[key], sources[key], paths[key] = v, layer, p
@@ -201,7 +211,7 @@ func validProfileField(kind, field string) bool {
 	return false
 }
 
-func validateValue(kind, key string, v any, path string) error {
+func (policy settingPolicy) validateValue(kind, key string, v any, path string) error {
 	s, isString := v.(string)
 	// PostgreSQL jsonb cannot store U+0000. Even disabled values are persisted.
 	if strings.ContainsRune(s, 0) {
@@ -282,7 +292,8 @@ func validateValue(kind, key string, v any, path string) error {
 		case "labels":
 			valid = slices.Contains([]string{"inline", "lines", "values"}, s)
 		case "custom_text":
-			valid = slices.Contains([]string{"plain", "markdown", "html", "commonmark", "mrkdwn"}, s)
+			valid = (policy == storedSettings && isString && s != "") ||
+				slices.Contains([]string{"plain", "markdown", "html", "commonmark", "mrkdwn"}, s)
 		}
 	case "single":
 		valid = slices.Contains([]string{"hidden", "instance", "all"}, s)
@@ -425,7 +436,7 @@ func (s *BlockSource) inlineConflict(field settingField, perAlert *BlockSource) 
 func ReadableChannels(frozen map[string]Channel) bool {
 	for _, ch := range channels {
 		c := frozen[ch]
-		d := Draft{Document: Document{Blocks: c.Blocks}, Thread: c.Thread}
+		d := Draft{Document: Document{Blocks: c.Blocks}, Thread: c.Thread, settings: storedSettings}
 		if len(c.Blocks) == 0 || d.validateIDs() != nil {
 			return false
 		}

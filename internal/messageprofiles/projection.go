@@ -449,7 +449,7 @@ func (d Draft) common() (Resolved, error) {
 
 // A repeated legacy order and a recipient opened during that order need the
 // same original positions. Restore only the saved moves, retaining settings.
-func (d Differences) beforeLegacyOrder(doc Document) (map[string]Resolved, error) {
+func (d Differences) beforeLegacyOrder(doc Document, policy settingPolicy) (map[string]Resolved, error) {
 	if len(d.LegacyPositions) == 0 {
 		return nil, nil
 	}
@@ -466,6 +466,7 @@ func (d Differences) beforeLegacyOrder(doc Document) (map[string]Resolved, error
 	}
 	d.Channels = layers
 	draft := d.draft(doc)
+	draft.settings = policy
 	common, err := draft.common()
 	if err != nil {
 		return nil, err
@@ -534,7 +535,7 @@ func (d *Differences) editOrder(doc Document, change LegacyChange, previous Diff
 	}
 	var original map[string]Resolved
 	if !change.Reset {
-		original, err = d.beforeLegacyOrder(doc)
+		original, err = d.beforeLegacyOrder(doc, draftSettings)
 		if err != nil {
 			return err
 		}

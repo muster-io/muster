@@ -18,6 +18,75 @@ import (
 	"github.com/muster-io/muster/internal/messages"
 )
 
+// The acknowledgement time is the persisted transition, in the time zone
+// pinned when the group was created. The old layout has no such line.
+func (h *Harness) ackTimeLine(t *testing.T, group string, active bool) string {
+	t.Helper()
+	if !active {
+		return ""
+	}
+	zone := h.text(t, `SELECT p.document->>'time_zone' FROM alert_group_presentations p
+		JOIN alert_groups g ON g.id=p.alert_group_id WHERE g.public_id='`+group+"'")
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds := h.count(t, "SELECT floor(extract(epoch FROM acknowledged_at))::bigint FROM alert_groups WHERE public_id='"+group+"'")
+	return "\nAcknowledged at " + time.Unix(seconds, 0).In(loc).Format("2006-01-02 15:04 MST")
+}
+
+// A previous server accepted non-empty format names, even on disabled
+// blocks and in Route changes. Recreate only those stored values directly.
+func TestStoredCustomTextDelivery(t *testing.T) {
+	h := Start(t, DevProcess)
+	c := &compact{mm: newMM(t, h, h.Replicas[0])}
+	dest := c.destination("stored", c.connection(50), fakemattermost.ChannelAlerts, nil, 50)
+	route := c.routeOf("Stored formats", "stored", []string{"alertname"}, []string{dest}, "")
+	rt := impactRoute(t, h, c.api, route)
+	doc := profileJSON{"blocks": []profileJSON{
+		{"id": "MB000000000001", "kind": "heading", "settings": profileJSON{}},
+		{"id": "MB000000000002", "kind": "custom_text", "settings": profileJSON{"enabled": false, "text": "Disabled", "format": "plain"}},
+		{"id": "MB000000000003", "kind": "custom_text", "settings": profileJSON{"text": "Unsupported"}},
+		{"id": "MB000000000004", "kind": "custom_text", "settings": profileJSON{"text": "KeptText"}},
+		{"id": "MB000000000005", "kind": "service", "settings": profileJSON{}},
+		{"id": "MB000000000006", "kind": "buttons", "settings": profileJSON{}},
+	}}
+	p := c.api.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{"name": "Stored", "document": doc}), http.StatusCreated)
+	assign := func(format string) func(profileJSON) {
+		return func(m profileJSON) {
+			change := profileJSON{"id": "MB000000000003", "settings": profileJSON{"format": format}}
+			m["message_profile"] = profileJSON{"profile_id": p["id"], "route_channels": profileJSON{"mattermost": profileJSON{"changes": []profileJSON{change}}}}
+		}
+	}
+	profileFieldError(t, profileRoutePut(rt, c.api, assign("markdow")), "/message_profile/route_channels/mattermost/changes/0/settings/format")
+	savedProfileRoute(rt, assign("plain"))
+	h.exec(t, fmt.Sprintf(`BEGIN;
+        SET LOCAL muster.message_profile_writer = '2';
+        UPDATE message_profiles SET document=jsonb_set(document, '{blocks,1,settings,format}', '"htm"') WHERE public_id='%s';
+		UPDATE routes SET message_overrides=jsonb_set(message_overrides, '{route_channels,mattermost,changes,0,settings,format}', '"markdow"') WHERE public_id='%s';
+        COMMIT`, p["id"], route))
+	fire := func(key string) (string, string) {
+		t.Helper()
+		g := c.fire(key, key, nil, map[string]string{"category": "stored"})
+		root := c.root(c.number(g))
+		a := root.attachment(t)
+		if !strings.Contains(a.Text, "KeptText") || strings.Contains(a.Text, "Unsupported") || strings.Contains(a.Text, "Disabled") || len(a.Actions) == 0 {
+			t.Fatalf("unexpected Root %q, actions %v", a.Text, actionNames(a))
+		}
+		return g, root.ID
+	}
+	group, id := fire("FirstStored")
+	if out := c.command(group, "acknowledge"); out != "done" {
+		t.Fatalf("acknowledge: %s", out)
+	}
+	eventually(t, "edit the original Root and retain the other blocks", func() bool {
+		a := c.post(id).attachment(t)
+		return strings.Contains(a.Text, "KeptText") && !strings.Contains(a.Text, "Unsupported") &&
+			strings.Contains(a.Text, "Acknowledged by admin") && slices.Contains(actionNames(a), "Unack")
+	})
+	fire("NextStored")
+}
+
 // Exercise the real group clock, dispatcher and Destination set. No preview
 // creates, signs or presses an action.
 func TestMessageProfileHeadingAndNotices(t *testing.T) {
@@ -123,7 +192,7 @@ func TestMessageProfileHeadingAndNotices(t *testing.T) {
 		} else if strings.Contains(live, "Duration:") || strings.Contains(live, "Resolved:") {
 			t.Fatalf("resolution fields on open Root: %q", live)
 		}
-		if status == "acknowledged" && !strings.Contains(live, "Acknowledged at ") {
+		if status == "acknowledged" && !strings.Contains(live, h.ackTimeLine(t, group, true)) {
 			t.Fatalf("missing acknowledgement time: %q", live)
 		}
 		for _, lang := range []string{"en", "ru"} {
