@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -257,6 +258,11 @@ func TestMessageTestSessionsAPI(t *testing.T) {
 		f.err = tc.err
 		if a := get(session); a.status != tc.status || tc.code != "" && a.code(t) != tc.code {
 			t.Errorf("session error %v: %d %s", tc.err, a.status, a.body)
+		}
+		if errors.Is(tc.err, messagetests.ErrSession) {
+			if a := get(operations + "/" + editorOperationID); a.status != http.StatusNotFound {
+				t.Errorf("expired session returned an operation: %d %s", a.status, a.body)
+			}
 		}
 	}
 	id.Permissions = []auth.Permission{"destinations:test", "templates:preview"}

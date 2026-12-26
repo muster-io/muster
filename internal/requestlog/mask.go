@@ -410,9 +410,9 @@ func MaskTelegramPoll(r *outbound.Record) {
 	}
 }
 
-// An automatic copy can arrive before the send response, or after the
-// response was lost. Match the mark on the copy itself. Never change
-// the original update or the channel, post and discussion identifiers.
+// A copy may arrive before the send response and a button press can
+// include the original post long after the session expired. Match the
+// mark on each message. Keep the original update and all addresses.
 func maskTelegramUpdates(s string) string {
 	s = maskPrivatePresses(s)
 	if !strings.Contains(s, "🧪") && !strings.Contains(s, `\u`) {
@@ -427,7 +427,7 @@ func maskTelegramUpdates(s string) string {
 
 	// Group the fields by their containing message, including nested
 	// reply_to_message copies. Keep other updates byte for byte.
-	type message struct{ automatic, marked bool }
+	type message struct{ identified, marked bool }
 	type field struct {
 		parent   *message
 		from, to int
@@ -446,7 +446,7 @@ func maskTelegramUpdates(s string) string {
 			stack = append(stack, &message{})
 		case json.Delim('}'):
 			stack = stack[:len(stack)-1]
-		case "is_automatic_forward", "text", "caption", "entities", "caption_entities", "reply_markup":
+		case "message_id", "is_automatic_forward", "text", "caption", "entities", "caption_entities", "reply_markup":
 			const space = " \t\r\n"
 			rest := strings.TrimLeft(s[d.InputOffset():], space)
 			if !strings.HasPrefix(rest, ":") {
@@ -458,8 +458,8 @@ func maskTelegramUpdates(s string) string {
 			if d.Decode(&raw) != nil {
 				return privateBody
 			}
-			if token == "is_automatic_forward" {
-				m.automatic = m.automatic || string(raw) == "true"
+			if token == "message_id" || token == "is_automatic_forward" {
+				m.identified = m.identified || token == "message_id" || string(raw) == "true"
 				continue
 			}
 			if token == "text" || token == "caption" {
@@ -475,7 +475,7 @@ func maskTelegramUpdates(s string) string {
 	var out strings.Builder
 	last := 0
 	for _, f := range fields {
-		if f.parent.automatic && f.parent.marked {
+		if f.parent.identified && f.parent.marked {
 			out.WriteString(s[last:f.from])
 			out.WriteString(privateBody)
 			last = f.to

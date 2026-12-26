@@ -110,7 +110,7 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 	s := w.s
 	var b binding
 	var client connections.TestClient
-	return w.transaction(ctx, func(tx pgx.Tx) error {
+	err := w.transaction(ctx, func(tx pgx.Tx) error {
 		if w.editor {
 			if err := w.lock(ctx, tx); err != nil {
 				return err
@@ -186,6 +186,12 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 		if err := act(tx); err != nil {
 			return err
 		}
+		// Reads can write an outcome when they find an expired claim.
+		// Recheck authorization after any such insert, just as we do
+		// after recording acceptance, regardless of the operation state.
+		if len(w.entries) > 0 {
+			w.beforeCommit = func() error { return w.check(ctx, tx) }
+		}
 		// A session, credential or operation row may have waited. For a
 		// new claim, repeat the gate and check both clocks at commit.
 		if w.claimed {
@@ -202,8 +208,8 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 			if err := authorize(); err != nil {
 				return err
 			}
-			if !s.Business.Now().Before(w.session.LastActivityAt.Add(idleTimeout)) {
-				return ErrSession
+			if err := w.checkIdle(); err != nil {
+				return err
 			}
 			if w.windowClosed() || !s.Real.Now().Before(w.op.ClaimUntil.Time) {
 				return errStartContended
@@ -211,6 +217,12 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 		}
 		return nil
 	})
+	if err != nil || w.claimed {
+		return err
+	}
+	// Commit and audit publication can take time too. A committed
+	// start must proceed to dispatch and record its own outcome.
+	return w.checkIdle()
 }
 
 // Preview checks the local part of a previous proof before contacting any

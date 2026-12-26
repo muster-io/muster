@@ -418,13 +418,10 @@ func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error
 			}
 			return err
 		}
-		// The Audit log insert can itself wait. Check the deadlines
-		// from before recording the result, not the renewed slot.
+		// The Audit log insert can itself wait. A user request checks
+		// current access here. Result recording checks its own deadlines.
 		if w.beforeCommit != nil {
 			return w.beforeCommit()
-		}
-		if w.op.State == "accepted" {
-			return w.check(ctx, tx)
 		}
 		return nil
 	})
@@ -529,7 +526,11 @@ func (w *work) check(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	if w.id != "" && !w.s.Business.Now().Before(w.session.LastActivityAt.Add(idleTimeout)) {
+	return w.checkIdle()
+}
+
+func (w *work) checkIdle() error {
+	if w.session.ID != 0 && !w.s.Business.Now().Before(w.session.LastActivityAt.Add(idleTimeout)) {
 		return ErrSession
 	}
 	return nil

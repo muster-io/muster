@@ -1033,3 +1033,91 @@ func TestEditorTestRootSource(t *testing.T) {
 		t.Fatal("a stale source caused another send")
 	}
 }
+
+func TestEditorTestRootTelegramPresses(t *testing.T) {
+	for _, mode := range []string{"long_polling", "webhook"} {
+		t.Run(mode, func(t *testing.T) {
+			h := Start(t, DevProcess)
+			c, ids := newCompact(t, h, h.Replicas[0])
+			e := newRootEditor(c, ids[1], "telegram")
+			operation := "getUpdates"
+			if mode == "webhook" {
+				e.tg.setMode(mode)
+				operation = "update"
+			} else {
+				waitInFlight(t, e.fake, "/getUpdates")
+			}
+			timeline := h.count(t, "SELECT count(*) FROM timeline_entries")
+			before := make([]string, len(h.Replicas))
+			for i, r := range h.Replicas {
+				before[i], _ = counters(t, r)
+			}
+			e.draft = e.document("tg288draftcreate")
+			e.open(false)
+			e.run(e.a, e.input("publish", "create", 0, 0), "succeeded")
+			id := e.address(1, 1)
+			press := func(marker string) {
+				t.Helper()
+				posts := e.tg.messages(faketelegram.ChannelID)
+				if len(posts) != 1 || strconv.FormatInt(posts[0].ID, 10) != id || !strings.Contains(posts[0].Text, marker) {
+					t.Fatal("missing the original marked channel post")
+				}
+				labels := buttons(t, posts[0].ReplyMarkup)
+				if len(labels) == 0 {
+					t.Fatal("missing editor button")
+				}
+				answer := e.tg.press(posts[0].ID, 5001, labels[0], "")
+				if !answer.OK || answer.Text != "This button could not be verified; nothing was changed." {
+					t.Fatalf("editor button: %+v", answer)
+				}
+				// Check this press, including the original channel address,
+				// even when the poll also carried another update.
+				query := fmt.Sprintf(`WITH logs AS MATERIALIZED (
+					SELECT CASE operation WHEN 'update' THEN jsonb_build_array(request_body::jsonb)
+						ELSE response_body::jsonb->'result' END AS updates
+					FROM request_log WHERE operation='%s' AND
+						(request_body LIKE '%%callback_query%%' OR response_body LIKE '%%callback_query%%')
+				)
+				SELECT count(*) FROM logs CROSS JOIN LATERAL jsonb_array_elements(updates) u
+				WHERE u#>>'{callback_query,id}'='%s' AND u#>>'{callback_query,data}'='preview-0'
+					AND u#>>'{callback_query,message,message_id}'='%s'
+					AND u#>>'{callback_query,message,chat,id}'='%d'
+					AND u#>>'{callback_query,message,text}'='[redacted]'`,
+					operation, answer.CallbackQueryID, id, faketelegram.ChannelID)
+				eventually(t, "masked "+mode+" editor callback", func() bool { return h.count(t, query) == 1 })
+				if h.count(t, `SELECT count(*) FROM request_log r WHERE to_jsonb(r)::text LIKE '%tg288draft%'`) != 0 {
+					t.Fatal("a Telegram callback retained draft content")
+				}
+			}
+			press("tg288draftcreate")
+			e.draft = e.document("tg288draftedit")
+			e.run(e.b, e.input("edit", "update", 1, 1), "succeeded")
+			press("tg288draftedit")
+			e.advance(14401)
+			eventually(t, "expired session removed", func() bool {
+				return h.count(t, `SELECT count(*) FROM message_test_sessions WHERE public_id='`+e.session+`'`) == 0
+			})
+			// An ordinary comment closes the long-poll gap after the
+			// four-hour jump and contains a nested copy of the post.
+			e.mm.fake(http.MethodPost, e.tg.ftg+"/comment", fmt.Sprintf(
+				`{"post_id":%s,"from":{"id":7001},"text":"ordinary288comment"}`, id))
+			if mode == "long_polling" {
+				e.tg.updatesReceived()
+			}
+			eventually(t, "ordinary comment retained with its reply reference", func() bool {
+				return h.count(t, `SELECT count(*) FROM request_log WHERE operation='`+operation+`'
+					AND (request_body LIKE '%ordinary288comment%' AND request_body LIKE '%reply_to_message%'
+					OR response_body LIKE '%ordinary288comment%' AND response_body LIKE '%reply_to_message%')`) > 0
+			})
+			press("tg288draftedit")
+			for i, r := range h.Replicas {
+				if after, _ := counters(t, r); before[i] != after {
+					t.Fatalf("press changed delivery, command or page counters on %d", r.PID())
+				}
+			}
+			if len(e.creates()) != 1 || len(e.edits(id)) != 1 || h.count(t, "SELECT count(*) FROM timeline_entries") != timeline {
+				t.Fatal("inert presses caused a command or additional writes")
+			}
+		})
+	}
+}

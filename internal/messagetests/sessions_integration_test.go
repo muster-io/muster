@@ -735,30 +735,14 @@ func TestIntegrationMessageTestAuditWait(t *testing.T) {
 					CREATE TRIGGER hold_editor_result BEFORE INSERT ON audit_log_p197001 FOR EACH ROW
 					WHEN (NEW.action='message_test.finished' AND NEW.details->>'state'='succeeded')
 					EXECUTE FUNCTION hold_editor_result()`)
-				held := e.begin(t)
-				if _, err := held.Exec(ctx, "SELECT pg_advisory_xact_lock(288,2)"); err != nil {
-					t.Fatal(err)
-				}
 				e.business.Advance(10 * time.Second)
-				released := make(chan error, 1)
-				go func() {
-					for {
-						var waiting bool
-						err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-							WHERE datname=current_database() AND wait_event_type='Lock'
-							AND $1::int4=ANY(pg_blocking_pids(pid)) AND strpos(query,'InsertAuditEntry')>0)`,
-							int64(held.Conn().PgConn().PID())).Scan(&waiting)
-						if err != nil || waiting {
-							if waiting && boundary == "claim" {
-								e.real.Advance(time.Minute)
-							} else if waiting {
-								e.business.Set(v.ExpiresAt)
-							}
-							released <- errors.Join(err, held.Rollback(ctx))
-							return
-						}
+				released := e.waitForAudit(ctx, t, func() {
+					if boundary == "claim" {
+						e.real.Advance(time.Minute)
+					} else {
+						e.business.Set(v.ExpiresAt)
 					}
-				}()
+				})
 				op, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("wait", "create", 0, 0), e.render)
 				cancel()
 				waitErr := <-released
@@ -864,6 +848,87 @@ func TestIntegrationMessageTestStartRights(t *testing.T) {
 			if call == "editMessageText -1001" {
 				t.Fatal("edited after losing permission")
 			}
+		}
+	})
+}
+
+// Advance the requested clock only when PostgreSQL confirms the application
+// is waiting for this transaction in the actual Audit log insert.
+func (e *editorDB) waitForAudit(ctx context.Context, t *testing.T, advance func()) <-chan error {
+	t.Helper()
+	held := e.begin(t)
+	if _, err := held.Exec(ctx, "SELECT pg_advisory_xact_lock(288,2)"); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan error, 1)
+	go func() {
+		for {
+			var waiting bool
+			err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+				WHERE datname=current_database() AND wait_event_type='Lock'
+				AND $1::int4=ANY(pg_blocking_pids(pid)) AND strpos(query,'InsertAuditEntry')>0)`,
+				int64(held.Conn().PgConn().PID())).Scan(&waiting)
+			if err != nil || waiting {
+				if waiting {
+					advance()
+				}
+				released <- errors.Join(err, held.Rollback(ctx))
+				return
+			}
+		}
+	}()
+	return released
+}
+
+func TestIntegrationMessageTestReadAuditWait(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, read := range []string{"session", "operation", "repeat"} {
+			t.Run(read, func(t *testing.T) {
+				e, v := runningEditor(t, server)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				e.req.Address = netip.MustParseAddr("192.0.2.23")
+				e.write(t, `UPDATE api_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2`,
+					e.svc.OrgID, e.req.Actor.TokenID, e.business.Now().Add(8*time.Hour))
+				in := rootOperation("orphan", "create", 0, 0)
+				op := e.start(t, e.competingStart(t, v, in))
+				e.real.Set(op.ClaimUntil.Time)
+				e.register(t, "one")
+				e.register(t, "two")
+				e.write(t, `CREATE FUNCTION hold_editor_unknown() RETURNS trigger LANGUAGE plpgsql AS $$
+					BEGIN PERFORM pg_advisory_xact_lock(288,2); RETURN NEW; END; $$;
+					CREATE TRIGGER hold_editor_unknown BEFORE INSERT ON audit_log_p197001 FOR EACH ROW
+					WHEN (NEW.action='message_test.finished' AND NEW.details->>'state'='unknown')
+					EXECUTE FUNCTION hold_editor_unknown()`)
+				released := e.waitForAudit(ctx, t, func() { e.business.Set(v.ExpiresAt) })
+				var session Session
+				var result Operation
+				var err error
+				switch read {
+				case "session":
+					session, err = e.svc.Session(ctx, e.req, v.ID)
+				case "operation":
+					result, err = e.svc.Operation(ctx, e.req, v.ID, op.PublicID)
+				case "repeat":
+					result, err = e.svc.Run(ctx, e.req, v.ID, in, e.render)
+				}
+				cancel()
+				waitErr := <-released
+				if waitErr != nil || !errors.Is(err, ErrSession) || session != (Session{}) || result != (Operation{}) || e.writes() != 0 {
+					t.Fatalf("wait=%v, expired read returned %q/%q, writes=%d: %v", waitErr, session.ID, result.ID, e.writes(), err)
+				}
+				s, err := e.svc.lockBoundSession(t.Context(), e.q, e.req, v.ID)
+				if err != nil || !s.LastActivityAt.Equal(v.CreatedAt) || s.RootGeneration != 0 || s.RootRevision != 0 {
+					t.Fatalf("expired read changed the session: %+v, %v", s, err)
+				}
+				for _, want := range []int64{2, 0} {
+					n, err := e.svc.Prune(t.Context(), e.svc.OrgID, e.business.Now(), 10)
+					if err != nil || n != want || e.writes() != 0 {
+						t.Fatalf("pruned %d, want %d, writes=%d: %v", n, want, e.writes(), err)
+					}
+					e.assertUnknown(t, op.PublicID)
+				}
+			})
 		}
 	})
 }

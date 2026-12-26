@@ -774,3 +774,33 @@ func TestMaskTelegramEditorCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskTelegramEditorPresses(t *testing.T) {
+	const (
+		marker   = "tg288draftbutton"
+		address  = `"chat":{"type":"channel","id":-1001},"message_id":9007199254740993`
+		ordinary = `{"callback_query":{"data":"other","message":{` + address + `, "text":"ordinary diagnostics"}}}`
+	)
+	for _, message := range []string{
+		`"text":"🧪 Test message\n` + marker + `",` + address,
+		address + `,"caption":"\ud83e\uddea Тестовое сообщение\n` + marker + `","caption_entities":[{"url":"` + marker + `"}]`,
+		`"message_id":12,"text":"ordinary comment","reply_to_message":{` + address + `,"text":"🧪 Test message\n` + marker + `"}`,
+		address + `,"text":"🧪 Test message\n` + marker + `","text":"` + marker + `","reply_markup":{"inline_keyboard":[[{"text":"` + marker + `"}]]}`,
+	} {
+		body := `{"update_id":42,"callback_query":{"id":"cq-1","data":"preview-0","message":{` + message + `}}}`
+		raw := []byte(body)
+		webhook, size, cut := recordTextOf(raw, false, "", 0)
+		poll := outbound.Record{ResponseBody: []byte(`{"ok":true,"result":[` + ordinary + "," + body + "," + ordinary + "]}")}
+		MaskTelegramPoll(&poll)
+		if size != int64(len(body)) || cut || string(raw) != body || bytes.Count(poll.ResponseBody, []byte(ordinary)) != 2 {
+			t.Fatalf("lost original update, size or adjacent diagnostics: %s", poll.ResponseBody)
+		}
+		for _, got := range []string{webhook, string(poll.ResponseBody)} {
+			if strings.Contains(got, marker) || !strings.Contains(got, address) || !strings.Contains(got, privateBody) ||
+				!strings.Contains(got, "preview-0") || !json.Valid([]byte(got)) ||
+				strings.Contains(body, "ordinary comment") && !strings.Contains(got, "ordinary comment") {
+				t.Fatalf("expected masked button post with original address: %s", got)
+			}
+		}
+	}
+}
