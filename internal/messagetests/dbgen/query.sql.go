@@ -28,9 +28,10 @@ WITH live AS (
     UPDATE message_profile_upgrade u SET editor_ready = true
     WHERE u.org_id = $2 AND u.phase = 'active' AND NOT u.editor_ready
       AND current_setting('muster.message_profile_writer', true) = '2'
-      AND u.editor_since <= $1 AND u.editor_legacy_at <= $1
+      AND u.editor_since <= $1
       AND EXISTS (SELECT FROM message_profile_drain h
-                  WHERE h.singleton AND h.registered AND h.editor_claim_revision = $5::bigint)
+                  WHERE h.singleton AND h.registered AND h.editor_legacy_at <= $1
+                    AND h.editor_claim_revision = $5::bigint)
       AND jsonb_typeof($4::jsonb) = 'object'
       AND EXISTS (SELECT FROM live WHERE replica_id = $6::text AND replica_id <> '' AND message_profile_phase >= 3)
       AND NOT EXISTS (SELECT FROM live WHERE message_profile_phase < 3)
@@ -79,7 +80,9 @@ const editorActivationCandidate = `-- name: EditorActivationCandidate :one
 SELECT EXISTS (
     SELECT FROM message_profile_upgrade u
     WHERE u.org_id = $1 AND u.phase = 'active' AND NOT u.editor_ready
-      AND u.editor_since <= $2::timestamptz AND u.editor_legacy_at <= $2
+      AND u.editor_since <= $2::timestamptz
+      AND EXISTS (SELECT FROM message_profile_drain h
+                  WHERE h.singleton AND h.registered AND h.editor_legacy_at <= $2)
       AND EXISTS (SELECT FROM replicas r WHERE r.replica_id = $3::text AND r.replica_id <> ''
                   AND r.refreshed_at > $2 AND r.message_profile_phase >= 3)
       AND NOT EXISTS (SELECT FROM replicas r WHERE r.refreshed_at > $2 AND r.message_profile_phase < 3)

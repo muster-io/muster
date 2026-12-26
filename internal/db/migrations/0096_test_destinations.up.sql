@@ -16,7 +16,6 @@ ALTER TABLE destinations
 ALTER TABLE message_profile_upgrade
     ADD COLUMN editor_ready boolean NOT NULL DEFAULT false,
     ADD COLUMN editor_since timestamptz,
-    ADD COLUMN editor_legacy_at timestamptz NOT NULL DEFAULT '-infinity',
     ADD CONSTRAINT editor_ready_check
         CHECK (NOT editor_ready OR (phase = 'active' AND editor_since IS NOT NULL));
 ALTER TABLE message_profile_upgrade ALTER COLUMN editor_since SET DEFAULT '-infinity';
@@ -27,6 +26,7 @@ ALTER TABLE message_profile_upgrade ALTER COLUMN editor_since SET DEFAULT '-infi
 -- Do not upgrade the phase lock of an ordinary writer: presentation
 -- changes take NO KEY UPDATE on the phase before locking queue rows.
 ALTER TABLE message_profile_drain
+    ADD COLUMN editor_legacy_at timestamptz NOT NULL DEFAULT '-infinity',
     ADD COLUMN editor_claim_revision bigint NOT NULL DEFAULT 0;
 
 CREATE FUNCTION track_editor_claim() RETURNS trigger
@@ -48,10 +48,15 @@ CREATE TRIGGER editor_retained_claim AFTER INSERT OR UPDATE OF state, lease_owne
     FOR EACH ROW WHEN (NEW.lease_until IS NOT NULL AND NEW.state NOT IN ('pending', 'collecting'))
     EXECUTE FUNCTION track_editor_claim();
 
--- The 0090 registration guard and 0095 removal trigger already take KEY
--- SHARE on the phase rows in Organization order. Record the actual result
--- of an upsert, including one from the previous binary. A returning reader
--- that lacks editor support closes the gate in its registration transaction.
+-- Run both singleton writes after the phase locks. In particular, on
+-- DELETE the 0095 message_profile_registration_history trigger takes KEY
+-- SHARE. The old drain trigger used to run before it for support 0 and 1.
+ALTER TRIGGER message_profile_drain ON replicas RENAME TO replica_profile_drain;
+
+-- The 0090 registration guard and 0095 removal trigger take KEY SHARE
+-- in Organization order. This already excludes activation. Only close
+-- an open gate or start an existing Organization's first full interval.
+-- Never compete with LockPresentationBatch for a stronger phase lock.
 CREATE FUNCTION track_editor_registration() RETURNS trigger
     LANGUAGE plpgsql AS $$
 DECLARE
@@ -73,21 +78,30 @@ BEGIN
     END IF;
     FOR organization_id IN
         SELECT u.org_id FROM organizations o JOIN message_profile_upgrade u ON u.org_id = o.id
-        WHERE incompatible OR u.editor_legacy_at < legacy_at
-           OR (u.editor_since IS NULL AND supported_at IS NOT NULL)
+        WHERE u.phase = 'active' AND ((incompatible AND u.editor_ready)
+           OR (u.editor_since IS NULL AND supported_at IS NOT NULL))
         ORDER BY o.id FOR NO KEY UPDATE OF u
     LOOP
         UPDATE message_profile_upgrade u
         SET editor_ready = u.editor_ready AND NOT incompatible,
-            editor_since = coalesce(u.editor_since, supported_at),
-            editor_legacy_at = greatest(u.editor_legacy_at, legacy_at)
+            editor_since = coalesce(u.editor_since, supported_at)
         WHERE u.org_id = organization_id;
     END LOOP;
+    -- Replicas are global. The previous binary can refresh or disappear
+    -- before any process initializes the profile drain. Leave its cutoff
+    -- and registered flag to RecordReplica and the original profile trigger.
+    IF legacy_at IS NOT NULL THEN
+        INSERT INTO message_profile_drain (refreshed_at, editor_legacy_at)
+        VALUES ('-infinity', legacy_at)
+        ON CONFLICT (singleton) DO UPDATE SET editor_legacy_at = EXCLUDED.editor_legacy_at
+        WHERE message_profile_drain.editor_legacy_at < EXCLUDED.editor_legacy_at;
+    END IF;
     RETURN NULL;
 END;
 $$;
 
-CREATE TRIGGER replica_editor_history AFTER INSERT OR UPDATE OR DELETE ON replicas
+CREATE TRIGGER replica_editor_history
+    AFTER INSERT OR UPDATE OF refreshed_at, message_profile_phase OR DELETE ON replicas
     FOR EACH ROW EXECUTE FUNCTION track_editor_registration();
 
 COMMIT;

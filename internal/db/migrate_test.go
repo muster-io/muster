@@ -8362,13 +8362,14 @@ func TestIntegrationTestDestinationsMigration(t *testing.T) {
 		}
 		const columns = `SELECT count(*) FROM information_schema.columns
 			WHERE (table_name = 'destinations' AND column_name = 'is_test')
-			   OR (table_name = 'message_profile_upgrade' AND column_name IN ('editor_ready','editor_since','editor_legacy_at'))
-			   OR (table_name = 'message_profile_drain' AND column_name = 'editor_claim_revision')`
+			   OR (table_name = 'message_profile_upgrade' AND column_name IN ('editor_ready','editor_since'))
+			   OR (table_name = 'message_profile_drain' AND column_name IN ('editor_claim_revision','editor_legacy_at'))`
 		const guards = `SELECT count(*) FROM pg_trigger WHERE tgenabled = 'O'
-			AND tgname IN ('replica_editor_history','editor_retained_claim')`
+			AND tgname IN ('replica_editor_history','editor_retained_claim','replica_profile_drain')`
 		for pass := range 2 {
-			if e.count(t, columns) != 0 || e.count(t, guards) != 0 {
-				t.Fatal("editor state on schema 95")
+			if e.count(t, columns) != 0 || e.count(t, guards) != 0 ||
+				e.count(t, `SELECT count(*) FROM pg_trigger WHERE tgname='message_profile_drain' AND tgenabled='O'`) != 1 {
+				t.Fatal("editor state or missing profile drain on schema 95")
 			}
 			if err := registrations.RecordReplica(ctx, r); err != nil {
 				t.Fatal(err)
@@ -8380,10 +8381,10 @@ func TestIntegrationTestDestinationsMigration(t *testing.T) {
 				}
 			}
 			e.step(t, 1)
-			if e.count(t, columns) != 5 || e.count(t, guards) != 3 ||
+			if e.count(t, columns) != 5 || e.count(t, guards) != 4 ||
 				e.count(t, `SELECT count(*) FROM destinations WHERE NOT is_test`) != 2 ||
-				e.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active'
-					AND NOT editor_ready AND editor_since IS NULL AND editor_legacy_at='-infinity'`) != 1 {
+				e.count(t, `SELECT count(*) FROM message_profile_upgrade CROSS JOIN message_profile_drain
+					WHERE phase='active' AND NOT editor_ready AND editor_since IS NULL AND editor_legacy_at='-infinity'`) != 1 {
 				t.Fatal("lost active profiles, marked an existing Destination or skipped the initial drain")
 			}
 			_, err := e.d.Pool.Exec(ctx, "UPDATE destinations SET is_test=true WHERE type='webhook'")
@@ -8401,7 +8402,7 @@ func TestIntegrationTestDestinationsMigration(t *testing.T) {
 				if err := registrations.DeleteReplica(ctx, r.ReplicaID); err != nil {
 					t.Fatal(err)
 				}
-				if e.count(t, `SELECT count(*) FROM message_profile_upgrade
+				if e.count(t, `SELECT count(*) FROM message_profile_upgrade CROSS JOIN message_profile_drain
 					WHERE editor_legacy_at='2026-10-05 12:00:00+00' AND editor_since IS NULL`) != 1 {
 					t.Fatal("lost pre-expansion refresh on removal")
 				}

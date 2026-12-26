@@ -7,13 +7,15 @@ SET LOCAL statement_timeout = '5min';
 
 DROP TRIGGER replica_editor_history ON replicas;
 DROP FUNCTION track_editor_registration();
+ALTER TRIGGER replica_profile_drain ON replicas RENAME TO message_profile_drain;
 DROP TRIGGER editor_retained_claim ON thread_replies;
 DROP TRIGGER editor_retained_claim ON deliveries;
 DROP FUNCTION track_editor_claim();
-ALTER TABLE message_profile_drain DROP COLUMN editor_claim_revision;
+ALTER TABLE message_profile_drain
+    DROP COLUMN editor_claim_revision,
+    DROP COLUMN editor_legacy_at;
 ALTER TABLE message_profile_upgrade
     DROP CONSTRAINT editor_ready_check,
-    DROP COLUMN editor_legacy_at,
     DROP COLUMN editor_since,
     DROP COLUMN editor_ready;
 ALTER TABLE destinations

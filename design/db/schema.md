@@ -1639,11 +1639,21 @@ continue to serve those operations. Replica support 3 is reserved for a server w
 session operations. The server introducing 0096 still advertises 2. No session tables exist at 0096.
 
 An existing Organization starts with `editor_since` null. Its first supporting registration or refresh
-sets that field to the supplied real time. Allow a full live interval from then even if the previous
-replica removed its row before expansion. A fresh Organization starts with `-infinity` for that check.
-The `replica_editor_history` trigger preserves the greatest refresh below support 3 in `editor_legacy_at`,
-including on replacement and removal. A returning incompatible replica closes the gate atomically
-with its registration or refresh. Its later removal cannot shorten the drain.
+while Message profiles are active sets that field to the supplied real time. Allow a full live interval
+from then even if the previous replica removed its row before expansion. A fresh Organization starts
+with `-infinity` for that check.
+
+Replicas serve the installation. The `replica_editor_history` trigger stores the greatest refresh below
+support 3 across both old and new records in `message_profile_drain.editor_legacy_at`. It runs on insert,
+changes to `refreshed_at` or `message_profile_phase`, and removal. Editing the version label leaves the
+history alone. A returning incompatible replica closes an open gate in its registration transaction.
+Its later removal cannot shorten the drain.
+
+Take the phase locks before writing the singleton. PostgreSQL runs row triggers for the same event in
+name order. Migration 0096 renames the existing `message_profile_drain` trigger to `replica_profile_drain`
+so even a removal takes the key-share locks in `message_profile_registration_history` first. Reversing
+0096 restores its old name. During backfill the editor trigger never strengthens the phase lock, so
+refresh and removal can finish while `LockPresentationBatch` holds a no-key-update lock.
 
 Before scanning the queues, briefly lock the phase exclusively in a separate transaction to drain
 writers that could have seen an earlier open gate. Release it and read retained leases outside

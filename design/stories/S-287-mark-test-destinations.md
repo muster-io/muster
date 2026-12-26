@@ -84,7 +84,9 @@ issue: 1016
    with a vanished replica, a fresh install, a returning old replica, both commit orders, rollback, restart,
    remaining claims, pending preparation and the real-clock drain. Race a retained lease outside the pending
    indexes against the scan, checking commit and rollback on both database versions. A live support-3 owner's
-   work remains valid. Check that all registration paths of the current binary still report 2.
+   work remains valid. Hold `LockPresentationBatch` while changing display labels, refreshing and replacing real
+   registrations and removing earlier replicas. Check that registration and removal take phase locks before
+   updating the shared history. Check that all registration paths of the current binary still report 2.
 3. Implement marker reads, writes and filtering for the four messengers. Exercise the default, an omitted marker
    on update, explicit false, If-Match, `managed_by`, the Audit log, an Outgoing webhook and an unchanged Broken
    Destination. Test user, token and Service account permissions separately.
@@ -126,6 +128,10 @@ None.
   The two starting versions exercise the same expansion and its compatibility with old writes.
 - `messagetests` owns the editor gate and binding queries together. A database trigger also covers old `RecordReplica`
   calls, refreshes and removals. The existing profile readiness query and registration SQL stay unchanged.
+  The mixed-version backfill check exposed a lock cycle when a presentation batch held the phase and waited for
+  an Alert Group. Record the latest incompatible refresh in the installation-wide drain. A display-only change
+  leaves this history alone. Only an active Organization needs an editor gate change. Order the existing profile
+  drain trigger after the phase locks on removal too, restoring the old name on reversal.
   Use the existing `GetConnection` to build clients and the C-44 permission checks for current credentials.
   The Bridge protocol scopes each bot to one token. Bind it privately, keeping the same identity after re-encryption.
   The active profile phase stops tracking retained claims. A separate revision on `message_profile_drain`

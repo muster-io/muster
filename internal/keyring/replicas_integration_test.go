@@ -17,6 +17,7 @@ import (
 
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
+	groupsdb "github.com/muster-io/muster/internal/groups/dbgen"
 	"github.com/muster-io/muster/internal/keyring/dbgen"
 	profiledb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	editordb "github.com/muster-io/muster/internal/messagetests/dbgen"
@@ -38,13 +39,19 @@ type editorInstallation struct {
 	now  time.Time
 }
 
-func newEditorInstallation(t *testing.T, s dbtest.Server) *editorInstallation {
+func newEditorBackfill(t *testing.T, s dbtest.Server) *editorInstallation {
 	t.Helper()
 	e := &editorInstallation{t: t, pool: openMigrated(t, s).Pool, now: time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)}
 	ctx := t.Context()
 	if err := e.pool.QueryRow(ctx, editorOrganization+" RETURNING id").Scan(&e.org); err != nil {
 		t.Fatal(err)
 	}
+	return e
+}
+
+func newEditorInstallation(t *testing.T, s dbtest.Server) *editorInstallation {
+	t.Helper()
+	e, ctx := newEditorBackfill(t, s), t.Context()
 	e.record("current")
 	e.candidate(false)
 	if _, err := editordb.New(e.pool).LockEditorActivation(ctx, e.org); !errors.Is(err, pgx.ErrNoRows) {
@@ -193,6 +200,13 @@ func (e *editorInstallation) race(owner pgx.Tx, commit bool, action func(context
 		default:
 		}
 	}
+	// A waiter on the phase must not already own the singleton. In
+	// particular the old support-0 removal trigger must run after the
+	// key-share lock, or activation and removal can deadlock.
+	if _, err := owner.Exec(ctx, "SELECT singleton FROM message_profile_drain FOR UPDATE NOWAIT"); err != nil {
+		cancel()
+		e.t.Fatalf("waiter locked the drain before the phase: %v, waiter: %v", err, <-done)
+	}
 	finish := owner.Rollback
 	if commit {
 		finish = owner.Commit
@@ -205,6 +219,94 @@ func (e *editorInstallation) race(owner pgx.Tx, commit bool, action func(context
 		e.t.Fatal(err)
 	}
 	return waiter
+}
+
+// A presentation sweep can be waiting for a summary owned by a caller
+// that also updates replicas. All these writes must commit before the
+// batch releases its NO KEY UPDATE lock.
+func TestIntegrationEditorBackfill(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e, ctx := newEditorBackfill(t, s), t.Context()
+		e.write("UPDATE message_profile_upgrade SET editor_since=NULL WHERE org_id=$1", e.org)
+		e.write("INSERT INTO message_profile_dirty(org_id,source,source_id) VALUES($1,'organization',$1)", e.org)
+		e.write(`INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at)
+			VALUES ('legacy','old','{}',$1,$1), ('leaving','old','{}',$1,$1)`, e.now)
+		current := e.registration("current", MessageProfilePhase)
+		if err := dbgen.New(e.pool).RecordReplica(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+		batch := e.begin()
+		if _, err := groupsdb.New(batch).LockPresentationBatch(ctx, e.org); err != nil {
+			t.Fatal(err)
+		}
+		// Changing only the displayed label touches neither the phase
+		// contents nor the shared registration history.
+		history := e.begin()
+		if _, err := history.Exec(ctx, "SELECT singleton FROM message_profile_drain FOR UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		tx := e.begin()
+		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='2s'"); err != nil {
+			t.Fatal(err)
+		}
+		if tag, err := tx.Exec(ctx, "UPDATE replicas SET version='dev'"); err != nil || tag.RowsAffected() != 3 {
+			t.Fatalf("display label during backfill: %v, %v", tag, err)
+		}
+		if err := history.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.now = e.now.Add(KeyRecordRefresh)
+		current.RefreshedAt = e.now
+		q := dbgen.New(tx)
+		if err := q.RecordReplica(ctx, current); err != nil {
+			t.Fatalf("support-2 refresh during backfill: %v", err)
+		}
+		e.now = e.now.Add(KeyRecordRefresh)
+		if _, err := tx.Exec(ctx, "UPDATE replicas SET refreshed_at=$1 WHERE replica_id='legacy'", e.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.DeleteReplica(ctx, "legacy"); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.RecordReplica(ctx, e.registration("current", MessageTestPhase)); err != nil {
+			t.Fatalf("support-3 replacement during backfill: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var preserved bool
+		err := batch.QueryRow(ctx, `SELECT u.editor_since IS NULL AND NOT u.editor_ready
+			AND h.registered AND h.editor_legacy_at=$2 AND h.refreshed_at=$2
+			FROM message_profile_upgrade u CROSS JOIN message_profile_drain h
+			WHERE u.org_id=$1 AND h.singleton`, e.org, e.now).Scan(&preserved)
+		if err != nil || !preserved {
+			t.Fatalf("profile and editor drains during backfill: %v, %v", preserved, err)
+		}
+		if err := batch.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		owner := e.begin()
+		if _, err := owner.Exec(ctx, "SELECT org_id FROM message_profile_upgrade WHERE org_id=$1 FOR UPDATE", e.org); err != nil {
+			t.Fatal(err)
+		}
+		leaving := e.race(owner, true, func(ctx context.Context, tx pgx.Tx) error {
+			return dbgen.New(tx).DeleteReplica(ctx, "leaving")
+		})
+		if err := leaving.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.write("DELETE FROM message_profile_dirty WHERE org_id=$1", e.org)
+		e.write("UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", e.org)
+		e.now = e.now.Add(KeyRecordRefresh)
+		e.record("current")
+		e.now = e.now.Add(LiveExpiry - time.Microsecond)
+		e.record("current")
+		e.candidate(false)
+		e.attempt(e.scan(), 0)
+		e.now = e.now.Add(time.Microsecond)
+		e.candidate(true)
+		e.attempt(e.scan(), 1)
+	})
 }
 
 func TestIntegrationEditorRegistration(t *testing.T) {
@@ -255,6 +357,18 @@ func TestIntegrationEditorRegistration(t *testing.T) {
 		e.record("current")
 		e.ready(true)
 		old.RefreshedAt = e.now
+		aborted := e.begin()
+		if err := dbgen.New(aborted).RecordReplica(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		if ready, err := editordb.New(aborted).MessageTestsReady(ctx, e.org); err != nil || ready {
+			t.Fatalf("returning replica did not close the local gate: %t, %v", ready, err)
+		}
+		e.ready(true)
+		if err := aborted.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.ready(true)
 		if err := registrations.RecordReplica(ctx, old); err != nil {
 			t.Fatal(err)
 		}
@@ -322,6 +436,20 @@ func TestIntegrationEditorSwitchOrder(t *testing.T) {
 			e.ready(false)
 			registration := e.race(owner, commit, register)
 			e.ready(commit)
+			if !commit {
+				// The switch rolled back. KEY SHARE already excludes a
+				// new switch and a reader can see the still closed gate.
+				readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				ok, err := editordb.New(e.pool).LockMessageTestGate(readCtx, e.org)
+				cancel()
+				if err != nil || ok {
+					t.Fatalf("closed gate after rollback: %t, %v", ok, err)
+				}
+				if err := registration.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
 			var admitted bool
 			admission := e.race(registration, commit, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

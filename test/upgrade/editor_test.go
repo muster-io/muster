@@ -26,16 +26,16 @@ func checkEditorExpansion(t *testing.T, pool *pgxpool.Pool, schema uint) {
 			(attrelid,attname) IN ((to_regclass('destinations'),'is_test'),
 				(to_regclass('message_profile_upgrade'),'editor_ready'),
 				(to_regclass('message_profile_upgrade'),'editor_since'),
-				(to_regclass('message_profile_upgrade'),'editor_legacy_at'),
+				(to_regclass('message_profile_drain'),'editor_legacy_at'),
 				(to_regclass('message_profile_drain'),'editor_claim_revision'))),
 		(SELECT count(*) FROM pg_trigger WHERE tgenabled='O'
-			AND tgname IN ('replica_editor_history','editor_retained_claim')),
+			AND tgname IN ('replica_editor_history','editor_retained_claim','replica_profile_drain')),
 		(SELECT count(*) FROM pg_constraint WHERE convalidated
 			AND conname IN ('editor_ready_check','destinations_test_messenger_check')),
 		(SELECT count(*) FROM pg_class WHERE relname IN
 			('message_test_sessions','message_test_operations','message_test_posts'))`).
 		Scan(&columns, &triggers, &constraints, &tables)
-	if err != nil || tables != 0 || schema == editorSchema && (columns != 5 || triggers != 3 || constraints != 2) ||
+	if err != nil || tables != 0 || schema == editorSchema && (columns != 5 || triggers != 4 || constraints != 2) ||
 		schema < editorSchema && (columns != 0 || triggers != 0 || constraints != 0) {
 		t.Fatalf("schema %d editor columns=%d triggers=%d validated=%d session tables=%d: %v",
 			schema, columns, triggers, constraints, tables, err)
@@ -96,8 +96,9 @@ func (f *fixture) editorClosed(next api, replica string, profiles bool) {
 	me := next.request(t, http.MethodGet, "/api/v1/me", nil, http.StatusOK).body
 	if me["message_tests_ready"] != false || me["message_profiles_ready"] != profiles ||
 		!scalar[bool](f, `SELECT NOT u.editor_ready AND u.editor_since IS NULL AND (u.phase='active')=$3
-			AND r.message_profile_phase=2 AND u.editor_legacy_at >= r.refreshed_at
-			FROM message_profile_upgrade u JOIN replicas r ON r.replica_id=$2 WHERE u.org_id=$1`, f.org, replica, profiles) {
+			AND r.message_profile_phase=2 AND h.editor_legacy_at >= r.refreshed_at
+			FROM message_profile_upgrade u JOIN replicas r ON r.replica_id=$2
+			CROSS JOIN message_profile_drain h WHERE u.org_id=$1 AND h.singleton`, f.org, replica, profiles) {
 		t.Fatalf("expected editor gate closed and Message profile readiness=%t for %s", profiles, replica)
 	}
 	next.request(t, http.MethodPost, "/api/v1/message-test-sessions", object{}, http.StatusNotFound)
@@ -173,7 +174,7 @@ func TestEditorUpgrade(t *testing.T) {
 		old.Interrupt(t)
 		old.WaitExit(t)
 		if !slices.Equal(f.registrations(), []string{newID}) ||
-			!scalar[bool](f, "SELECT editor_legacy_at >= $2 FROM message_profile_upgrade WHERE org_id=$1", f.org, refresh) {
+			!scalar[bool](f, "SELECT editor_legacy_at >= $1 FROM message_profile_drain WHERE singleton", refresh) {
 			t.Fatal("old registration or its removal was not recorded")
 		}
 		if !profiles {

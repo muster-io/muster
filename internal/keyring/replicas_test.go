@@ -203,8 +203,8 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 		checkHistory := func() {
 			t.Helper()
 			var last time.Time
-			err := d.Pool.QueryRow(ctx, `SELECT editor_legacy_at FROM message_profile_upgrade
-				WHERE NOT editor_ready AND phase='backfill'`).Scan(&last)
+			err := d.Pool.QueryRow(ctx, `SELECT editor_legacy_at FROM message_profile_drain
+				WHERE registered AND EXISTS (SELECT FROM message_profile_upgrade WHERE NOT editor_ready AND phase='backfill')`).Scan(&last)
 			if err != nil || !last.Equal(realClock.Now()) {
 				t.Fatalf("last registration without editor support = %v, %v", last, err)
 			}

@@ -38,7 +38,9 @@ FOR SHARE;
 SELECT EXISTS (
     SELECT FROM message_profile_upgrade u
     WHERE u.org_id = @org_id AND u.phase = 'active' AND NOT u.editor_ready
-      AND u.editor_since <= @live_since::timestamptz AND u.editor_legacy_at <= @live_since
+      AND u.editor_since <= @live_since::timestamptz
+      AND EXISTS (SELECT FROM message_profile_drain h
+                  WHERE h.singleton AND h.registered AND h.editor_legacy_at <= @live_since)
       AND EXISTS (SELECT FROM replicas r WHERE r.replica_id = @replica_id::text AND r.replica_id <> ''
                   AND r.refreshed_at > @live_since AND r.message_profile_phase >= 3)
       AND NOT EXISTS (SELECT FROM replicas r WHERE r.refreshed_at > @live_since AND r.message_profile_phase < 3)
@@ -96,9 +98,10 @@ WITH live AS (
     UPDATE message_profile_upgrade u SET editor_ready = true
     WHERE u.org_id = @org_id AND u.phase = 'active' AND NOT u.editor_ready
       AND current_setting('muster.message_profile_writer', true) = '2'
-      AND u.editor_since <= @live_since AND u.editor_legacy_at <= @live_since
+      AND u.editor_since <= @live_since
       AND EXISTS (SELECT FROM message_profile_drain h
-                  WHERE h.singleton AND h.registered AND h.editor_claim_revision = @claim_revision::bigint)
+                  WHERE h.singleton AND h.registered AND h.editor_legacy_at <= @live_since
+                    AND h.editor_claim_revision = @claim_revision::bigint)
       AND jsonb_typeof(@retained::jsonb) = 'object'
       AND EXISTS (SELECT FROM live WHERE replica_id = @replica_id::text AND replica_id <> '' AND message_profile_phase >= 3)
       AND NOT EXISTS (SELECT FROM live WHERE message_profile_phase < 3)
