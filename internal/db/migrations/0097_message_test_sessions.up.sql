@@ -82,6 +82,9 @@ CREATE TABLE message_test_operations (
     operation_key           text NOT NULL CHECK (operation_key ~ '^[a-zA-Z0-9_-]{1,128}$'),
     request_digest          bytea NOT NULL CHECK (octet_length(request_digest) = 32),
     content_digest          bytea NOT NULL CHECK (octet_length(content_digest) = 32),
+    -- The actor, token metadata, Transport and source address at acceptance.
+    -- Recovery needs no current credential and stores no token value.
+    audit_context           jsonb NOT NULL CHECK (jsonb_typeof(audit_context) = 'object'),
     source_access           jsonb NOT NULL CHECK (jsonb_typeof(source_access) = 'object'),
     intent                  text NOT NULL CHECK (intent IN ('create', 'update', 'replace', 'remove')),
     slot                    text NOT NULL CHECK (slot IN (

@@ -18,6 +18,7 @@ type MessageTestOperation struct {
 	OperationKey        string
 	RequestDigest       []byte
 	ContentDigest       []byte
+	AuditContext        []byte
 	SourceAccess        []byte
 	Intent              string
 	Slot                string

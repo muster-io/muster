@@ -427,8 +427,8 @@ func New(cfg Config) (*Server, error) {
 	strict := gen.NewStrictHandlerWithOptions(s, []gen.StrictMiddlewareFunc{notImplemented, withOIDCState},
 		gen.StrictHTTPServerOptions{
 			RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
-				if op := infoFrom(r.Context()).operation; op != nil && op.id == "previewMessageProfile" {
-					if path := previewTimeError(r); path != "" {
+				if op := infoFrom(r.Context()).operation; op != nil {
+					if path := previewTimeError(r, op.id); path != "" {
 						writeProblem(w, r, fieldProblem(http.StatusBadRequest, path, fieldInvalidFormat, "Supply a valid RFC 3339 timestamp."))
 						return
 					}

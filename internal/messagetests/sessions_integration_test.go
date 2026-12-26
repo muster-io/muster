@@ -8,6 +8,7 @@ package messagetests
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/muster-io/muster/internal/db"
 	"github.com/muster-io/muster/internal/db/dbtest"
 	"github.com/muster-io/muster/internal/db/dbtest/migrated"
+	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/keyring"
 	keydb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/leader"
@@ -51,6 +53,11 @@ func newEditorDB(t *testing.T, server dbtest.Server) *editorDB {
 		real: clock.NewManual(time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))}
 	f.svc.Pool, f.svc.Real, f.svc.ReplicaID = pool, e.real, func() string { return "one" }
 	seedCredential(t, pool, f, false)
+	e.setupEditor()
+	// The fixture starts the business clock at Unix second 100. There is
+	// no Leader to create the monthly partition for the Audit log.
+	e.write(t, `CREATE TABLE audit_log_p197001 PARTITION OF audit_log
+		FOR VALUES FROM ('1970-01-01 00:00:00+00') TO ('1970-02-01 00:00:00+00')`)
 	e.write(t, "UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", f.svc.OrgID)
 	e.register(t, "one")
 	e.register(t, "two")
@@ -114,6 +121,7 @@ type acceptedRoot struct {
 }
 
 func (e *editorDB) accept(ctx context.Context, in rootRequest) acceptedRoot {
+	in.original = e.req.auditContext()
 	var r acceptedRoot
 	r.err = pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if err := e.svc.lockGate(ctx, tx); err != nil {
@@ -163,7 +171,7 @@ func (e *editorDB) confirm(t *testing.T, op dbgen.MessageTestOperation, message 
 		t.Fatal(err)
 	}
 	now := e.business.Now()
-	id, err := recordRoot(ctx, q, op, dbgen.MessageTestPost{MessageID: message, PublishedAt: e.real.Now()}, now)
+	id, err := recordRoot(ctx, q, op, dbgen.MessageTestPost{MessageID: message, PublishedAt: op.StartedAt.Time}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +339,7 @@ func TestIntegrationMessageTestCommitFailure(t *testing.T) {
 			t.Fatalf("late claimant finished: %v", err)
 		}
 		expired, err := e.q.ExpireMessageTestClaims(ctx, dbgen.ExpireMessageTestClaimsParams{
-			OrgID: op.OrgID, SessionID: op.SessionID, Now: e.business.Now(), RealNow: e.real.Now(),
+			OrgID: op.OrgID, SessionIds: []int64{op.SessionID}, Now: e.business.Now(), RealNow: e.real.Now(), IdleBefore: e.business.Now().Add(-idleTimeout),
 		})
 		if err != nil || len(expired) != 1 || expired[0].State != "unknown" || expired[0].PostID.Valid {
 			t.Fatalf("expired %d operations: %v", len(expired), err)
@@ -388,11 +396,17 @@ func TestIntegrationMessageTestSlots(t *testing.T) {
 		}
 		in := rootInput("first", "create", 0, 0)
 		pub := e.start(t, e.accepted(t, in))
+		e.real.Advance(2 * time.Second)
 		e.business.Advance(time.Second)
 		if err := e.confirm(t, pub, "original"); err != nil {
 			t.Fatal(err)
 		}
 		e.check(t, 1, 1, 1, e.business.Now())
+		var published time.Time
+		if err := e.pool.QueryRow(ctx, `SELECT published_at FROM message_test_posts WHERE org_id=$1 AND session_id=$2`,
+			org, id).Scan(&published); err != nil || !published.Equal(pub.StartedAt.Time) || !published.Equal(e.business.Now().Add(-time.Second)) {
+			t.Fatalf("publication at %v, started at %v: %v", published, pub.StartedAt.Time, err)
+		}
 		edit := rootInput("edit", "update", 1, 1)
 		edit.contentDigest = digest("other text")
 		update := e.start(t, e.accepted(t, edit))
@@ -403,7 +417,7 @@ func TestIntegrationMessageTestSlots(t *testing.T) {
 		last := e.business.Now()
 		e.check(t, 1, 2, 1, last)
 		post, err := e.q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{OrgID: org, SessionID: id, Slot: "root", RootGeneration: 1})
-		if err != nil || post.ID != update.PostID.Int64 || post.MessageID != "original" || post.Revision != 2 {
+		if err != nil || post.ID != update.PostID.Int64 || post.MessageID != "original" || post.Revision != 2 || !post.PublishedAt.Equal(published) {
 			t.Fatalf("changed address on edit: %d rev %d, %v", post.ID, post.Revision, err)
 		}
 		e.business.Advance(time.Hour)
@@ -437,7 +451,7 @@ func TestIntegrationMessageTestSlots(t *testing.T) {
 		// The schema already reserves one independent slot per event.
 		reply := dbgen.AcceptMessageTestOperationParams{OrgID: org, SessionID: id, PublicID: publicid.New(publicid.MessageTestOperation),
 			OperationKey: "reply", RequestDigest: digest("reply"), ContentDigest: digest("event"), SourceAccess: []byte("{}"),
-			Intent: "create", Slot: "resolved", RootGeneration: 2, Now: e.business.Now()}
+			AuditContext: next.AuditContext, Intent: "create", Slot: "resolved", RootGeneration: 2, Now: e.business.Now()}
 		if _, err := e.q.AcceptMessageTestOperation(ctx, reply); err != nil {
 			t.Fatal(err)
 		}
@@ -460,8 +474,14 @@ func TestIntegrationMessageTestSlots(t *testing.T) {
 				t.Fatalf("cross-session result: %v", err)
 			}
 		}
-		if n, err := Prune(ctx, e.pool, org, e.business.Now().Add(idleTimeout), 1); err != nil || n != 1 {
+		if n, err := e.svc.Prune(ctx, org, e.business.Now().Add(idleTimeout), 1); err != nil || n != 1 {
 			t.Fatalf("pruning a session with replacements and previous addresses: %d, %v", n, err)
+		}
+		var refused int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE org_id=$1 AND action='message_test.finished'
+			AND details->>'slot'='resolved' AND details->>'state'='failed' AND details->>'reason'='unavailable'`,
+			org).Scan(&refused); err != nil || refused != 1 {
+			t.Fatalf("expired acceptance without a send: %d, %v", refused, err)
 		}
 	})
 }
@@ -482,7 +502,7 @@ func TestIntegrationMessageTestPruning(t *testing.T) {
 			Business:      e.business, ClockMoved: wake, Log: logging.New(e.log, logging.LevelInfo),
 			PruneDelivery: []leader.PruneTable{{Name: "message_test_sessions",
 				Delete: func(ctx context.Context, orgID int64, now time.Time, limit int32) (int64, error) {
-					return Prune(ctx, e.pool, orgID, now, limit)
+					return e.svc.Prune(ctx, orgID, now, limit)
 				}}},
 		})()
 		var prune leader.Task
@@ -518,7 +538,7 @@ func TestIntegrationMessageTestPruning(t *testing.T) {
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if n, err := Prune(ctx, e.pool, org+1, e.business.Now(), 1); err != nil || n != 0 {
+		if n, err := e.svc.Prune(ctx, org+1, e.business.Now(), 1); err != nil || n != 0 {
 			t.Fatalf("foreign prune: %d, %v", n, err)
 		}
 		run()
@@ -537,12 +557,7 @@ func TestIntegrationMessageTestPruning(t *testing.T) {
 func runningEditor(t *testing.T, server dbtest.Server) (*editorDB, Session) {
 	t.Helper()
 	e := newEditorDB(t, server)
-	// The fixture starts the business clock at Unix second 100. There is
-	// no Leader to create the monthly partition for the Audit log.
-	e.write(t, `CREATE TABLE audit_log_p197001 PARTITION OF audit_log
-		FOR VALUES FROM ('1970-01-01 00:00:00+00') TO ('1970-02-01 00:00:00+00')`)
 	e.db.d.ID, e.db.d.Version, e.db.c.Version = e.session.DestinationID, e.session.DestinationVersion, e.session.ConnectionVersion
-	e.setupEditor()
 	v := e.open(t)
 	session, err := e.svc.lockSession(t.Context(), e.q, e.req, v.ID)
 	if err != nil {
@@ -611,56 +626,244 @@ func TestIntegrationMessageTestDispatch(t *testing.T) {
 	})
 }
 
+// Force a committed acceptance to compete with another transaction on
+// the operation row. The caller must be able to resume after the conflict.
+func (e *editorDB) competingStart(t *testing.T, v Session, in Input) dbgen.MessageTestOperation {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	held := e.begin(t)
+	e.svc.Interactive = editorWait{e.svc.Interactive, func() {
+		tag, err := held.Exec(ctx, `SELECT id FROM message_test_operations
+			WHERE org_id=$1 AND session_id=$2 AND state='accepted' FOR UPDATE`, e.svc.OrgID, e.session.ID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("hold the accepted row: %v, %v", tag, err)
+		}
+	}}
+	got, err := e.svc.Run(ctx, e.req, v.ID, in, e.render)
+	if err != nil || got.State != "accepted" || e.writes() != 0 {
+		t.Fatalf("contended start: %+v, %v, writes=%d", got, err, e.writes())
+	}
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Interactive = e.path.TestPath
+	op, err := e.q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{
+		OrgID: e.svc.OrgID, SessionID: e.session.ID, OperationKey: in.Key})
+	if err != nil || op.State != "accepted" || op.StartedAt.Valid || op.PublicID != got.ID {
+		t.Fatalf("start was not rolled back: %+v, %v", op, err)
+	}
+	e.check(t, 0, 0, 0, v.CreatedAt)
+	return op
+}
+
 func TestIntegrationMessageTestStartWait(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
 		e, v := runningEditor(t, server)
-		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		defer cancel()
-		held := e.begin(t)
-		released := make(chan error, 1)
-		e.svc.Interactive = editorWait{e.svc.Interactive, func() {
-			tag, err := held.Exec(ctx, `SELECT id FROM message_test_operations
-				WHERE org_id=$1 AND session_id=$2 AND state='accepted' FOR UPDATE`, e.svc.OrgID, e.session.ID)
-			if err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("hold the accepted row: %v, %v", tag, err)
-			}
-			go func() {
-				for {
-					var waiting bool
-					err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
-						WHERE datname=current_database() AND wait_event_type='Lock'
-						AND $1::int4=ANY(pg_blocking_pids(pid)) AND strpos(query,'StartMessageTestOperation')>0)`,
-						int64(held.Conn().PgConn().PID())).Scan(&waiting)
-					if err != nil || waiting {
-						if waiting {
-							e.business.Advance(time.Minute)
-						}
-						released <- errors.Join(err, held.Rollback(ctx))
-						return
-					}
-				}
-			}()
-		}}
+		ctx := t.Context()
 		in := rootOperation("wait", "create", 0, 0)
+		op := e.competingStart(t, v, in)
+		e.business.Advance(time.Minute)
 		_, err := e.svc.Run(ctx, e.req, v.ID, in, e.render)
 		if !errors.Is(err, messageprofiles.Denied("destinations:test")) || e.writes() != 0 {
 			t.Fatalf("expired credentials at start: %v, writes=%d", err, e.writes())
 		}
-		if err := <-released; err != nil {
-			t.Fatal(err)
-		}
-		op, err := e.q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{
-			OrgID: e.svc.OrgID, SessionID: e.session.ID, OperationKey: in.Key})
-		if err != nil || op.State != "accepted" || op.StartedAt.Valid {
-			t.Fatalf("start was not rolled back: %+v, %v", op, err)
-		}
-		e.check(t, 0, 0, 0, v.CreatedAt)
-		e.svc.Interactive = e.path.TestPath
 		e.write(t, `UPDATE api_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2`,
 			e.svc.OrgID, e.req.Actor.TokenID, e.business.Now().Add(time.Hour))
+		if _, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("another", "create", 0, 0), e.render); !errors.Is(err, ErrSlotConflict) || e.writes() != 0 {
+			t.Fatalf("a different request took the pending slot: %v, writes=%d", err, e.writes())
+		}
 		if got, err := e.svc.Run(ctx, e.req, v.ID, in, e.render); err != nil || got.ID != op.PublicID ||
 			got.State != "succeeded" || e.writes() != 1 {
 			t.Fatalf("resume authorized request: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestIntegrationMessageTestOrphanPruning(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		ctx, org := t.Context(), e.svc.OrgID
+		e.req.Address = netip.MustParseAddr("192.0.2.23")
+		op := e.start(t, e.competingStart(t, v, rootOperation("lost", "create", 0, 0)))
+		e.write(t, `UPDATE destinations SET version=version+1, mattermost_channel_id='other' WHERE org_id=$1 AND id=$2`,
+			org, e.session.DestinationID)
+		e.write(t, `DELETE FROM api_token_permissions WHERE org_id=$1 AND api_token_id=$2`, org, e.req.Actor.TokenID)
+		e.business.Advance(idleTimeout)
+		// With real time frozen, the claim is still live. The session
+		// expires first. No request or restored permission can be assumed.
+		for _, want := range []int64{2, 0} {
+			n, err := e.svc.Prune(ctx, org, e.business.Now(), 10)
+			if err != nil || n != want || e.writes() != 0 {
+				t.Fatalf("pruned %d, want %d: %v", n, want, err)
+			}
+			e.assertUnknown(t, op.PublicID)
+		}
+	})
+}
+
+func (e *editorDB) assertUnknown(t *testing.T, id string) {
+	t.Helper()
+	var total, accepted, finished int
+	err := e.pool.QueryRow(t.Context(), `SELECT count(*),
+		count(*) FILTER (WHERE action='message_test.accepted' AND details->>'state'='accepted'),
+		count(*) FILTER (WHERE action='message_test.finished' AND details->>'state'='unknown'
+		    AND details->>'reason'='outcome_unknown' AND actor_user_id=$3 AND api_token_id=$4
+		    AND token_name='test' AND transport=$5 AND host(source_address)=$6 AND resource_public_id=$7
+		    AND details - ARRAY['state','reason','operation_id','slot','intent'] = '{}'::jsonb
+		    AND details->>'slot'='root' AND details->>'intent'='create')
+		FROM audit_log WHERE org_id=$1 AND details->>'operation_id'=$2`,
+		e.svc.OrgID, id, e.req.Actor.ID, e.req.Actor.TokenID, string(e.req.Transport), e.req.Address.String(),
+		e.session.DestinationPublicID).Scan(&total, &accepted, &finished)
+	if err != nil || total != 2 || accepted != 1 || finished != 1 {
+		t.Fatalf("audit total=%d accepted=%d unknown=%d: %v", total, accepted, finished, err)
+	}
+}
+
+func TestIntegrationMessageTestAuditWait(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, boundary := range []string{"claim", "session"} {
+			t.Run(boundary, func(t *testing.T) {
+				e, v := runningEditor(t, server)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				e.req.Address = netip.MustParseAddr("192.0.2.23")
+				e.write(t, `UPDATE api_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2`,
+					e.svc.OrgID, e.req.Actor.TokenID, e.business.Now().Add(8*time.Hour))
+				e.write(t, `CREATE FUNCTION hold_editor_result() RETURNS trigger LANGUAGE plpgsql AS $$
+					BEGIN PERFORM pg_advisory_xact_lock(288,2); RETURN NEW; END; $$;
+					CREATE TRIGGER hold_editor_result BEFORE INSERT ON audit_log_p197001 FOR EACH ROW
+					WHEN (NEW.action='message_test.finished' AND NEW.details->>'state'='succeeded')
+					EXECUTE FUNCTION hold_editor_result()`)
+				held := e.begin(t)
+				if _, err := held.Exec(ctx, "SELECT pg_advisory_xact_lock(288,2)"); err != nil {
+					t.Fatal(err)
+				}
+				e.business.Advance(10 * time.Second)
+				released := make(chan error, 1)
+				go func() {
+					for {
+						var waiting bool
+						err := e.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+							WHERE datname=current_database() AND wait_event_type='Lock'
+							AND $1::int4=ANY(pg_blocking_pids(pid)) AND strpos(query,'InsertAuditEntry')>0)`,
+							int64(held.Conn().PgConn().PID())).Scan(&waiting)
+						if err != nil || waiting {
+							if waiting && boundary == "claim" {
+								e.real.Advance(time.Minute)
+							} else if waiting {
+								e.business.Set(v.ExpiresAt)
+							}
+							released <- errors.Join(err, held.Rollback(ctx))
+							return
+						}
+					}
+				}()
+				op, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("wait", "create", 0, 0), e.render)
+				cancel()
+				waitErr := <-released
+				if err != nil || waitErr != nil || op.State != "unknown" || e.writes() != 1 {
+					t.Fatalf("wait=%v, result=%+v, writes=%d: %v", waitErr, op, e.writes(), err)
+				}
+				e.assertUnknown(t, op.ID)
+				s, err := e.svc.lockBoundSession(t.Context(), e.q, e.req, v.ID)
+				if err != nil || s.RootGeneration != 0 || s.RootRevision != 0 || !s.LastActivityAt.Equal(v.CreatedAt) {
+					t.Fatalf("late result renewed the session: %+v, %v", s, err)
+				}
+				n, err := e.q.CountMessageTestPosts(t.Context(), dbgen.CountMessageTestPostsParams{OrgID: s.OrgID, SessionID: s.ID})
+				if err != nil || n != 0 {
+					t.Fatalf("known posts=%d, want 0: %v", n, err)
+				}
+			})
+		}
+	})
+}
+
+// Check the fake's permissions between the rolled-back PostgreSQL
+// statement and the next probe. The sequence survives the rollback.
+type afterStartConflict struct {
+	delivery.TestPath
+	e       *editorDB
+	revoked bool
+}
+
+func (p *afterStartConflict) Do(ctx context.Context, subject delivery.Subject, op delivery.Op) (delivery.Outcome, error) {
+	if subject.Destination == nil && !p.revoked {
+		var attempted bool
+		if err := p.e.pool.QueryRow(ctx, "SELECT is_called FROM editor_attempt").Scan(&attempted); err != nil {
+			return delivery.Outcome{}, err
+		}
+		if attempted {
+			p.e.fake.answer("getChatMember -1001 42", telegramPublishOnly)
+			p.revoked = true
+		}
+	}
+	return p.TestPath.Do(ctx, subject, op)
+}
+
+func TestIntegrationMessageTestStartRights(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := newEditorDB(t, server)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		f := telegramEditorFixture(t)
+		f.svc.Pool, f.svc.Business, f.svc.Real, f.svc.ReplicaID = e.pool, e.business, e.real, e.svc.ReplicaID
+		f.req.Actor, f.req.SessionID, f.req.DestinationID = e.req.Actor, e.req.SessionID, "DSAAAAAAAAAAC1"
+		f.setupEditor()
+		c := &f.db.c
+		if err := e.pool.QueryRow(ctx, `INSERT INTO connections (org_id,public_id,type,name,
+			telegram_bot_api_base_url,telegram_update_mode,bot_token_ciphertext,bot_token_key_id,
+			bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+			VALUES ($1,'CNAAAAAAAAAAC1','telegram','tg',$2,'long_polling',$3,$4,$5,100,1,$5,$5)
+			RETURNING id,version,public_id,name`, f.svc.OrgID, c.TelegramBotApiBaseUrl.String, c.BotTokenCiphertext, c.BotTokenKeyID.String,
+			e.business.Now()).Scan(&c.ID, &c.Version, &c.PublicID, &c.Name); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.pool.QueryRow(ctx, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,
+			telegram_channel_id,telegram_channel_chat_id,telegram_discussion_chat_id,mentions,limiter_limit,
+			limiter_per_seconds,health,created_at,updated_at)
+			VALUES ($1,$2,'telegram','channel',$3,'@ops',-1001,-1002,'{}',100,1,'healthy',$4,$4)
+			RETURNING id,version,public_id,name,connection_id`, f.svc.OrgID, f.req.DestinationID, c.ID, e.business.Now()).
+			Scan(&f.db.d.ID, &f.db.d.Version, &f.db.d.PublicID, &f.db.d.Name, &f.db.d.ConnectionID); err != nil {
+			t.Fatal(err)
+		}
+		e.fixture = f
+		f.fake.answer("sendMessage -1001", `{"ok":true,"result":{"message_id":45,"chat":{"id":-1001}}}`)
+		v := f.open(t)
+		var err error
+		e.session, err = e.svc.lockSession(ctx, e.q, e.req, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("publish", "create", 0, 0), e.render); err != nil || got.State != "succeeded" {
+			t.Fatalf("publish: %+v, %v", got, err)
+		}
+		e.write(t, `CREATE SEQUENCE editor_attempt;
+			CREATE FUNCTION hold_editor_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN PERFORM nextval('editor_attempt'); PERFORM pg_advisory_xact_lock(288,3); RETURN NEW; END; $$;
+			CREATE TRIGGER hold_editor_claim BEFORE UPDATE ON message_test_operations FOR EACH ROW
+			WHEN (NEW.state='started' AND NEW.operation_key='blocked') EXECUTE FUNCTION hold_editor_claim()`)
+		held := e.begin(t)
+		if _, err := held.Exec(ctx, "SELECT pg_advisory_xact_lock(288,3)"); err != nil {
+			t.Fatal(err)
+		}
+		path := &afterStartConflict{TestPath: e.path.TestPath, e: e}
+		e.svc.Interactive = path
+		e.business.Advance(time.Second)
+		got, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("blocked", "update", 1, 1), e.render)
+		if err != nil || !path.revoked || got.State != "failed" || got.Reason != "unsupported" || got.StartedAt != nil {
+			t.Fatalf("revocation after conflict: %+v, revoked=%t, %v", got, path.revoked, err)
+		}
+		if err := held.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.check(t, 1, 1, 1, v.CreatedAt)
+		e.fake.mu.Lock()
+		defer e.fake.mu.Unlock()
+		for _, call := range e.fake.calls {
+			if call == "editMessageText -1001" {
+				t.Fatal("edited after losing permission")
+			}
 		}
 	})
 }

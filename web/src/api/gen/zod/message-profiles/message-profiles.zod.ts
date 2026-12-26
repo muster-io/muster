@@ -1137,6 +1137,7 @@ export const PreviewMessageTestTargetResponse = zod.object({
  * acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
  * source. No draft content is saved. Opening does not edit, publish or change Broken.
  * Before activation only isolated development with the local fakes can exercise this path.
+ * Field errors in the supplied draft use JSON pointers under /draft.
  * @summary Open an Editor test session without publishing
  */
 export const createMessageTestSessionBodyEditorIdMax = 128;
@@ -1397,6 +1398,7 @@ export const CreateMessageTestSessionResponse = zod.object({
  * Repeat the source and target access checks of createMessageTestSession, including the
  * actual binding and current token scopes. A foreign, missing or expired session returns 404.
  * Reading or restoring a session never renews it or triggers a messenger write.
+ * A stale source revision returns 412 even when the messenger target is unchanged.
  * @summary Read the active editor's target and current slot
  */
 export const getMessageTestSessionPathSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1502,6 +1504,7 @@ export const GetMessageTestSessionResponse = zod.object({
  * or unknown send is never issued again. Use a separate, explicitly confirmed
  * replacement for an eligible failed or unknown operation. Cancel by making no request.
  * Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+ * Field errors in the supplied draft use JSON pointers under /draft.
  * @summary Send or update a test Root message
  */
 export const createMessageTestOperationPathSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1727,6 +1730,7 @@ export const CreateMessageTestOperationResponse = zod.object({
  * Check the active session, owner, editor, actual target and source permissions again.
  * An unknown operation ID, a different owner or an expired session returns 404.
  * An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+ * A stale source revision returns 412 even when the messenger target is unchanged.
  * @summary Read the recorded outcome of one editor operation
  */
 export const getMessageTestOperationPathSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');

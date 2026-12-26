@@ -154,10 +154,10 @@ func (f *testTargets) Session(ctx context.Context, r messagetests.Request, id st
 }
 
 func (f *testTargets) Run(ctx context.Context, r messagetests.Request, session string, in messagetests.Input, render messagetests.Render) (messagetests.Operation, error) {
-	f.operation = in
 	if _, _, err := render(ctx, mattermostID, nil); err != nil {
 		return messagetests.Operation{}, err
 	}
+	f.operation = in
 	return f.Operation(ctx, r, session, editorOperationID)
 }
 
@@ -209,6 +209,23 @@ func TestMessageTestSessionsAPI(t *testing.T) {
 	} {
 		if a := post(operations, invalid); a.status != http.StatusBadRequest {
 			t.Fatalf("invalid request: %d %s", a.status, a.body)
+		}
+	}
+	for _, tc := range []struct {
+		fields, pointer string
+		status          int
+	}{
+		{`"destination_id":"DS0000000000ZZ"`, "/draft/destination_id", 422},
+		{`"source":{"example":"single_alert"},"simulation":{"resolved_indices":[],"resolved_count":0}`, "/draft/simulation/resolved_indices", 422},
+		{`"source":{"example":"single_alert"},"simulation":{"started_at":"2026-02-30T03:00:00Z"}`, "/draft/simulation/started_at", 400},
+		{strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", "2026-02-30T03:00:00Z", 1), "/draft/source/alertmanager/alerts/0/startsAt", 400},
+	} {
+		for url, body := range map[string]string{editorSessionsURL: open, operations: operation} {
+			invalid := strings.Replace(body, `"channel"`, tc.fields+`,"channel"`, 1)
+			if a := post(url, invalid); a.status != tc.status || !strings.Contains(string(a.body), `"pointer":"`+tc.pointer+`"`) ||
+				f.operation.Key != "" || len(fd.sources) != 0 {
+				t.Fatalf("%s: want %d at %s, got %d %s", url, tc.status, tc.pointer, a.status, a.body)
+			}
 		}
 	}
 	if a := post(operations, operation); a.status != http.StatusOK || a.json(t)["reason"] != "outcome_unknown" ||

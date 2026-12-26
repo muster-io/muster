@@ -747,3 +747,30 @@ func TestMaskEditor(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskTelegramEditorCopies(t *testing.T) {
+	const (
+		marker   = "synthetic-draft-288-917"
+		address  = `"message_id":46,"chat":{"id":-1002},"is_automatic_forward":true,"forward_origin":{"type":"channel","chat":{"id":-1001},"message_id":45}`
+		ordinary = `{"message":{ "text":"ordinary alert with 🧪 Test message", "is_automatic_forward":true, "message_id":9007199254740993 }}`
+	)
+	for _, msg := range []string{
+		`"message":{"text":"🧪 Test message\n` + marker + `",` + address + `}`,
+		`"edited_message":{` + address + `,"entities":[{"url":"` + marker + `"}],"text":"\ud83e\uddea Тестовое сообщение\n` + marker + `"}`,
+		`"message":{"reply_to_message":{` + address + `,"text":"🧪 Test message\n` + marker + `"}}`,
+	} {
+		body := `{"update_id":42,` + msg + `}`
+		raw := []byte(body)
+		webhook, size, cut := recordTextOf(raw, false, "", 0)
+		poll := outbound.Record{ResponseBody: []byte(`{"ok":true,"result":[` + body + "," + ordinary + "]}")}
+		MaskTelegramPoll(&poll)
+		if size != int64(len(body)) || cut || string(raw) != body || !bytes.Contains(poll.ResponseBody, []byte(ordinary)) {
+			t.Fatalf("lost original update, size or adjacent diagnostic: %s", poll.ResponseBody)
+		}
+		for _, got := range []string{webhook, string(poll.ResponseBody)} {
+			if strings.Contains(got, marker) || !strings.Contains(got, address) || !strings.Contains(got, privateBody) || !json.Valid([]byte(got)) {
+				t.Fatalf("expected masked copy with original address: %s", got)
+			}
+		}
+	}
+}

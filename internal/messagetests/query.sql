@@ -202,21 +202,27 @@ SELECT EXISTS (
 -- name: AcceptMessageTestOperation :one
 INSERT INTO message_test_operations (
     org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access,
-    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at
+    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at, audit_context
 ) VALUES (
     @org_id, @session_id, @public_id, @operation_key, @request_digest, @content_digest, @source_access,
-    @intent, @slot, @root_generation, @slot_revision, @replaces_operation_id, @post_id, @now
+    @intent, @slot, @root_generation, @slot_revision, @replaces_operation_id, @post_id, @now, @audit_context
 )
 RETURNING *;
 
 -- After limiter waits recheck gate, rights, address, capability, expiry
 -- and slot in the same transaction. Dispatch only on a successful commit.
+-- Skip a competing locker instead of starting with a probe from before
+-- the wait. The caller bounds all other lock waits in this transaction.
 -- name: StartMessageTestOperation :one
-UPDATE message_test_operations
+UPDATE message_test_operations o
 SET state = 'started', started_by = @replica_id::text, started_at = @now::timestamptz,
     claim_until = @deadline::timestamptz
-WHERE org_id = @org_id AND session_id = @session_id AND id = @operation_id
-  AND state = 'accepted' AND request_digest = @request_digest
+WHERE o.org_id = @org_id AND o.session_id = @session_id AND o.id = (
+    SELECT c.id FROM message_test_operations c
+    WHERE c.org_id = @org_id AND c.session_id = @session_id AND c.id = @operation_id
+    FOR UPDATE SKIP LOCKED
+)
+  AND o.state = 'accepted' AND o.request_digest = @request_digest
 RETURNING *;
 
 -- A preflight refusal never crosses the dispatch boundary.
@@ -226,13 +232,20 @@ SET state = 'failed', reason = @reason, finished_at = @now::timestamptz
 WHERE org_id = @org_id AND session_id = @session_id AND id = @operation_id AND state = 'accepted'
 RETURNING *;
 
--- Never claim a started operation again. A stale owner cannot later
--- confirm an address, renew activity or change the outcome.
+-- Hold the parent locks for a read, a late result or a batch of idle
+-- sessions. Only started work can have reached the messenger. A live
+-- accepted operation remains resumable through an authorized repeat.
 -- name: ExpireMessageTestClaims :many
-UPDATE message_test_operations
-SET state = 'unknown', reason = 'outcome_unknown', finished_at = @now::timestamptz
-WHERE org_id = @org_id AND session_id = @session_id AND state = 'started'
-  AND claim_until <= @real_now::timestamptz
+UPDATE message_test_operations o
+SET state = CASE WHEN o.state = 'started' THEN 'unknown' ELSE 'failed' END,
+    reason = CASE WHEN o.state = 'started' THEN 'outcome_unknown' ELSE 'unavailable' END,
+    finished_at = @now::timestamptz
+WHERE o.org_id = @org_id AND o.session_id = ANY(@session_ids::bigint[])
+  AND o.state IN ('accepted', 'started')
+  AND (o.claim_until <= @real_now::timestamptz OR EXISTS (
+      SELECT FROM message_test_sessions s
+      WHERE s.org_id = @org_id AND s.id = o.session_id AND s.last_activity_at <= @idle_before::timestamptz
+  ))
 RETURNING *;
 
 -- Commit together with any slot change, new address, activity and audit.
@@ -280,11 +293,19 @@ WHERE org_id = @org_id AND session_id = @session_id AND id = @post_id
   AND removal_state = 'pending'
 RETURNING *;
 
--- Only the database bindings expire. Cascades are scoped to one session.
+-- Keep the original target while recording the outcomes of abandoned
+-- operations, even if the Destination has since changed or been removed.
+-- name: LockIdleMessageTestSessions :many
+SELECT id, destination_public_id FROM message_test_sessions
+WHERE org_id = @org_id AND last_activity_at <= @idle_before::timestamptz
+ORDER BY last_activity_at, id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED;
+
+-- Delete only the locked batch, after the outcome entries in this same
+-- transaction. A pending operation must never disappear in a cascade.
 -- name: PruneMessageTestSessions :execrows
 DELETE FROM message_test_sessions s
-WHERE s.org_id = @org_id AND s.id IN (
-    SELECT v.id FROM message_test_sessions v
-    WHERE v.org_id = @org_id AND v.last_activity_at <= @idle_before::timestamptz
-    ORDER BY v.last_activity_at, v.id LIMIT @batch_size::integer FOR UPDATE SKIP LOCKED
-);
+WHERE s.org_id = @org_id AND s.id = ANY(@session_ids::bigint[])
+  AND s.last_activity_at <= @idle_before::timestamptz AND NOT EXISTS (
+      SELECT FROM message_test_operations o
+      WHERE o.org_id = @org_id AND o.session_id = s.id AND o.state IN ('accepted', 'started')
+  );

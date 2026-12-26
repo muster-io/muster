@@ -89,15 +89,22 @@ issue: 1017
 2. Verify up, down and up on disposable PostgreSQL 14 and 17, including the boundary at 0096. Test the
    scoped state transitions, duplicate and concurrent keys, slot serialization and real failed result commit.
    Keep the installation gate closed and support at 2. Reuse the short-lived pruning task for expired rows.
+   Preserve the original audit context at acceptance. Finalize abandoned operations in the pruning
+   transaction before cascading the session deletion. Verify a second pass and a crash with no intervening read.
 3. Build the interactive editor path with its own narrow adapter methods and architecture rule 3 fixtures.
    Retain the mandatory Bridge key and exclude transport replay even on a reused connection. Test the shared
    fake's disconnect after persistence, all four channels, inert buttons, masking and rule 5. Run the client
    and adapter checks and `make lint-arch`. Check the editor operations directly in delivery, including
    invalid inputs, limiter refusal and the handling of ambiguous results. Keep ordinary C-11 retries unchanged.
+   Mask Telegram copies and edits in polling and webhook Request log bodies, including a lost creation
+   response. Preserve the address evidence for S-289.
 4. Register the operations. Reuse draft validation and rendering. Check the source, target, actor, editor,
    credential and expiry again after waiting, immediately before committing started. Dispatch through the
    verified client. Audit acceptance and outcome without content. Commit the result, slot and activity
    together. Test lost ownership, late results, explicit confirmation and both sides of the four-hour boundary.
+   Recheck both original deadlines after the last Audit log wait. Exercise lock contention between a live
+   probe and dispatch with changing Telegram permissions and Bridge limits. Compare the effective Bridge
+   properties. Verify both reads on a stale source and field pointers rooted at `/draft` for both writes.
 5. Exercise the two running processes in `test/e2e/editor_test_root_sessions_test.go`. Compare fake requests,
    saved addresses, activity, Audit log, Broken and delivery observations. Run `make ci test-integration e2e-go
    E2E_REPLICAS=2` and the two upgrade checks below.
@@ -145,6 +152,11 @@ None.
   `editor_since` cutoff for new rows, a live caller and the C-44 checks for earlier or unknown owners.
   Both supported upgrade pairs predate 0096 and remain closed even under `muster dev`. The support
   number alone cannot identify a build. The intermediate 0096 server has no session handlers or worker.
+- Review of failure paths exposed a gap when an editor does not reopen after a crash. Extend the
+  unshipped 0097 operation row to preserve only the audit metadata needed to record a terminal result.
+  The same pruning task can then record the outcome after a target or permission change. Use the
+  business clock for publication and edit windows and the real clock for ownership. No earlier migration
+  or new hand-written path is needed.
 - Suggested commit — `feat(destinations): send and update a marked test Root message in an editor session`.
 
 ## Coverage

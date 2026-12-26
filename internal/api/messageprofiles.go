@@ -1131,7 +1131,12 @@ func simulationPayload(result *messages.ProfilePreview, in messages.ProfileReque
 // After a strict decoding error only, revisit the bounded body retained
 // by the OpenAPI validator. Use the same time decoder as the generated
 // request and report the field without echoing the supplied value.
-func previewTimeError(r *http.Request) string {
+func previewTimeError(r *http.Request, operation string) string {
+	switch operation {
+	case "previewMessageProfile", "createMessageTestSession", "createMessageTestOperation":
+	default:
+		return ""
+	}
 	if r.GetBody == nil {
 		return ""
 	}
@@ -1140,7 +1145,7 @@ func previewTimeError(r *http.Request) string {
 		return ""
 	}
 	defer func() { _ = body.Close() }()
-	var fields struct {
+	type draftTimes struct {
 		Source struct {
 			Alertmanager struct {
 				Alerts []struct {
@@ -1153,7 +1158,16 @@ func previewTimeError(r *http.Request) string {
 			ResolvedAt json.RawMessage `json:"resolved_at"`
 		} `json:"simulation"`
 	}
-	if json.NewDecoder(body).Decode(&fields) != nil {
+	var fields draftTimes
+	prefix := ""
+	var target any = &fields
+	if operation != "previewMessageProfile" {
+		target = &struct {
+			Draft *draftTimes `json:"draft"`
+		}{Draft: &fields}
+		prefix = "/draft"
+	}
+	if json.NewDecoder(body).Decode(target) != nil {
 		return ""
 	}
 	invalid := func(raw json.RawMessage) bool {
@@ -1161,14 +1175,14 @@ func previewTimeError(r *http.Request) string {
 	}
 	for i, a := range fields.Source.Alertmanager.Alerts {
 		if invalid(a.StartsAt) {
-			return fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
+			return prefix + fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
 		}
 	}
 	if invalid(fields.Simulation.StartedAt) {
-		return "/simulation/started_at"
+		return prefix + "/simulation/started_at"
 	}
 	if invalid(fields.Simulation.ResolvedAt) {
-		return "/simulation/resolved_at"
+		return prefix + "/simulation/resolved_at"
 	}
 	return ""
 }

@@ -426,6 +426,9 @@ actor, editor, current credential, applicable source permissions and the real me
 foreign, missing or expired session returns 404. A target change requires a new check and session.
 At four hours of inactivity on the business clock the session is inaccessible, even before pruning.
 Only a new confirmed success renews it. No expiry action removes messages from a messenger.
+Both session and operation reads can return 412 when a source revision is stale, even if the
+target is unchanged. Refresh the source and check the draft again. Field errors inside either
+POST's draft use pointers rooted at `/draft`, such as `/draft/destination_id`.
 
 Send `POST /message-test-sessions/{session_id}/operations` with `editor_id`, a new `operation_key`,
 `slot: root`, `intent: create` and the draft to render. Explicitly set `root_generation` and
@@ -457,7 +460,8 @@ A changed draft cannot reuse that confirmation. Missing acknowledgement returns
 `409 message_test_confirmation_required`. A successful replacement starts a new generation and retains
 earlier confirmed addresses for manual cleanup.
 
-The Audit log records each operation and outcome without sample content. Editor tests never change
+The Audit log records each operation and outcome without sample content. Expiry records an abandoned
+started operation as `unknown` even if the editor never reads it again. Editor tests never change
 Broken or run Alert Group commands, page people or send live Mentions. The existing Destination tests
 below and their effects on Broken stay independent.
 

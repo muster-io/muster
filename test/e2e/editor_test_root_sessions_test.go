@@ -259,7 +259,7 @@ func (e *rootEditor) send(api patClient, body string) <-chan editorResponse {
 	return ch
 }
 
-// Keep the first transaction at the last statement before dispatch. The
+// Hold the first result before commit, after one external call. The
 // second request must actually be waiting for that transaction when we
 // release it. Neither step depends on the scheduler or a sleep.
 func (e *rootEditor) race(in profileJSON, firstID, secondID string) profileJSON {
@@ -278,10 +278,10 @@ func (e *rootEditor) race(in profileJSON, firstID, secondID string) profileJSON 
 	if _, err := lock.Exec(t.Context(), `SELECT pg_advisory_lock(288, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	h.exec(t, `CREATE FUNCTION hold_editor_start() RETURNS trigger LANGUAGE plpgsql AS $$
+	h.exec(t, `CREATE FUNCTION hold_editor_result() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN PERFORM pg_advisory_xact_lock(288, 1); RETURN NEW; END; $$;
-		CREATE TRIGGER hold_editor_start BEFORE UPDATE ON message_test_operations FOR EACH ROW
-		WHEN (NEW.state='started' AND NEW.operation_key='race') EXECUTE FUNCTION hold_editor_start()`)
+		CREATE TRIGGER hold_editor_result BEFORE UPDATE ON message_test_operations FOR EACH ROW
+		WHEN (NEW.state='unknown' AND NEW.operation_key='race') EXECUTE FUNCTION hold_editor_result()`)
 	body := draftJSON(t, in)
 	wait := func(ch <-chan editorResponse) profileJSON {
 		r := <-ch
@@ -296,9 +296,9 @@ func (e *rootEditor) race(in profileJSON, firstID, secondID string) profileJSON 
 	_, beforeB := counters(t, r2)
 	first := e.send(e.a, body)
 	holder := fmt.Sprintf(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
-		AND wait_event_type='Lock' AND %d=ANY(pg_blocking_pids(pid)) AND query LIKE '%%StartMessageTestOperation%%'`,
+		AND wait_event_type='Lock' AND %d=ANY(pg_blocking_pids(pid)) AND query LIKE '%%FinishMessageTestOperation%%'`,
 		lock.PgConn().PID())
-	eventually(t, "first process held at started", func() bool {
+	eventually(t, "first process held while recording the result", func() bool {
 		return h.count(t, "SELECT count(*) FROM ("+holder+") held") == 1
 	})
 	second := e.send(e.b, body)
@@ -311,10 +311,10 @@ func (e *rootEditor) race(in profileJSON, firstID, secondID string) profileJSON 
 		t.Fatal(err)
 	}
 	a, b := wait(first), wait(second)
-	h.exec(t, "DROP TRIGGER hold_editor_start ON message_test_operations; DROP FUNCTION hold_editor_start()")
+	h.exec(t, "DROP TRIGGER hold_editor_result ON message_test_operations; DROP FUNCTION hold_editor_result()")
 	_, afterA := counters(t, r1)
 	_, afterB := counters(t, r2)
-	if a["id"] != b["id"] || a["state"] != "unknown" || b["state"] != "started" && b["state"] != "unknown" ||
+	if a["id"] != b["id"] || a["state"] != "unknown" || b["state"] != "unknown" ||
 		e.owner(a) != firstID || afterA <= beforeA || afterB <= beforeB {
 		t.Fatalf("race did not involve both processes %s / %s: %v %v", firstID, secondID, a, b)
 	}
@@ -488,6 +488,9 @@ func (e *rootEditor) exercise(firstID, secondID string, structured bool) (string
 	t := e.t
 	t.Helper()
 	before, existing := len(e.creates()), len(e.saved())
+	if e.channel == "telegram" {
+		e.draft = e.document("Editor synthetic first tg288draftcreate")
+	}
 	view := e.open(false)
 	preview := e.a.json(http.MethodPost, profilePreviews, draftJSON(t, e.draft), 200)
 	fakeFault(t, e.fake, fakeserver.Fault{Path: e.publish, DisconnectAfter: true, Times: 1})
@@ -532,6 +535,9 @@ func (e *rootEditor) exercise(firstID, secondID string, structured bool) (string
 	edits := len(e.edits(id))
 	update := e.input("edit", "update", 1, 1)
 	update["draft"] = e.document("Editor revised text")
+	if e.channel == "telegram" {
+		update["draft"] = e.document("Editor revised text tg288draftedit")
+	}
 	edited := e.run(e.a, update, "succeeded")
 	e.audited(edited)
 	view = e.read()
@@ -568,12 +574,18 @@ func TestEditorTestRootSessions(t *testing.T) {
 	var a, b string
 	for i, channel := range []string{"mattermost", "telegram", "slack", "bridge"} {
 		e := newRootEditor(c, ids[i], channel)
+		if channel == "telegram" {
+			// A second bot in the discussion group receives the same
+			// automatic copies by webhook, without owning the test.
+			e.fakeTelegramWebhook()
+		}
 		if channel == "bridge" {
 			e.bridgeMode(true, false)
 		}
 		a, b = e.exercise(a, b, false)
 		switch channel {
 		case "telegram":
+			e.checkTelegramCopies()
 			// The chat still accepts new posts, but this bot can no longer edit.
 			c.tg.member(faketelegram.ChannelID, faketelegram.Member{Status: faketelegram.StatusAdministrator, CanPostMessages: true})
 			e.noEdit("unsupported", 2)
@@ -678,6 +690,7 @@ func TestEditorTestRootRecovery(t *testing.T) {
 		}
 		h.Replicas[1].Start(t)
 		e.unknown(in, op, view, 1)
+		e.crashWithoutRead()
 	}
 }
 
@@ -891,5 +904,132 @@ func TestEditorTestRootBroken(t *testing.T) {
 				t.Fatal("ordinary tests lost their Audit log entries")
 			}
 		})
+	}
+}
+
+// Do not use the session or operation API after the send. The previous
+// recovery case covers a read by a live replica. Here only pruning can
+// record the outcome before the foreign keys cascade.
+func (e *rootEditor) crashWithoutRead() {
+	t, h := e.t, e.h
+	t.Helper()
+	e.open(false)
+	before := len(e.creates())
+	fakeFault(t, e.fake, fakeserver.Fault{Path: e.publish, Times: 1, DelayMs: 12000})
+	ch := e.send(e.b, draftJSON(t, e.input("abandoned", "create", 0, 0)))
+	eventually(t, "Bridge persisted the abandoned post", func() bool { return len(e.saved()) == before+1 })
+	id := h.text(t, `SELECT o.public_id FROM message_test_operations o JOIN message_test_sessions s
+		ON s.org_id=o.org_id AND s.id=o.session_id WHERE s.public_id='`+e.session+`' AND o.state='started'`)
+	after := e.saved()
+	h.Replicas[1].Crash(t)
+	if reply := <-ch; reply.err == nil {
+		t.Fatalf("crashed owner answered %d", reply.status)
+	}
+	if h.count(t, `SELECT count(*) FROM audit_log WHERE details->>'operation_id'='`+id+`' AND action='message_test.finished'`) != 0 {
+		t.Fatal("the owner already recorded a result")
+	}
+	advance(t, e.r, 14401)
+	eventually(t, "short-lived pruning removed the idle session", func() bool {
+		return h.count(t, `SELECT count(*) FROM message_test_sessions WHERE public_id='`+e.session+`'`) == 0
+	})
+	advance(t, e.r, 60)
+	e.audited(profileJSON{"id": id, "intent": "create", "state": "unknown", "reason": "outcome_unknown"})
+	if h.count(t, `SELECT count(*) FROM message_test_operations WHERE public_id='`+id+`'`) != 0 ||
+		len(e.creates()) != before+1 || !slices.Equal(after, e.saved()) {
+		t.Fatal("pruning retained the orphan or changed the Bridge posts")
+	}
+	h.Replicas[1].Start(t)
+}
+
+func (e *rootEditor) fakeTelegramWebhook() {
+	e.t.Helper()
+	e.mm.fake(http.MethodPut, fmt.Sprintf("%s/chats/%d/members/%d", e.tg.ftg, faketelegram.GroupID,
+		faketelegram.SecondBotID), `{"status":"administrator"}`)
+	e.a.json(http.MethodPost, "/api/v1/connections", fmt.Sprintf(`{"type":"telegram","name":"editor-webhook",
+		"bot_token":%q,"bot_api_base_url":%q,"update_mode":"webhook","proxy":{"enabled":false},
+		"limiter":{"limit":15,"per_seconds":1}}`, faketelegram.SecondBotToken, e.fake), http.StatusCreated)
+	waitInFlight(e.t, e.fake, "/getUpdates")
+}
+
+func (e *rootEditor) checkTelegramCopies() {
+	t, h := e.t, e.h
+	t.Helper()
+	posts := e.saved()
+	if len(posts) != 2 {
+		t.Fatalf("wanted the lost post and its replacement, got %v", posts)
+	}
+	// Both the posting bot and the second bot receive the two creates
+	// and one edit. Each retains the copy address and channel origin.
+	query := fmt.Sprintf(`WITH logs AS MATERIALIZED (
+		SELECT operation, CASE operation WHEN 'update' THEN jsonb_build_array(request_body::jsonb)
+		    ELSE response_body::jsonb->'result' END AS updates FROM request_log
+		WHERE (operation='update' AND request_body LIKE '%%is_automatic_forward%%')
+		    OR (operation='getUpdates' AND response_body LIKE '%%is_automatic_forward%%')
+	), copies AS (
+		SELECT operation, u ? 'edited_message' AS edited, coalesce(u->'message',u->'edited_message') AS m
+		FROM logs CROSS JOIN LATERAL jsonb_array_elements(updates) u
+	)
+	SELECT count(DISTINCT (operation,edited,m->'forward_origin'->>'message_id')) FROM copies
+	WHERE m->>'is_automatic_forward'='true' AND m->>'text'='[redacted]' AND (m->>'message_id')::bigint>0
+	    AND m->'chat'->>'id'='%d' AND m->'forward_origin'->'chat'->>'id'='%d'
+	    AND (m->'forward_origin'->>'message_id'='%s' OR (NOT edited AND m->'forward_origin'->>'message_id'='%s'))`,
+		faketelegram.GroupID, faketelegram.ChannelID, posts[1].id, posts[0].id)
+	eventually(t, "masked Telegram create, replacement and edit on both transports", func() bool {
+		return h.count(t, query) == 6
+	})
+	if h.count(t, `SELECT count(*) FROM request_log r WHERE to_jsonb(r)::text LIKE '%tg288draft%'`) != 0 {
+		t.Fatal("Telegram recorded a draft in the Request log")
+	}
+}
+
+func TestEditorTestRootSource(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, ids := newCompact(t, h, h.Replicas[0])
+	e := newRootEditor(c, ids[0], "mattermost")
+	source := readBuiltinProfiles(t, e.a)["compact"]
+	profile := e.a.json(http.MethodPost, messageProfilesURL, draftJSON(t, profileJSON{
+		"source_id": source["id"], "source_etag": source["etag"], "name": "Editor source",
+	}), http.StatusCreated)
+	e.draft = profileJSON{"channel": e.channel, "profile_id": profile["id"], "source": profileJSON{"example": "single_alert"}}
+	e.open(false)
+	target := e.a.json(http.MethodPost, targetPreview, targetRequest(t, e.id, nil), 200)
+	for _, tc := range []struct {
+		field   string
+		value   any
+		pointer string
+		status  int
+	}{
+		{"destination_id", ids[1], "/draft/destination_id", 422},
+		{"simulation", profileJSON{"resolved_indices": []int{}, "resolved_count": 0}, "/draft/simulation/resolved_indices", 422},
+		{"simulation", profileJSON{"started_at": "2026-02-30T03:00:00Z"}, "/draft/simulation/started_at", 400},
+	} {
+		draft := e.document("must not be sent")
+		draft[tc.field] = tc.value
+		open := profileJSON{"editor_id": "active-editor", "destination_id": e.id, "draft": draft,
+			"confirmation": target["confirmation"], "acknowledge_ordinary": true}
+		run := e.input("invalid", "create", 0, 0)
+		run["draft"] = draft
+		for url, in := range map[string]profileJSON{editorSessions: open, e.path + "/operations": run} {
+			a := e.a.do(http.MethodPost, url, draftJSON(t, in))
+			if path, _ := firstError(t, a); a.status != tc.status || path != tc.pointer {
+				t.Fatalf("expected %d at %s, got %d %s", tc.status, tc.pointer, a.status, a.body)
+			}
+		}
+	}
+	if h.count(t, "SELECT count(*) FROM message_test_sessions") != 1 || h.count(t, "SELECT count(*) FROM message_test_operations") != 0 ||
+		h.count(t, "SELECT count(*) FROM audit_log WHERE action='message_test.accepted'") != 0 || len(e.creates()) != 0 {
+		t.Fatal("invalid drafts opened a session or accepted a send")
+	}
+	op := e.run(e.a, e.input("initial", "create", 0, 0), "succeeded")
+	reads := []string{e.path + editorQuery, e.path + "/operations/" + op["id"].(string) + editorQuery}
+	for _, path := range reads {
+		e.b.json(http.MethodGet, path, "", 200)
+	}
+	e.a.json(http.MethodPut, profileURL(profile), `{"name":"Editor source renamed"}`, 200, "If-Match", profile["etag"].(string))
+	for _, path := range reads {
+		e.b.json(http.MethodGet, path, "", 412)
+	}
+	if len(e.creates()) != 1 {
+		t.Fatal("a stale source caused another send")
 	}
 }

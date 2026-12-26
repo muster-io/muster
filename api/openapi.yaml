@@ -8081,6 +8081,7 @@ paths:
         acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
         source. No draft content is saved. Opening does not edit, publish or change Broken.
         Before activation only isolated development with the local fakes can exercise this path.
+        Field errors in the supplied draft use JSON pointers under /draft.
       x-permission: destinations:test
       x-listener: app
       security:
@@ -8132,6 +8133,7 @@ paths:
         Repeat the source and target access checks of createMessageTestSession, including the
         actual binding and current token scopes. A foreign, missing or expired session returns 404.
         Reading or restoring a session never renews it or triggers a messenger write.
+        A stale source revision returns 412 even when the messenger target is unchanged.
       x-permission: destinations:test
       x-listener: app
       security:
@@ -8157,6 +8159,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':
@@ -8179,6 +8183,7 @@ paths:
         or unknown send is never issued again. Use a separate, explicitly confirmed
         replacement for an eligible failed or unknown operation. Cancel by making no request.
         Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+        Field errors in the supplied draft use JSON pointers under /draft.
       x-permission: destinations:test
       x-listener: app
       security:
@@ -8232,6 +8237,7 @@ paths:
         Check the active session, owner, editor, actual target and source permissions again.
         An unknown operation ID, a different owner or an expired session returns 404.
         An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+        A stale source revision returns 412 even when the messenger target is unchanged.
       x-permission: destinations:test
       x-listener: app
       security:
@@ -8258,6 +8264,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '501':

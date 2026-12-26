@@ -158,6 +158,9 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 		}
 		b.Destination = d
 		b.Connection, client, err = s.Connections.MessageTestConnection(ctx, tx, cid, w.keyID, build)
+		if w.claiming && startLockUnavailable(err) {
+			return errStartContended
+		}
 		if err != nil || b.Connection.ID != d.ConnectionID.Int64 || b.Connection.Type != d.Type {
 			return ErrUnavailable
 		}
@@ -193,8 +196,18 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 		if err := w.check(ctx, tx); err != nil {
 			return err
 		}
-		if w.claimed && (w.windowClosed() || !s.Real.Now().Before(w.op.ClaimUntil.Time)) {
-			return ErrSlotConflict
+		if w.claimed {
+			// Check both clocks again after even a brief wait in the
+			// final permission or source query.
+			if err := authorize(); err != nil {
+				return err
+			}
+			if !s.Business.Now().Before(w.session.LastActivityAt.Add(idleTimeout)) {
+				return ErrSession
+			}
+			if w.windowClosed() || !s.Real.Now().Before(w.op.ClaimUntil.Time) {
+				return errStartContended
+			}
 		}
 		return nil
 	})

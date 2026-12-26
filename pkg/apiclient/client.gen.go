@@ -20523,6 +20523,7 @@ type ClientInterface interface {
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
 	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -20537,6 +20538,7 @@ type ClientInterface interface {
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
 	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -20548,6 +20550,7 @@ type ClientInterface interface {
 	// Repeat the source and target access checks of createMessageTestSession, including the
 	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
 	// Reading or restoring a session never renews it or triggers a messenger write.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 	GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20563,6 +20566,7 @@ type ClientInterface interface {
 	// or unknown send is never issued again. Use a separate, explicitly confirmed
 	// replacement for an eligible failed or unknown operation. Cancel by making no request.
 	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -20580,6 +20584,7 @@ type ClientInterface interface {
 	// or unknown send is never issued again. Use a separate, explicitly confirmed
 	// replacement for an eligible failed or unknown operation. Cancel by making no request.
 	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -20591,6 +20596,7 @@ type ClientInterface interface {
 	// Check the active session, owner, editor, actual target and source permissions again.
 	// An unknown operation ID, a different owner or an expired session returns 404.
 	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
 	GetMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -25159,6 +25165,7 @@ func (c *Client) UpdateMessageProfile(ctx context.Context, profileId MessageProf
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
 // Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type.
 //
@@ -25183,6 +25190,7 @@ func (c *Client) CreateMessageTestSessionWithBody(ctx context.Context, contentTy
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
 // Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -25204,6 +25212,7 @@ func (c *Client) CreateMessageTestSession(ctx context.Context, body CreateMessag
 // Repeat the source and target access checks of createMessageTestSession, including the
 // actual binding and current token scopes. A foreign, missing or expired session returns 404.
 // Reading or restoring a session never renews it or triggers a messenger write.
+// A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 func (c *Client) GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -25229,6 +25238,7 @@ func (c *Client) GetMessageTestSession(ctx context.Context, sessionId MessageTes
 // or unknown send is never issued again. Use a separate, explicitly confirmed
 // replacement for an eligible failed or unknown operation. Cancel by making no request.
 // Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type.
 //
@@ -25256,6 +25266,7 @@ func (c *Client) CreateMessageTestOperationWithBody(ctx context.Context, session
 // or unknown send is never issued again. Use a separate, explicitly confirmed
 // replacement for an eligible failed or unknown operation. Cancel by making no request.
 // Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -25277,6 +25288,7 @@ func (c *Client) CreateMessageTestOperation(ctx context.Context, sessionId Messa
 // Check the active session, owner, editor, actual target and source permissions again.
 // An unknown operation ID, a different owner or an expired session returns 404.
 // An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Corresponds with GET /message-test-sessions/{session_id}/operations/{operation_id} (the `GetMessageTestOperation` operationId).
 func (c *Client) GetMessageTestOperation(ctx context.Context, sessionId MessageTestSessionId, operationId MessageTestOperationId, params *GetMessageTestOperationParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -41251,6 +41263,7 @@ type ClientWithResponsesInterface interface {
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
 	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -41265,6 +41278,7 @@ type ClientWithResponsesInterface interface {
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
 	// Before activation only isolated development with the local fakes can exercise this path.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -41276,6 +41290,7 @@ type ClientWithResponsesInterface interface {
 	// Repeat the source and target access checks of createMessageTestSession, including the
 	// actual binding and current token scopes. A foreign, missing or expired session returns 404.
 	// Reading or restoring a session never renews it or triggers a messenger write.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -41293,6 +41308,7 @@ type ClientWithResponsesInterface interface {
 	// or unknown send is never issued again. Use a separate, explicitly confirmed
 	// replacement for an eligible failed or unknown operation. Cancel by making no request.
 	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -41310,6 +41326,7 @@ type ClientWithResponsesInterface interface {
 	// or unknown send is never issued again. Use a separate, explicitly confirmed
 	// replacement for an eligible failed or unknown operation. Cancel by making no request.
 	// Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -41321,6 +41338,7 @@ type ClientWithResponsesInterface interface {
 	// Check the active session, owner, editor, actual target and source permissions again.
 	// An unknown operation ID, a different owner or an expired session returns 404.
 	// An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -54528,6 +54546,8 @@ type GetMessageTestSessionResponse struct {
 	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
 	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
@@ -54568,6 +54588,11 @@ func (r GetMessageTestSessionResponse) GetApplicationproblemJSON404() *NotFound 
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r GetMessageTestSessionResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r GetMessageTestSessionResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
 }
 
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
@@ -54771,6 +54796,8 @@ type GetMessageTestOperationResponse struct {
 	ApplicationproblemJSON404 *NotFound
 	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
 	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
 	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
 	ApplicationproblemJSON429 *TooManyRequests
 	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
@@ -54811,6 +54838,11 @@ func (r GetMessageTestOperationResponse) GetApplicationproblemJSON404() *NotFoun
 // GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
 func (r GetMessageTestOperationResponse) GetApplicationproblemJSON409() *Conflict {
 	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r GetMessageTestOperationResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
 }
 
 // GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
@@ -65419,6 +65451,7 @@ func (c *ClientWithResponses) UpdateMessageProfileWithResponse(ctx context.Conte
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
 // Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -65439,6 +65472,7 @@ func (c *ClientWithResponses) CreateMessageTestSessionWithBodyWithResponse(ctx c
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
 // Before activation only isolated development with the local fakes can exercise this path.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -65456,6 +65490,7 @@ func (c *ClientWithResponses) CreateMessageTestSessionWithResponse(ctx context.C
 // Repeat the source and target access checks of createMessageTestSession, including the
 // actual binding and current token scopes. A foreign, missing or expired session returns 404.
 // Reading or restoring a session never renews it or triggers a messenger write.
+// A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -65479,6 +65514,7 @@ func (c *ClientWithResponses) GetMessageTestSessionWithResponse(ctx context.Cont
 // or unknown send is never issued again. Use a separate, explicitly confirmed
 // replacement for an eligible failed or unknown operation. Cancel by making no request.
 // Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -65502,6 +65538,7 @@ func (c *ClientWithResponses) CreateMessageTestOperationWithBodyWithResponse(ctx
 // or unknown send is never issued again. Use a separate, explicitly confirmed
 // replacement for an eligible failed or unknown operation. Cancel by making no request.
 // Editor tests leave Broken, live messages, delivery counts and commands unchanged.
+// Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -65519,6 +65556,7 @@ func (c *ClientWithResponses) CreateMessageTestOperationWithResponse(ctx context
 // Check the active session, owner, editor, actual target and source permissions again.
 // An unknown operation ID, a different owner or an expired session returns 404.
 // An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+// A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -78396,6 +78434,13 @@ func ParseGetMessageTestSessionResponse(rsp *http.Response) (*GetMessageTestSess
 		}
 		response.ApplicationproblemJSON409 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -78626,6 +78671,13 @@ func ParseGetMessageTestOperationResponse(rsp *http.Response) (*GetMessageTestOp
 			return nil, err
 		}
 		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest TooManyRequests

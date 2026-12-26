@@ -15,12 +15,12 @@ import (
 const acceptMessageTestOperation = `-- name: AcceptMessageTestOperation :one
 INSERT INTO message_test_operations (
     org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access,
-    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at
+    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at, audit_context
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7,
-    $8, $9, $10, $11, $12, $13, $14
+    $8, $9, $10, $11, $12, $13, $14, $15
 )
-RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
 `
 
 type AcceptMessageTestOperationParams struct {
@@ -38,6 +38,7 @@ type AcceptMessageTestOperationParams struct {
 	ReplacesOperationID pgtype.Int8
 	PostID              pgtype.Int8
 	Now                 time.Time
+	AuditContext        []byte
 }
 
 // Use the same locked session for the checks above and acceptance. Commit
@@ -58,6 +59,7 @@ func (q *Queries) AcceptMessageTestOperation(ctx context.Context, arg AcceptMess
 		arg.ReplacesOperationID,
 		arg.PostID,
 		arg.Now,
+		arg.AuditContext,
 	)
 	var i MessageTestOperation
 	err := row.Scan(
@@ -68,6 +70,7 @@ func (q *Queries) AcceptMessageTestOperation(ctx context.Context, arg AcceptMess
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -383,28 +386,37 @@ func (q *Queries) EditorActivationCandidate(ctx context.Context, arg EditorActiv
 }
 
 const expireMessageTestClaims = `-- name: ExpireMessageTestClaims :many
-UPDATE message_test_operations
-SET state = 'unknown', reason = 'outcome_unknown', finished_at = $1::timestamptz
-WHERE org_id = $2 AND session_id = $3 AND state = 'started'
-  AND claim_until <= $4::timestamptz
-RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+UPDATE message_test_operations o
+SET state = CASE WHEN o.state = 'started' THEN 'unknown' ELSE 'failed' END,
+    reason = CASE WHEN o.state = 'started' THEN 'outcome_unknown' ELSE 'unavailable' END,
+    finished_at = $1::timestamptz
+WHERE o.org_id = $2 AND o.session_id = ANY($3::bigint[])
+  AND o.state IN ('accepted', 'started')
+  AND (o.claim_until <= $4::timestamptz OR EXISTS (
+      SELECT FROM message_test_sessions s
+      WHERE s.org_id = $2 AND s.id = o.session_id AND s.last_activity_at <= $5::timestamptz
+  ))
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
 `
 
 type ExpireMessageTestClaimsParams struct {
-	Now       time.Time
-	OrgID     int64
-	SessionID int64
-	RealNow   time.Time
+	Now        time.Time
+	OrgID      int64
+	SessionIds []int64
+	RealNow    time.Time
+	IdleBefore time.Time
 }
 
-// Never claim a started operation again. A stale owner cannot later
-// confirm an address, renew activity or change the outcome.
+// Hold the parent locks for a read, a late result or a batch of idle
+// sessions. Only started work can have reached the messenger. A live
+// accepted operation remains resumable through an authorized repeat.
 func (q *Queries) ExpireMessageTestClaims(ctx context.Context, arg ExpireMessageTestClaimsParams) ([]MessageTestOperation, error) {
 	rows, err := q.db.Query(ctx, expireMessageTestClaims,
 		arg.Now,
 		arg.OrgID,
-		arg.SessionID,
+		arg.SessionIds,
 		arg.RealNow,
+		arg.IdleBefore,
 	)
 	if err != nil {
 		return nil, err
@@ -421,6 +433,7 @@ func (q *Queries) ExpireMessageTestClaims(ctx context.Context, arg ExpireMessage
 			&i.OperationKey,
 			&i.RequestDigest,
 			&i.ContentDigest,
+			&i.AuditContext,
 			&i.SourceAccess,
 			&i.Intent,
 			&i.Slot,
@@ -453,7 +466,7 @@ SET state = $1::text, reason = $2, finished_at = $3::timestamptz,
 WHERE org_id = $5 AND session_id = $6 AND id = $7
   AND state = 'started' AND started_by = $8::text AND claim_until > $9::timestamptz
   AND $1 IN ('succeeded', 'failed', 'unknown')
-RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
 `
 
 type FinishMessageTestOperationParams struct {
@@ -491,6 +504,7 @@ func (q *Queries) FinishMessageTestOperation(ctx context.Context, arg FinishMess
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -510,7 +524,7 @@ func (q *Queries) FinishMessageTestOperation(ctx context.Context, arg FinishMess
 }
 
 const latestMessageTestOperation = `-- name: LatestMessageTestOperation :one
-SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
 WHERE org_id = $1 AND session_id = $2 AND slot = $3
 ORDER BY id DESC LIMIT 1
 `
@@ -534,6 +548,7 @@ func (q *Queries) LatestMessageTestOperation(ctx context.Context, arg LatestMess
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -587,6 +602,45 @@ func (q *Queries) LockEditorActivation(ctx context.Context, orgID int64) (int64,
 	var editor_claim_revision int64
 	err := row.Scan(&editor_claim_revision)
 	return editor_claim_revision, err
+}
+
+const lockIdleMessageTestSessions = `-- name: LockIdleMessageTestSessions :many
+SELECT id, destination_public_id FROM message_test_sessions
+WHERE org_id = $1 AND last_activity_at <= $2::timestamptz
+ORDER BY last_activity_at, id LIMIT $3::integer FOR UPDATE SKIP LOCKED
+`
+
+type LockIdleMessageTestSessionsParams struct {
+	OrgID      int64
+	IdleBefore time.Time
+	BatchSize  int32
+}
+
+type LockIdleMessageTestSessionsRow struct {
+	ID                  int64
+	DestinationPublicID string
+}
+
+// Keep the original target while recording the outcomes of abandoned
+// operations, even if the Destination has since changed or been removed.
+func (q *Queries) LockIdleMessageTestSessions(ctx context.Context, arg LockIdleMessageTestSessionsParams) ([]LockIdleMessageTestSessionsRow, error) {
+	rows, err := q.db.Query(ctx, lockIdleMessageTestSessions, arg.OrgID, arg.IdleBefore, arg.BatchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockIdleMessageTestSessionsRow{}
+	for rows.Next() {
+		var i LockIdleMessageTestSessionsRow
+		if err := rows.Scan(&i.ID, &i.DestinationPublicID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockMessageTestConnection = `-- name: LockMessageTestConnection :one
@@ -738,7 +792,7 @@ func (q *Queries) LockMessageTestSession(ctx context.Context, arg LockMessageTes
 }
 
 const messageTestOperationByID = `-- name: MessageTestOperationByID :one
-SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
 WHERE org_id = $1 AND session_id = $2 AND public_id = $3
 `
 
@@ -759,6 +813,7 @@ func (q *Queries) MessageTestOperationByID(ctx context.Context, arg MessageTestO
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -778,7 +833,7 @@ func (q *Queries) MessageTestOperationByID(ctx context.Context, arg MessageTestO
 }
 
 const messageTestOperationByKey = `-- name: MessageTestOperationByKey :one
-SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
 WHERE org_id = $1 AND session_id = $2 AND operation_key = $3
 `
 
@@ -799,6 +854,7 @@ func (q *Queries) MessageTestOperationByKey(ctx context.Context, arg MessageTest
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -856,22 +912,23 @@ func (q *Queries) MessageTestsReady(ctx context.Context, orgID int64) (bool, err
 
 const pruneMessageTestSessions = `-- name: PruneMessageTestSessions :execrows
 DELETE FROM message_test_sessions s
-WHERE s.org_id = $1 AND s.id IN (
-    SELECT v.id FROM message_test_sessions v
-    WHERE v.org_id = $1 AND v.last_activity_at <= $2::timestamptz
-    ORDER BY v.last_activity_at, v.id LIMIT $3::integer FOR UPDATE SKIP LOCKED
-)
+WHERE s.org_id = $1 AND s.id = ANY($2::bigint[])
+  AND s.last_activity_at <= $3::timestamptz AND NOT EXISTS (
+      SELECT FROM message_test_operations o
+      WHERE o.org_id = $1 AND o.session_id = s.id AND o.state IN ('accepted', 'started')
+  )
 `
 
 type PruneMessageTestSessionsParams struct {
 	OrgID      int64
+	SessionIds []int64
 	IdleBefore time.Time
-	BatchSize  int32
 }
 
-// Only the database bindings expire. Cascades are scoped to one session.
+// Delete only the locked batch, after the outcome entries in this same
+// transaction. A pending operation must never disappear in a cascade.
 func (q *Queries) PruneMessageTestSessions(ctx context.Context, arg PruneMessageTestSessionsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneMessageTestSessions, arg.OrgID, arg.IdleBefore, arg.BatchSize)
+	result, err := q.db.Exec(ctx, pruneMessageTestSessions, arg.OrgID, arg.SessionIds, arg.IdleBefore)
 	if err != nil {
 		return 0, err
 	}
@@ -975,7 +1032,7 @@ const refuseMessageTestOperation = `-- name: RefuseMessageTestOperation :one
 UPDATE message_test_operations
 SET state = 'failed', reason = $1, finished_at = $2::timestamptz
 WHERE org_id = $3 AND session_id = $4 AND id = $5 AND state = 'accepted'
-RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
 `
 
 type RefuseMessageTestOperationParams struct {
@@ -1004,6 +1061,7 @@ func (q *Queries) RefuseMessageTestOperation(ctx context.Context, arg RefuseMess
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,
@@ -1095,12 +1153,16 @@ func (q *Queries) RetireMessageTestGeneration(ctx context.Context, arg RetireMes
 }
 
 const startMessageTestOperation = `-- name: StartMessageTestOperation :one
-UPDATE message_test_operations
+UPDATE message_test_operations o
 SET state = 'started', started_by = $1::text, started_at = $2::timestamptz,
     claim_until = $3::timestamptz
-WHERE org_id = $4 AND session_id = $5 AND id = $6
-  AND state = 'accepted' AND request_digest = $7
-RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+WHERE o.org_id = $4 AND o.session_id = $5 AND o.id = (
+    SELECT c.id FROM message_test_operations c
+    WHERE c.org_id = $4 AND c.session_id = $5 AND c.id = $6
+    FOR UPDATE SKIP LOCKED
+)
+  AND o.state = 'accepted' AND o.request_digest = $7
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
 `
 
 type StartMessageTestOperationParams struct {
@@ -1115,6 +1177,8 @@ type StartMessageTestOperationParams struct {
 
 // After limiter waits recheck gate, rights, address, capability, expiry
 // and slot in the same transaction. Dispatch only on a successful commit.
+// Skip a competing locker instead of starting with a probe from before
+// the wait. The caller bounds all other lock waits in this transaction.
 func (q *Queries) StartMessageTestOperation(ctx context.Context, arg StartMessageTestOperationParams) (MessageTestOperation, error) {
 	row := q.db.QueryRow(ctx, startMessageTestOperation,
 		arg.ReplicaID,
@@ -1134,6 +1198,7 @@ func (q *Queries) StartMessageTestOperation(ctx context.Context, arg StartMessag
 		&i.OperationKey,
 		&i.RequestDigest,
 		&i.ContentDigest,
+		&i.AuditContext,
 		&i.SourceAccess,
 		&i.Intent,
 		&i.Slot,

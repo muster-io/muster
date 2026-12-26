@@ -10,10 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
+	"reflect"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/muster-io/muster/internal/audit"
@@ -40,12 +43,70 @@ var (
 	ErrConfirmation = errors.New("the editor test requires confirmation")
 )
 
-// Prune drops expired bindings in the existing short-lived pruning task.
-// There is no messenger client on this path.
-func Prune(ctx context.Context, db dbgen.DBTX, orgID int64, now time.Time, limit int32) (int64, error) {
-	return dbgen.New(db).PruneMessageTestSessions(ctx, dbgen.PruneMessageTestSessionsParams{
-		OrgID: orgID, IdleBefore: now.Add(-idleTimeout), BatchSize: limit,
+// The acceptance snapshot contains no credential, access grant or draft.
+// Even a different active token of the same actor can read an old outcome.
+type auditContext struct {
+	Actor     audit.Actor     `json:"actor"`
+	Transport audit.Transport `json:"transport"`
+	Address   netip.Addr      `json:"address"`
+}
+
+func (r Request) auditContext() auditContext {
+	return auditContext{Actor: r.Actor, Transport: r.Transport, Address: r.Address}
+}
+
+// Prune finishes abandoned work before deleting the idle batch. No
+// credential, live target or messenger client is needed to report it.
+func (s *Service) Prune(ctx context.Context, orgID int64, now time.Time, limit int32) (int64, error) {
+	var n int64
+	var publish func()
+	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		cutoff := now.Add(-idleTimeout)
+		batch, err := q.LockIdleMessageTestSessions(ctx, dbgen.LockIdleMessageTestSessionsParams{
+			OrgID: orgID, IdleBefore: cutoff, BatchSize: limit,
+		})
+		if err != nil || len(batch) == 0 {
+			return err
+		}
+		ids := make([]int64, 0, len(batch))
+		targets := make(map[int64]string, len(batch))
+		for _, row := range batch {
+			ids = append(ids, row.ID)
+			targets[row.ID] = row.DestinationPublicID
+		}
+		expired, err := q.ExpireMessageTestClaims(ctx, dbgen.ExpireMessageTestClaimsParams{
+			OrgID: orgID, SessionIds: ids, Now: now, RealNow: s.Real.Now().UTC(), IdleBefore: cutoff,
+		})
+		if err != nil {
+			return err
+		}
+		entries := make([]audit.Entry, 0, len(expired))
+		for _, op := range expired {
+			entry, err := operationEntry(op, targets[op.SessionID])
+			if err != nil {
+				return err
+			}
+			entries = append(entries, entry)
+		}
+		if len(entries) > 0 {
+			publish, err = s.Audit.RecordBatch(ctx, audit.NewStore(tx), entries)
+			if err != nil {
+				return err
+			}
+		}
+		n, err = q.PruneMessageTestSessions(ctx, dbgen.PruneMessageTestSessionsParams{
+			OrgID: orgID, SessionIds: ids, IdleBefore: cutoff,
+		})
+		return err
 	})
+	if err != nil {
+		return 0, err
+	}
+	if publish != nil {
+		publish()
+	}
+	return n, nil
 }
 
 // lockGate is temporary until the complete editor protocol can activate.
@@ -96,6 +157,16 @@ func (s *Service) lockGate(ctx context.Context, tx pgx.Tx) error {
 // lockSession scopes even a duplicate key or result lookup to the original
 // actor and editor. The grant, source and target checks remain mandatory.
 func (s *Service) lockSession(ctx context.Context, q *dbgen.Queries, r Request, id string) (dbgen.MessageTestSession, error) {
+	session, err := s.lockBoundSession(ctx, q, r, id)
+	if err == nil && !s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
+		return dbgen.MessageTestSession{}, ErrSession
+	}
+	return session, err
+}
+
+// Only result recording may lock an expired session, to record an
+// unknown outcome. User requests always go through lockSession.
+func (s *Service) lockBoundSession(ctx context.Context, q *dbgen.Queries, r Request, id string) (dbgen.MessageTestSession, error) {
 	ref, err := publicid.Parse(publicid.MessageTestSession, id)
 	if err != nil {
 		return dbgen.MessageTestSession{}, ErrSession
@@ -103,7 +174,7 @@ func (s *Service) lockSession(ctx context.Context, q *dbgen.Queries, r Request, 
 	session, err := q.LockMessageTestSession(ctx, dbgen.LockMessageTestSessionParams{
 		OrgID: s.OrgID, PublicID: ref, EditorID: r.EditorID, ActorKind: string(r.Actor.Kind), ActorID: r.Actor.ID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return dbgen.MessageTestSession{}, ErrSession
 	}
 	return session, err
@@ -114,6 +185,7 @@ type rootRequest struct {
 	generation, revision                       int64
 	acknowledged                               bool
 	requestDigest, contentDigest, sourceAccess []byte
+	original                                   auditContext
 }
 
 func replaceable(op dbgen.MessageTestOperation) bool {
@@ -164,7 +236,11 @@ func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbge
 	if in.intent != "replace" && (in.replaces != "" || in.acknowledged) {
 		return zero, false, ErrConfirmation
 	}
-	arg := dbgen.AcceptMessageTestOperationParams{
+	original, err := json.Marshal(in.original)
+	if err != nil {
+		return zero, false, err
+	}
+	arg := dbgen.AcceptMessageTestOperationParams{AuditContext: original,
 		OrgID: org, SessionID: id, PublicID: publicid.New(publicid.MessageTestOperation), OperationKey: in.key,
 		RequestDigest: in.requestDigest, ContentDigest: in.contentDigest, SourceAccess: in.sourceAccess,
 		Intent: in.intent, Slot: "root", RootGeneration: in.generation, SlotRevision: in.revision,
@@ -296,26 +372,39 @@ func result(session string, op dbgen.MessageTestOperation, latest bool) Operatio
 // work lives for one request. Keep the checked client, the current
 // credential and the draft in memory. Only the access references persist.
 type work struct {
-	s               *Service
-	r               Request
-	editor, claimed bool
-	id, keyID       string
-	session         dbgen.MessageTestSession
-	b               binding
-	client          connections.TestClient
-	probe           probe
-	bindingDigest   []byte
-	source          []byte
-	op              dbgen.MessageTestOperation
-	post            dbgen.MessageTestPost
-	entries         []audit.Entry
+	s                         *Service
+	r                         Request
+	editor, claiming, claimed bool
+	id, keyID                 string
+	session                   dbgen.MessageTestSession
+	b                         binding
+	client                    connections.TestClient
+	probe                     probe
+	bindingDigest             []byte
+	source                    []byte
+	op                        dbgen.MessageTestOperation
+	post                      dbgen.MessageTestPost
+	entries                   []audit.Entry
+	beforeCommit              func() error
 }
 
 func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error {
-	w.entries = nil
+	w.entries, w.beforeCommit = nil, nil
 	var publish func()
 	err := pgx.BeginTxFunc(ctx, w.s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if w.claiming {
+			// One millisecond is PostgreSQL's shortest positive lock
+			// timeout. Include the phase, session and permission rows.
+			if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '1ms'"); err != nil {
+				return err
+			}
+		}
 		if err := action(tx); err != nil {
+			// Only a contention error before COMMIT can authorize a
+			// fresh probe. A failed COMMIT may have succeeded.
+			if w.claiming && startLockUnavailable(err) {
+				return errStartContended
+			}
 			return err
 		}
 		if len(w.entries) == 0 {
@@ -324,9 +413,16 @@ func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error
 		var err error
 		publish, err = w.s.Audit.RecordBatch(ctx, audit.NewStore(tx), w.entries)
 		if err != nil {
+			if w.claiming && startLockUnavailable(err) {
+				return errStartContended
+			}
 			return err
 		}
-		// Audit can wait, too. Do not accept stale authority.
+		// The Audit log insert can itself wait. Check the deadlines
+		// from before recording the result, not the renewed slot.
+		if w.beforeCommit != nil {
+			return w.beforeCommit()
+		}
 		if w.op.State == "accepted" {
 			return w.check(ctx, tx)
 		}
@@ -338,16 +434,29 @@ func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error
 	return err
 }
 
-func (w *work) audit(op dbgen.MessageTestOperation) {
+func operationEntry(op dbgen.MessageTestOperation, destination string) (audit.Entry, error) {
+	var original auditContext
+	if err := json.Unmarshal(op.AuditContext, &original); err != nil {
+		return audit.Entry{}, err
+	}
 	action := "message_test.finished"
 	if op.State == "accepted" {
 		action = "message_test.accepted"
 	}
-	w.entries = append(w.entries, audit.Entry{OrgID: w.s.OrgID, Actor: w.r.Actor, Transport: w.r.Transport,
-		SourceAddress: w.r.Address, Action: action,
-		Resource: audit.Resource{Type: destinations.ResourceDestination, PublicID: w.session.DestinationPublicID},
+	return audit.Entry{OrgID: op.OrgID, Actor: original.Actor, Transport: original.Transport,
+		SourceAddress: original.Address, Action: action,
+		Resource: audit.Resource{Type: destinations.ResourceDestination, PublicID: destination},
 		Details: map[string]any{"operation_id": op.PublicID, "intent": op.Intent, "slot": op.Slot,
-			"state": op.State, "reason": op.Reason}})
+			"state": op.State, "reason": op.Reason}}, nil
+}
+
+func (w *work) audit(op dbgen.MessageTestOperation) error {
+	entry, err := operationEntry(op, w.session.DestinationPublicID)
+	if err != nil {
+		return err
+	}
+	w.entries = append(w.entries, entry)
+	return nil
 }
 
 func (w *work) lock(ctx context.Context, tx pgx.Tx) error {
@@ -484,12 +593,19 @@ func (s *Service) Open(ctx context.Context, r Request, ordinary bool, render Ren
 }
 
 func (w *work) expire(ctx context.Context, q *dbgen.Queries) error {
+	now := w.s.Business.Now().UTC()
 	expired, err := q.ExpireMessageTestClaims(ctx, dbgen.ExpireMessageTestClaimsParams{
-		OrgID: w.s.OrgID, SessionID: w.session.ID, Now: w.s.Business.Now().UTC(), RealNow: w.s.Real.Now().UTC()})
-	for _, op := range expired {
-		w.audit(op)
+		OrgID: w.s.OrgID, SessionIds: []int64{w.session.ID}, Now: now,
+		RealNow: w.s.Real.Now().UTC(), IdleBefore: now.Add(-idleTimeout)})
+	if err != nil {
+		return err
 	}
-	return err
+	for _, op := range expired {
+		if err := w.audit(op); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *work) latest(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestOperation, error) {
@@ -576,7 +692,7 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 	if _, err := w.preview(ctx); err != nil {
 		return Operation{}, err
 	}
-	a := rootRequest{key: in.Key, intent: in.Intent, replaces: in.Replaces, generation: in.Generation,
+	a := rootRequest{original: r.auditContext(), key: in.Key, intent: in.Intent, replaces: in.Replaces, generation: in.Generation,
 		revision: in.Revision, acknowledged: in.Acknowledged, requestDigest: in.RequestDigest[:], contentDigest: in.ContentDigest[:]}
 	var out Operation
 	err := w.load(ctx, false, func(tx pgx.Tx) error {
@@ -618,7 +734,9 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 			return err
 		}
 		if fresh {
-			w.audit(w.op)
+			if err := w.audit(w.op); err != nil {
+				return err
+			}
 		}
 		if w.op.State != "accepted" {
 			out, err = w.report(ctx, q)
@@ -648,6 +766,20 @@ func (w *work) currentRoot(ctx context.Context, q *dbgen.Queries) (dbgen.Message
 	return p, err
 }
 
+// Compare the parsed properties that shape this Root message. In
+// particular, the order of JSON members, unknown extensions, a reported
+// build version and the capabilities of direct messages are immaterial.
+func sameRootCapabilities(a, b bridge.Info) bool {
+	enabled := func(v *bool) bool { return v != nil && *v }
+	x, y := a.Capabilities, b.Capabilities
+	return a.Limits.MaxBodyLength == b.Limits.MaxBodyLength &&
+		enabled(x.StructuredBlocks) == enabled(y.StructuredBlocks) &&
+		enabled(x.QuietMessages) == enabled(y.QuietMessages) &&
+		enabled(x.StatusColor) == enabled(y.StatusColor) &&
+		reflect.DeepEqual(x.Buttons, y.Buttons) &&
+		(x.Buttons != nil || reflect.DeepEqual(x.ThreadMessages, y.ThreadMessages))
+}
+
 // The final guard runs after the write limiter. Read the live identity and
 // rights through the very client that will write. Even these reads pass the
 // interactive limiter and a fresh local guard, with no open transaction.
@@ -661,9 +793,12 @@ func (w *work) preflight(ctx context.Context) (string, error) {
 	if err := w.verifyBinding(p); err != nil {
 		return "", err
 	}
-	if !bytes.Equal(p.info.Raw, w.probe.info.Raw) {
-		return "", ErrChanged
+	if !sameRootCapabilities(p.info, w.probe.info) {
+		// A definitive preflight refusal must free the pending slot.
+		return "target_changed", nil
 	}
+	// The live edit window applies to the original business-time
+	// publication. Check it again under the session lock.
 	w.probe = p
 	if w.client.Telegram != nil {
 		ed := telegram.Editor{Client: w.client.Telegram, ConnectionID: p.connection, Holds: w.s.Holds}
@@ -710,7 +845,60 @@ func (w *work) editorClient() delivery.Editor {
 	}
 }
 
-var errNotStarted = errors.New("the editor operation did not start")
+var (
+	errNotStarted     = errors.New("the editor operation did not start")
+	errStartContended = errors.New("the editor operation could not lock its start")
+)
+
+func startLockUnavailable(err error) bool {
+	pe, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pe.Code == "55P03"
+}
+
+// A retry can repeat only the reads and a rolled-back start, never the
+// messenger operation. Discard all tentative state on each rollback.
+func (w *work) claim(ctx context.Context) (Operation, bool, error) {
+	for range 2 {
+		reason, err := w.preflight(ctx)
+		if err != nil {
+			return Operation{}, false, err
+		}
+		attempt := *w
+		attempt.claiming = true
+		observed, started, err := attempt.start(ctx, reason)
+		if errors.Is(err, errStartContended) {
+			continue
+		}
+		if err == nil {
+			w.op = attempt.op
+		}
+		return observed, started, err
+	}
+	// Return the committed progress if a competitor won. A still
+	// accepted operation remains resumable only under this key.
+	out, err := w.progress(ctx)
+	return out, false, err
+}
+
+func (w *work) progress(ctx context.Context) (Operation, error) {
+	var out Operation
+	check := *w
+	check.claiming = true
+	err := check.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		op, err := check.readOperation(ctx, q)
+		if err != nil {
+			return err
+		}
+		check.op = op
+		out, err = check.report(ctx, q)
+		return err
+	})
+	if errors.Is(err, errStartContended) {
+		err = ErrSlotConflict
+	}
+	return out, err
+}
 
 func (w *work) dispatch(ctx context.Context, root delivery.EditorRoot) (Operation, error) {
 	d := w.b.Destination
@@ -726,11 +914,8 @@ func (w *work) dispatch(ctx context.Context, root delivery.EditorRoot) (Operatio
 	var observed Operation
 	var started bool
 	guard := delivery.ProfileTest{Check: func(ctx context.Context) error {
-		reason, err := w.preflight(ctx)
-		if err != nil {
-			return err
-		}
-		observed, started, err = w.start(ctx, reason)
+		var err error
+		observed, started, err = w.claim(ctx)
 		if err == nil && !started {
 			return errNotStarted
 		}
@@ -805,7 +990,7 @@ func (w *work) start(ctx context.Context, reason string) (Operation, bool, error
 				OrgID: w.s.OrgID, SessionID: w.session.ID, OperationID: w.op.ID,
 				Now: w.s.Business.Now().UTC(), Reason: reason})
 			if err == nil {
-				w.audit(w.op)
+				err = w.audit(w.op)
 				out = result(w.session.PublicID, w.op, true)
 			}
 			return err
@@ -813,6 +998,9 @@ func (w *work) start(ctx context.Context, reason string) (Operation, bool, error
 		w.op, err = q.StartMessageTestOperation(ctx, dbgen.StartMessageTestOperationParams{
 			OrgID: w.s.OrgID, SessionID: w.session.ID, OperationID: w.op.ID, RequestDigest: w.op.RequestDigest,
 			ReplicaID: w.s.ReplicaID(), Now: w.s.Business.Now().UTC(), Deadline: w.s.Real.Now().UTC().Add(time.Minute)})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return errStartContended
+		}
 		if err != nil {
 			return err
 		}
@@ -848,7 +1036,7 @@ func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error
 	var out Operation
 	err := w.transaction(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		session, err := w.s.lockSession(ctx, q, w.r, w.id)
+		session, err := w.s.lockBoundSession(ctx, q, w.r, w.id)
 		if err != nil {
 			return err
 		}
@@ -883,12 +1071,14 @@ func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error
 		if err != nil {
 			return err
 		}
-		if !w.s.Real.Now().Before(op.ClaimUntil.Time) || !w.s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
-			return ErrSession
+		w.beforeCommit = func() error {
+			if !w.s.Real.Now().Before(op.ClaimUntil.Time) || !w.s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
+				return ErrSession
+			}
+			return nil
 		}
-		w.audit(finished)
 		out = result(session.PublicID, finished, true)
-		return nil
+		return w.audit(finished)
 	})
 	return out, err
 }

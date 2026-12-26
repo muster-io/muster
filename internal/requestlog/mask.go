@@ -376,7 +376,7 @@ func recordTextOf(body []byte, notification bool, account string, original int64
 	// the JSON before secret substitution, which can split even a number.
 	// On a webhook inspect the original here, before any shape masking.
 	if original == 0 && account == "" {
-		text = maskPrivatePresses(text)
+		text = maskTelegramUpdates(text)
 	}
 	text = clean(text)
 	if account != "" {
@@ -406,8 +406,86 @@ func recordTextOf(body []byte, notification bool, account string, original int64
 // tokens before general Secrets can overwrite part of the original JSON.
 func MaskTelegramPoll(r *outbound.Record) {
 	if len(r.ResponseBody) != 0 {
-		r.ResponseBody = []byte(maskShape(maskPrivatePresses(string(r.ResponseBody))))
+		r.ResponseBody = []byte(maskShape(maskTelegramUpdates(string(r.ResponseBody))))
 	}
+}
+
+// An automatic copy can arrive before the send response, or after the
+// response was lost. Match the mark on the copy itself. Never change
+// the original update or the channel, post and discussion identifiers.
+func maskTelegramUpdates(s string) string {
+	s = maskPrivatePresses(s)
+	if !strings.Contains(s, "🧪") && !strings.Contains(s, `\u`) {
+		return s
+	}
+	if !json.Valid([]byte(s)) {
+		if strings.Contains(s, "🧪") || strings.Contains(strings.ToLower(s), `\ud83e\uddea`) {
+			return privateBody
+		}
+		return s
+	}
+
+	// Group the fields by their containing message, including nested
+	// reply_to_message copies. Keep other updates byte for byte.
+	type message struct{ automatic, marked bool }
+	type field struct {
+		parent   *message
+		from, to int
+	}
+	var stack []*message
+	var fields []field
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber()
+	for {
+		token, err := d.Token()
+		if err != nil {
+			break
+		}
+		switch token {
+		case json.Delim('{'):
+			stack = append(stack, &message{})
+		case json.Delim('}'):
+			stack = stack[:len(stack)-1]
+		case "is_automatic_forward", "text", "caption", "entities", "caption_entities", "reply_markup":
+			const space = " \t\r\n"
+			rest := strings.TrimLeft(s[d.InputOffset():], space)
+			if !strings.HasPrefix(rest, ":") {
+				continue
+			}
+			m := stack[len(stack)-1]
+			start := len(s) - len(strings.TrimLeft(rest[1:], space))
+			var raw json.RawMessage
+			if d.Decode(&raw) != nil {
+				return privateBody
+			}
+			if token == "is_automatic_forward" {
+				m.automatic = m.automatic || string(raw) == "true"
+				continue
+			}
+			if token == "text" || token == "caption" {
+				var text string
+				if json.Unmarshal(raw, &text) == nil {
+					mark, _, _ := strings.Cut(text, "\n")
+					m.marked = m.marked || mark == messages.TestMark("en") || mark == messages.TestMark("ru")
+				}
+			}
+			fields = append(fields, field{m, start, int(d.InputOffset())})
+		}
+	}
+	var out strings.Builder
+	last := 0
+	for _, f := range fields {
+		if f.parent.automatic && f.parent.marked {
+			out.WriteString(s[last:f.from])
+			out.WriteString(privateBody)
+			last = f.to
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
 }
 
 // Inspect decoded keys, chat types and actions in both webhook updates and

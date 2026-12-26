@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/auth"
@@ -80,7 +81,7 @@ func (s *Server) editorRequest(ctx context.Context, editor string, b *gen.Messag
 	}
 	if b != nil {
 		if _, _, err := draftInputs(id, b, true); err != nil {
-			return r, err
+			return r, s.editorDraftProblem(ctx, err)
 		}
 	}
 	permissions := make([]string, len(id.Permissions))
@@ -91,11 +92,22 @@ func (s *Server) editorRequest(ctx context.Context, editor string, b *gen.Messag
 		Address: clientAddress(ctx), EditorID: editor}, nil
 }
 
+// The preview accepts the draft at the root. Both editor requests
+// embed that same draft and return pointers into the supplied document.
+func (s *Server) editorDraftProblem(ctx context.Context, err error) error {
+	p := *s.problemFor(ctx, "previewMessageProfile", err)
+	p.Errors = slices.Clone(p.Errors)
+	for i := range p.Errors {
+		p.Errors[i].Pointer = "/draft" + p.Errors[i].Pointer
+	}
+	return &p
+}
+
 func (s *Server) editorRender(b *gen.MessageProfileDraft) messagetests.Render {
 	return func(ctx context.Context, destination string, info json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error) {
 		d, err := s.renderProfileDraft(ctx, b, destination, true, info)
 		if err != nil {
-			return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, err
+			return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, s.editorDraftProblem(ctx, err)
 		}
 		if !d.preview.Budget.Fits {
 			return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, fieldProblem(http.StatusUnprocessableEntity,

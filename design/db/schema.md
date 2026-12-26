@@ -3124,10 +3124,15 @@ Bridge key derives from the persisted operation identity. The operation keeps it
 and expected generation and slot revision. An empty root starts at zero for both. Under the session lock
 check the current slot, unresolved earlier publications and competing work. A partial unique index permits
 only one `accepted` or `started` operation per slot. A new root excludes work on its replies.
+`audit_context` captures the original actor and token metadata, Transport and source address at
+acceptance. It contains no token value, draft or access grant. Use it with the original Destination
+reference on the session when recording the outcome, even after revocation or a change of address.
 
 Commit `accepted` before dispatch. Only a currently authorized request with the same input can attempt
 the transition to `started`. Check the gate again in that transaction. Commit a single `started_by`
-and a real-clock `claim_until` before calling the messenger outside the transaction. The deadline bounds
+and a real-clock `claim_until` before calling the messenger outside the transaction. Skip a locked
+operation and bound lock waits throughout the short start transaction. If contention causes a rollback,
+check capabilities again outside the transaction before retrying the claim. The deadline bounds
 ownership. Expiry permits only an `unknown` result. A lost reply or failed result commit never authorizes
 a second call. Store a definitive refusal as `failed`. Neither outcome renews activity. Only an explicitly
 confirmed new attempt may replace an uncertain publication. No delivery worker claims these operations.
@@ -3137,20 +3142,27 @@ confirmed new attempt may replace an uncertain publication. No delivery worker c
 the two chats remain distinct. A Telegram channel publication and its verified `discussion_copy` use
 separate rows in the same generation. A missing copy cannot supply a reply address. A reply keeps its
 event slot, original `thread_ref` and generation, which identifies the parent even after a replacement.
-`published_at` uses real time for messenger limits. The partial current index permits one current row
-per slot in the session. A successful edit advances the slot revision at the same address. A new root
-advances both the root generation and revision and retires every earlier current slot. Replacing a reply
-retires only that slot. Preserve the old rows for manual cleanup. Each address keeps its own removal
-outcome, including `removed_or_absent` for the combined Bridge result.
+`published_at` uses the original business-clock `started_at` for messenger edit windows.
+The partial current index permits one current row per slot in the session. A successful edit advances
+the slot revision at the same address. A new root advances both the root generation and revision and
+retires every earlier current slot. Replacing a reply retires only that slot. Preserve the old rows
+for manual cleanup. Each address keeps its own removal outcome, including `removed_or_absent` for
+the combined Bridge result.
 
 Commit `succeeded`, the post reference, slot change, Audit log entry and activity together after checking
-ownership and expected revisions. Successful publication or edit advances the expected slot revision by
-one. Only publishing a new root advances the expected generation. The original operation therefore
-retains its result even as later edits advance the post. Opening starts the four-hour business-clock
-deadline. Only a newly confirmed success renews it. Reject at or beyond the deadline even before physical
-pruning. The existing short-lived pruning task scans the activity index in bounded batches and deletes
-expired sessions. Composite foreign keys cascade that deletion to their operations and posts within the
-Organization. Downgrade drops only these three tables. Neither path deletes anything in a messenger.
+ownership and expected revisions. Recheck the original lease and idle deadlines after inserting the
+Audit log entry, before committing a result that could renew activity. Successful publication or edit
+advances the expected slot revision by one. Only publishing a new root advances the expected generation.
+The original operation retains its result even as later edits advance the post. Opening starts the
+four-hour business-clock deadline. Only a newly confirmed success renews it. Reject at or beyond the
+deadline even before physical pruning.
+
+The existing short-lived pruning task locks expired sessions in bounded batches through the
+activity index. In the same transaction it records an unfinished `started` operation as `unknown` and an
+unstarted `accepted` operation as `failed` with reason `unavailable`, writes the original actor's outcome
+entries and only then deletes those sessions. A rollback preserves the pending operations for the next
+pass. Composite foreign keys cascade that deletion to their operations and posts within the Organization.
+Downgrade drops only these three tables. Neither path deletes anything in a messenger.
 
 ## 5. Queues and claims
 

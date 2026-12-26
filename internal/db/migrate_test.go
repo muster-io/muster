@@ -8476,8 +8476,8 @@ func TestIntegrationMessageTestSessionsMigration(t *testing.T) {
 					d.type,d.mattermost_team_id,d.mattermost_channel_id,'','key',sha256('binding'),'{}',d.created_at,d.created_at
 				FROM destinations d JOIN connections c ON d.connection_id=c.id AND d.org_id=c.org_id;
 				INSERT INTO message_test_operations(org_id,session_id,public_id,operation_key,request_digest,content_digest,
-					source_access,intent,slot,root_generation,slot_revision,accepted_at)
-				SELECT org_id,id,'MTAAAAAAAAAAA1','first',sha256('request'),sha256('draft'),'{}','create','root',0,0,created_at
+					source_access,intent,slot,root_generation,slot_revision,accepted_at,audit_context)
+				SELECT org_id,id,'MTAAAAAAAAAAA1','first',sha256('request'),sha256('draft'),'{}','create','root',0,0,created_at,'{}'
 				FROM message_test_sessions`)
 			if e.count(t, "SELECT count(*) FROM message_test_operations WHERE state='accepted' AND started_at IS NULL") != 1 {
 				t.Fatal("the expanded schema lost an accepted operation")

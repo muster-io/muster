@@ -1415,6 +1415,8 @@ func (p *process) alertGroupRetention(ctx context.Context, orgID int64, now time
 func (p *process) newKeeper() *leader.Keeper {
 	id := p.replica.ID()
 	authPruner := auth.NewPruner(p.db.AuthPruner())
+	editorPruner := &messagetests.Service{Pool: p.db.MessagesDB(), Real: p.clocks.Real,
+		Audit: audit.NewWriter(p.log, p.clocks.Business)}
 	gapScan := &schedules.GapScan{Store: p.db.SchedulesStore(), Business: p.clocks.Business, Log: p.log,
 		RunbookBase: p.cfg.RunbookBaseURL.String()}
 	return leader.NewKeeper(p.db.LeaderSession, p.clocks.Real, p.log, id, leader.Tasks(leader.Work{
@@ -1513,9 +1515,7 @@ func (p *process) newKeeper() *leader.Keeper {
 		PruneDelivery: []leader.PruneTable{
 			{Name: "telegram_post_copies", Delete: p.prunePostCopies},
 			{Name: "telegram_chat_holds", Delete: p.delivery.PruneTelegramHolds},
-			{Name: "message_test_sessions", Delete: func(ctx context.Context, orgID int64, now time.Time, limit int32) (int64, error) {
-				return messagetests.Prune(ctx, p.db.MessagesDB(), orgID, now, limit)
-			}},
+			{Name: "message_test_sessions", Delete: editorPruner.Prune},
 		},
 		PruneAccountLinks: []leader.PruneTable{
 			{Name: "account_link_requests", Delete: accountlinks.NewPruner(p.db.AccountLinksDB()).Requests},

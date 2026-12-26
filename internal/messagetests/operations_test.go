@@ -251,9 +251,8 @@ func TestMessageTestRootStorage(t *testing.T) {
 			t.Fatalf("%s: %v", tx.fail, err)
 		}
 	}
-	tx.fail = ""
-	if n, err := Prune(ctx, tx, org, now, 100); err != nil || n != 1 {
-		t.Fatalf("pruned %d: %v", n, err)
+	if _, err := operationEntry(op, "destination"); err == nil {
+		t.Fatal("missing original audit context")
 	}
 }
 
@@ -452,6 +451,7 @@ type editorPool struct {
 	editorRows
 	failResult, stale bool
 	onStart           func()
+	conflict          func() error
 }
 
 type editorTx struct {
@@ -484,19 +484,44 @@ func (tx *editorTx) Exec(_ context.Context, sql string, args ...any) (pgconn.Com
 			}
 		}
 		tx.audits++
-	case "RetireMessageTestGeneration":
+	case "RetireMessageTestGeneration", "lock_timeout":
+	case "PruneMessageTestSessions":
+		tx.session, tx.op = dbgen.MessageTestSession{}, dbgen.MessageTestOperation{}
 	default:
 		return pgconn.CommandTag{}, errQuery
 	}
 	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
+type editorList struct {
+	pgx.Rows
+	value any
+}
+
+func (r *editorList) Close()     {}
+func (r *editorList) Err() error { return nil }
+func (r *editorList) Next() bool { return r.value != nil }
+func (r *editorList) Scan(out ...any) error {
+	v := r.value
+	r.value = nil
+	return (row{v}).Scan(out...)
+}
+
 func (tx *editorTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	switch strings.Fields(sql)[2] {
 	case "ListLiveReplicas":
 		return &replicaRows{all: []keydb.Replica{{ReplicaID: "one", MessageProfilePhase: keyring.MessageProfilePhase}}}, nil
+	case "LockIdleMessageTestSessions":
+		if tx.session.ID == 0 || tx.session.LastActivityAt.After(args[1].(time.Time)) {
+			return &editorList{}, nil
+		}
+		return &editorList{value: dbgen.LockIdleMessageTestSessionsRow{ID: tx.session.ID, DestinationPublicID: tx.session.DestinationPublicID}}, nil
 	case "ExpireMessageTestClaims":
-		return &replicaRows{}, nil
+		if tx.op.State == "started" && !tx.session.LastActivityAt.After(args[4].(time.Time)) {
+			tx.op.State, tx.op.Reason = "unknown", "outcome_unknown"
+			return &editorList{value: tx.op}, nil
+		}
+		return &editorList{}, nil
 	default:
 		return tx.Tx.Query(ctx, sql, args...)
 	}
@@ -545,8 +570,11 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 			PublicID: a[2].(string), OperationKey: a[3].(string), RequestDigest: a[4].([]byte),
 			ContentDigest: a[5].([]byte), SourceAccess: a[6].([]byte), Intent: a[7].(string), Slot: a[8].(string),
 			RootGeneration: a[9].(int64), SlotRevision: a[10].(int64), PostID: a[12].(pgtype.Int8),
-			AcceptedAt: a[13].(time.Time), State: "accepted"}
+			AcceptedAt: a[13].(time.Time), AuditContext: a[14].([]byte), State: "accepted"}
 	case "StartMessageTestOperation":
+		if tx.pool.conflict != nil {
+			return conflictRow{tx.pool.conflict()}
+		}
 		tx.op.State, tx.op.StartedBy = "started", text(a[0].(string))
 		tx.op.StartedAt = pgtype.Timestamptz{Time: a[1].(time.Time), Valid: true}
 		tx.op.ClaimUntil = pgtype.Timestamptz{Time: a[2].(time.Time), Valid: true}
@@ -591,7 +619,14 @@ const (
 )
 
 func (f *fixture) render(_ context.Context, _ string, _ json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error) {
-	return editorInput("ignored"), messageprofiles.DraftAccess{Required: f.db.grants, Channel: "mattermost", Chat: "alerts",
+	chat, discussion := f.db.d.MattermostChannelID.String, ""
+	switch f.db.d.Type {
+	case "telegram":
+		chat, discussion = "-1001", "-1002"
+	case "bridge":
+		chat = f.db.d.BridgeChannelID.String
+	}
+	return editorInput("ignored"), messageprofiles.DraftAccess{Required: f.db.grants, Channel: f.db.d.Type, Chat: chat, Discussion: discussion,
 		DestinationID: f.db.d.ID, DestinationVersion: f.db.d.Version, ConnectionID: f.db.c.ID, ConnectionVersion: f.db.c.Version,
 		OrganizationVersion: 1}, nil
 }
@@ -757,6 +792,16 @@ func TestEditorAfterWait(t *testing.T) {
 			if !errors.Is(err, tc.want) || f.writes() != 0 || p.op.State != "accepted" || p.audits != 1 {
 				t.Fatalf("after waiting: state=%s, writes=%d, err=%v", p.op.State, f.writes(), err)
 			}
+			if tc.name == "bot" {
+				f.svc.Interactive = f.path.TestPath
+				f.fake.answer("GET /api/v4/users/me", `{"id":"bot-1","is_bot":true}`)
+				acceptedID := p.op.PublicID
+				in := rootOperation("first", "create", 0, 0)
+				got, err := f.svc.Run(t.Context(), f.req, v.ID, in, f.render)
+				if err != nil || got.ID != acceptedID || got.State != "succeeded" || p.audits != 2 || f.writes() != 1 {
+					t.Fatalf("resuming the original binding: %+v, %v", got, err)
+				}
+			}
 		})
 	}
 }
@@ -865,5 +910,137 @@ func TestEditorMattermostPostAccess(t *testing.T) {
 		if state, reason := classify(out); state != "failed" || reason != tc.reason || out.Error != "" {
 			t.Errorf("known post %s: %s/%s", tc.body, state, reason)
 		}
+	}
+}
+
+type conflictRow struct{ err error }
+
+func (r conflictRow) Scan(...any) error { return r.err }
+
+func TestEditorPrune(t *testing.T) {
+	f, p, v := newEditor(t)
+	ctx := t.Context()
+	p.conflict = func() error { return &pgconn.PgError{Code: "55P03"} }
+	op, err := f.svc.Run(ctx, f.req, v.ID, rootOperation("prune", "create", 0, 0), f.render)
+	if err != nil || op.State != "accepted" || p.audits != 1 {
+		t.Fatalf("bounded start conflict: %+v, %v", op, err)
+	}
+	p.op.State = "started"
+	for _, want := range []int64{1, 0} {
+		n, err := f.svc.Prune(ctx, f.svc.OrgID, v.ExpiresAt, 10)
+		if err != nil || n != want || p.audits != 2 || f.writes() != 0 {
+			t.Fatalf("pruned %d, audits %d: %v", n, p.audits, err)
+		}
+	}
+}
+
+func telegramEditorFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t, "telegram")
+	f.fake.answer("getMe", `{"ok":true,"result":{"id":42,"is_bot":true}}`)
+	f.fake.answer(`getChat "@ops"`, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1002}}`)
+	f.fake.answer("getChat -1002", `{"ok":true,"result":{"id":-1002,"type":"supergroup","title":"Talk","linked_chat_id":-1001}}`)
+	f.fake.answer("getChatMember -1002 42", `{"ok":true,"result":{"status":"administrator"}}`)
+	f.fake.answer("getChatMember -1001 42", telegramEditorRights)
+	f.fake.answer("editMessageText -1001", `{"ok":true,"result":{"message_id":987654321,"chat":{"id":-1001}}}`)
+	return f
+}
+
+const (
+	telegramEditorRights = `{"ok":true,"result":{"status":"administrator","can_post_messages":true,"can_edit_messages":true}}`
+	telegramPublishOnly  = `{"ok":true,"result":{"status":"administrator","can_post_messages":true}}`
+	bridgeEditorPrefix   = `{"protocol_version":"1","bridge":{"name":"b","version":"1"},"messenger":{"name":"chat"},
+			"user_lookup":"none","event_delivery":["poll"],`
+	bridgeEditorInfo = bridgeEditorPrefix + `"capabilities":{},"limits":{"max_body_length":1000,"edit_max_age_seconds":600}}`
+)
+
+func TestEditorPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+	}{
+		{"equivalent", ""},
+		{"limit", "target_changed"},
+		{"permission", "unsupported"},
+		{"window", "edit_window_closed"},
+		{"clock", "edit_window_closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *fixture
+			message, write := "m1", "PATCH /v1/messages/m1"
+			if tc.name == "permission" {
+				f = telegramEditorFixture(t)
+				message, write = "987654321", "editMessageText -1001"
+			} else {
+				f = newFixture(t, "bridge")
+				f.db.c.BridgeInfo = []byte(bridgeEditorInfo)
+				f.fake.answer("GET /v1/info", bridgeEditorInfo)
+				f.fake.answer("POST /v1/channels/ops/check", `{"name":"Support"}`)
+				f.fake.answer(write, `{"truncated":false}`)
+			}
+			p := &editorPool{testDB: f.db}
+			f.svc.Pool, f.svc.Real, f.svc.ReplicaID = p, clock.Real{}, func() string { return "one" }
+			f.setupEditor()
+			v := f.open(t)
+			p.session.RootGeneration, p.session.RootRevision = 1, 1
+			p.post = dbgen.MessageTestPost{ID: 1, Revision: 1, MessageID: message,
+				PublishedAt: v.CreatedAt.Add(-241 * time.Second), RemovalState: "pending"}
+			switch tc.name {
+			case "equivalent", "limit":
+				info := bridgeEditorPrefix + `"extension":42, "limits":{"edit_max_age_seconds":600,"max_body_length":1000},
+					"capabilities":{"quiet_messages":false}}`
+				if tc.name == "limit" {
+					info = strings.Replace(info, "1000", "900", 1)
+				}
+				f.svc.Interactive = editorWait{f.svc.Interactive, func() { f.fake.answer("GET /v1/info", info) }}
+			case "permission", "window":
+				p.conflict = func() error {
+					p.conflict = nil
+					if tc.name == "permission" {
+						f.fake.answer("getChatMember -1001 42", telegramPublishOnly)
+						return pgx.ErrNoRows
+					}
+					f.fake.answer("GET /v1/info", strings.Replace(bridgeEditorInfo, "600", "300", 1))
+					return &pgconn.PgError{Code: "55P03"}
+				}
+			case "clock":
+				p.onStart = func() { f.svc.Business.(*clock.Manual).Advance(299 * time.Second) }
+			}
+			writes := func() int {
+				f.fake.mu.Lock()
+				defer f.fake.mu.Unlock()
+				n := 0
+				for _, c := range f.fake.calls {
+					if c == write {
+						n++
+					}
+				}
+				return n
+			}
+			run := func(key string) Operation {
+				t.Helper()
+				op, err := f.svc.Run(t.Context(), f.req, v.ID, rootOperation(key, "update", 1, 1), f.render)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return op
+			}
+			op := run("check")
+			if tc.reason != "" {
+				if op.State != "failed" || op.Reason != tc.reason || op.StartedAt != nil || writes() != 0 ||
+					p.post.MessageID != message || p.session.RootRevision != 1 || p.audits != 2 {
+					t.Fatalf("refusal: %+v, writes=%d", op, writes())
+				}
+				if tc.name == "clock" {
+					return
+				}
+				f.svc.Interactive = f.path.TestPath
+				f.fake.answer("getChatMember -1001 42", telegramEditorRights)
+				f.fake.answer("GET /v1/info", bridgeEditorInfo)
+				op = run("authorized")
+			}
+			if op.State != "succeeded" || writes() != 1 || p.post.MessageID != message || p.session.RootRevision != 2 {
+				t.Fatalf("single edit: %+v, writes=%d", op, writes())
+			}
+		})
 	}
 }
