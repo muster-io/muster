@@ -27,7 +27,6 @@ import {
   fakeIntegration,
   fam,
   fbr,
-  ftg,
   notify,
   removeIntegration,
   removeNamed,
@@ -78,11 +77,33 @@ function masked(value: unknown, parent = ""): unknown {
   return Object.fromEntries(fields.map(([key, child]) => [key, masked(child, key)]));
 }
 
-interface TelegramMessage {
-  message_id: number;
-  text: string;
-  is_automatic_forward?: boolean;
-  forward_origin?: { chat: { id: number }; message_id: number };
+const telegramMessage = z.object({
+  message_id: z.number().int().positive(),
+  text: z.string(),
+  is_automatic_forward: z.boolean().optional(),
+  forward_origin: z
+    .object({ chat: z.object({ id: z.number() }), message_id: z.number() })
+    .optional(),
+});
+const pendingPath = "/pending?token=123456:dev-telegram-token";
+
+// Neither the poller's URL nor a response containing live button data
+// belongs in a failed assertion, even when the fake returns invalid JSON.
+async function telegramRead<T>(path: string, schema: z.ZodType<T>) {
+  const response = await fetch(FTG + path).catch(() => undefined);
+  if (!response) throw new Error("Telegram fake unavailable");
+  expect(response.status).toBe(200);
+  const result = schema.safeParse(await response.json().catch(() => undefined));
+  if (!result.success) throw new Error("Invalid Telegram fake response");
+  return result.data;
+}
+
+async function telegramIds(
+  chat: number,
+  matches: (message: z.infer<typeof telegramMessage>) => boolean,
+) {
+  const messages = await telegramRead(`/messages?chat=${chat}`, z.array(telegramMessage));
+  return messages.filter(matches).map((message) => message.message_id);
 }
 
 // The fake forwards on the real clock. Advancing the business clock before
@@ -90,35 +111,30 @@ interface TelegramMessage {
 async function telegramAnchor(marker: string) {
   const channel = -1001000000001;
   const discussion = -1001000000002;
-  const posts = await ftg<TelegramMessage[]>("GET", `/messages?chat=${channel}`);
-  const matches = posts.filter((message) => message.text.includes(marker));
-  expect(matches).toHaveLength(1);
-  const post = matches[0]?.message_id;
-  expect(post).toBeGreaterThan(0);
+  const posts = await telegramIds(channel, (message) => message.text.includes(marker));
+  expect(posts.length).toBe(1);
+  const post = posts[0];
   let anchor = 0;
   await expect
     .poll(
       async () => {
-        const messages = await ftg<TelegramMessage[]>("GET", `/messages?chat=${discussion}`);
-        const copy = messages.find(
+        const copies = await telegramIds(
+          discussion,
           (message) =>
-            message.is_automatic_forward &&
+            message.is_automatic_forward === true &&
             message.forward_origin?.chat.id === channel &&
             message.forward_origin.message_id === post,
         );
-        anchor = copy?.message_id ?? 0;
-        return anchor;
+        anchor = copies[0] ?? 0;
+        return copies.length;
       },
       { message: "Telegram forwarded the current post", timeout: 25_000 },
     )
-    .toBeGreaterThan(0);
+    .toBe(1);
   await expect
     .poll(
       async () => {
-        const queue = await ftg<{ pending: number }>(
-          "GET",
-          "/pending?token=123456:dev-telegram-token",
-        );
+        const queue = await telegramRead(pendingPath, z.object({ pending: z.number() }));
         return queue.pending;
       },
       { message: "Example Telegram confirmed the update", timeout: 25_000 },
