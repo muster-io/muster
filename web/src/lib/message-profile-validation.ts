@@ -382,9 +382,38 @@ type SubmittedLayers = Pick<
   "document" | "thread" | "profile_channels" | "route_override" | "route_channels"
 >;
 
+// A channel-only PUT inherits the saved Route override. An explicit empty
+// replacement clears it. Only the submitted layer can own the rejected field.
+function threadContext(
+  request: SubmittedLayers,
+  source: ProfileLayer,
+  channel?: Channel,
+  savedOverride?: ProfileOverride,
+) {
+  const route = source === "route" || source === "route_channel";
+  const draft: EditorDraft = {
+    document: {
+      blocks: request.document?.blocks ?? [],
+      thread: request.thread ?? request.document?.thread,
+      profile_channels: request.profile_channels ?? request.document?.profile_channels,
+    },
+    local: route ? (request.route_override ?? savedOverride) : undefined,
+    channels: source === "route_channel" ? request.route_channels : undefined,
+  };
+  const alerts = structure(draft, undefined, channel).blocks.find(
+    (block) => block.kind === "alerts",
+  );
+  const { settings } = threadStyle(draft, alerts, undefined, channel);
+  return { alerts, settings };
+}
+
 // Resolve the server's JSON pointer in the submitted layer, never against the
 // reordered preview. Errors elsewhere remain visible in the editor's report.
-export function serverIssue(error: unknown, request: SubmittedLayers): BlockIssue | undefined {
+export function serverIssue(
+  error: unknown,
+  request: SubmittedLayers,
+  savedOverride?: ProfileOverride,
+): BlockIssue | undefined {
   if (!isApiError(error) || error.status !== 422) return undefined;
   for (const item of error.errors ?? []) {
     const path = item.pointer
@@ -410,21 +439,16 @@ export function serverIssue(error: unknown, request: SubmittedLayers): BlockIssu
       path.splice(0, 2);
     }
     if (path[0] === "thread" && path[1]) {
-      const alerts =
-        request.document?.blocks.find((block) => block.kind === "alerts") ??
-        request.route_override?.blocks?.find((block) => block.kind === "alerts") ??
-        layer?.blocks?.find((block) => block.kind === "alerts");
-      if (!alerts) continue;
       const thread = source === "profile" ? (request.thread ?? layer?.thread) : layer?.thread;
+      if (!thread || !Object.hasOwn(thread, path[1])) continue;
+      const { alerts, settings } = threadContext(request, source, channel, savedOverride);
       const conflict =
-        path[1] === "format" && thread?.format === "a"
-          ? compactConflict({ ...alerts.settings, ...thread })
-          : undefined;
+        path[1] === "format" && thread.format === "a" ? compactConflict(settings) : undefined;
       const field =
         conflict ??
-        (path[1] === "format" && alerts.settings.template !== undefined ? "template" : path[1]);
+        (path[1] === "format" && settings.template !== undefined ? "template" : path[1]);
       return {
-        id: alerts.id,
+        id: alerts?.id ?? "thread",
         field,
         source,
         channel,

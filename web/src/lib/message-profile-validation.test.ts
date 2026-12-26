@@ -331,6 +331,52 @@ test("a server Thread format error identifies the inheriting Alert setting", () 
   });
 });
 
+test("a refused Thread value uses the saved Route override only when omitted", () => {
+  const pointer = "/message_profile/route_channels/telegram/thread/template";
+  const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+  const saved = { blocks: [list({ format: "d" })] };
+  const telegram = { thread: { template: "{{ missingFunction }}" } };
+  const request = { document: { blocks: [] }, route_channels: { telegram } };
+  const issue = {
+    id,
+    source: "route_channel",
+    thread: true,
+    field: "template",
+    channel: "telegram",
+  };
+  expect(serverIssue(error, request, saved)).toMatchObject(issue);
+  expect(serverIssue(error, { ...request, route_override: {} }, saved)).toMatchObject({
+    ...issue,
+    id: "thread",
+  });
+  const replacement = { ...list({}), id: "MB000000000018" };
+  expect(
+    serverIssue(error, { ...request, route_override: { blocks: [replacement] } }, saved),
+  ).toMatchObject({ ...issue, id: replacement.id });
+  expect(serverIssue(error, { route_channels: { slack: telegram } }, saved)).toBeUndefined();
+  expect(
+    serverIssue(error, { route_channels: { telegram: { thread: { limit: 4 } } } }, saved),
+  ).toBeUndefined();
+});
+
+test("a rejected Route Thread format uses the matching profile channel and inherited pins", () => {
+  const pointer = "/message_profile/route_channels/telegram/thread/format";
+  const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+  const document = {
+    blocks: [],
+    profile_channels: { telegram: { blocks: [list({ format: "d" })] } },
+  };
+  const request = { document, route_channels: { telegram: { thread: { format: "a" } } } };
+  expect(serverIssue(error, request, { thread: { labels: ["pod", "instance"] } })).toMatchObject({
+    id,
+    source: "route_channel",
+    thread: true,
+    field: "labels",
+    channel: "telegram",
+    code: "compact_inherited",
+  });
+});
+
 test.each([{}, { format: "b" }])(
   "Line validation uses output for B, including implicit B %o",
   (settings) => {

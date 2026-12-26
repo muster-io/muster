@@ -2079,6 +2079,98 @@ test.each([
   },
 );
 
+test.each([
+  { owner: "Route", canPreview: true },
+  { owner: "Route", canPreview: false },
+  { owner: "profile", canPreview: true },
+])(
+  "a rejected $owner channel Thread template returns to its field with preview permission $canPreview",
+  async ({ owner, canPreview }) => {
+    // A channel-only Route PUT omits the sole Alerts block. For a profile PUT,
+    // the Route chosen for preview overrides the very field being corrected.
+    const editingRoute = owner === "Route";
+    const blocks = operations.document.blocks.filter((block) => block.id !== alerts);
+    const profile = editingRoute ? { ...operations, document: { blocks } } : operations;
+    const route = {
+      ...opsRoute,
+      message_profile: {
+        profile_id: profile.id,
+        route_override: editingRoute
+          ? { blocks: operations.document.blocks.filter((block) => block.id === alerts) }
+          : { thread: { template: "Route template" } },
+      },
+    };
+    const pointer = editingRoute
+      ? "/message_profile/route_channels/telegram/thread/template"
+      : "/document/profile_channels/telegram/thread/template";
+    const rejected = "{{ missingFunction }}";
+    await show({
+      route: editingRoute ? route : undefined,
+      profile,
+      permissions: canPreview ? testers : editors,
+      respond: (path, method) => {
+        if (method === "PUT")
+          return reply(422, problem(422, { errors: [{ pointer, code: "invalid_format" }] }));
+        if (path === routes) return reply(200, { items: [route] });
+        if (path === routeUrl) return reply(200, route);
+        if (path === preview && editingRoute) return reply(200, profilePreview("Profile", blocks));
+        return undefined;
+      },
+    });
+    if (canPreview) {
+      if (editingRoute) await page.getByLabelText("Preview mode").selectOptions("profile");
+      else await page.getByLabelText("Preview on Route").selectOptions(route.id);
+      await expect.element(output()).toBeVisible();
+      if (editingRoute) expect(latest()).not.toHaveProperty("route_override");
+      else expect(latest()).toMatchObject({ route_override: route.message_profile.route_override });
+    }
+    const layer = page.getByLabelText("Settings layer");
+    const channel = page.getByLabelText("Channel", { exact: true });
+    const message = page.getByLabelText("Message", { exact: true });
+    const template = page.getByTestId("thread-settings").getByLabelText("Alert line template", {
+      exact: true,
+    });
+    await layer.selectOptions("channel");
+    await channel.selectOptions("telegram");
+    await message.selectOptions("thread");
+    await expect.element(template).toHaveValue("Pod {{ .Alert.Labels.pod }}");
+    await template.fill(rejected);
+    await save().click();
+    await expect.element(page.getByText(pointer)).toBeVisible();
+    const telegram = { thread: { template: rejected } };
+    expect(writes()[0]).toMatchObject({
+      method: "PUT",
+      path: editingRoute ? routeUrl : profileUrl,
+      body: editingRoute
+        ? { message_profile: { route_channels: { telegram } } }
+        : { document: { profile_channels: { telegram } } },
+    });
+    expect(writes()[0]?.body).not.toHaveProperty("message_profile.route_override");
+    await expect.element(template).toHaveAttribute("aria-invalid", "true");
+    await expect.element(save()).toBeDisabled();
+    await channel.selectOptions("mattermost");
+    await expect.element(template).toHaveAttribute("aria-invalid", "false");
+    await layer.selectOptions("common");
+    await message.selectOptions("root");
+    await alertsButton().click();
+    await expect.element(property("Alert line template")).toHaveAttribute("aria-invalid", "false");
+    await expect.element(save()).toBeDisabled();
+    await page.getByRole("button", { name: "Check Thread" }).click();
+    await expect.element(layer).toHaveValue("channel");
+    await expect.element(channel).toHaveValue("telegram");
+    await expect.element(message).toHaveValue("thread");
+    await expect.element(template).toHaveValue(rejected);
+    await expect.element(template).toHaveFocus();
+    await expect.element(template).toHaveAttribute("aria-invalid", "true");
+    await expect.element(save()).toBeDisabled();
+    await template.fill("{{ .Alert.Labels.pod }}");
+    await expect.element(template).toHaveAttribute("aria-invalid", "false");
+    await expect.element(save()).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+    expect(calls.some((call) => call.path === preview)).toBe(canPreview);
+  },
+);
+
 const privateBody = {
   groupKey: "preview",
   status: "firing",

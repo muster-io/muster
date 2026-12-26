@@ -294,32 +294,42 @@ function Editor({
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
   const submitted = save.variables;
   const layers = submitted?.routeInput?.message_profile;
-  const issue =
-    localIssue ??
-    (submitted && serverIssue(save.error, { document: submitted.document, ...layers })) ??
-    serverIssue(preview.error, request);
+  const rejected =
+    submitted &&
+    serverIssue(
+      save.error,
+      { document: submitted.document, ...layers },
+      base.route?.message_profile?.route_override,
+    );
+  const issue = localIssue ?? rejected ?? serverIssue(preview.error, request);
   const effective =
     preview.result ??
     structure(previewRoute ? active : { document: active.document }, previewRoute, sample.channel);
+  // A Route picked for preview cannot take ownership of a rejected profile field.
+  const issueDraft = issue === rejected ? draft : active;
+  const issueRoute = issue === rejected ? undefined : view;
+  const involved = issue && structure(issueDraft, issueRoute, issue.channel);
   const invalidBlock =
     issue &&
-    (effective.blocks.find((item) => item.id === issue.id) ??
-      structure(active, view, issue.channel).blocks.find((item) => item.id === issue.id));
+    (involved?.blocks.find((item) => item.id === issue.id) ??
+      effective.blocks.find((item) => item.id === issue.id));
   // A missing sort key follows its order selector. A cleared key belongs
   // to the layer that wrote the empty string, even when its rows are hidden.
   const sortKey = issue?.field === "order_label" || issue?.field === "resolved_order_label";
   const threadOrigin =
     issue?.thread && !sortKey
-      ? threadStyle(active, invalidBlock, view, issue.channel).sources[issue.field]
+      ? threadStyle(issueDraft, invalidBlock, issueRoute, issue.channel).sources[issue.field]
       : undefined;
   const reviewThread =
     issue?.thread &&
     (sortKey ? !issue.inheritedOrder : !!sample.event || !!threadOrigin || !invalidBlock);
-  const orderChannel = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  const channelIssue = issue?.source === "profile_channel" || issue?.source === "route_channel";
+  // The Root and Thread may share a block ID and a setting name. Mark only
+  // the control that owns an explicit Thread value, including its channel.
   const fieldIssue =
-    sortKey &&
-    (orderChannel !== channelOnly ||
-      (orderChannel && issue.channel !== sample.channel) ||
+    (sortKey || (threadOrigin && threadOrigin === issue?.source)) &&
+    (channelIssue !== channelOnly ||
+      (channelIssue && issue.channel !== sample.channel) ||
       !!sample.event !== !!reviewThread)
       ? undefined
       : issue;
@@ -372,8 +382,7 @@ function Editor({
   };
   const reviewIssue = () => {
     if (!issue) return;
-    const involved = structure(active, view, issue.channel);
-    const origin = involved.sources.find((item) => item.id === issue.id);
+    const origin = involved?.sources.find((item) => item.id === issue.id);
     const owner = sortKey
       ? issue.source
       : threadOrigin || origin?.settings[issue.field] || origin?.presence;

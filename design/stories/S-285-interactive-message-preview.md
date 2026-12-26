@@ -19,6 +19,7 @@ files_touched:
   - web/src/routes/destinations.$destinationId.tsx
   - web/src/lib/message-profile-requests.ts
   - web/src/lib/message-profile-validation.ts
+  - web/src/lib/message-profile-validation.test.ts
   - web/src/lib/message-preview.ts
   - web/src/lib/message-preview.test.ts
   - web/src/locales/en.json
@@ -59,8 +60,9 @@ issue: 1014
    rights independently of the old test. Keep the original sample, Timeline and C-38 send on their own
    input path. Never send a simulation through that path. Test edits in Route and Route channel
    layers in Profile only. Resolve a refused field against the submitted PUT even if preview mode
-   changed in the meantime. Verify that a refreshed Route still includes the Destination and pause
-   on failed reads without losing same-user input on a transient error.
+   changed in the meantime. Check Thread focus and blocked resubmission with and without preview
+   when the PUT inherits Alerts from an unchanged Route layer. Verify that a refreshed Route still
+   includes the Destination. Pause on failed reads without losing same-user input on a transient error.
 3. Offer the four built-ins, an Alert Group from any Route and unsaved Alertmanager JSON. Check field
    errors, status, UTC times, counts, resolved positions and one supported event. Hide the previous
    result on every revision, including A to B to A, user, access and target changes. Exercise late
@@ -87,9 +89,10 @@ None.
   C-16 panel is mounted only for a user with test permission and handles its own samples. Reuse the Thread labels and keep transient input outside the saved layers.
   The original S-218 editor and the catalogue were checked with the visual editor and viewer Playwright
   scenarios at both widths in English and Russian and the read-only editor component tests.
-- The request helper sends sparse Route sections. Resolve pointers using only the submitted layers
-  in the validator. Capture the same input for both operations because
-  Profile only omits local layers and cannot resolve a field pointer into a Route update.
+- The request helper sends sparse Route sections. Read the rejected field from the submitted layer
+  and resolve its inherited Alerts settings against the pinned document and unchanged Route layer.
+  Profile only omits local layers. Cover omitted and explicitly cleared sections separately in the
+  validator tests because only omission preserves the saved settings.
 - Reuse the visual editor configuration before its first delivery. The visual editor checks the
   exact number of posts containing its own marker across the shared fake messengers. The interactive
   preview needs only a real Alert Group from the other Route, using the registered receiver.
