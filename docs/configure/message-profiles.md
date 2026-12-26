@@ -46,9 +46,10 @@ On 0.2.5, create these three Paging Routes with the Group key `alertname, batch_
 Broker {{ .Labels.instance }}
 ```
 
-Send [Alerts A and B](#verify-the-result-with-alerts) to History, one at a time. Wait for the Root message
-and a Thread reply. Leave both Alerts firing. On a live installation, you can instead observe a suitable
-open Alert Group and its existing configuration.
+Send [Alert A](#verify-the-result-with-alerts) to History and wait for its Root message in both
+Destinations. While A is still firing, send Alert B with the same Group key. Wait for the updated Root
+message and a Thread reply in each Destination. Leave both Alerts firing. On a live installation, you
+can instead observe a suitable open Alert Group and its existing configuration.
 
 1. **Before starting the first new binary or running migrations**, take a [database backup](../operations/backup-and-restore.md)
    and retain the matching master keys and old binary. Follow the [upgrade instructions](../operations/upgrades.md).
@@ -142,10 +143,11 @@ its own Group key so that the result shows which profile a **new** Alert Group r
 - **Queues** gets a new Detailed message. Follow its heading to check the Alert Group. In Mattermost and
   the Bridge body, look for each shared region and cluster value once and both pod and instance values for
   each Alert. Resolve B while A still fires. B's lines should now be struck through.
-- **History** keeps the earlier presentation. Add an Alert with `pod=workerC` and `instance=nodeC` under
-  its original Group key, then resolve that Alert. On messengers that can still edit the original messages,
-  check that the same Root IDs received the edits and that replies use the same Thread. An existing Alert
-  line template such as `Broker {{ .Labels.instance }}` still formats the new line.
+- **History** keeps the earlier presentation. While both original Root messages are still editable,
+  send Alert C with the same labels as A on History, changing only `pod` to `workerC` and `instance` to
+  `nodeC`. Wait until both Root messages show `Broker nodeC` and each Thread has a new reply. Then
+  resolve C while A and B still fire. Check that both Root messages update again with the same IDs
+  and that replies stay in the original Threads.
 
 ## Change one part of a message
 
