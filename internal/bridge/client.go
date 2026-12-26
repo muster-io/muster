@@ -429,8 +429,9 @@ func (c *Client) EditThreadReply(ctx context.Context, class outbound.Class, repl
 	return out, r
 }
 
-// DeleteMessage calls deleteMessage in class: it deletes the message messageID of the bot, and a message that no
-// longer exists is a success too. Only the conformance check calls it (C-22.FR-21); Muster L1 never deletes a message.
+// DeleteMessage serves the conformance check (C-22.FR-21) and manual editor
+// cleanup (C-45.FR-7). Bridge v1 returns 204 both when it removes the bot's
+// message and when the message was already absent.
 func (c *Client) DeleteMessage(ctx context.Context, class outbound.Class, messageID string) Result {
 	_, r := c.do(ctx, class, "deleteMessage", http.MethodDelete, "messages/"+Segment(messageID), nil, nil, nil)
 	return r

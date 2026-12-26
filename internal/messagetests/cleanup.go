@@ -62,7 +62,11 @@ func planCleanup(s dbgen.MessageTestSession, posts []dbgen.MessageTestPost, sour
 	source := make(map[int64]dbgen.ListMessageTestCleanupSourcesRow)
 	for _, row := range sources {
 		if row.PostID.Valid {
-			source[row.PostID.Int64] = row
+			// Only the last confirmed write identifies this revision. Later
+			// uncertain edits add permission checks at the same address.
+			if row.State == "succeeded" {
+				source[row.PostID.Int64] = row
+			}
 			continue
 		}
 		plan.view.UnlocatedCount++
@@ -180,6 +184,8 @@ func (w *work) readCleanup(ctx context.Context, q *dbgen.Queries, optional bool)
 	if err != nil {
 		return cleanupPlan{}, err
 	}
+	// Keep every possible source through acceptance and the checks after
+	// the limiter wait. The signed revision alone only identifies addresses.
 	for _, row := range sources {
 		w.replySources = append(w.replySources, row.SourceAccess)
 	}
@@ -321,6 +327,11 @@ func (s *Service) Cleanup(ctx context.Context, r Request, id, key, revision stri
 			var err error
 			plan, err = w.readCleanup(ctx, q, false)
 			if err != nil {
+				return err
+			}
+			// The session alone does not carry every possible source. Check
+			// the locked selection before accepting or resuming any removal.
+			if err := w.check(ctx, tx); err != nil {
 				return err
 			}
 			dispatch, err = pass.next(ctx, q, w, plan)

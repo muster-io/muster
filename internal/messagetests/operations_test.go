@@ -573,7 +573,7 @@ func (tx *editorTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 		return &editorList{}, nil
 	case "ListMessageTestCleanupSources":
 		if op := tx.publication; op.ID != 0 {
-			return &editorList{value: dbgen.ListMessageTestCleanupSourcesRow{PostID: op.PostID, Intent: op.Intent,
+			return &editorList{value: dbgen.ListMessageTestCleanupSourcesRow{PostID: op.PostID, Intent: op.Intent, State: op.State,
 				Slot: op.Slot, RootGeneration: op.RootGeneration, SlotRevision: op.SlotRevision, SourceAccess: op.SourceAccess}}, nil
 		}
 		return &editorList{}, nil

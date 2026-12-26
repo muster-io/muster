@@ -570,3 +570,77 @@ func TestEditorCleanupIsolation(t *testing.T) {
 	other.pressInert(otherChild)
 	check("four hours and stale buttons")
 }
+
+func TestEditorCleanupUnknownEdits(t *testing.T) {
+	for _, slot := range []string{"root", "ack_timeout"} {
+		t.Run(slot, func(t *testing.T) {
+			h := Start(t, DevProcess)
+			c, ids := newCompact(t, h, h.Replicas[0])
+			// The real Alert Group only goes to Mattermost. Start from
+			// an unrelated example on Slack, with no Alert Group source.
+			c.route("sample", "sample", []string{ids[0]}, nil)
+			c.group("sample", "Sample")
+			c.alert("sample", "one", `{"team":"sample","cluster":"one"}`, "")
+			c.notify("sample", "first notification")
+			group := c.groupOf("one")
+			live := c.root(c.number(group))
+			e := newReplyEditor(c, ids[2], "slack")
+			e.publishRoot()
+			address := e.parent
+			edit := e.input("changed", "update", 1, 1)
+			edit["draft"] = e.document("Editor cleanup revised")
+			items := []profileJSON{editorCleanupItem("root", 1, 1, true, "removed")}
+			deletes := []string{e.parent}
+			if slot != "root" {
+				_, address = e.create(e.attempt("child", slot, "create", 0))
+				edit = e.attempt("changed", slot, "update", 1)
+				items = append([]profileJSON{editorCleanupItem(slot, 1, 1, true, "removed")}, items...)
+				deletes = []string{address, e.parent}
+			}
+			in := cleanupInput(e.read(), "manual")
+			edit["draft"].(profileJSON)["source"] = profileJSON{"alert_group_id": group}
+			fakeFault(t, e.fake, fakeserver.Fault{Path: "/api/chat.update", DisconnectAfter: true, Times: 1})
+			if slot == "root" {
+				e.run(e.b, edit, "unknown")
+			} else {
+				e.reply(e.b, edit, "unknown")
+			}
+			posts := e.sl.messages()
+			calls := e.edits(address)
+			if len(posts) != 1 || posts[0].TS != e.parent || len(calls) != 1 || calls[0].Status != 0 ||
+				slot == "root" && len(posts[0].Edits) != 1 ||
+				slot != "root" && !slices.Equal(e.children(), []editorPost{{address, 1}}) ||
+				e.read()["cleanup_revision"] != in["cleanup_revision"] {
+				t.Fatal("missing applied Slack edit or unexpected change to the confirmed address")
+			}
+
+			// Change only the scope of this fixture's own Personal access
+			// token. The actor, editor, target, key and revision stay put.
+			const personal = ` FROM api_tokens WHERE kind='personal' AND name='mattermost'`
+			if h.count(t, "SELECT count(*)"+personal) != 1 {
+				t.Fatal("expected a single scoped test credential")
+			}
+			h.exec(t, `DELETE FROM api_token_permissions WHERE permission='alerts:read'
+				AND (org_id,api_token_id) IN (SELECT org_id,id`+personal+")")
+			e.a.json(http.MethodGet, e.path+editorQuery, "", 403)
+			e.b.json(http.MethodPost, e.path+"/cleanup", draftJSON(t, in), 403)
+			if h.count(t, `SELECT count(*) FROM audit_log WHERE details->>'intent'='remove'`) != 0 {
+				t.Fatal("refused cleanup left a removal audit")
+			}
+			e.auditedCleanup(0)
+			e.checkDeletes()
+			if !reflect.DeepEqual(e.sl.messages(), posts) {
+				t.Fatal("a refused request affected the edited post")
+			}
+			h.exec(t, `INSERT INTO api_token_permissions(org_id,api_token_id,permission)
+				SELECT org_id,id,'alerts:read'`+personal)
+			done := e.cleanup(e.a, in)
+			e.checkCleanup(done, 0, 0, items...)
+			if !reflect.DeepEqual(e.cleanup(e.b, in), done) || len(e.sl.messages()) != 0 || e.post(live.ID).DeleteAt != 0 {
+				t.Fatal("authorized cleanup touched the source or failed to settle the Slack addresses")
+			}
+			e.checkDeletes(deletes...)
+			e.auditedCleanup(int64(len(items)))
+		})
+	}
+}

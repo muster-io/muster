@@ -298,15 +298,18 @@ func TestEditorCleanupPlan(t *testing.T) {
 	reply := copyPost
 	reply.ID, reply.Slot, reply.MessageID = 5, "reminder", "46"
 	sources := []dbgen.ListMessageTestCleanupSourcesRow{
-		{PostID: num(3), Intent: "create", Slot: "root", SourceAccess: []byte("{}")},
-		{PostID: num(5), Intent: "create", Slot: "reminder", RootGeneration: 1, SourceAccess: []byte("{}")},
+		{PostID: num(3), State: "succeeded", Intent: "create", Slot: "root", SourceAccess: []byte("{}")},
+		{PostID: num(5), State: "succeeded", Intent: "create", Slot: "reminder", RootGeneration: 1, SourceAccess: []byte("{}")},
+		{PostID: num(5), State: "unknown", Intent: "update", Slot: "reminder", RootGeneration: 1, SlotRevision: 1, SourceAccess: []byte(`{"source":"second"}`)},
+		{PostID: num(3), State: "unknown", Intent: "update", Slot: "root", RootGeneration: 1, SlotRevision: 1, SourceAccess: []byte(`{"source":"third"}`)},
 	}
 	var last dbgen.MessageTestOperation
 	check := func(want int64) cleanupPlan {
 		t.Helper()
 		plan, err := planCleanup(session, []dbgen.MessageTestPost{reply, copyPost, root}, sources, last)
 		if err != nil || len(plan.view.Items) != 3 || !plan.view.Items[1].DiscussionCopy || plan.view.Items[1].Slot != "root" ||
-			len(plan.candidates) != 1 || plan.candidates[0].post.ID != want {
+			plan.view.UnlocatedCount != 0 || len(plan.candidates) != 1 || plan.candidates[0].post.ID != want ||
+			string(plan.candidates[0].source) != "{}" {
 			t.Fatalf("selection for %d: %+v, %v", want, plan, err)
 		}
 		return plan
@@ -332,7 +335,7 @@ func TestEditorCleanupPlan(t *testing.T) {
 	if p = check(3); p.view.RemainingCount != 1 {
 		t.Fatalf("remaining work %+v", p.view)
 	}
-	unknown := dbgen.ListMessageTestCleanupSourcesRow{Slot: "resolved", Intent: "replace", RootGeneration: 1, SourceAccess: []byte("{}")}
+	unknown := dbgen.ListMessageTestCleanupSourcesRow{State: "unknown", Slot: "resolved", Intent: "replace", RootGeneration: 1, SourceAccess: []byte("{}")}
 	p, err := planCleanup(session, []dbgen.MessageTestPost{reply, copyPost, root}, append(sources, unknown), last)
 	if err != nil || len(p.candidates) != 0 || p.view.UnlocatedCount != 1 || p.view.RemainingCount != 1 {
 		t.Fatalf("unknown child released a parent: %+v, %v", p, err)

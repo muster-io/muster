@@ -2233,3 +2233,124 @@ func TestIntegrationMessageTestCleanupLateCopy(t *testing.T) {
 		}
 	})
 }
+
+func TestIntegrationMessageTestCleanupUnknownEdits(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, slot := range []string{"root", "reminder"} {
+			for _, outcome := range []string{"uncertain", "superseded"} {
+				t.Run(slot+"/"+outcome, func(t *testing.T) {
+					e := bridgeReplyDB(t, server)
+					e.cleanupUnknownEdits(t, slot, outcome == "superseded")
+				})
+			}
+		}
+	})
+}
+
+func (e *editorDB) cleanupUnknownEdits(t *testing.T, slot string, supersede bool) {
+	t.Helper()
+	ctx, id, org := t.Context(), e.session.PublicID, e.svc.OrgID
+	const (
+		permission  = "alerts:read"
+		rootDelete  = "DELETE /v1/messages/p"
+		replyDelete = "DELETE /v1/messages/r"
+	)
+	e.req.Permissions = append(e.req.Permissions, permission)
+	grant := func() {
+		e.write(t, `INSERT INTO api_token_permissions(org_id,api_token_id,permission) VALUES ($1,$2,$3)`, org, e.req.Actor.TokenID, permission)
+	}
+	revoke := func() {
+		e.write(t, `DELETE FROM api_token_permissions WHERE org_id=$1 AND api_token_id=$2 AND permission=$3`, org, e.req.Actor.TokenID, permission)
+	}
+	grant()
+	e.fake.answer("GET /v1/info", bridgeEditorPrefix+
+		`"capabilities":{"edit_thread_replies":true,"delete":{"max_age_seconds":null}},"limits":{"max_body_length":1000,"edit_max_age_seconds":600}}`)
+	e.fake.status(rootDelete, 204)
+	e.fake.status(replyDelete, 204)
+	edit, target, posts := "PATCH /v1/messages/p", rootDelete, 1
+	render := e.render
+	if slot != "root" {
+		confirmReply(t, e.startReply(t, e.accepted(t, e.slot("reply", slot, "create", 1, 0))), "r", "thread")
+		edit, target, posts = "PATCH /v1/thread-replies/r", replyDelete, 2
+		render = e.replyDraft(slot)
+	}
+	original := e.current(t, slot, 1)
+	revision := e.readRevision(t, id)
+	protected := func(ctx context.Context, destination string, info json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error) {
+		draft, access, err := render(ctx, destination, info)
+		access.Required = append(access.Required, permission)
+		return draft, access, err
+	}
+	// Both PATCH requests reach the messenger without a usable receipt.
+	// The second uses the example again. It cannot displace the first
+	// edit's permission requirement until a later write is confirmed.
+	e.fake.answer(edit, `{}`)
+	for i, editSource := range []struct {
+		key    string
+		render Render
+	}{{"protected", protected}, {"example", render}} {
+		in := replyOperation(editSource.key, slot, "update", 1, 1)
+		op, err := e.svc.Run(ctx, e.req, id, in, editSource.render)
+		if err != nil || op.State != "unknown" || op.SlotRevision != 1 || e.callsTo(edit) != i+1 ||
+			e.current(t, slot, 1) != original || e.readRevision(t, id) != revision {
+			t.Fatalf("uncertain edit %d changed its address or revision: %+v, %v", i, op, err)
+		}
+	}
+	revoke()
+	deny := func() {
+		t.Helper()
+		got, err := e.svc.Cleanup(ctx, e.req, id, "manual", revision)
+		if !errors.Is(err, messageprofiles.Denied(permission)) || !reflect.DeepEqual(got, Cleanup{}) ||
+			e.callsTo(rootDelete) != 0 || e.callsTo(replyDelete) != 0 {
+			t.Fatalf("cleanup without access to an uncertain edit: %+v, %v", got, err)
+		}
+	}
+	deny()
+	var count int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM message_test_operations
+		WHERE org_id=$1 AND session_id=$2 AND intent='remove'`, org, e.session.ID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("accepted before authorization: %d, %v", count, err)
+	}
+	e.cleanupAudit(t, 0, 0)
+	grant()
+	wantRevision, attempts := int64(1), 1
+	if supersede {
+		e.fake.answer(edit, `{"truncated":false}`)
+		op, err := e.svc.Run(ctx, e.req, id, replyOperation("confirmed", slot, "update", 1, 1), render)
+		post := e.current(t, slot, 1)
+		if err != nil || op.State != "succeeded" || op.SlotRevision != 2 || post.ID != original.ID ||
+			post.MessageID != original.MessageID || e.callsTo(edit) != 3 {
+			t.Fatalf("confirmed edit: %+v, %v", op, err)
+		}
+		revoke()
+		if _, err := e.svc.Cleanup(ctx, e.req, id, "manual", revision); !errors.Is(err, ErrSlotConflict) {
+			t.Fatalf("superseded revision: %v", err)
+		}
+		revision = e.readRevision(t, id)
+		wantRevision, attempts = 2, posts
+	} else {
+		e.svc.Interactive = editorWait{e.path.TestPath, revoke}
+		deny()
+		e.svc.Interactive = e.path.TestPath
+		accepted, err := e.q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{
+			OrgID: org, SessionID: e.session.ID, OperationKey: "manual"})
+		if err != nil || accepted.State != "accepted" || accepted.StartedAt.Valid || accepted.PostID != num(original.ID) ||
+			accepted.Slot != slot || accepted.Intent != "remove" {
+			t.Fatalf("unexpected claim after revocation: %s, %v", accepted.State, err)
+		}
+		deny()
+		grant()
+	}
+	// Resuming a previously accepted key must not select an additional
+	// address. A fresh authorized pass also processes the parent.
+	got, err := e.svc.Cleanup(ctx, e.req, id, "manual", revision)
+	if err != nil || got.UnlocatedCount != 0 || len(got.Items) != posts || got.RemainingCount != int64(posts-attempts) ||
+		got.Items[0].Slot != slot || got.Items[0].State != "removed_or_absent" || got.Items[0].SlotRevision != wantRevision {
+		t.Fatalf("cleanup after uncertain edits: %+v, %v", got, err)
+	}
+	if again, err := e.svc.Cleanup(ctx, e.req, id, "manual", revision); err != nil || !reflect.DeepEqual(again, got) ||
+		e.callsTo(target) != 1 || e.callsTo(rootDelete)+e.callsTo(replyDelete) != attempts {
+		t.Fatalf("cleanup replay: %+v, %v", again, err)
+	}
+	e.cleanupAudit(t, attempts, 0)
+}

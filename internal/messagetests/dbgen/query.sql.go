@@ -761,13 +761,18 @@ func (q *Queries) ListMessageTestCleanupPosts(ctx context.Context, arg ListMessa
 }
 
 const listMessageTestCleanupSources = `-- name: ListMessageTestCleanupSources :many
-SELECT DISTINCT ON (coalesce(post_id, -id))
-       post_id, intent, slot, root_generation, slot_revision, source_access
-FROM message_test_operations
-WHERE org_id = $1 AND session_id = $2
-  AND ((state = 'succeeded' AND intent <> 'remove' AND post_id IS NOT NULL)
-    OR (state = 'unknown' AND intent IN ('create', 'replace') AND post_id IS NULL))
-ORDER BY coalesce(post_id, -id), id DESC
+WITH writes AS (
+    SELECT id, post_id, intent, slot, root_generation, slot_revision, state, source_access,
+           max(id) FILTER (WHERE state = 'succeeded') OVER (PARTITION BY post_id) AS confirmed_id
+    FROM message_test_operations
+    WHERE org_id = $1 AND session_id = $2
+      AND ((state = 'succeeded' AND intent <> 'remove' AND post_id IS NOT NULL)
+        OR (state = 'unknown' AND intent = 'update' AND post_id IS NOT NULL)
+        OR (state = 'unknown' AND intent IN ('create', 'replace') AND post_id IS NULL))
+)
+SELECT post_id, intent, slot, root_generation, slot_revision, state, source_access
+FROM writes
+WHERE post_id IS NULL OR id >= confirmed_id
 `
 
 type ListMessageTestCleanupSourcesParams struct {
@@ -781,12 +786,14 @@ type ListMessageTestCleanupSourcesRow struct {
 	Slot           string
 	RootGeneration int64
 	SlotRevision   int64
+	State          string
 	SourceAccess   []byte
 }
 
-// The last successful write supplies the source of each confirmed post.
-// A copy uses its publication's source. Keep all unlocated publications
-// distinct, even after later replacements. They confer no delete address.
+// A later edit with an unknown outcome may have changed the content
+// at the same address. Keep every such source until a confirmed write
+// supersedes it. The session lock orders writes to each post by ID.
+// Unlocated publications stay distinct and confer no delete address.
 func (q *Queries) ListMessageTestCleanupSources(ctx context.Context, arg ListMessageTestCleanupSourcesParams) ([]ListMessageTestCleanupSourcesRow, error) {
 	rows, err := q.db.Query(ctx, listMessageTestCleanupSources, arg.OrgID, arg.SessionID)
 	if err != nil {
@@ -802,6 +809,7 @@ func (q *Queries) ListMessageTestCleanupSources(ctx context.Context, arg ListMes
 			&i.Slot,
 			&i.RootGeneration,
 			&i.SlotRevision,
+			&i.State,
 			&i.SourceAccess,
 		); err != nil {
 			return nil, err
