@@ -105,6 +105,7 @@ export const ORGANIZATION_NAVIGATION: readonly OrganizationEntry[] = [
     to: "/message-profiles",
     label: "messageProfiles",
     permission: "message-profiles:read",
+    docs: "page.message_profiles",
   },
   {
     to: "/admin/system-status",

@@ -100,7 +100,7 @@ async function show(
   });
   const router = createRouter({
     routeTree: createRootRoute({ component: MessageProfileList }),
-    history: createMemoryHistory({ initialEntries: ["/"] }),
+    history: createMemoryHistory({ initialEntries: ["/message-profiles"] }),
   });
   await render(
     <I18nextProvider i18n={i18n}>
@@ -227,6 +227,7 @@ describe("Message profile catalogue", () => {
     async (ready) => {
       await show([read, "message-profiles:write", "teams:read", "routes:read"], ready);
       await expect.element(page.getByText(/Message profiles are unavailable/)).toBeVisible();
+      await expect.element(page.getByTestId("docs-link")).not.toBeInTheDocument();
       expect(calls).toEqual([]);
     },
   );
@@ -236,6 +237,7 @@ describe("Message profile catalogue", () => {
     async (permission) => {
       await show([permission], true);
       await expect.element(page.getByRole("heading", { name: "No access" })).toBeVisible();
+      await expect.element(page.getByTestId("docs-link")).not.toBeInTheDocument();
       expect(calls).toEqual([]);
     },
   );
@@ -262,6 +264,13 @@ describe("Message profile catalogue", () => {
   test("only profile read and Organization write allow inspection, without an Organization, Route or Team read", async () => {
     await show([read, "organization:write"], true);
     await expect.element(button("Payments")).toBeVisible();
+    const title = page.getByTestId("page-title");
+    await expect
+      .element(title.getByRole("heading", { level: 1 }))
+      .toHaveTextContent("Message profiles");
+    await expect
+      .element(title.getByRole("link", { name: "Guide: Message profiles (opens in a new tab)" }))
+      .toHaveAttribute("data-docs", "page.message_profiles");
     await userEvent.click(button("Detailed"));
     await expect.element(page.getByText("Group Labels", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Common Labels", { exact: true })).toBeVisible();
@@ -321,6 +330,7 @@ describe("Message profile catalogue", () => {
     seedSession(client, PETR, "admin", ["message-profiles:write"]);
     await expect.element(page.getByRole("heading", { name: "No access" })).toBeVisible();
     await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("docs-link")).not.toBeInTheDocument();
   });
 
   test.each([

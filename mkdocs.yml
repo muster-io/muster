@@ -88,6 +88,7 @@ nav:
       - install/database.md
       - install/versions.md
   - Configure:
+      - configure/message-profiles.md
       - configure/messages-and-templates.md
       - configure/organization.md
       - configure/api-tokens.md
