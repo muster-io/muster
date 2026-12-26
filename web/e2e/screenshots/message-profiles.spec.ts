@@ -6,6 +6,16 @@
 import { expect } from "@playwright/test";
 
 import type { MessageProfile, MessageProfileList, Route } from "../../src/api/gen/model";
+import {
+  activate,
+  checkGuideAddress,
+  chooseGuideTarget,
+  dropGuide,
+  editorAction,
+  prepareGuide,
+  testPanel,
+  useGuideExample,
+} from "../message-profile-guide";
 import { adminApi, createRoute, deleteRoute, signInAdmin } from "../support";
 import { capture, test } from "./capture";
 
@@ -117,5 +127,71 @@ test("inspect Detailed and review a change from Compact", async ({ page }) => {
   } finally {
     await admin.dispose();
     for (const id of routes) await deleteRoute(id);
+  }
+});
+
+test("the guide's Bridge without Layout and a restored Editor test session", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(120_000);
+  const admin = await adminApi();
+  try {
+    const setup = await prepareGuide(admin);
+    await signInAdmin(page);
+    await chooseGuideTarget(page, setup, "bridge");
+    await useGuideExample(page);
+    const root = page.getByTestId("profile-preview");
+    await activate(root.getByTestId("show-layout"));
+    const reason = root.getByTestId("layout-reason");
+    await expect(reason).toContainText("does not support structured blocks");
+    await expect(root.getByTestId("technical-text")).toHaveCount(0);
+    await capture(page, guide, "04-bridge-body", {
+      locator: root.getByTestId("technical-views"),
+      waitFor: reason,
+    });
+    const target = await checkGuideAddress(page, false, false);
+    await activate(editorAction(page, "Send Root message"));
+    await activate(editorAction(page, "Send Reminder"));
+    await expect(page.getByTestId("editor-test-count")).toContainText("2 known messages");
+    // Playwright has no Reopen Closed Tab. Carry only the reference the
+    // browser retained after pagehide. The new page reads the live session.
+    const url = page.url();
+    await page.goto("/message-profiles");
+    const key = "muster.editor.test." + setup.profile.id;
+    const saved = await page.evaluate((name) => sessionStorage.getItem(name), key);
+    if (!saved) throw new Error("Missing editor reference");
+    await page.close();
+    const restored = await context.newPage();
+    await restored.goto("/profile");
+    await restored.evaluate(({ name, value }) => sessionStorage.setItem(name, value), {
+      name: key,
+      value: saved,
+    });
+    await restored.goto(url);
+    const resume = editorAction(restored, "Continue");
+    await expect(resume).toBeVisible();
+    await expect(editorAction(restored, "Start new")).toBeVisible();
+    await expect(editorAction(restored, "Review cleanup")).toHaveCount(0);
+    await expect(restored.getByTestId("editor-test-address")).toContainText(target.chat_id);
+    await expect(restored.getByTestId("editor-test-count")).toContainText("2 known messages");
+    await expect(restored.getByTestId("editor-test-count")).toContainText("minutes left");
+    await capture(restored, guide, "05-restore", {
+      locator: testPanel(restored),
+      waitFor: resume,
+      replace: [[target.connection_id, "CN000000000001"]],
+    });
+    await activate(resume);
+    await activate(editorAction(restored, "Review cleanup"));
+    await activate(editorAction(restored, "Remove test messages"));
+    await expect(restored.getByTestId("editor-test-cleanup")).toContainText(
+      "No known addresses left",
+    );
+  } finally {
+    try {
+      await dropGuide(admin);
+    } finally {
+      await admin.dispose();
+    }
   }
 });

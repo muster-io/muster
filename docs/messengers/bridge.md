@@ -382,6 +382,13 @@ The **Step-by-step test** on the Destination page walks such a message through t
 a time, with every edit and Thread reply Quiet, and answers the Text commands written in the Thread of its message: see
 [Testing a Destination](../concepts/testing-a-destination.md#step-by-step).
 
+For a draft, follow [Preview and test a draft](../configure/message-profiles.md#preview-and-test-a-draft).
+The Editor test session leaves Broken unchanged. Compare the exported JSON with **Body** and the
+optional **Layout**. A bridge can accept replies but lack `edit_thread_replies`. Review the
+duplicate risk before replacing one. An unknown address cannot be recovered from the body.
+For a known address a successful delete returns 204 even if the message was already gone.
+That result does not extend the session.
+
 ## Broken Destinations
 
 A Bridge Destination becomes **Broken** when the bridge refuses it — it answers `forbidden`, for example because the

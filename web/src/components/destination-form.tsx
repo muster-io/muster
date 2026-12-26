@@ -552,6 +552,11 @@ export function DestinationForm<V>({
                 <p id={`${ID}-test-hint`} className="text-sm text-muted-foreground">
                   {t("messageTests.markerHint")}
                 </p>
+                <DocsLink
+                  to="field.test_destination"
+                  kind="learn_more"
+                  about={t("docs.fields.testDestination")}
+                />
                 {markerError && <p className="text-sm text-destructive">{markerError}</p>}
               </div>
             )}

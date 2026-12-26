@@ -21,6 +21,7 @@ import {
 import { profileUnsupported, useMessageTestAccess } from "../lib/message-profiles";
 import { useTestOperations } from "../lib/message-test-operations";
 import { type EditorTab, useEditorTab } from "../lib/message-test-session";
+import { DocsLink } from "./docs-link";
 import { ProfileIssues } from "./message-profile-preview";
 import { MessageTestResults } from "./message-test-results";
 import { TestAddress, TestTarget } from "./message-test-target";
@@ -78,7 +79,10 @@ function EditorSession(props: Controls) {
       data-testid="editor-tests"
       className="grid min-w-0 gap-3 rounded-lg border bg-muted/20 p-3 text-sm wrap-anywhere"
     >
-      <h3 className="font-semibold">{title}</h3>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 className="font-semibold">{title}</h3>
+        <DocsLink to="field.editor_test" kind="learn_more" about={t("docs.fields.editorTest")} />
+      </div>
       {id ? (
         <SessionControls {...props} id={id} />
       ) : (

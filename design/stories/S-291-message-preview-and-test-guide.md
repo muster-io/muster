@@ -7,11 +7,14 @@ layer: L2
 depends_on: [S-290, S-239]
 covers: [C-45.FR-9, C-45.AC-9]
 files_touched:
-  - mkdocs.yml
   - design/prd/l1/reference.md
   - web/src/lib/docs-links.json
   - web/e2e/docs-links.spec.ts
+  - web/e2e/message-profile-guide.ts
+  - web/e2e/message-profile-guide.spec.ts
   - docs/llms.txt.tmpl
+  - web/src/components/destination-form.tsx
+  - web/src/components/destination-form.test.tsx
   - web/src/components/message-test-panel.tsx
   - web/src/components/message-test-panel.test.tsx
   - web/src/locales/en.json
@@ -22,7 +25,7 @@ files_touched:
 acceptance:
   - "[C-45.FR-9, C-45.AC-9] The documented sequence works with both a native fake and Bridge. A disabled edit capability or expired window yields the documented confirmation. Both copies of exported JSON agree."
   - "[C-45.AC-9] The instructions distinguish C-38, C-42 and editor effects on Broken, timeouts and cleanup. They never imply that an unknown post can be located or removed."
-verify: "make ci docs-check"
+verify: "make e2e-web && make docs-screenshots GUIDES=message-profiles && make ci docs-check"
 operator_attention: false
 issue: 1020
 ---
@@ -42,20 +45,44 @@ issue: 1020
 ## Contracts
 
 - [C-45](../prd/l2/C-45-message-previews-and-editor-tests.md) · C-45.FR-9, C-45.AC-9.
-- `C-45 acceptance`, `message_test.idle_timeout`, `destination_test.idle_timeout`, `editor help and Destination forms`.
-- Update help and screenshot sources with the guide. Regenerate screenshots through the approved documentation target.
+- [Access](../prd/l2/C-44-message-profiles.md#access), [session calls](../../api/README.md#editor-test-sessions),
+  `message_test.idle_timeout`, `destination_test.idle_timeout`, [help links](../prd/l1/reference.md#documentation-links).
+- The Message profiles page is already in `mkdocs.yml`. Keep the current title links. Add versioned
+  **Learn more** links at the messenger Destination marker and in the Editor test session panel.
+  The link suite checks navigation. A separate live spec exercises the documented input and compares
+  each export to what the local fake actually received. Share its setup with the screenshot spec.
 
 ## Steps
 
-1. Reconcile versioned evidence from the prerequisite stories against the running example. Identify and rerun only missing or invalidated live cases.
-2. Check all three data sources, compare the capability and outcome tables with test evidence and document the ordinary-target warning. Capture the actual restored-session and missing-layout states.
-3. Prove the successful and refused or degraded cases in `web/e2e/docs-links.spec.ts`. Check references and examples against the built pages. Finish with `make ci docs-check`.
+1. Reconcile the prerequisite evidence by revision. Reuse unchanged readiness, access, duplicate tab,
+   recovery across two processes, replacement, channel and idle expiry checks from S-290. Run focused
+   regressions for the affected forms and verify the additional paths below.
+2. Write the walkthrough and update the Bridge page and llms task list. Cover all three sources,
+   ordinary and marked Destinations, source and target access, the operation states, explicit repeats,
+   duplicate risk, restoration and the per-address cleanup results and limits on all four channels.
+   Distinguish the one-shot C-38 test, C-42 run and Editor test session.
+3. Add both form links and component checks. With `make e2e-web` verify the links in
+   `web/e2e/docs-links.spec.ts` and follow the guide in `web/e2e/message-profile-guide.spec.ts`.
+   Use the English and Russian UI, keyboard controls and desktop and 360 px widths without overflow.
+4. Capture the restored session before a decision and Bridge without Layout, retaining the existing
+   images. Run `make docs-screenshots GUIDES=message-profiles` in the pinned Linux container.
+   Inspect the illustrations. Run `make ci docs-check` and verify the two links against the built page.
 
 ## Verification
 
 Use an isolated dev installation with fakes. Capture the documented visible results with Playwright and build the site with the project toolchain.
 
-Follow the guide on muster dev from the example input through edit and cleanup. Compare the channel log and Alert Group state before and after. Build the site and follow help links from both forms.
+Read the webhook example from the guide itself. Try a built-in source, an existing isolated Alert Group
+and invalid and valid JSON. On Mattermost and Bridge compare the displayed Root message and Reminder
+payloads with both clipboard and download, then match each to the actual editor request recorded by
+the fake. Normalize only dynamic addresses, the test mark and inactive controls. Compare actual IDs
+and edits, and verify the unsupported reply decision, cancellation, explicit replacement, a lost
+response and manual cleanup with the reviewed revision. Verify no extra sends, change to Broken,
+new Alert Group or action on the example. No contact with real messengers or the public site.
+
+Check the localized accessible names, versioned anchors, new tab and absence of a Referer from each
+form. After the build rerun the link cases with the test-only `MUSTER_E2E_DOCS_SITE` set to the
+absolute path of `site/` to serve the built page locally and check the linked sections and example.
 
 **Failure check.** The instructions distinguish C-38, C-42 and editor effects on Broken, timeouts and cleanup. They never imply that an unknown post can be located or removed.
 

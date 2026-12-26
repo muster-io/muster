@@ -9,6 +9,9 @@ separately.
 Muster created it. To check a change, use a new [Group key](../concepts/routes-and-group-keys.md#group-keys)
 value. Another Alert in the same Alert Group will use its existing presentation.
 
+To try a draft without changing a Route or creating an Alert Group, follow
+[Preview and test a draft](#preview-and-test-a-draft).
+
 ## Choose a starting point
 
 Open **Organization → Message profiles**. Admins, Responders and Viewers can inspect Compact and Detailed.
@@ -199,6 +202,171 @@ Disabling it is a legacy edit and can change open Alert Groups.
 After activation, [template failures](messages-and-templates.md#template-failures) follow the same rules
 even for Alert Groups created on 0.2.5. A failed Route Root message template falls back to the pinned
 profile, then to the minimum message if necessary. If one Alert line fails, Muster replaces only that line.
+
+## Preview and test a draft
+
+Start in **Organization → Message profiles**. Select a profile and choose **Open profile**.
+Use the **Preview** panel. On a phone, select **Preview** to bring it into view. Leave the
+profile unsaved throughout this exercise. A preview contacts no messenger. **Sending a test
+puts a real message in the chosen chat.** Use a dedicated test channel with no other readers.
+
+### Choose a test Destination
+
+1. Open **Destinations** and inspect the Connection and actual channel. A writer with
+   `destinations:write` can select **Test destination** on a messenger Destination and save it.
+   Only mark a channel set aside for tests. The mark makes it easier to find and skips the extra
+   warning. It grants no permissions. Outgoing webhooks cannot be used here.
+2. Return to the editor. Select **Mattermost** and the **Destination**. **Show tests only**
+   filters the list. Clear it to see ordinary Destinations. Choose English as the message
+   language for the examples below. After cleanup, choose **Start new** and repeat the exercise
+   in **Bridge** with its own Destination and session.
+3. For Route-specific settings, open the [Route editor](#change-one-part-of-a-message) and select
+   **Effective on Route**. On a Destination page, **Message profile preview** uses the saved
+   Destination. Choose a Route that sends there. To send and manage a test use the editor.
+
+Preview requires `templates:preview` and read access to the Message profile, selected Route,
+Destination and any explicitly selected Link rules. To use an Editor test session you also need
+`destinations:read` and `destinations:test`. These permissions and access to the sources are
+checked again on use, including cleanup. If the panel is missing, check your access, selection
+and preview errors. During an upgrade the profile editor can be available before test sessions are.
+
+### Try the three preview sources
+
+Under **Preview source**, try **Mixed statuses** to see firing and resolved Alerts. Try **Long
+content** to check **Rendering and shortening** and any assumed limits. Choose **Existing Alert
+Group** and enter its number to use available data you can read. You need both `alert-groups:read`
+and `alerts:read`. A Stored Snapshot also requires `stored-snapshots:read`. The source supplies
+values. The draft and selected Route determine how they appear. A simulated change leaves the
+original Alert Group and its Timeline untouched. If details have expired, choose another source.
+
+For a reproducible test choose **Alertmanager JSON** and paste this webhook body into the editor.
+Keep sample data free of credentials and personal information.
+
+```json
+{
+  "groupKey": "queue-practice",
+  "status": "firing",
+  "groupLabels": { "alertname": "QueueDepth" },
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": { "alertname": "QueueDepth", "pod": "worker-2" },
+      "annotations": { "summary": "12 jobs waiting" },
+      "startsAt": "2026-10-12T03:00:00Z"
+    }
+  ]
+}
+```
+
+The preview should show one firing Alert. Label and annotation values must be strings. For example,
+changing `"worker-2"` to `2` identifies the invalid field. Correct it before continuing. Use RFC 3339
+timestamps and keep the entire preview request within 1 MiB. Pasting JSON never delivers a webhook
+or saves an example.
+
+Select **Reminder** under **Thread event**. Check the Root message and the separate reply.
+You can simulate a different status or change **Time and Alert counts**, including which Alerts
+resolved. Leave the original values for the first send.
+
+### Compare the two exports
+
+Open **Payload** for the Root message. Choose **Copy JSON**, paste into a local text editor and
+compare it with **Download JSON**. Repeat for the Reminder. Each pair should match the JSON in
+its own panel. If the browser refuses clipboard access, select the displayed text or use the
+download. Wait for a fresh preview after any change.
+
+These are display copies. Message IDs can be placeholders, controls are inactive and sensitive
+link parameters are masked. The files can still contain Alert data. Keep them private. When
+comparing with a test in the messenger, allow for the test mark and the actual Thread address.
+
+On Bridge, **Bridge preview** illustrates one possible rendering. Compare **Body** with the
+CommonMark text and **Layout** with the optional structure. If the chosen blocks need support
+the bridge lacks, Muster explains why the layout is absent. Check the body instead.
+
+![Bridge Layout explains that the bridge receives only the body and message details](../assets/screenshots/configure/message-profiles/04-bridge-body.png){ .screenshot }
+
+### Send and edit a test
+
+1. In **Editor test session**, choose **Check test address**. Compare the Destination name,
+   Connection, chat or channel, team or workspace and any linked discussion group with your
+   intended test address. On an ordinary Destination, acknowledge that people may receive a
+   notification only if it is safe to proceed. Otherwise stop. Check again after changing the
+   selection, draft, Connection or address. A previous acknowledgement cannot authorize a change.
+2. Choose **Open test session**. Neither checking nor opening sends a message. Choose
+   **Send Root message** once and wait for **Confirmed**. Check the 🧪 Test message in the
+   channel. Choose **Send Reminder** and find it in the same Thread. Test actions are inert.
+   These sends make no live Mentions, issue no Commands and trigger no Pages or Escalations.
+3. Change **Alert Group status** to **Acknowledged**. Inspect the new preview. Choose
+   **Update Root message**, then **Update Reminder**. Each success edits its original message.
+   Changing the event selects a separate reply. Keep Reminder selected to edit that reply.
+   On a bridge with reply editing disabled, follow the replacement decision below.
+
+### Recover a test session
+
+After a connection failure, leave the tab open. Select **Check session**. If the browser lost
+the answer, the request may have stopped before acceptance or reached the messenger. Muster
+checks the session and the recorded operation when available. Reconnecting never sends a test.
+
+| What you see | What to do |
+|---|---|
+| No result for the request | Restore the same draft, sample and event. **Repeat original request** reuses the key. It can make the first send if the request never arrived. |
+| Accepted | The messenger call has yet to start. Restore access if necessary, check again and explicitly repeat the original request when offered. |
+| In progress | Check again later. Another request cannot take over the call. |
+| Confirmed | Inspect the original message. Repeating a recorded result sends nothing. |
+| Failed | Check the reason and address. An earlier message can still be present. |
+| Outcome unknown | A message may exist even at revision zero. Never infer its address from text or use another send as a lookup. |
+
+When an edit is unsupported, its window has closed or a send is uncertain, look for **Review
+replacement** for that message. If offered, review the risk of a duplicate. **Cancel** sends
+nothing. **Send new** confirms a separate send with a new key for that same draft and slot.
+Changing the draft invalidates that decision. A new Root message starts a new Thread with no
+replies. A new Reminder replaces only the current Reminder. Earlier known addresses stay in scope
+for cleanup. Without an address Muster cannot edit or remove a possible duplicate.
+
+Reload the same editor tab to continue after verification. A duplicate tab gets no automatic
+control. A restored tab can show the checked Destination, known message count and time left.
+Choose **Continue** to resume or **Start new** to leave the earlier messages in place. Keep
+your input separately if you may need to reconstruct it. The session reference stores no sample
+or confirmation. A changed account, lost access, changed target or expiry can prevent recovery.
+
+![A restored Editor test session shows its verified Destination, message count, time left and the choices Continue and Start new](../assets/screenshots/configure/message-profiles/05-restore.png){ .screenshot }
+
+### Remove known test messages
+
+Choose **Review cleanup** even if the original draft is gone. Check the refreshed session before
+choosing **Remove test messages**. This covers eligible earlier and current addresses in this
+session, replies before their parents. A parent may stay to protect replies. **Cancel** deletes
+nothing. Send and edit history remains visible. Read **Cleanup results** for each address.
+
+| Destination | What to check |
+|---|---|
+| Mattermost | The bot can remove its own replies. A live Root message stays to protect other people's replies. |
+| Telegram | Wait for the verified automatic copy in the linked discussion group before replying. The publication and copy need separate deletion rights and have separate results. The copy adds no second send to the count. |
+| Slack | The reply must stay in the original Thread. Its message and the parent have distinct addresses. |
+| Bridge | Reply edits require `edit_thread_replies`. Removal needs `delete`. A 204 means removed or already absent (`removed_or_absent`). |
+
+Check the count of known addresses still needing attention separately from sends without an address.
+An unknown removal may have succeeded. Do not report it as confirmed. A fresh review can retry
+eligible unfinished work. Missing rights, unsupported removal or age limits may leave messages in
+place. There is no automatic cleanup.
+
+If the answer is lost, check the session. **Repeat original cleanup** uses the accepted key and
+original `cleanup_revision`. It cannot add a late Telegram copy. If the selection changed before
+acceptance, review it again and make a new decision. Each new cleanup uses the fresh revision
+and a new key. Never substitute messenger IDs.
+
+### Which test changes Broken?
+
+| Action | Effect on Broken | Lifetime and removal |
+|---|---|---|
+| [Send test message](messages-and-templates.md#message-layout) from the layout or original sample | A fully successful test clears Broken. A failure leaves it unchanged. | One test, no session timer. Its messages stay. |
+| [Step-by-step test](../concepts/testing-a-destination.md#step-by-step) | A successful first step clears Broken. | Ends after one hour without a step, on completion or when ended. Its messages stay. |
+| Editor test session | Leaves Broken unchanged, including on success. | Four idle hours. Only manual cleanup can remove its eligible messages. |
+
+The two timers use Muster's business clock independently. Only a newly confirmed send, edit or
+removal renews the editor timer. Of the cleanup results, only `removed` renews it. Already absent,
+Bridge's ambiguous 204, failed or unknown outcomes, repeated results, reads and tab restoration
+do not. A messenger's own edit or removal window can close sooner. Expiry ends access and leaves
+messages in place. Editor cleanup never acts on the other tests or on live Alert Groups.
 
 ## Open Alert Groups
 

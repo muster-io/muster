@@ -11,9 +11,14 @@
 // the link reads «Руководство» in Russian; and the pages keep no horizontal scrollbar at 360 px. "Learn more" in the
 // editor of Notification rule sequences opens their page at the section of the editor.
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+
 import { type Browser, type BrowserContext, type Page, expect } from "@playwright/test";
 
 import { test } from "./admin-language";
+import { activate, guideExample } from "./message-profile-guide";
 import {
   type Api,
   adminApi,
@@ -69,7 +74,7 @@ interface SiteRequest {
 }
 
 /** Answers the documentation site inside the context, so that nothing leaves the machine; records the requests. */
-async function answerSite(context: BrowserContext): Promise<SiteRequest[]> {
+async function answerSite(context: BrowserContext, builtPage?: string): Promise<SiteRequest[]> {
   const requests: SiteRequest[] = [];
   await context.route(`${SITE}/**`, async (route) => {
     const headers = await route.request().allHeaders();
@@ -77,7 +82,9 @@ async function answerSite(context: BrowserContext): Promise<SiteRequest[]> {
     await route.fulfill({
       status: 200,
       contentType: "text/html",
-      body: "<!doctype html><title>Muster documentation</title><h1>Documentation</h1>",
+      // Only the static article is needed. Never load assets from the public site.
+      ...(builtPage && { headers: { "Content-Security-Policy": "default-src 'none'" } }),
+      body: builtPage ?? "<!doctype html><title>Muster documentation</title><h1>Documentation</h1>",
     });
   });
   return requests;
@@ -610,6 +617,100 @@ test("no link outside an active, full session: sign-in, password setup, TOTP enr
 });
 
 for (const language of ["en", "ru"] as const) {
+  test(
+    "editor test help opens the guide from both forms in " + language,
+    async ({ page, context, signInAdmin: signInWithLanguage }) => {
+      const directory = process.env.MUSTER_E2E_DOCS_SITE;
+      const article = directory
+        ? await readFile(join(directory, "configure/message-profiles/index.html"), "utf8")
+        : undefined;
+      const requests = await answerSite(context, article);
+      const ru = language === "ru";
+      await signInWithLanguage(admin, language);
+      const slack = ids.destinations.slack;
+      if (!slack) throw new Error("Missing Slack Destination");
+      const url = DOCS + "configure/message-profiles/";
+      const csp = watchCsp(page);
+      for (const source of ["destination", "editor"]) {
+        const marker = source === "destination";
+        const about = marker
+          ? ru
+            ? "Выбор тестового места доставки"
+            : "Choosing a test Destination"
+          : ru
+            ? "Предпросмотр и тестирование черновика"
+            : "Previewing and testing a draft";
+        const anchor = marker ? "choose-a-test-destination" : "preview-and-test-a-draft";
+        const name = ru
+          ? "Подробнее: " + about + " (откроется в новой вкладке)"
+          : "Learn more: " + about + " (opens in a new tab)";
+        await page.setViewportSize({ width: 1280, height: 800 });
+        if (marker) {
+          await page.goto("/destinations/" + slack);
+          await expect(
+            page.getByRole("checkbox", {
+              name: ru ? "Тестовое место доставки" : "Test destination",
+              exact: true,
+            }),
+          ).toBeVisible();
+        } else {
+          await page.goto("/message-profiles");
+          await activate(page.getByRole("button", { name: "Detailed", exact: true }));
+          await activate(
+            page.getByRole("link", {
+              name: ru ? "Открыть профиль" : "Open profile",
+              exact: true,
+            }),
+          );
+          await page.locator("#editing-channel").selectOption("slack");
+          await page.locator("#profile-target").selectOption(slack);
+          await page.locator("#preview-source").selectOption("single_alert");
+          await expect(page.getByTestId("editor-tests")).toBeVisible();
+        }
+        for (const width of [1280, 360]) {
+          await page.setViewportSize({ width, height: 800 });
+          if (!marker && width === 360)
+            await activate(
+              page.getByRole("button", { name: ru ? "Предпросмотр" : "Preview", exact: true }),
+            );
+          const link = page.getByRole("link", { name, exact: true });
+          await expect(link).toHaveText(ru ? "Подробнее" : "Learn more");
+          await expect(link).toHaveAttribute("href", url + "#" + anchor);
+          await expect(link).toHaveAttribute("target", "_blank");
+          await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+          await expectNoHorizontalScroll(page);
+          expect(requests).toEqual([]);
+          const opened = context.waitForEvent("page");
+          await activate(link);
+          const doc = await opened;
+          await expect(doc).toHaveURL(url + "#" + anchor);
+          await doc.waitForLoadState();
+          expect(await doc.evaluate(() => window.opener)).toBeNull();
+          expect(requests.splice(0)).toEqual([{ url, referer: undefined }]);
+          if (directory) {
+            await expect(doc.locator("#" + anchor)).toContainText(
+              marker ? "Choose a test Destination" : "Preview and test a draft",
+            );
+            const example = doc.locator("pre code").filter({ hasText: "queue-practice" });
+            expect(
+              isDeepStrictEqual(
+                JSON.parse((await example.textContent()) ?? ""),
+                JSON.parse(await guideExample()),
+              ),
+            ).toBe(true);
+            await expect(doc.locator("#recover-a-test-session")).toBeVisible();
+            await expect(doc.locator("#remove-known-test-messages")).toBeVisible();
+          }
+          await doc.close();
+        }
+      }
+      await page.goto("/destinations/" + ids.destinations.template);
+      await expect(page.getByTestId("page-title")).toBeVisible();
+      await expect(page.locator('a[data-docs="field.test_destination"]')).toHaveCount(0);
+      expect(csp).toEqual([]);
+    },
+  );
+
   test(
     "the catalogue, both profile editors and the earlier layout open their own guide in " +
       language,
