@@ -15,11 +15,13 @@ import type {
 import { fieldErrorText, isApiError, isStale } from "../lib/api";
 import { draftResponse, ProfileOffline } from "../lib/message-profile-requests";
 import { blockName, profileProblem, profileUnsupported } from "../lib/message-profiles";
+import { statusLabel } from "./alert-group-header";
 import { profileText } from "./message-profile-markup";
+import { threadEventOptions } from "./message-thread-sample";
 import { PREVIEW_DELAY_MS, useDebounced } from "./template-preview";
 import { cn } from "./ui/utils";
 
-export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) {
+export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean, scope?: unknown) {
   const instance = useId();
   // A 412 belongs to the parents of this preview. The server can accept a
   // save and reject the old preview before the new ETag reaches the editor.
@@ -35,11 +37,17 @@ export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) 
     failure && (failure.version === version || profileUnsupported(failure.error))
       ? failure.error
       : undefined;
-  const key = JSON.stringify(draft);
-  const settled = useDebounced(key, key, PREVIEW_DELAY_MS);
-  const current = enabled && key === settled;
+  // A → B → A must not reuse A's pending request, cached result or error,
+  // even if B was invalid or never made it through the debounce. Avoid
+  // putting pasted data or private draft values in query keys.
+  const identity = JSON.stringify([enabled, scope, draft]);
+  const [seen, setSeen] = useState({ identity, revision: 0 });
+  const revision = seen.identity === identity ? seen.revision : seen.revision + 1;
+  if (revision !== seen.revision) setSeen({ identity, revision });
+  const settled = useDebounced(revision, String(revision), PREVIEW_DELAY_MS);
+  const current = enabled && revision === settled;
   const preview = useQuery({
-    queryKey: ["message-profile-preview", instance, draft],
+    queryKey: ["message-profile-preview", instance, revision],
     queryFn: ({ signal }) => draftResponse(draft, signal, previewMessageProfile(draft, { signal })),
     enabled: current && !stopped,
     retry: false,
@@ -52,7 +60,8 @@ export function useProfilePreview(draft: MessageProfileDraft, enabled: boolean) 
     setFailure({ version, error });
   }
   return {
-    result: current && !stopped && preview.isSuccess ? preview.data : undefined,
+    result:
+      current && !stopped && preview.isSuccess && !preview.isFetching ? preview.data : undefined,
     error: stopped ?? (current ? preview.error : null),
   };
 }
@@ -97,22 +106,115 @@ export function previewOutput(result: Result) {
   const separate =
     result.format === "markdown" ||
     (result.format === "commonmark" && result.budget.basis !== "payload");
-  if (!separate || result.thread_event?.kind !== "ack_timeout") return result.output;
+  if (result.technical || !separate || result.thread_event?.kind !== "ack_timeout")
+    return result.output;
   const links = result.sections.filter(
     (item) => item.links && item.status === "rendered" && item.output,
   );
   return [result.output, ...links.map((item) => item.output)].join("\n");
 }
 
-export function MessageProfilePreview({
-  result,
-  selected,
-  onSelect,
-}: {
+interface PreviewProps {
   result: Result;
   selected: string;
   onSelect: (id: string) => void;
-}) {
+}
+
+export function MessageProfilePreview({
+  expanded = true,
+  onExpand,
+  ...props
+}: PreviewProps & { expanded?: boolean; onExpand?: (value: boolean) => void }) {
+  const { t } = useTranslation();
+  const rootId = useId();
+  const { result } = props;
+  const { state, reply } = result;
+  if (!state) return <PreviewMessage {...props} />;
+  return (
+    <div className="grid min-w-0 gap-3 text-sm wrap-anywhere" data-testid="simulation-result">
+      <div className="grid min-w-0 gap-1 rounded-md bg-muted/40 p-2" data-testid="simulation-state">
+        <strong>
+          {statusLabel(t, state.status)} · {state.language.toUpperCase()}
+        </strong>
+        <span>
+          {t("messagePreview.counts", {
+            firing: state.firing_count,
+            resolved: state.resolved_count,
+          })}
+        </span>
+        <span className="text-xs">
+          {t("messagePreview.start")} · {state.started_at}
+        </span>
+        {state.resolved_at && (
+          <span className="text-xs">
+            {t("messagePreview.end")} · {state.resolved_at}
+          </span>
+        )}
+      </div>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={rootId}
+        className="flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left font-medium hover:bg-muted focus-visible:outline-2"
+        onClick={() => onExpand?.(!expanded)}
+        data-testid="toggle-preview-root"
+      >
+        {t("routes.message.rootMessage")}
+        <span aria-hidden="true">{expanded ? "−" : "+"}</span>
+      </button>
+      <div id={rootId} hidden={!expanded} className="min-w-0">
+        <PreviewMessage {...props} />
+      </div>
+      {reply && (
+        <section
+          className="grid min-w-0 gap-2 border-l-2 border-primary/40 pl-3"
+          data-testid="profile-reply"
+        >
+          <h3 className="font-semibold">
+            {t("messagePreview.reply")} ·{" "}
+            {threadEventOptions(t).find(([key]) => key === reply.thread_event.kind)?.[1]}
+          </h3>
+          <PreviewMessage
+            {...props}
+            result={{ ...result, ...reply, required_service: undefined, reply: undefined }}
+          />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function diagnosticText(t: TFunction, reason: string) {
+  switch (reason) {
+    case "block_removed":
+      return t("messagePreview.removedBlock");
+    case "alert_removed":
+      return t("messagePreview.removedAlert");
+    case "link_owner_removed":
+      return t("messagePreview.removedOwner");
+    case "link_removed":
+      return t("messagePreview.removedLink");
+    case "notice_removed":
+      return t("messagePreview.removedNotice");
+    case "template_execution_failed":
+      return t("messagePreview.template");
+    case "link_rule_failed":
+      return t("messagePreview.rule");
+    case "protected_minimum":
+      return t("profileEditor.minimum");
+    case "event_shortened":
+    case "notice_shortened":
+    case "alert_shortened":
+    case "assignee_shortened":
+    case "title_shortened":
+    case "assignees_counted":
+      return t("messagePreview.shortened");
+    default:
+      return t("profileEditor.unavailable");
+  }
+}
+
+function PreviewMessage({ result, selected, onSelect }: PreviewProps) {
   const { t } = useTranslation();
   const prefix = useId();
   const { budget, diagnostics } = result;
@@ -122,9 +224,13 @@ export function MessageProfilePreview({
     </p>
   ));
   return (
-    <div className="grid min-w-0 gap-3 text-sm" data-testid="profile-preview">
+    <div
+      className="grid min-w-0 gap-3 text-sm"
+      data-testid={result.state && result.thread_event ? "reply-preview" : "profile-preview"}
+    >
       <p role="status" className="text-xs text-muted-foreground">
         {budgetText(t, result)}
+        {result.technical?.assumed_limits && " · " + t("messagePreview.assumed")}
         {budget.blocks !== undefined &&
           " · " + t("profileEditor.slackBlocks", { used: budget.blocks })}
         {budget.request_bytes !== undefined &&
@@ -244,6 +350,7 @@ export function MessageProfilePreview({
             const block = result.blocks.find((b) => b.id === item.block_id);
             const issue = (
               <code className="text-xs wrap-anywhere">
+                {result.state && <>{diagnosticText(t, item.reason)} · </>}
                 {item.stage} · {item.reason}
               </code>
             );
@@ -264,12 +371,14 @@ export function MessageProfilePreview({
           })}
         </div>
       )}
-      <details className="min-w-0">
-        <summary className="cursor-pointer font-medium">{t("profileEditor.technical")}</summary>
-        <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs wrap-anywhere whitespace-pre-wrap">
-          {JSON.stringify(result, null, 2)}
-        </pre>
-      </details>
+      {!result.state && (
+        <details className="min-w-0">
+          <summary className="cursor-pointer font-medium">{t("profileEditor.technical")}</summary>
+          <pre className="mt-2 max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs wrap-anywhere whitespace-pre-wrap">
+            {JSON.stringify(result, null, 2)}
+          </pre>
+        </details>
+      )}
     </div>
   );
 }

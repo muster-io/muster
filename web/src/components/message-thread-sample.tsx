@@ -2,12 +2,14 @@
 // Copyright The Muster Authors
 
 import { useQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import {
   getAlertGroupTimeline,
   getGetAlertGroupTimelineQueryKey,
 } from "../api/gen/endpoints/alert-groups/alert-groups";
+import type { PreviewThreadEvent } from "../api/gen/model";
 import type { Sample } from "../lib/message-profile-state";
 import { allPages, profileReadData } from "../lib/message-profiles";
 import { useTimeFormat } from "../lib/time";
@@ -52,19 +54,9 @@ export function useThreadEntries(value: Sample, enabled: boolean, canReadDestina
   };
 }
 
-export function MessageThreadSample({
-  value,
-  onChange,
-  timeline,
-}: {
-  value: Sample;
-  onChange: (sample: Sample) => void;
-  timeline: ReturnType<typeof useThreadEntries>;
-}) {
-  const { t } = useTranslation();
-  const { dateTime } = useTimeFormat();
+export function threadEventOptions(t: TFunction): [PreviewThreadEvent, string][] {
   // Match messages.ThreadSupported. Most Lifecycle events never send a reply.
-  const options: [NonNullable<Sample["event"]>, string][] = [
+  return [
     ["alerts_added", t("profileLayers.added")],
     ["alert_replaced", t("timeline.events.alertReplaced")],
     ["ack_timeout", t("routes.message.ackTimeoutNotice")],
@@ -84,6 +76,20 @@ export function MessageThreadSample({
     ["paged", t("profileLayers.paged")],
     ["republication", t("profileLayers.pointer")],
   ];
+}
+
+export function MessageThreadSample({
+  value,
+  onChange,
+  timeline,
+}: {
+  value: Sample;
+  onChange: (sample: Sample) => void;
+  timeline: ReturnType<typeof useThreadEntries>;
+}) {
+  const { t } = useTranslation();
+  const { dateTime } = useTimeFormat();
+  const options = threadEventOptions(t);
   return (
     <>
       <div className="grid min-w-0 gap-1">

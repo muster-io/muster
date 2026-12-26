@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { useGetMessageProfile } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { useListRoutes } from "../api/gen/endpoints/routes/routes";
 import type { Route } from "../api/gen/model";
-import { isApiError, isStale } from "../lib/api";
+import { isApiError, isStale, useSession } from "../lib/api";
 import { editLayer } from "../lib/message-profile-layers";
 import {
   DestinationChanged,
@@ -27,7 +27,6 @@ import {
   assignedProfile,
   editorDraft,
   hasOrder,
-  previewDraft,
   rootDraft,
   structure,
   threadStyle,
@@ -50,7 +49,13 @@ import { MessageBlockProperties } from "./message-block-properties";
 import { MessageBlockTree } from "./message-block-tree";
 import { MessageProfileOverrides } from "./message-profile-overrides";
 import { MessageProfileImpact } from "./message-profile-impact";
-import { MessageProfilePreview, ProfileIssues, useProfilePreview } from "./message-profile-preview";
+import { MessageProfilePreview, ProfileIssues } from "./message-profile-preview";
+import {
+  MessagePreviewControls,
+  PreviewMode,
+  useInteractivePreview,
+  usePreviewFields,
+} from "./message-preview-controls";
 import { MessageProfileReadError } from "./message-profile-read-error";
 import {
   MessageProfileSample,
@@ -80,6 +85,7 @@ type Entry =
 
 export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
   const { t } = useTranslation();
+  const session = useSession();
   const [revision, setRevision] = useState(0);
   const ready = useMessageProfilesReady();
   const canRead = useCan("message-profiles:read");
@@ -104,7 +110,7 @@ export function MessageProfileEditor({ profileId, route, routeKey }: Entry) {
     <>
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}
       <ReadProfile
-        key={[route?.id ?? id, revision].join("/")}
+        key={[session?.user.id, route?.id ?? id, revision].join("/")}
         restart={() => setRevision((value) => value + 1)}
         id={id}
         route={route}
@@ -177,6 +183,9 @@ function Editor({
     field: { value: draft, onChange: setDraft },
   } = useController({ name: "draft", control });
   const [context, setContext] = useState<Route>();
+  const [effectiveRoute, setEffectiveRoute] = useState(true);
+  const form = usePreviewFields();
+  const original = form.input.source === "original";
   const [selection, setSelection] = useState(profile.document.blocks[0]?.id ?? "");
   const [panel, setPanel] = useState<Panel>("structure");
   const [channelOnly, setChannelOnly] = useState(false);
@@ -224,10 +233,15 @@ function Editor({
   const editable =
     permitted && (route ? canEditRoute : canEditProfile && profile.system_key === null);
   const previewAllowed = canPreview && permitted;
-  const choices = useProfileSample(previewAllowed, sample, view);
-  const transferAllowed = previewAllowed && !choices.groupMissing && !choices.timeline.missing;
-  const root = rootDraft(base.profile, active, sample, view);
-  const request = previewDraft(root, sample);
+  const choices = useProfileSample(previewAllowed, sample, view, original);
+  const transferAllowed =
+    original &&
+    effectiveRoute &&
+    previewAllowed &&
+    !choices.groupMissing &&
+    !choices.timeline.missing;
+  const previewRoute = route && !effectiveRoute ? undefined : view;
+  const root = rootDraft(base.profile, active, sample, previewRoute);
   const layer = route
     ? channelOnly
       ? "route_channel"
@@ -236,13 +250,24 @@ function Editor({
       ? "profile_channel"
       : "profile";
   const localIssue = draftIssue(active, view, layer);
-  const preview = useProfilePreview(request, choices.available && !stale && !localIssue);
+  const preview = useInteractivePreview(
+    form,
+    root,
+    choices.available && !stale && !localIssue,
+    sample,
+  );
+  const { request } = preview;
   const clearDestination = () =>
     setSample({ ...sample, destinationId: null, destinationEtag: undefined });
   const invalidTarget = choices.targetMissing || preview.error instanceof DestinationChanged;
   if (sample.destinationId && invalidTarget) clearDestination();
   const outdated = stale || isStale(preview.error);
-  const refused = isApiError(preview.error) && preview.error.status === 422;
+  const refused =
+    isApiError(preview.error) &&
+    preview.error.status === 422 &&
+    !preview.error.errors?.every(
+      ({ pointer }) => pointer.startsWith("/source/") || pointer.startsWith("/simulation/"),
+    );
   // A background read can observe a newer parent while an older check is
   // still in flight. Its response must no longer authorize a write.
   const beginCheck = useProfileCheck(
@@ -267,7 +292,9 @@ function Editor({
   const held = isApiError(save.error) && save.error.code === "profile_impact_required";
   const issue =
     localIssue ?? serverIssue(save.error, request) ?? serverIssue(preview.error, request);
-  const effective = preview.result ?? structure(active, view, sample.channel);
+  const effective =
+    preview.result ??
+    structure(previewRoute ? active : { document: active.document }, previewRoute, sample.channel);
   const invalidBlock =
     issue &&
     (effective.blocks.find((item) => item.id === issue.id) ??
@@ -522,6 +549,7 @@ function Editor({
               setContext(next);
               setSample({
                 ...sample,
+                language: next?.policy.language ?? (i18n.language === "ru" ? "ru" : "en"),
                 groupId: "",
                 destinationId: "",
                 destinationEtag: undefined,
@@ -537,7 +565,7 @@ function Editor({
             )}
             {linked.map((r) => (
               <NativeSelectOption key={r.id} value={r.id}>
-                {r.name}
+                {t("messagePreview.effective", { name: r.name })}
               </NativeSelectOption>
             ))}
           </NativeSelect>
@@ -719,7 +747,27 @@ function Editor({
           </h2>
           {previewAllowed ? (
             <div className="grid min-w-0 gap-3">
-              <MessageProfileSample value={sample} choices={choices} onChange={setSample} />
+              {route ? (
+                <PreviewMode
+                  route={route}
+                  effective={effectiveRoute}
+                  onChange={setEffectiveRoute}
+                />
+              ) : (
+                <p className="text-sm font-medium wrap-anywhere" data-testid="preview-context">
+                  {view
+                    ? t("messagePreview.effective", { name: view.name })
+                    : t("profileEditor.noRoute")}
+                </p>
+              )}
+              <MessageProfileSample
+                value={sample}
+                choices={choices}
+                onChange={setSample}
+                original={original}
+              >
+                <MessagePreviewControls model={preview} allowOriginal />
+              </MessageProfileSample>
               <div
                 id="profile-output"
                 role="tabpanel"
@@ -729,11 +777,13 @@ function Editor({
                   <p className="text-sm text-muted-foreground">{t("blockOptions.previewPaused")}</p>
                 ) : !choices.available ? (
                   <p role="status">{t("profileEditor.unavailable")}</p>
-                ) : preview.error ? (
+                ) : !preview.available ? null : preview.error ? (
                   <ProfileIssues error={preview.error} />
                 ) : preview.result ? (
                   <MessageProfilePreview
                     result={preview.result}
+                    expanded={preview.expanded}
+                    onExpand={preview.setExpanded}
                     selected={selected}
                     onSelect={setSelection}
                   />
@@ -742,6 +792,8 @@ function Editor({
                 )}
               </div>
               {canTest &&
+                original &&
+                effectiveRoute &&
                 !sample.event &&
                 choices.destination &&
                 preview.result &&

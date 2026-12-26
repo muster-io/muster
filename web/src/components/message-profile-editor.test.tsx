@@ -22,6 +22,7 @@ import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
 import { alertGroup } from "../test/fixtures/alert-groups";
+import { mattermostDestination } from "../test/fixtures/destinations";
 import {
   alerts,
   commonLabels,
@@ -33,9 +34,10 @@ import {
   opsTarget,
   profilePreview,
 } from "../test/fixtures/message-profiles";
-import { PETR, problem, reply, seedSession } from "../test/fixtures/schedules";
+import { PETR, SERGEY, problem, reply, seedSession } from "../test/fixtures/schedules";
 // oxlint-disable-next-line import/no-unassigned-import -- panel visibility and pointer interaction depend on CSS
 import "../styles.css";
+import { DestinationProfilePreview } from "./destination-profile-preview";
 import { MessageProfileEditor } from "./message-profile-editor";
 
 const catalogue = "/api/v1/message-profiles";
@@ -73,6 +75,7 @@ afterEach(() => {
 });
 
 interface Options {
+  destination?: boolean;
   route?: Route;
   profile?: MessageProfile;
   directId?: string;
@@ -83,6 +86,7 @@ interface Options {
 }
 
 async function show({
+  destination,
   route,
   profile = operations,
   directId,
@@ -134,6 +138,10 @@ async function show({
   const router = createRouter({
     routeTree: createRootRoute({
       component: () => {
+        if (destination && route) {
+          const target = mattermostDestination({ routes: [{ id: route.id, name: route.name }] });
+          return <DestinationProfilePreview destination={target} dirty />;
+        }
         if (route && directId) return <MessageLayoutPage routeId={directId} profile />;
         return route ? (
           <MessageProfileEditor route={route} />
@@ -1790,5 +1798,170 @@ test("an unsupported preview stops new requests and keeps the current order avai
   await expect.element(save()).toBeDisabled();
   await expect.element(sendButton()).not.toBeInTheDocument();
   expect(calls.filter(({ path }) => path === preview)).toHaveLength(1);
+  expect(writes()).toEqual([]);
+});
+
+const previewSource = () => page.getByLabelText("Preview source", { exact: true });
+
+test("simulation keeps the edited document and target but cannot send the original C-38 sample", async () => {
+  await show({ permissions: testers });
+  await move();
+  await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+  await expect.element(sendButton()).toBeEnabled();
+  const original = latest();
+  await previewSource().selectOptions("mixed_statuses");
+  await page.getByLabelText("Alert Group status").selectOptions("snoozed");
+  await page.getByLabelText("Thread event").selectOptions("reminder");
+  await expect.poll(latest).toMatchObject({
+    destination_id: opsTarget.id,
+    source: { example: "mixed_statuses" },
+    simulation: { status: "snoozed", event: "reminder" },
+  });
+  await expect.element(output()).toBeVisible();
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  await previewSource().selectOptions("alertmanager");
+  const input = page.getByLabelText("Alertmanager JSON", { exact: true });
+  await input.fill('{"alerts":[');
+  await expect.element(input).toHaveAttribute("aria-invalid", "true");
+  await expect.element(output()).not.toBeInTheDocument();
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  await expect
+    .element(page.getByTestId("preview-controls").getByRole("alert"))
+    .toMatchTextContent("/source/alertmanager");
+  await previewSource().selectOptions("single_alert");
+  await expect.poll(latest).toMatchObject({ source: { example: "single_alert" } });
+  await previewSource().selectOptions("alertmanager");
+  await expect.element(input).toHaveValue('{"alerts":[');
+  await previewSource().selectOptions("original");
+  await expect.element(sendButton()).toBeEnabled();
+  expect(latest()).toEqual(original);
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  expect(writes()).toEqual([]);
+});
+
+test("an expired source from another Route drops the result and preserves the unsaved input", async () => {
+  const group = alertGroup({ route: { id: "RT000000000012", name: "Source A" } });
+  const removed = alertGroup({ id: "AG000000000089", details_removed: true });
+  let expired = false;
+  await show({
+    route: opsRoute,
+    permissions: [...testers, "alert-groups:read", "alerts:read"],
+    respond: (path) => {
+      if (path === "/api/v1/alert-groups")
+        return reply(200, { items: [group, removed], next_cursor: null });
+      if (path === preview && expired)
+        return reply(
+          422,
+          problem(422, {
+            errors: [{ pointer: "/source/alert_group_id", code: "unknown_id" }],
+          }),
+        );
+      return undefined;
+    },
+  });
+  await move();
+  await previewSource().selectOptions("alert_group");
+  const pick = page.getByLabelText("Alert Group", { exact: true });
+  await pick.selectOptions(group.id);
+  expect(pick.element().querySelector(`option[value="${removed.id}"]`)).toBeNull();
+  await expect.poll(latest).toMatchObject({
+    route_id: opsRoute.id,
+    source: { alert_group_id: group.id },
+  });
+  expect(latest()).not.toHaveProperty("alert_group_id");
+  await expect.element(output()).toBeVisible();
+  expired = true;
+  await page.getByLabelText("Alert Group status").selectOptions("resolved");
+  await expect.element(page.getByText("/source/alert_group_id")).toBeVisible();
+  await expect.element(output()).not.toBeInTheDocument();
+  await expect.element(pick).toHaveValue(group.id);
+  await expect.element(pick).toHaveAttribute("aria-invalid", "true");
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  expect(writes()).toEqual([]);
+});
+
+test("loss of Alert access removes real data and an actor switch clears the pasted JSON", async () => {
+  const group = alertGroup();
+  const { client } = await show({
+    permissions: [...testers, "alert-groups:read", "alerts:read"],
+    respond: (path) =>
+      path === "/api/v1/alert-groups"
+        ? reply(200, { items: [group], next_cursor: null })
+        : undefined,
+  });
+  await previewSource().selectOptions("alert_group");
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+  await expect.element(output()).toBeVisible();
+  seedSession(client, PETR, "admin", [...testers, "alert-groups:read"]);
+  await expect.element(output()).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("Alert Group", { exact: true })).not.toBeInTheDocument();
+  await previewSource().selectOptions("alertmanager");
+  const input = page.getByLabelText("Alertmanager JSON", { exact: true });
+  await input.fill("private input");
+  seedSession(client, SERGEY, "admin", testers);
+  await expect.element(previewSource()).toHaveValue("original");
+  await previewSource().selectOptions("alertmanager");
+  await expect.element(input).toHaveValue("");
+  await expect.element(output()).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+});
+
+test("a Destination preview requires all reads, an explicit Route and no send permission", async () => {
+  const permissions: Permission[] = [...readers, "destinations:read", "templates:preview"];
+  const { client } = await show({
+    destination: true,
+    route: opsRoute,
+    permissions: permissions.filter((p) => p !== "routes:read"),
+  });
+  const panel = page.getByTestId("destination-profile-preview");
+  await expect.element(panel).not.toBeInTheDocument();
+  seedSession(client, PETR, "admin", permissions);
+  await expect.element(panel).toBeVisible();
+  expect(calls).toEqual([]);
+  await page.getByLabelText("Preview on Route").selectOptions(opsRoute.id);
+  await expect.element(output()).toBeVisible();
+  expect(latest()).toMatchObject({
+    source: { example: "single_alert" },
+    profile_id: operations.id,
+    destination_id: opsTarget.id,
+    route_id: opsRoute.id,
+    route_override: opsRoute.message_profile?.route_override,
+  });
+  expect(calls.some((call) => call.path === catalogue)).toBe(false);
+  await page.getByLabelText("Preview mode").selectOptions("profile");
+  await expect.poll(latest).not.toHaveProperty("route_id");
+  expect(latest()).not.toHaveProperty("route_override");
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  seedSession(client, PETR, "admin", readers);
+  await expect.element(panel).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+});
+
+test("an earlier actor's pending real sample cannot enter the new session", async () => {
+  const group = alertGroup();
+  const late = delayedReply();
+  const permissions: Permission[] = [...testers, "alert-groups:read", "alerts:read"];
+  let waiting = true;
+  const { client } = await show({
+    permissions,
+    respond: (path) => {
+      if (path === "/api/v1/alert-groups") return reply(200, { items: [group], next_cursor: null });
+      if (path === preview && waiting && JSON.stringify(latest()).includes(group.id))
+        return late.response;
+      return undefined;
+    },
+  });
+  await previewSource().selectOptions("alert_group");
+  await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+  await expect.poll(latest).toMatchObject({ source: { alert_group_id: group.id } });
+  waiting = false;
+  seedSession(client, SERGEY, "admin", permissions);
+  await expect.element(previewSource()).toHaveValue("original");
+  await expect.element(output()).toMatchTextContent("HighErrorRate");
+  late.finish(reply(200, profilePreview("Earlier actor only")));
+  await late.response;
+  await expect.poll(() => client.isFetching()).toBe(0);
+  await expect.element(output()).toMatchTextContent("HighErrorRate");
+  await expect.element(page.getByText("Earlier actor only")).not.toBeInTheDocument();
   expect(writes()).toEqual([]);
 });

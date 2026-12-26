@@ -61,6 +61,8 @@ export function MessageProfileTest({
   });
   const sent = send.isSuccess ? sentText(t, send.data.result, send.data.name) : null;
   if (
+    draft.source !== undefined ||
+    draft.simulation !== undefined ||
     draft.event !== undefined ||
     draft.timeline_entry_id !== undefined ||
     draft.republication !== undefined
