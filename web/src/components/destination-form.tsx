@@ -110,6 +110,7 @@ export interface DestinationKind<V> {
   input: (
     common: {
       name: string;
+      is_test?: boolean;
       mention_entries: MentionEntryInput[];
       limiter: Limiter;
       /** The button set, for the types that have one: not an outgoing webhook. */
@@ -134,6 +135,7 @@ export interface DestinationKind<V> {
 
 interface Values<V> {
   name: string;
+  is_test: boolean;
   /** The id of the owning Team, empty for none. */
   owning_team_id: string;
   mention_entries: MentionEntryValue[];
@@ -150,6 +152,7 @@ function isTypePointer(pointers: readonly string[], pointer: string): boolean {
 function valuesOf<V>(kind: DestinationKind<V>, d: Destination | undefined): Values<V> {
   return {
     name: d?.name ?? "",
+    is_test: d?.type !== "webhook" && d?.is_test === true,
     owning_team_id: d?.owning_team?.id ?? "",
     mention_entries: entryValues(d),
     buttons: destinationButtons(d && d.type !== "webhook" ? d.buttons : undefined),
@@ -430,6 +433,7 @@ export function DestinationForm<V>({
   }
   const shown = (pointer: string) =>
     pointer === "/name" ||
+    (kind.type !== "webhook" && pointer === "/is_test") ||
     pointer === "/owning_team_id" ||
     isTypePointer(kind.pointers, pointer) ||
     isEntriesPointer(pointer) ||
@@ -440,6 +444,7 @@ export function DestinationForm<V>({
   const showStale = (stale && !submit.isPending) || isOutdated(submit.error);
   const otherError = submit.isError && !isOutdated(submit.error) && !fieldHandled;
   const nameError = text("/name");
+  const markerError = text("/is_test");
 
   return (
     <form
@@ -460,7 +465,7 @@ export function DestinationForm<V>({
                 limiter: limiterInput(values.limiter),
                 ...(kind.type === "webhook"
                   ? {}
-                  : { buttons: destinationButtonsInput(values.buttons) }),
+                  : { buttons: destinationButtonsInput(values.buttons), is_test: values.is_test }),
               },
               values.fields,
             ),
@@ -530,6 +535,26 @@ export function DestinationForm<V>({
                 </p>
               )}
             </div>
+            {kind.type !== "webhook" && (
+              <div className="grid max-w-md gap-1">
+                <Label htmlFor={`${ID}-test`}>
+                  <input
+                    id={`${ID}-test`}
+                    type="checkbox"
+                    className="size-4 shrink-0 accent-primary"
+                    checked={values.is_test}
+                    aria-invalid={!!markerError}
+                    aria-describedby={`${ID}-test-hint`}
+                    onChange={(e) => change("is_test", e.target.checked, ["/is_test"])}
+                  />
+                  {t("messageTests.marker")}
+                </Label>
+                <p id={`${ID}-test-hint`} className="text-sm text-muted-foreground">
+                  {t("messageTests.markerHint")}
+                </p>
+                {markerError && <p className="text-sm text-destructive">{markerError}</p>}
+              </div>
+            )}
             <OwningTeamField
               id={`${ID}-owning-team`}
               value={values.owning_team_id}

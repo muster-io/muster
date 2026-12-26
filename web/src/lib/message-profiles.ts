@@ -14,18 +14,58 @@ import {
 import { useGetMe } from "../api/gen/endpoints/profile/profile";
 import { getListTeamsQueryKey, listTeams } from "../api/gen/endpoints/teams/teams";
 import type {
+  Me,
   MessageBlock,
   MessageProfileDocument,
+  MessageProfileDraft,
+  Permission,
   ProfileOverride,
   Route,
+  Session,
 } from "../api/gen/model";
-import { isApiError, problemText } from "./api";
+import { isApiError, problemText, useSession } from "./api";
 import { registerHint } from "./live";
 
 export function useMessageProfilesReady(): boolean | undefined {
   const me = useGetMe({ query: { enabled: false } });
   if (me.isPending) return undefined;
   return profileReadData(me)?.message_profiles_ready === true;
+}
+
+// Both reads must still describe this User. The server rechecks permissions on
+// sources of earlier operations which the client cannot reconstruct from a slot.
+export function messageTestAccess(
+  session: Pick<Session, "state" | "user" | "permissions"> | null,
+  me: Pick<Me, "user" | "permissions" | "message_tests_ready"> | undefined,
+  draft: MessageProfileDraft,
+) {
+  if (
+    session?.state !== "active" ||
+    me?.message_tests_ready !== true ||
+    me.user?.id !== session.user.id
+  )
+    return false;
+  const required: Permission[] = ["destinations:test", "destinations:read", "templates:preview"];
+  if (draft.profile_id) required.push("message-profiles:read");
+  if (draft.route_id) required.push("routes:read");
+  if (draft.alert_group_id || draft.source?.alert_group_id || draft.stored_snapshot_id)
+    required.push("alert-groups:read", "alerts:read");
+  if (draft.stored_snapshot_id) required.push("stored-snapshots:read");
+  if (
+    (draft.document && needsLinkRules(draft.document)) ||
+    (draft.route_override && referencesRules(draft.route_override)) ||
+    Object.values(draft.profile_channels ?? {}).some(referencesRules) ||
+    Object.values(draft.route_channels ?? {}).some(referencesRules)
+  )
+    required.push("link-rules:read");
+  return required.every((p) => session.permissions.includes(p) && me.permissions.includes(p));
+}
+
+export function useMessageTestAccess(draft: MessageProfileDraft) {
+  const session = useSession();
+  const me = useGetMe({ query: { enabled: false } });
+  // A failed refetch can leave a previously successful response in the cache.
+  return me.isSuccess && !me.failureCount && messageTestAccess(session, me.data, draft);
 }
 
 // An older server will not start supporting the operation on a focus or live hint.

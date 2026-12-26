@@ -36,6 +36,7 @@ import {
   opsTarget,
   profilePreview,
 } from "../test/fixtures/message-profiles";
+import { checked, opened, tester } from "../test/fixtures/message-tests";
 import { PETR, SERGEY, problem, reply, seedSession } from "../test/fixtures/schedules";
 // oxlint-disable-next-line import/no-unassigned-import -- panel visibility and pointer interaction depend on CSS
 import "../styles.css";
@@ -1646,6 +1647,26 @@ test("target read access permits a preview, not a send", async () => {
   expect(writes()).toEqual([]);
 });
 
+test("filtering to marked Destinations clears a previous ordinary choice without sending", async () => {
+  const marked = { ...opsTarget, id: "DS000000000010", name: "Sandbox", is_test: true };
+  await show({
+    permissions: testers,
+    respond: (path) =>
+      path === targets ? reply(200, { items: [opsTarget, marked], next_cursor: null }) : undefined,
+  });
+  const select = page.getByLabelText("Destination", { exact: true });
+  await select.selectOptions(opsTarget.id);
+  await expect.element(sendButton()).toBeEnabled();
+  await page.getByLabelText("Show tests only").click();
+  await expect.element(select).toHaveValue("");
+  await expect
+    .element(page.getByRole("option", { name: "Ops", exact: true }))
+    .not.toBeInTheDocument();
+  await select.selectOptions("Test · Sandbox");
+  await expect.poll(() => latest()).toMatchObject({ destination_id: marked.id });
+  expect(writes()).toEqual([]);
+});
+
 test("a marked test uses the preview draft unchanged. Editing its order drops the old result", async () => {
   await show({ permissions: testers, route: opsRoute });
   await page.getByLabelText("Destination").selectOptions(opsTarget.id);
@@ -1811,6 +1832,46 @@ test("an unsupported preview stops new requests and keeps the current order avai
 });
 
 const previewSource = () => page.getByLabelText("Preview source", { exact: true });
+
+test("opening an editor session takes just the current successful interactive preview", async () => {
+  const target = "/api/v1/message-test-targets/preview";
+  const sessions = "/api/v1/message-test-sessions";
+  const { client } = await show({
+    permissions: testers,
+    respond: (path) => {
+      if (path === target) return reply(200, checked);
+      if (path === sessions) return reply(201, opened);
+      if (path === sessions + "/" + opened.id) return reply(200, opened);
+      return undefined;
+    },
+  });
+  client.setQueryData(getGetMeQueryKey(), { ...tester, permissions: testers });
+  const check = page.getByRole("button", { name: "Check test address" });
+  await move();
+  await page.getByLabelText("Destination").selectOptions(opsTarget.id);
+  await expect.element(sendButton()).toBeEnabled();
+  await expect.element(check).toBeEnabled();
+  await previewSource().selectOptions("alertmanager");
+  await page.getByLabelText("Alertmanager JSON", { exact: true }).fill('{"alerts":[');
+  await expect.element(check).not.toBeInTheDocument();
+  await previewSource().selectOptions("mixed_statuses");
+  await page.getByLabelText("Thread event").selectOptions("reminder");
+  await expect.poll(latest).toMatchObject({
+    destination_id: opsTarget.id,
+    destination_etag: opsTarget.etag,
+    source: { example: "mixed_statuses" },
+    simulation: { event: "reminder" },
+  });
+  await expect.element(sendButton()).not.toBeInTheDocument();
+  await check.click();
+  await page.getByRole("button", { name: "Open test session" }).click();
+  await expect.element(page.getByRole("button", { name: "Check session" })).toBeVisible();
+  expect(writes().map((entry) => entry.path)).toEqual([target, sessions]);
+  expect(writes()[1]?.body).toMatchObject({ draft: latest(), confirmation: checked.confirmation });
+  await expect.element(page.getByText("Unsaved changes")).toBeVisible();
+  await page.getByRole("button", { name: "Start new", exact: true }).click();
+  await expect.element(check).toBeVisible();
+});
 
 test("simulation keeps the edited document and target but cannot send the original C-38 sample", async () => {
   await show({ permissions: testers });

@@ -66,6 +66,7 @@ import {
   useProfileSample,
 } from "./message-profile-sample";
 import { MessageProfileTest } from "./message-profile-test";
+import { MessageTestPanel } from "./message-test-panel";
 import { MessageTemplateTransfer } from "./message-template-transfer";
 import { MessageThreadStyle } from "./message-thread-style";
 import { Button } from "./ui/button";
@@ -841,6 +842,35 @@ function Editor({
                     onStale={() => setConflict(true)}
                   />
                 )}
+              {canTest && (
+                <MessageTestPanel
+                  scope={base.route?.id ?? base.profile.id}
+                  parents={parents}
+                  draft={request}
+                  reply={preview.result?.reply?.thread_event.kind}
+                  current={
+                    !!choices.destination &&
+                    !choices.error &&
+                    !disabled &&
+                    !issue &&
+                    !request.event &&
+                    !request.timeline_entry_id &&
+                    !request.republication &&
+                    preview.available &&
+                    !!preview.result
+                  }
+                  onDestinationChanged={clearDestination}
+                  onRestore={(restored) =>
+                    setSample((previous) => ({
+                      ...previous,
+                      channel: restored.channel,
+                      destinationId: restored.destination_id,
+                      destinationEtag: restored.destination_etag,
+                      entry: undefined,
+                    }))
+                  }
+                />
+              )}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">{t("profileEditor.denied")}</p>

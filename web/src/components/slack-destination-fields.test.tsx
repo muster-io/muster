@@ -257,9 +257,11 @@ describe("DestinationForm with the Slack fields", () => {
     await userEvent.fill(page.getByLabelText("Filter channels"), "ops");
     await expect.element(picker).toHaveValue("C0FAKEALERTS");
     await expect.element(page.getByLabelText("Name", { exact: true })).toHaveValue("alerts");
+    await page.getByRole("checkbox", { name: "Test destination" }).click();
     await page.getByRole("button", { name: "Save" }).click();
     expect(save).toHaveBeenCalledWith({
       type: "slack",
+      is_test: true,
       name: "alerts",
       connection_id: UI.id,
       channel_id: "C0FAKEALERTS",

@@ -243,9 +243,11 @@ describe("DestinationForm with the Telegram fields", () => {
     );
     await userEvent.fill(page.getByLabelText("Channel", { exact: true }), "@muster_alerts");
     await expect.element(page.getByLabelText("Name", { exact: true })).toHaveValue("muster_alerts");
+    await page.getByRole("checkbox", { name: "Test destination" }).click();
     await page.getByRole("button", { name: "Save" }).click();
     expect(save).toHaveBeenCalledWith({
       type: "telegram",
+      is_test: true,
       name: "muster_alerts",
       connection_id: TG.id,
       channel_id: "@muster_alerts",

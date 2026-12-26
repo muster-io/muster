@@ -288,9 +288,11 @@ describe("DestinationForm with the Bridge fields", () => {
     expect(save).not.toHaveBeenCalled();
 
     await userEvent.fill(page.getByLabelText("Channel id"), "  ch-alerts ");
+    await page.getByRole("checkbox", { name: "Test destination" }).click();
     await page.getByRole("button", { name: "Save" }).click();
     expect(save).toHaveBeenCalledWith({
       type: "bridge",
+      is_test: true,
       name: "alerts",
       connection_id: BR.id,
       channel_id: "ch-alerts",
