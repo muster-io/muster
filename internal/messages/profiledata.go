@@ -19,7 +19,8 @@ import (
 // profileData is the comparison set reduced to per-key facts plus a bounded
 // list of Alerts. Only the latter depends on how many rows the editor asks for.
 type profileData struct {
-	firing, resolved    int64
+	firing, resolved    int64 // Eligible Alerts for comparison, rows and overflow.
+	total               int64 // All current Alerts for the Information block.
 	labels, annotations map[string]profileAggregate
 	rows                []SourceAlert
 	// Group pairs at the time a single new Alert joined. Separate from
@@ -134,7 +135,7 @@ func (r *Renderer) loadProfileData(ctx context.Context, q queries, src *Source, 
 	if err != nil {
 		return profileData{}, fmt.Errorf("read Alert Group #%d for its Message profile: %w", src.Number, err)
 	}
-	d := profileData{firing: row.Firing, resolved: row.Resolved,
+	d := profileData{firing: row.Firing, resolved: row.Resolved, total: row.Total,
 		labels: make(map[string]profileAggregate), annotations: make(map[string]profileAggregate)}
 	var pairs []profileAggregate
 	if err := json.Unmarshal(row.Pairs, &pairs); err != nil {
@@ -156,7 +157,7 @@ func (r *Renderer) loadProfileData(ctx context.Context, q queries, src *Source, 
 // Examples and Stored Snapshots are already in memory. A webhook's common
 // labels can describe a different set of Alerts after the visibility filter.
 func sampleProfileData(alerts []SourceAlert, p dbgen.GetProfileAlertsParams) profileData {
-	var d profileData
+	d := profileData{total: int64(len(alerts))}
 	var eligible []SourceAlert
 	for _, a := range alerts {
 		switch {

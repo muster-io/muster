@@ -125,6 +125,7 @@ func layoutIDsExcept(r Resolved, order []string, removed map[string]bool) ([]str
 // Channel choices do not silently become common values. Missing or repeated
 // slots keep their old value and can still be returned unchanged.
 func Project(d Draft, v, defaults Legacy, compact bool) Legacy {
+	d.profileSettings, d.routeSettings = storedSettings, storedSettings
 	r, err := d.common()
 	if err != nil {
 		return v

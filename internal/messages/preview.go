@@ -502,8 +502,6 @@ func (r *Renderer) readGroupWith(ctx context.Context, db DBTX, publicID string, 
 	if err != nil {
 		return nil, err
 	}
-	src.ResolvedAt, src.AcknowledgedAt = timeOf(g.ResolvedAt), timeOf(g.AcknowledgedAt)
-	src.ResolveReasonText, src.Escalating = g.ResolveReasonText.String, g.Escalating
 	if g.MaintenanceUntil.Year() > 1 {
 		src.MaintenanceUntil = g.MaintenanceUntil
 	}

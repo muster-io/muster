@@ -31,7 +31,7 @@ func TestProfileComparisonBeforeLimit(t *testing.T) {
 				"limit": float64(limit), "show_resolved": show,
 			}}}, nil, nil)
 			d := sampleProfileData(alerts, p)
-			if len(d.rows) != limit || d.firing != 1000 || (d.resolved == 1) != show || !d.common(d.labels["empty"]) {
+			if len(d.rows) != limit || d.total != 1001 || d.firing != 1000 || (d.resolved == 1) != show || !d.common(d.labels["empty"]) {
 				t.Fatalf("wrong counts or explicit empty value: %d rows %d/%d", len(d.rows), d.firing, d.resolved)
 			}
 			for _, a := range []profileAggregate{d.labels["node"], d.annotations["detail"], d.labels["optional"], d.annotations["optional"]} {
@@ -45,7 +45,7 @@ func TestProfileComparisonBeforeLimit(t *testing.T) {
 
 func TestProfileMembershipRead(t *testing.T) {
 	g := source("firing", 2)
-	input := dbgen.GetProfileAlertsRow{Firing: 2, Resolved: 1,
+	input := dbgen.GetProfileAlertsRow{Firing: 2, Resolved: 1, Total: 3,
 		Pairs: []byte(`[{"key":"node","annotation":false,"present":3,"distinct_count":2,"first_value":null,"samples":["A","B"]},
 			{"key":"reason","annotation":true,"present":3,"distinct_count":1,"first_value":"ok","samples":["ok"]}]`),
 		Alerts: []byte(`[{"alert_id":31,"integration_id":"NT0000000000AA","fingerprint":"same","episode":2,"firing":true,"labels":{"node":"A"}},

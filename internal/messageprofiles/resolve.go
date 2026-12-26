@@ -23,12 +23,13 @@ const (
 
 // Draft contains an unsaved presentation. A preview never mutates the inputs.
 type Draft struct {
-	Document                 Document
-	Thread                   map[string]any
-	ProfileChannels          map[string]Override
-	Route                    Override
-	RouteChannels            map[string]Override
-	channelsPath, threadPath string
+	Document                                        Document
+	Thread                                          map[string]any
+	ProfileChannels                                 map[string]Override
+	Route                                           Override
+	RouteChannels                                   map[string]Override
+	channelsPath, threadPath                        string
+	profileSettings, routeSettings, channelSettings settingPolicy
 }
 
 // Override adds local occurrences and edits inherited or local ones by ID.
@@ -127,20 +128,21 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 		layer    Layer
 		path     string
 		override Override
+		policy   settingPolicy
 	}{
-		{ProfileCommon, "/document", Override{Blocks: d.Document.Blocks}},
-		{ProfileChannel, d.channelsPath + "/profile_channels/" + ch, d.ProfileChannels[ch]},
-		{RouteCommon, "/route_override", d.Route},
-		{RouteChannel, "/route_channels/" + ch, d.RouteChannels[ch]},
+		{ProfileCommon, "/document", Override{Blocks: d.Document.Blocks}, d.profileSettings},
+		{ProfileChannel, d.channelsPath + "/profile_channels/" + ch, d.ProfileChannels[ch], d.profileSettings},
+		{RouteCommon, "/route_override", d.Route, d.routeSettings},
+		{RouteChannel, "/route_channels/" + ch, d.RouteChannels[ch], d.channelSettings},
 	} {
-		if err := r.apply(l.override, l.layer, l.path); err != nil {
+		if err := r.apply(l.override, l.layer, l.path, l.policy); err != nil {
 			return Resolved{}, err
 		}
 		thread, reset, path := l.override.Thread, l.override.ResetThread, l.path
 		if l.layer == ProfileCommon {
 			thread, path = d.Thread, d.threadPath
 		}
-		if err := applySettings("thread", r.Thread, r.ThreadSources, r.threadPaths, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
+		if err := l.policy.applySettings("thread", r.Thread, r.ThreadSources, r.threadPaths, thread, reset, l.layer, path+"/thread", path+"/reset_thread"); err != nil {
 			return Resolved{}, err
 		}
 		if err := r.validateCombination(); err != nil {
@@ -166,7 +168,7 @@ func resolveChannel(d Draft, ch string) (Resolved, error) {
 	return r, nil
 }
 
-func (r *Resolved) apply(o Override, layer Layer, path string) error {
+func (r *Resolved) apply(o Override, layer Layer, path string, policy settingPolicy) error {
 	byID := make(map[string]Block, max(len(r.Blocks), len(o.Blocks)))
 	kinds := map[string]bool{}
 	var heading, service, buttons string
@@ -200,7 +202,7 @@ func (r *Resolved) apply(o Override, layer Layer, path string) error {
 		}
 		src := &BlockSource{Presence: layer, Position: layer, Settings: make(map[string]Layer), paths: map[string]string{}}
 		settings := map[string]any{}
-		if err := applySettings(b.Kind, settings, src.Settings, src.paths, b.Settings, nil, layer, field+"/settings", ""); err != nil {
+		if err := policy.applySettings(b.Kind, settings, src.Settings, src.paths, b.Settings, nil, layer, field+"/settings", ""); err != nil {
 			return err
 		}
 		r.Sources[id] = src
@@ -240,7 +242,7 @@ func (r *Resolved) apply(o Override, layer Layer, path string) error {
 		}
 		seen[id] = true
 		b := byID[id]
-		if err := applySettings(b.Kind, b.Settings, src.Settings, src.paths, c.Settings, c.Reset, layer, field+"/settings", field+"/reset"); err != nil {
+		if err := policy.applySettings(b.Kind, b.Settings, src.Settings, src.paths, c.Settings, c.Reset, layer, field+"/settings", field+"/reset"); err != nil {
 			return err
 		}
 		if c.After == "" && c.Before == "" {

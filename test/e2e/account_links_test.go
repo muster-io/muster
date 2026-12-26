@@ -302,11 +302,11 @@ func retryAfter(t *testing.T, a answer) int {
 }
 
 // The legacy link to Muster follows the footer. In Compact that link
-// belongs to the heading and the Owner closes the message.
-func aliceTelegramFooter(text string, active bool) bool {
+// belongs to the heading and the acknowledgement time closes the message.
+func aliceTelegramFooter(text, timing string) bool {
 	const owner = `Acknowledged by <a href="tg://user?id=7001">Alice Smith</a>`
-	if active {
-		return strings.HasSuffix(text, "\n"+owner) && strings.Count(text, "tg://user?id=7001") == 1
+	if timing != "" {
+		return strings.HasSuffix(text, "\n"+owner+timing) && strings.Count(text, "tg://user?id=7001") == 1
 	}
 	return strings.Contains(text, "\n"+owner+"\n")
 }
@@ -626,11 +626,12 @@ func checkAccountLinks(t *testing.T, h *Harness, active bool) {
 	}
 	eventually(t, "bob's acknowledgement", func() bool { s, _ := e.ownerOf(g); return s == "acknowledged" })
 	// C-12.FR-12: the footer of the Mattermost Root message mentions him by his linked username.
+	bobTime := h.ackTimeLine(t, g, active)
 	eventually(t, "the mattermost footer mentioning bob", func() bool {
 		att := e.post(root.ID).attachment(t)
 		if active {
 			return att.TitleLink == devmode.PublicURL+"/alert-groups/"+g &&
-				strings.HasSuffix(att.Text, "\nAcknowledged by @bob") && strings.Count(att.Text, "@bob") == 1
+				strings.HasSuffix(att.Text, "\nAcknowledged by @bob"+bobTime) && strings.Count(att.Text, "@bob") == 1
 		}
 		return strings.Contains(att.Text, "\nAcknowledged by @bob\n[Open in Muster](")
 	})
@@ -719,10 +720,11 @@ func checkAccountLinks(t *testing.T, h *Harness, active bool) {
 	}
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g2+"/acknowledge", "", http.StatusOK)
 	e.settle()
+	aliceTime := h.ackTimeLine(t, g2, active)
 	eventually(t, "the telegram footer", func() bool {
 		for _, m := range e.messages(faketelegram.ChannelID) {
 			if m.ID == post2 {
-				return aliceTelegramFooter(m.Text, active)
+				return aliceTelegramFooter(m.Text, aliceTime)
 			}
 		}
 		return false
@@ -1084,9 +1086,10 @@ func checkBridgeAccountLinks(t *testing.T, h *Harness, active bool) {
 		t.Errorf("the Root message: mentions %s, first line %q, notify %v", mustJSON(env.Mentions), first, env.Notify)
 	}
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/acknowledge", "", http.StatusOK)
+	aliceTime := h.ackTimeLine(t, g, active)
 	eventually(t, "the footer naming alice", func() bool {
 		edits := b.posted("Mention")[0].Edits
-		return len(edits) > 0 && strings.HasSuffix(edits[len(edits)-1].Body, "Acknowledged by Alice Smith")
+		return len(edits) > 0 && strings.HasSuffix(edits[len(edits)-1].Body, "Acknowledged by Alice Smith"+aliceTime)
 	})
 	// C-12.FR-12, C-22.FR-16: once the message was deleted — the bridge reports it, as it declares deletion_events —
 	// the Quiet new Root message names alice in its footer by a marker with its entry, since the bridge declares
@@ -1094,7 +1097,7 @@ func checkBridgeAccountLinks(t *testing.T, h *Harness, active bool) {
 	b.settled()
 	b.fake(http.MethodDelete, b.fb+"/messages/"+b.posted("Mention")[0].ID, "")
 	again := b.waitPosted("Mention", 2)[1]
-	footer := "Acknowledged by [@Alice Smith](muster-mention:m1)"
+	footer := "Acknowledged by [@Alice Smith](muster-mention:m1)" + aliceTime
 	if active {
 		notes := deletedNote.FindAllString(again.Envelope.Body, 2)
 		if len(notes) != 1 || again.Envelope.Layout != nil {
@@ -1440,9 +1443,10 @@ func checkSlackAccountLinks(t *testing.T, h *Harness, active bool) {
 		t.Errorf("expected only the top Mention: %s %s", root.Blocks, root.Message.Attachments)
 	}
 	alice.pat.json(http.MethodPost, "/api/v1/alert-groups/"+g+"/acknowledge", "", http.StatusOK)
+	aliceTime := h.ackTimeLine(t, g, active)
 	eventually(t, "the footer mentioning alice", func() bool {
 		m := s.message(root.TS)
-		owner := "Acknowledged by <@" + fakeslack.UserAlice + ">"
+		owner := "Acknowledged by <@" + fakeslack.UserAlice + ">" + aliceTime
 		if active {
 			if len(m.Attachments) != 1 {
 				return false

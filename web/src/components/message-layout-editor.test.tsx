@@ -35,6 +35,7 @@ import type {
   Session,
   TemplatePreviewRequest,
 } from "../api/gen/model";
+import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import i18n from "../i18n";
 import { SESSION_QUERY_KEY, type SessionRead } from "../lib/api";
 import { draftOf } from "../lib/message-layout";
@@ -160,6 +161,7 @@ async function renderPage(permissions: Permission[] = ["routes:read", "routes:wr
     ended: false,
   };
   queryClient.setQueryData(SESSION_QUERY_KEY, read);
+  queryClient.setQueryData(getGetMeQueryKey(), { message_profiles_ready: true });
   const root = createRootRoute({ component: () => <Outlet /> });
   const editor = createRoute({
     getParentRoute: () => root,
@@ -347,6 +349,71 @@ describe("the page", () => {
       .element(page.getByRole("spinbutton", { name: "Up to 1 value", exact: true }))
       .toBeVisible();
     await expect.element(button("Apply to the Route")).toBeEnabled();
+  });
+
+  test.each(["/message_layout/show_labels", "/message_layout/order", "/message_profile/unknown"])(
+    "an ambiguous %s points to the profile without discarding the draft",
+    async (pointer) => {
+      await renderPage(["routes:read", "routes:write", "message-profiles:read"]);
+      await alertsInput().fill("15");
+      server.refuse = {
+        status: 422,
+        errors: [{ pointer, code: "ambiguous_message_profile_field" }],
+      };
+      await button("Apply to the Route").click();
+      const failure = page.getByTestId("layout-failure");
+      await expect.element(failure.getByText(en.fieldErrors.ambiguousMessageProfile)).toBeVisible();
+      await expect
+        .element(failure.getByRole("link"))
+        .toHaveAttribute("href", `/routes/${LAYOUT_ROUTE_ID}/message-layout?profile=true`);
+      await i18n.changeLanguage("ru");
+      await expect.element(failure.getByText(ru.fieldErrors.ambiguousMessageProfile)).toBeVisible();
+      await expect.element(alertsInput()).toHaveValue(15);
+    },
+  );
+
+  test("an ambiguous label keeps the profile link while editing another block", async () => {
+    await renderPage(["routes:read", "routes:write", "message-profiles:read"]);
+    const labels = row("Key labels").getByTestId("message-labels");
+    await labels.getByRole("button", { name: "+ label" }).click();
+    await labels.getByRole("button", { name: "cluster — e.g. prod", exact: true }).click();
+    await alertsInput().fill("15");
+    server.refuse = {
+      status: 422,
+      errors: [{ pointer: "/message_labels", code: "ambiguous_message_profile_field" }],
+    };
+    await button("Apply to the Route").click();
+    await alertsInput().fill("14");
+    await expect
+      .element(row("Key labels").getByRole("alert"))
+      .toHaveTextContent(en.fieldErrors.ambiguousMessageProfile);
+    await expect.element(page.getByTestId("layout-failure").getByRole("link")).toBeVisible();
+  });
+
+  test("an ambiguous hidden Alert limit stays marked until corrected", async () => {
+    await renderPage(["routes:read", "routes:write", "message-profiles:read"]);
+    const toggle = row("Alert list").getByRole("switch", { name: "Alert list", exact: true });
+    await alertsInput().fill("15");
+    await toggle.click();
+    server.refuse = {
+      status: 422,
+      errors: [
+        { pointer: "/message_layout/alerts_listed", code: "ambiguous_message_profile_field" },
+      ],
+    };
+    await button("Apply to the Route").click();
+    await expect
+      .element(page.getByTestId("layout-hidden-problem"))
+      .toHaveTextContent(
+        `Alert list — the block is hidden: ${en.fieldErrors.ambiguousMessageProfile} Show it to correct the value.`,
+      );
+    await toggle.click();
+    await expect
+      .element(page.getByTestId("layout-alerts-listed-error"))
+      .toHaveTextContent(en.fieldErrors.ambiguousMessageProfile);
+    await expect.element(page.getByTestId("layout-failure").getByRole("link")).toBeVisible();
+    await alertsInput().fill("14");
+    await expect.element(page.getByTestId("layout-failure")).not.toBeInTheDocument();
   });
 
   test("shows the server's out_of_range and too_long at their fields", async () => {

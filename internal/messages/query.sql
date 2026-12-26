@@ -18,7 +18,12 @@
 -- through the caller's transaction, so that a change the dispatcher made is seen before it commits.
 -- name: GetRenderGroup :one
 SELECT g.id, g.public_id, g.number, g.title, g.summary, g.description, g.status, g.severity_level, g.urgent,
-       g.title_from_group_key, g.group_key_labels,
+       g.title_from_group_key, g.group_key_labels, g.resolved_at, g.acknowledged_at, g.resolve_reason_text,
+       (g.status = 'firing' AND EXISTS (
+           SELECT 1 FROM escalation_runs er
+           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
+             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
+
        g.group_key_values, g.common_labels, g.common_annotations, g.firing_alert_count, g.reopen_count,
        g.resolved_by_kind, g.resolve_reason, g.snooze_until, g.snooze_no_end, g.unclaimed, g.created_at,
        r.id AS route_id, r.public_id AS route_public_id, r.name AS route_name, r.language,
@@ -83,11 +88,7 @@ ORDER BY u.name, a.user_id, team_name, a.escalation_run_id;
 -- internal/delivery reads it (C-34.FR-11): by object type, the earliest of the latest ends of the windows of each
 -- object, and the latest of those; the zero time when none keeps it back.
 -- name: GetGroupIDByPublicID :one
-SELECT g.id, g.resolved_at, g.acknowledged_at, g.resolve_reason_text, o.retention_alert_details_days,
-       (g.status = 'firing' AND EXISTS (
-           SELECT 1 FROM escalation_runs er
-           WHERE er.org_id = g.org_id AND er.alert_group_id = g.id
-             AND er.generation = g.chain_generation AND er.state = 'running'))::boolean AS escalating,
+SELECT g.id, g.resolved_at, o.retention_alert_details_days,
        (SELECT coalesce(max(per_type.ends_at), '0001-01-01 00:00:00+00')
         FROM (SELECT per_object.object_type, min(per_object.ends_at) AS ends_at
               FROM (SELECT w.object_type, coalesce(w.integration_id, w.route_id, w.team_id) AS object_id,
@@ -346,6 +347,9 @@ WITH latest AS (
 )
 SELECT count(*) FILTER (WHERE firing)::bigint AS firing,
        count(*) FILTER (WHERE NOT firing)::bigint AS resolved,
+       -- The Information block counts the whole group, even if the list hides resolved rows.
+       CASE WHEN @show_resolved::boolean THEN count(*)
+            ELSE (SELECT count(*) FROM latest WHERE state IN ('firing', 'resolved')) END::bigint AS total,
        coalesce((SELECT jsonb_agg(v) FROM aggregates v), '[]'::jsonb)::jsonb AS pairs,
        coalesce((SELECT jsonb_agg(d ORDER BY d.pos) FROM displayed d), '[]'::jsonb)::jsonb AS alerts
 FROM eligible;

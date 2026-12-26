@@ -12,12 +12,14 @@ export interface MessageBlock {
   /**
      * Summary, Description, Information, Labels, Annotations, Alerts and Custom text
      * accept priority (low, normal by default, high). Equal priorities use document order.
-     * Heading uses show_number
-     * and show_title, both true by default. Summary and Description select an annotation
+     * Custom text accepts format plain, markdown, html, commonmark or mrkdwn.
+     * Heading uses show_number and show_title, both true by default.
+     * Summary and Description select an annotation
      * by source (default the block kind), bold, limit in characters and differences
      * first (first nonempty), per_alert, hide or unique. Information uses caption and an
      * ordered fields list of started_at, resolved_at, duration, severity, route, teams,
-     * firing_total and label:<name>. Set captions and icons by field name. Service fields
+     * firing_total and label:<name>. The total includes resolved Alerts hidden from
+     * the list. Set captions and icons by field name. Service fields
      * select owner, acknowledgement, snooze, resolution, reopen, escalation and maintenance.
      * Service accepts icons by field and show_time. Required warnings, Unclaimed and
      * pre-acknowledgement assignments remain visible. Buttons accepts enabled, never a

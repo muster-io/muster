@@ -235,7 +235,7 @@ func (s *Service) planChange(g *graph, in Proposal, version *int64, rights []str
 		if err := p.removeBlock(); err != nil {
 			return nil, err
 		}
-		if err := s.validateDocument(Draft{Document: p.nextDoc}); err != nil {
+		if err := s.validateDocument(Draft{Document: p.nextDoc, profileSettings: storedSettings}); err != nil {
 			return nil, err
 		}
 	}

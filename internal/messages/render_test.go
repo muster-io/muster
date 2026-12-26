@@ -118,6 +118,14 @@ func (f *fakeQueries) GetRenderGroup(_ context.Context, arg dbgen.GetRenderGroup
 	if a := s.AttachedTo; a != nil {
 		row.AttachedToPublicID, row.AttachedToNumber, row.AttachedToTitle = a.PublicID, a.Number, a.Title
 	}
+	row.Escalating = s.Escalating
+	row.ResolveReasonText = pgtype.Text{String: s.ResolveReasonText, Valid: s.ResolveReasonText != ""}
+	if at := s.AcknowledgedAt; at != nil {
+		row.AcknowledgedAt = pgtype.Timestamptz{Time: *at, Valid: true}
+	}
+	if at := s.ResolvedAt; at != nil {
+		row.ResolvedAt = pgtype.Timestamptz{Time: *at, Valid: true}
+	}
 	if s.SnoozeUntil != nil {
 		row.SnoozeUntil = pgtype.Timestamptz{Time: *s.SnoozeUntil, Valid: true}
 	}
@@ -144,11 +152,6 @@ func (f *fakeQueries) GetGroupIDByPublicID(_ context.Context, arg dbgen.GetGroup
 		MaintenanceUntil: f.maintenanceUntil}
 	if row.MaintenanceUntil.IsZero() {
 		row.MaintenanceUntil = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-	}
-	row.Escalating = f.group.Escalating
-	row.ResolveReasonText = pgtype.Text{String: f.group.ResolveReasonText, Valid: f.group.ResolveReasonText != ""}
-	if at := f.group.AcknowledgedAt; at != nil {
-		row.AcknowledgedAt = pgtype.Timestamptz{Time: *at, Valid: true}
 	}
 	if at := f.group.ResolvedAt; at != nil {
 		row.ResolvedAt = pgtype.Timestamptz{Time: *at, Valid: true}
@@ -219,7 +222,7 @@ func (f *fakeQueries) GetProfileAlerts(_ context.Context, p dbgen.GetProfileAler
 			pairs = append(pairs, aggregate)
 		}
 	}
-	out := dbgen.GetProfileAlertsRow{Firing: data.firing, Resolved: data.resolved}
+	out := dbgen.GetProfileAlertsRow{Firing: data.firing, Resolved: data.resolved, Total: data.total}
 	out.Pairs, _ = json.Marshal(pairs)
 	out.Alerts, _ = json.Marshal(data.rows)
 	return out, f.err("GetProfileAlerts")
@@ -754,6 +757,32 @@ func TestSettle(t *testing.T) {
 func counter(t *testing.T) uint64 {
 	t.Helper()
 	return metrics.TemplateErrors.With("RTAAAAAAAAAAA1", "", "root_message").Get()
+}
+
+func TestLoadProfileServiceFields(t *testing.T) {
+	g := source(ColourFiring, 1)
+	r := withFake(t, &fakeQueries{group: g})
+	load := func() *Source {
+		t.Helper()
+		s, err := r.Load(t.Context(), nil, g.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	g.Escalating = true
+	if s := load(); !s.Escalating || s.ResolvedAt != nil || s.AcknowledgedAt != nil {
+		t.Fatalf("firing: %+v", s)
+	}
+	g.Status, g.Escalating, g.AcknowledgedAt = ColourAcknowledged, false, &t0
+	if s := load(); s.Escalating || s.AcknowledgedAt == nil || !s.AcknowledgedAt.Equal(t0) {
+		t.Fatalf("acknowledged: %+v", s)
+	}
+	at := t0.Add(20 * time.Minute)
+	g.Status, g.AcknowledgedAt, g.ResolvedAt, g.ResolveReasonText = ColourResolved, nil, &at, "recovered"
+	if s := load(); s.AcknowledgedAt != nil || s.ResolvedAt == nil || !s.ResolvedAt.Equal(at) || s.ResolveReasonText != g.ResolveReasonText {
+		t.Fatalf("resolved: %+v", s)
+	}
 }
 
 // TestLoadAndReplies reads an Alert Group through the queries and renders its Thread replies in its language (C-12.FR-3,
