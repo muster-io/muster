@@ -214,13 +214,10 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
 
 ## What Muster posts
 
-- **The envelope.** Every Root message carries its status with a colour and an emoji, the title `#N` and the Alert
-  Group's title, the link "Open in Muster" to the Alert Group page, and its text in CommonMark as `body`: the fields,
-  the summary and the description, the key labels, the Alerts, the links, the notices and the footer. The fields, the
-  summary and the description, the key labels and the Alerts come in the order that the Route's [message
-  layout](../configure/messages-and-templates.md#message-layout) gives, and a block the layout hides is not in the
-  `body`. A Thread reply carries its text in CommonMark. Alert data are escaped, so a label value cannot format the
-  message, link anywhere or mention anyone. A Loud message asks the bridge to notify; a Quiet one does not.
+- **The envelope.** Every Root message carries its status, colour, emoji, plain title, link, buttons and
+  CommonMark `body`. The bridge links the supplied heading to the Alert Group and shows the emoji once.
+  The [Message profile](../configure/message-profiles.md) can hide the number. A Thread reply has a body
+  of its own. A Loud message asks the bridge to notify. A Quiet one requests silence.
 - **Mentions.** A Loud message starts its `body` with its Mentions, each a marker `[@name](muster-mention:m1)` whose
   `ref` names an entry of `mentions`, and each entry has a kind:
 
@@ -271,8 +268,15 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
     }
     ```
 
-- **The layout.** Beside `body`, a Root message and a test message carry the same content as structured data in
-  `layout`: the number alone and the title without it, the status as a key and a word, `order`, the four movable blocks
+- **A body-only bridge** can display the complete `body` even when Muster includes a layout. Render the content
+  once. Where the earlier layout cannot describe the chosen blocks faithfully, a bridge without support for
+  ordered blocks receives the body alone.
+- **Ordered blocks.** A bridge advertising `structured_blocks` in `GET /v1/info` can also receive
+  `layout.blocks` on Root messages, tests and Thread replies. Blocks appear in order. A bridge uses an
+  unfamiliar block's own fallback in place. A damaged layout or a missing fallback calls for the entire
+  body once. Direct Pages have their own layout.
+- **The earlier layout.** A Root message or test can also carry a compatible `layout` with the number alone
+  and the title without it, the status as a key and a word, `order`, the four movable blocks
   — `fields`, `text`, `labels` and `alerts` — in the order of the Route's message layout, the fields as name and value,
   the summary and the description, the key labels as key and value, the Alerts by the label that tells them apart with
   whether each is resolved and how many there are in all, the notices, the people and the links. Its values are plain
@@ -284,9 +288,8 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
   mention them from `layout`. A block that the Route hides keeps its place in `order` and is empty in `layout`; a bridge
   that renders `layout` follows `order`, skipping the empty block, and one that ignores `order` keeps its own order, as
   [Write a bridge](write-a-bridge.md#the-order-of-the-blocks) says. A bridge renders either `body` or `layout`; a bridge
-  that ignores `layout` works as before. Storm summaries and Thread replies have no `layout`, nor has a Root message
-  whose Route has its own Root message template or line template, or that the fallback template shows after a template
-  failed, since part of its content exists only in `body`: render `body` whenever `layout` is absent. A test message has
+  that ignores `layout` works as before. A Thread reply has no earlier four-block layout. Storm summaries and
+  custom templates can also arrive without a layout. Render `body` whenever `layout` is absent. A test message has
   "🧪 Test message" as the first of its `notices`, which a bridge shows before the rest. A link's `url` is an absolute
   `http` or `https` address as the Route gives it, and may be an IRI, with characters outside ASCII in its host or path.
   The libraries for Go and Python, from 0.1.1, drop a `layout` that does not match the protocol and render `body`,
@@ -295,10 +298,8 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
   layout](write-a-bridge.md#render-the-structured-layout); the [Bridge protocol](../reference/bridge-protocol.md)
   reference shows its schema, and [Messages and templates](../configure/messages-and-templates.md#the-default-message)
   shows what it says in each messenger.
-- **The length.** The text fits the longest text the bridge declares, read from the Connection's copy of its info: a
-  long Root message drops its description first, then its Alerts, its summary and its key labels, but always keeps its
-  title, its status, its fields, its footer, its buttons and its links, the one to Muster first. `layout` loses the
-  same parts as `body`, so that the two never disagree. The bridge may still shorten what it renders, and says so.
+- **The length.** Muster fits the content to the bridge's body limit. An optional layout must describe
+  the same shortened message. The bridge can report further shortening with `truncated`.
 - **Buttons.** When the bridge offers buttons, a Root message carries the buttons of its status — Ack, Resolve, one
   per Snooze duration and the two [Snooze presets](../concepts/statuses-and-commands.md#in-messengers) "Until tomorrow
   09:00" and "Until Monday 09:00", for example — with a style hint for each, the presets `neutral` like the durations,
@@ -309,7 +310,9 @@ and with the class of the bridge's answer otherwise; a Destination that fails th
   the messages of a Thread gets a last line in each Root message that is not resolved, such as "Reply in the Thread:
   ack · resolve · snooze 1h", and takes the presets as Text commands such as `snooze tomorrow`.
 - **Edits and Thread replies.** An edit sends the whole envelope of the new state, Quiet and without Mentions. A Thread
-  reply goes under the Root message with the Thread reference the bridge returned last.
+  reply goes under the Root message with the Thread reference the bridge returned last. Editing a reply
+  requires its own capability, `edit_thread_replies`. It is independent of ordered blocks and deletion.
+  An expired reply edit ends without posting a replacement.
 - **The footer.** "Acknowledged by", "Snoozed by" and "Resolved by" name a person with an Account link for the
   Connection by a Mention marker in a new Root message to a bridge with native mentions, Loud or Quiet; in an edit,
   which carries no Mentions, and through any other bridge, by the name the bridge reported for their account.

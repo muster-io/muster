@@ -24,6 +24,7 @@
 
 ### Configure
 
+- [Message profiles](https://muster-io.github.io/muster/latest/configure/message-profiles.md): A **Message profile** controls the Root message and Thread replies in Mattermost, Slack, Telegram…
 - [Messages and templates](https://muster-io.github.io/muster/latest/configure/messages-and-templates.md): Muster shows every Alert Group as one **Root message** in each Destination, and edits it as the…
 - [Organization settings](https://muster-io.github.io/muster/latest/configure/organization.md): The **Organization** is the owner of all Users, Routes and data in Muster; there is one.
 - [API tokens and automation](https://muster-io.github.io/muster/latest/configure/api-tokens.md): Everything the web UI does, a script can do through the API, as a person or as a non-person…
@@ -130,9 +131,9 @@ The full text, one file per section of the document map; [`llms-full.txt`](https
 
 - [Home, Quick start, First alert in a messenger](https://muster-io.github.io/muster/latest/llms-full-home.txt): 3 pages, about 7470 tokens.
 - [Install](https://muster-io.github.io/muster/latest/llms-full-install.txt): 3 pages, about 38803 tokens.
-- [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 3 pages, about 16300 tokens.
+- [Configure](https://muster-io.github.io/muster/latest/llms-full-configure.txt): 4 pages, about 22773 tokens.
 - [Integrations](https://muster-io.github.io/muster/latest/llms-full-integrations.txt): 3 pages, about 11363 tokens.
-- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 74922 tokens.
+- [Messengers](https://muster-io.github.io/muster/latest/llms-full-messengers.txt): 10 pages, about 75713 tokens.
 - [Outgoing webhooks](https://muster-io.github.io/muster/latest/llms-full-outgoing-webhooks.txt): 3 pages, about 15830 tokens.
 - [Sign-in](https://muster-io.github.io/muster/latest/llms-full-sign-in.txt): 5 pages, about 11445 tokens.
 - [Concepts](https://muster-io.github.io/muster/latest/llms-full-concepts.txt): 17 pages, about 89644 tokens.

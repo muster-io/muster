@@ -78,6 +78,22 @@ info.
 
 **Organization → Alert handling**
 
+**Default Message profile** (`organization.default_message_profile_id`)
+:   Compact on a new installation and after upgrading. Choose Detailed to show all differences per Alert.
+    Review the Routes that will follow, keep a choice or pin the previous default before you confirm.
+    A Team-owned profile is available only to Routes owned by that Team.
+
+**Status styles** (`organization.message_status_styles`)
+:   Set one emoji and a six-digit hexadecimal colour for each of Firing, Acknowledged, Snoozed, Resolved
+    and Storm. The emoji appears once in the heading. Mattermost and Slack also use the colour.
+
+**Excluded labels** (`organization.message_label_exclusions`)
+:   Enter exact names or patterns with `*`. Start with an empty list to add no exclusions. Individual
+    blocks may override these choices. A template or an API response can still show the values.
+
+These settings affect new Alert Groups. See [Message profiles](message-profiles.md) for the upgrade,
+the effect of a change on each Route and the separate rules for older configuration edits.
+
 **Instance labels** (`organization.instance_labels`, `pod`, `instance`, `container`, `endpoint`)
 :   A new Alert that differs from a firing one only in these labels is a **Replacement**: it stays in the same Alert
     Group, and the Timeline names the label that changed.

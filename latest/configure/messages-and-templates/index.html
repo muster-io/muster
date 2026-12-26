@@ -14,7 +14,7 @@
       
       
       
-        <link rel="prev" href="../../install/versions/">
+        <link rel="prev" href="../message-profiles/">
       
       
         <link rel="next" href="../organization/">
@@ -434,6 +434,8 @@
       
         
       
+        
+      
     
     
     
@@ -477,6 +479,33 @@
 
             </label>
             <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../message-profiles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Message profiles
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
               
                 
                   
@@ -678,6 +707,23 @@
       </span>
     </span>
   </a>
+  
+    <nav class="md-nav" aria-label="The template language">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#template-failures" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Template failures
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
   
 </li>
       
@@ -3501,6 +3547,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="The template language">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#template-failures" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Template failures
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3586,13 +3649,17 @@
 
 <h1 id="messages-and-templates">Messages and templates<a class="headerlink" href="#messages-and-templates" title="Permanent link">&para;</a></h1>
 <p>Muster shows every Alert Group as one <strong>Root message</strong> in each Destination, and edits it as the Alert Group changes.
-Without any setup the message is complete and compact, so that a phone shows what a person needs to act: the number
-and title with the status as a word, a few fields, the summary and the description, one line of key labels, the
-Alerts by the label that tells them apart, the notices, who has it, the buttons and the links. This page is for the
-Admin who wants to change what it says: <a href="#labels-in-the-message">the labels it shows</a>, <a href="#message-layout">the layout of a Route's
-message</a>, the template of a Route, whom a message mentions, and the links it carries.</p>
+For new Alert Groups the Organization starts with the <strong>Compact</strong> <a href="../message-profiles/">Message profile</a>.
+Choose <strong>Detailed</strong> for more information per Alert. Use the profile editor for new designs and the controls
+below for <a href="#labels-in-the-message">Route labels</a>, the <a href="#message-layout">earlier layout</a>, templates and links.</p>
 <h2 id="the-default-message">The default message<a class="headerlink" href="#the-default-message" title="Permanent link">&para;</a></h2>
-<p>From 0.2.0 every Root message has this layout, here as Telegram shows it; each messenger lays it out in its own form:</p>
+<p>Compact starts with a linked heading and one status emoji, Summary, Description and start time. It shows
+the selected Route labels and up to five values of the label that tells the Alerts apart. See the
+<a href="../message-profiles/#choose-a-starting-point">comparison with Detailed</a>.</p>
+<p><strong>Earlier layout.</strong> The following Telegram example and preview tabs show the default layout from 0.2.5.
+Alert Groups created before activation keep their own presentation, including the status word and the
+short fields. After activation, <a href="#template-failures">template failures</a> follow the same rules for these
+Alert Groups as for new ones.</p>
 <div class="highlight"><pre><span></span><code>#1287 KubernetesContainerOOMKilled — 🟠 Acknowledged
 Severity: warning
 Route: Infrastructure
@@ -3631,7 +3698,7 @@ Open in Muster · Runbook · Source
 <li><strong>The links</strong>: "Open in Muster" first, then the runbook, the source and the links of Link rules.</li>
 </ol>
 <p>Every other label and annotation is on the Alert Group page, one click away through "Open in Muster".</p>
-<p>This is Muster's default layout. A Route can <a href="#message-layout">show other fields, hide blocks and reorder them</a>.</p>
+<p>In the earlier layout a Route can <a href="#message-layout">show other fields, hide blocks and reorder them</a>.</p>
 <p>The images below are the tabs of the Route's <a href="#what-you-can-change-and-what-you-cannot">preview</a>, for a firing Alert
 Group of three <code>KubernetesContainerOOMKilled</code> Alerts on the Route "Infrastructure", with the Team <code>payments</code>, in
 English.</p>
@@ -3662,25 +3729,29 @@ items in order, with the buttons as its inline keyboard. See
 <dd>
 <p>The envelope of the Bridge protocol: the status with its colour and emoji, the title, the link, the buttons of the
 Destination, the same message as CommonMark in <code>body</code> — the form that a bridge renders in its messenger's markup —
-and, beside it, <code>layout</code>, the same content as structured data, so that a bridge can lay it out natively without
+and, where available, <code>layout</code>, the same content as structured data, so that a bridge can lay it out natively without
 parsing markup. The Bridge tab shows the <code>layout</code> as JSON beside the <code>body</code>. A bridge renders either of the two;
 how, is in <a href="../../messengers/write-a-bridge/#render-the-structured-layout">Render the structured layout</a>, and what
 Muster posts through a bridge in <a href="../../messengers/bridge/#what-muster-posts">Connect a messenger through a bridge</a>.</p>
 <p><img alt="The Bridge tab of the preview: the layout as JSON beside the CommonMark body, whose length is shown against the limit that the bridge sets itself" class="screenshot" src="../../assets/screenshots/configure/messages-and-templates/10-preview-bridge.png" /></p>
 </dd>
 </dl>
-<p>A message longer than its messenger allows — 4,096 characters in Telegram, 3,000 in a Slack section, 16,383 in
-Mattermost — loses its description first, then its Alerts, then its summary, then its key labels; the title, the
-status, the fields, the footer, the buttons and the link to Muster always stay. Through a bridge, the limit is the
+<p>In the earlier layout, a message longer than its messenger allows — 4,096 characters in Telegram, 3,000 in
+a Slack section, 16,383 in Mattermost — loses its description first, then its Alerts, then its summary,
+then its key labels. The title, the status, the fields, the footer, the buttons and the link to Muster stay.
+Through a bridge, the limit is the
 longest <code>body</code> that the bridge declares, and the same parts go first. The <code>layout</code> that a bridge receives loses the same
-parts as its <code>body</code>.</p>
-<p>A Route's own templates replace only part of this. A <strong>Root message</strong> template replaces items 3 to 5, the summary and
-the description, the key labels and the Alerts; an <strong>Alert line</strong> template replaces the value of the label that tells
-the Alerts apart on each line of item 5; the Fallback template, which shows when a template fails, lists every label
-instead of items 3 to 5. The title, the fields, the notices, the footer, the buttons and the links stay Muster's in
-every case, and so does the length rule above. A message with a template of its own, or with the Fallback template, has
-no <code>layout</code> through a bridge, since part of its content exists only in the <code>body</code>: the preview's Bridge tab says so.</p>
+parts as its <code>body</code>. With a <a href="../message-profiles/#change-one-part-of-a-message">Message profile</a>, the
+priority of each optional block determines what Muster removes first.</p>
+<p>In the earlier layout a <strong>Root message</strong> template replaces items 3 to 5, the summary and description,
+the key labels and the Alerts. An <strong>Alert line</strong> template replaces the distinguishing label value on
+each line of item 5. Muster supplies the title, fields, notices, footer, buttons and links. A bridge
+receives the complete <code>body</code>. The earlier <code>layout</code> is omitted when it cannot represent the template's
+output. The Bridge tab of the preview shows which representation is available.</p>
 <h2 id="labels-in-the-message">Labels in the message<a class="headerlink" href="#labels-in-the-message" title="Permanent link">&para;</a></h2>
+<p>The following controls apply to Compact's Route labels and the earlier layout. Detailed has separate
+Group Labels and Common Labels. Select the appropriate block in the
+<a href="../message-profiles/#change-one-part-of-a-message">profile editor</a> to change just one of them.</p>
 <p>"Labels in the message" (<code>route.message_labels</code>) chooses the labels of item 4. Choose them in <strong>Routes → a Route →
 Message → Labels in the message</strong>: the labels are chips that you remove with their ×, and <strong>+ label</strong> offers the labels
 <strong>From recent Alert Groups of the Route</strong>, each with an example value, and takes any other name you type. <strong>Reset to
@@ -3693,11 +3764,12 @@ list of its own. The preview under the Root message shows the labels saved on th
 differ, and not at all when no Alert has it. The Route suggests labels from its recent Alert Groups, each with an
 example value (<code>listRouteLabelSuggestions</code>). A change of the list, or of the Group key while the list is the default,
 edits the open Root messages of the Route, Quietly, to show the new labels.</p>
-<p>The open Root messages also follow the other settings that they show: a change of the Route's language, its Snooze
+<p>For the <a href="../message-profiles/#open-alert-groups">earlier configuration operations</a>, a change of the Route's language, its Snooze
 durations, or its Root message or line template edits the open Root messages of the Route once, Quietly; a change of the
 <a href="../organization/">severity label, the Team label, the Instance labels, the time zone, the start of the working day or the first day of
-the week</a>, or of a <a href="#links">Link rule or a Lookup table</a>, edits every open Root message once, Quietly;
-a rename of a Team edits those of the open Alert Groups that have the Team; and a new display name of a User or of a
+the week</a>, or of a <a href="#links">Link rule or a Lookup table</a>, re-evaluates the affected content.
+Only the Link rule IDs selected at creation apply to an existing Alert Group. A changed message gets a Quiet edit.</p>
+<p>A rename of a Team edits those of the open Alert Groups that have the Team; and a new display name of a User or of a
 Service account, or a new, changed or removed <a href="../../messengers/account-links/">Account link</a> of a User, edits those
 whose footer names them, as the Owner or as who snoozed the Alert Group, so that the footer shows the new name or
 mentions them by the new link. Moving a Mattermost, Slack or Bridge Destination to another Connection edits, once and
@@ -3710,6 +3782,9 @@ such as a message another Connection published, makes the Destination <a href=".
 happen at an edit after any move; a move only brings them forward to its own edit, and only for the Root messages whose
 footer reads otherwise.</p>
 <h2 id="message-layout">Edit the layout of a Route's message<a class="headerlink" href="#message-layout" title="Permanent link">&para;</a></h2>
+<p>This is the earlier four-block editor. Use <strong>Open Message profile for this Route</strong> for channel-specific
+settings and for repeated blocks. When a switch would change more than one block, the old API
+<a href="../message-profiles/#when-an-old-api-write-is-ambiguous">refuses the change</a> and points to the field.</p>
 <p>The <strong>message layout</strong> of a Route chooses what the Root messages of the Route show and in which order, for every
 Destination of the Route: which fields, whether the summary, the description, the key labels, the Alert list and the
 other links show, and the order of the blocks between the title and the notices. An Admin edits it under <strong>Routes → a
@@ -3742,7 +3817,7 @@ edit here, in place.</dd>
 <p>The switch <strong>Other links</strong> shows or hides the runbook, the dashboard, the source and the links of
 <a href="#links">Link rules</a> in the line of links, after "Open in Muster". A block that is switched off keeps its place in the
 order, so that switching it on puts it back where it was.</p>
-<p><strong>Reset to default</strong> makes the Route follow Muster's default layout again, which later releases may improve; a Route that
+<p><strong>Reset to default</strong> returns the layout to inheritance from its current source. A Route that
 should keep its layout exactly as it is today needs it saved as its own. "Labels in the message" keep their own
 setting and their own reset. Muster keeps no earlier versions of a layout: until you apply it, the editor's draft can be
 dropped, and afterwards the <a href="../organization/#audit-log">Audit log</a> shows the layout before the change, which you set
@@ -3780,9 +3855,10 @@ description, the key labels and the Alert list as one body that the template ren
   <strong>Open the template</strong> to its editor;</li>
 <li>the body takes the place of the first of the Text, Key labels and Alert list blocks in the layout's order;</li>
 <li>the fields, their order and the other links still follow the layout, and a line template still renders each listed
-  Alert as before;</li>
-<li>the Fallback template, which shows when a template fails, keeps every label and ignores the layout.</li>
+  Alert as before.</li>
 </ul>
+<p>If the Root message template fails after <a href="../message-profiles/#upgrade-from-025">activation</a>, Muster uses
+the Alert Group's pinned profile for that render. See <a href="#template-failures">Template failures</a>.</p>
 <p><strong>Remove the template</strong> removes the Route's Root message template in the same save as the layout, with one Audit log
 row; <strong>Keep the template</strong> undoes the choice before you apply. A template you start from the template editor starts from
 the built-in source, as always.</p>
@@ -3790,7 +3866,7 @@ the built-in source, as always.</p>
 <p>Applying or resetting a layout edits the open Root messages of the Route once, Quietly and as edits, like a change of
 the labels: a message that the change does not alter is not edited, several saves before the edits run make one set of
 edits, each edit goes through the Destination's limiter, and nothing is sent anew and nobody is mentioned. A layout
-never changes Thread replies, Storm summaries or whom a Loud message mentions.</p>
+does not rewrite earlier Thread replies or change Storm summaries or whom a Loud message mentions.</p>
 <h3 id="preview-on-real-alert-groups">Preview on real Alert Groups<a class="headerlink" href="#preview-on-real-alert-groups" title="Permanent link">&para;</a></h3>
 <p>The right side renders the unsaved layout, through the same path as the messages Muster sends, against an Alert Group
 that arrived, with its current status, Alerts, people, notices and links, and with the escapes of each messenger.
@@ -3829,13 +3905,15 @@ offered.</dd>
 <p>A bridge that renders <code>layout</code> natively follows the same order: see
 <a href="../../messengers/write-a-bridge/#render-the-structured-layout">Render the structured layout</a>.</p>
 <h2 id="what-you-can-change-and-what-you-cannot">What you can change, and what you cannot<a class="headerlink" href="#what-you-can-change-and-what-you-cannot" title="Permanent link">&para;</a></h2>
+<p>A Route keeps these templates when its Message profile changes. To compare a replacement and retire
+a template separately, see <a href="../message-profiles/#keep-a-route-template">Keep a Route template</a>.</p>
 <p>A Route has three templates, under <strong>Routes → a Route → Message</strong>. Each is <strong>Built-in</strong> or <strong>Custom</strong>.</p>
 <dl>
 <dt><strong>Root message</strong></dt>
 <dd>The body of the message: items 3 to 5 of <a href="#the-default-message">the default message</a>, the summary, the
 description, the key labels and the Alerts. The title with the status, the fields, the notices, the footer, the
 buttons and the links always come from Muster, so no template can lose the buttons or the link to the Alert Group.
-When a template fails, the Fallback template shows every label of the Alert Group and of each Alert instead.</dd>
+See <a href="#template-failures">Template failures</a> for what happens if the template cannot render.</dd>
 <dt><strong>Alert line</strong></dt>
 <dd>The line of each listed Alert, which then stands on a line of its own instead of the value of the label that tells
 the Alerts apart. It is also called the <strong>Line template</strong>.</dd>
@@ -3919,15 +3997,21 @@ label notifies nobody. Links in messages are <code>http</code> or <code>https</c
 </code></pre></div>
 <p>Check both in the preview with a sample that has Alerts before you save.</p>
 </div>
-<p>If a template that was saved fails later, on data it did not expect, Muster does not drop the message. It renders the
-<strong>Fallback template</strong> instead, which shows every label under Muster's heading, footer and buttons. The Route shows
-<strong>Template error</strong> with the time and the error, the Timeline records that the fallback was used, and the Internal alert
-<code>MusterTemplateError</code> fires until the template renders again; see its
-<a href="../../operations/runbooks/MusterTemplateError/">runbook</a>. <strong>Organization → System status</strong> lists the template errors.</p>
-<p>A long message that a template or the Fallback template renders is shortened to the limit of the messenger by cutting the list of Alerts first, then the label sections.
-It always keeps the title, status, footer, buttons and the link. The list shows up to 10 lines of Alerts
-(<code>message.alerts_listed</code>); above that it shows the distinct values of each label that differs, and "Full list in
-Muster".</p>
+<h3 id="template-failures">Template failures<a class="headerlink" href="#template-failures" title="Permanent link">&para;</a></h3>
+<p><strong>After Message profile activation</strong>, the same rules apply to new Alert Groups and those created before
+the upgrade. If a Route's Root message template fails, Muster renders the Alert Group's
+<a href="../message-profiles/#open-alert-groups">Pinned presentation</a> using its profile, then uses the minimum
+message if necessary. A failure on one Alert line replaces just that line. The other Alerts keep their
+successfully rendered lines. Neither failure switches the message to a list of every label.</p>
+<p><strong>Before activation</strong>, a failed Route template can bring up the <strong>Fallback template</strong>, which lists
+the labels under Muster's heading, footer and buttons. To shorten a long message from a template,
+Muster cuts the Alert list first, then the label sections. The title, status, footer, buttons and link
+stay. The list shows up to 10 lines of Alerts (<code>message.alerts_listed</code>). Above that it shows the
+distinct values of each label that differs and "Full list in Muster".</p>
+<p>The Route shows <strong>Template error</strong> with the time and the error. The Timeline records that the fallback
+was used. <strong>Organization → System status</strong> lists the template errors. The Internal alert
+<code>MusterTemplateError</code> stays active until the last failing part renders successfully or leaves use.
+See its <a href="../../operations/runbooks/MusterTemplateError/">runbook</a>.</p>
 <h2 id="whom-a-message-mentions">Whom a message mentions<a class="headerlink" href="#whom-a-message-mentions" title="Permanent link">&para;</a></h2>
 <p>Each Destination has a list of Mention entries, each a target and the Loud events it applies to; its <strong>Mentions</strong>
 section edits them. <a href="../../concepts/mentions/">Whom a message mentions</a> describes every entry, what each Destination
@@ -4010,8 +4094,10 @@ Lookup tables comes at most 50 to a page (<code>lookup_table.page_max</code>), s
 <p>Lifecycle events that are Thread replies, such as a Takeover or a Reopen, are sent at once. Only new Alerts are
 batched, by the Route's <strong>Thread batching window</strong> (<strong>Routes → a Route → Delivery</strong>, <code>route.thread_batching_window</code>, 60
 seconds by default): the first new Alert is sent at once and opens the window, and the new Alerts that arrive within it
-are sent as one reply when it closes. After a quiet period longer than the window, the next one is again immediate. A
-reply lists the first 10 new Alerts and then "…and K more" (<code>delivery.thread_alerts_listed</code>).</p>
+are sent as one reply when it closes. After a quiet period longer than the window, the next one is again immediate. The earlier
+reply lists the first 10 new Alerts and then "…and K more" (<code>delivery.thread_alerts_listed</code>).
+A <a href="../message-profiles/#change-one-part-of-a-message">Message profile</a> inherits the Root message's Alert
+style for replies unless you override it in the Thread settings.</p>
 
 
 

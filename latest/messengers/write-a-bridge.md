@@ -334,6 +334,8 @@ PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
 SKIP direct_message_page: the bridge does not offer direct_messages.pages
+SKIP structured_blocks: the bridge does not offer structured_blocks
+SKIP edit_thread_reply: the bridge does not offer edit_thread_replies
 PASS delete
 PASS poll
 SKIP press: --no-interactive
@@ -915,9 +917,10 @@ Content-Type: application/json
 }
 ```
 
-`message_id` of the answer is the reply; a press on its buttons names it. A Thread that no longer exists, or a message
-that was deleted, is `gone`. A reply may carry buttons, such as "Still on it" on a Reminder, when the bridge declares
-`buttons`.
+`message_id` of the answer identifies the reply. A press on its buttons names it. A Thread that no longer
+exists, or a message that was deleted, is `gone`. A reply may carry buttons, such as "Still on it" on a
+Reminder, when the bridge declares `buttons`. A reply can also carry [ordered blocks](#render-the-structured-layout).
+Use the returned `message_id` and `thread_ref` when [editing that reply](#editing-a-thread-reply).
 
 ### Events and `answerEvent`
 
@@ -1076,9 +1079,9 @@ says, so an event sent just after a feature was switched on is not lost.
 
 ## Rendering the envelope
 
-Muster sends a JSON envelope: the `status`, `color` and `emoji`, the `title`, the `link`, the `body` and the `buttons`, and
-for a Root message and a test message also the `layout`, the same content as structured data (see
-[Render the structured layout](#render-the-structured-layout)). **The bridge renders it in its messenger's markup.**
+For a Root message or test, Muster sends `status`, `color`, `emoji`, `title`, `link`, `body` and `buttons`.
+An optional [structured layout](#render-the-structured-layout) can accompany the complete body.
+**The bridge renders it in its messenger's markup.**
 Muster never writes a messenger's markup for a bridge.
 
 **The body is CommonMark 0.31 with one extension, strikethrough** (`~~text~~`) as GitHub Flavored Markdown writes it.
@@ -1106,8 +1109,10 @@ the first line of its body, which keeps the whole Mentions that fit half of `lim
 [Whom a message mentions](../concepts/mentions.md#what-each-messenger-supports). The `external_id` is the account's id
 in the messenger as the bridge reported it when the account was linked.
 
-**Colours and emoji.** `color` is `#rrggbb` in lower case, for messengers that colour messages. `emoji` is the status
-as an emoji, for messengers that do not: 🔴 firing, 🟠 acknowledged, ⚪ snoozed, 🟢 resolved, ⛈ storm.
+**Colours and emoji.** Use the supplied `color` and `emoji` for the status. The Organization can change
+both. Show the emoji once and link the plain `title` as supplied. It can contain a custom heading.
+With ordered blocks, `layout.show_number` and `layout.show_status_word` describe the composed heading.
+Appending a number or status word can reveal a value the author hid.
 
 **Loud and Quiet.** `notify: true` is a **Loud** message: it should notify people as the messenger's new messages do,
 and it carries the `mentions` of the envelope. `notify: false` is **Quiet**: with `quiet_messages` declared, send it
@@ -1129,18 +1134,58 @@ body exceeds `max_body_length` is `invalid`.
 
 ### Render the structured layout
 
-A Root message and a test message carry their content twice: as CommonMark in `body`, and as plain-text data in
-`layout`, beside it. **A bridge renders either `body` or `layout`, never both.** A bridge that ignores `layout` works as
-before. One that renders it has no CommonMark to parse and no `#N` that its messenger turns into a hashtag, and decides
-for itself how its messenger shows a field, a label or a person.
+Use one representation per message. A body-only bridge can keep rendering CommonMark. A bridge that uses
+the old four-block layout can still get it where it faithfully describes the message. For example, two
+independent Labels blocks in [Detailed](../configure/message-profiles.md#choose-a-starting-point) cannot
+be collapsed into the old list. The layout can be absent on earlier senders, Storm summaries and messages
+with custom templates. Always support the complete `body`.
 
-**Render `body` whenever `layout` is absent.** Muster sends no `layout` for a Storm summary or a Thread reply, for a Root
-message whose Route has its own Root message template or line template, for the Fallback template that shows when a
-template fails, and, of course, in a request from a version of Muster that has none. Those messages hold content that
-only `body` has. The Routes' own templates are described in
-[Messages and templates](../configure/messages-and-templates.md#what-you-can-change-and-what-you-cannot).
+Advertise optional capabilities independently under `capabilities` in `GET /v1/info`. An omitted flag
+is false. Support for deleting a message is a separate choice.
 
-What `layout` has, in the order a message shows it:
+| Ordered blocks | Reply edits | What to accept |
+|---|---|---|
+| Off | Off | Body and an optional compatible layout on a Root, body on a reply |
+| On | Off | Also `layout.blocks` on a Root or reply |
+| Off | On | Also a reply edit with its body |
+| On | On | Ordered blocks on both, including reply edits |
+
+Set `structured_blocks` only if you can handle the following rules.
+
+1. Validate the required envelope separately. Malformed required fields are errors. Isolate the optional
+   layout and check the entire array before displaying any part of it. A layout can contain just blocks
+   or also the earlier fields. A Thread layout has no Root heading. A
+   [Page by direct message](#pages-by-direct-message) keeps its own schema.
+2. For a valid array, keep the given order and use the stable `id` for each occurrence. Repeated kinds
+   can carry different origins, values and links. Escape plain fields for your messenger, preserve resolved
+   rows and their `resolved_emoji` and keep links beside the Alert they belong to. Render buttons once.
+   Only a Mention marker with a matching entry in `mentions` can trigger a Mention.
+3. For an unfamiliar `kind` or `format`, display that block's CommonMark `fallback` at its position and
+   continue with its neighbours. If a block is damaged, an ID repeats, or a fallback is missing or blank,
+   discard the entire optional layout and render the complete `body` once. Do the same when the layout is absent.
+
+With SDKs that support these capabilities, set `Capabilities.StructuredBlocks` in Go and use
+`bridge.RenderBlocks`. Return `false` for an unfamiliar block. In Python set `structured_blocks=True` and
+use `render_blocks`, returning `None` from your callback for an unfamiliar block. Existing Messenger
+implementations can keep both flags off. The complete escaped UTF-8 JSON request for a post, edit, reply
+or reply edit can occupy up to 4,194,304 bytes, including the layout. The body has the separate
+`limits.max_body_length` limit. A plain Root title can occupy up to 512 Unicode code points.
+
+#### Editing a Thread reply
+
+Set `edit_thread_replies` only with the optional `ThreadReplyEditor` handler in Go or Python.
+For `PATCH /v1/thread-replies/{reply_id}` (`editThreadReply`), use the exact ID returned by
+`replyInThread`. Check the original bot, channel, parent `message_id` and `thread_ref` before replacing
+the reply's content. An edit is Quiet with no Mentions. An empty list removes the buttons. Repeating
+the same edit succeeds. If the capability is withdrawn, edits stop.
+
+For a deleted reply or lost Thread, return the problem class `gone`. For an expired edit window,
+include `reason` equal to `edit_window_closed`. This ends the edit. Never post a replacement
+automatically. An HTTP 404 alone does not establish `gone`. Root edits and `deleteMessage` are independent.
+
+#### Fields of the earlier layout
+
+Use these fields only when the earlier representation is present.
 
 `number` and `title`
 :   The Alert Group's number alone, such as `1287`, and its title without it. `#1287` written in text becomes a hashtag
@@ -1207,9 +1252,8 @@ one rule that decides whether the bridge is safe: escape every value you write. 
 text: do not escape it like text, but give it to your messenger as a link, and let your messenger refuse what it cannot
 open.
 
-**When Muster shortens the `body`** to `limits.max_body_length`, it shortens `layout` the same way: the description
-first, then the Alerts, the summary and the labels, while the title, the status, the fields, the people and the links
-stay. A bridge that has to cut more cuts in the same order.
+**When Muster shortens the `body`**, the layout describes the same visible content. Preserve the heading,
+status, link and required actions if your messenger needs a further cut.
 
 **A `layout` that does not match the protocol** is no reason to refuse the message, and an `order` that does not match
 it — a block other than the four, one twice, or fewer or more than four — makes the whole `layout` one that does not.
@@ -1222,7 +1266,7 @@ warning with the place and the reason, never the content. A bridge without a lib
 
 An Admin chooses the order of the blocks of a Route's message in
 [the message layout editor](../configure/messages-and-templates.md#message-layout), and `order` carries it. Muster sends
-`order` with every `layout`, in Muster's default order `fields`, `text`, `labels`, `alerts` when the Route has no layout
+`order` with the earlier representation, in Muster's default order `fields`, `text`, `labels`, `alerts` when the Route has no layout
 of its own:
 
 ```json
@@ -1249,7 +1293,9 @@ field.
 
 ### Examples
 
-The examples below render the message for Parley, the fictional messenger of [Start with a library](#start-with-a-library).
+Keep `structured_blocks` off for a renderer that supports only the earlier four-block layout.
+
+The examples below render that layout for Parley, the fictional messenger of [Start with a library](#start-with-a-library).
 Parley reads `*bold*`, `~strikethrough~`, `` `code` `` and `<@id>` mentions, so a hashtag `#42` and the other
 characters it reads are escaped. They lay the movable blocks out by `order`, and print the same lines for the same
 message; for the default order they are:
@@ -2594,7 +2640,8 @@ chat. It skips this step when the bot cannot start a chat.
 Flags may come before or after the URL. The check prints one line per step as it ends: `PASS <step>`,
 `FAIL <step>: <reason>` or `SKIP <step>: <why>`. The steps run in this order: `info`, `channel_check`, `post`,
 `replayed_key`, `buttons`, `edit`, `thread_reply`, `thread_ref`, `forbidden_channel`, `user_lookup`, `direct_message`,
-`direct_message_page`, `delete`, `poll`, `press`, `push`, `answer`, `notification` and `notification_acknowledged`. A failed `info` ends the
+`direct_message_page`, `structured_blocks`, `edit_thread_reply`, `delete`, `poll`, `press`, `push`, `answer`,
+`notification` and `notification_acknowledged`. A failed `info` ends the
 run; after it, `ROLES <role>…` names the roles the bridge declares, and the steps of a role it lacks are skipped: from
 `channel_check` to `delete`, `press` and `push` are the role `messenger`'s, `notification` and
 `notification_acknowledged` the role `gateway`'s. `replayed_key` posts the same request again with its
@@ -2602,8 +2649,12 @@ run; after it, `ROLES <role>…` names the roles the bridge declares, and the st
 `--contact`, with 64 bytes of action data, and the same request again, which must answer `replayed`;
 `notification_acknowledged` waits for you to acknowledge it and answers the event.
 
-For example, the check against the [example chat](#the-example-bridge) with `--handle alice` and
-`--no-interactive` skips the Page step.
+With ordered blocks, `muster bridge check` sends two Labels blocks around an unfamiliar kind. Check
+that its fallback appears between them. With reply edits, check that the original reply changed in
+its Thread. The checker refreshes capabilities before these operations.
+
+For example, with a checker that supports these steps, the [example chat](#the-example-bridge) at
+`v0.1.2` with `--handle alice` and `--no-interactive` skips the Page, ordered block and reply edit steps.
 
 ```text
 PASS info
@@ -2619,6 +2670,8 @@ PASS forbidden_channel
 PASS user_lookup
 PASS direct_message
 SKIP direct_message_page: the bridge does not offer direct_messages.pages
+SKIP structured_blocks: the bridge does not offer structured_blocks
+SKIP edit_thread_reply: the bridge does not offer edit_thread_replies
 PASS delete
 PASS poll
 SKIP press: --no-interactive

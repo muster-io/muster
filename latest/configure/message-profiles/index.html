@@ -1,0 +1,3904 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Alert grouping and on-call after Alertmanager">
+      
+      
+      
+        <link rel="canonical" href="https://muster-io.github.io/muster/configure/message-profiles/">
+      
+      
+      
+        <link rel="prev" href="../../install/versions/">
+      
+      
+        <link rel="next" href="../messages-and-templates/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../brand/muster-mark-tile.svg">
+      <meta name="generator" content="zensical-0.0.73">
+    
+    
+      
+        <title>Message profiles - Muster</title>
+      
+    
+    
+      
+        
+      
+      <link rel="stylesheet" href="../../assets/stylesheets/modern/main.4ab2de0c.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/screenshots.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_scope.pathname.endsWith("/")||(__md_scope=new URL(__md_scope.pathname+"/",location)),__md_hash=e=>[...e].reduce(((e,t)=>(e<<5)-e+t.charCodeAt(0)),0),__md_get=(e,t=localStorage,_=__md_scope)=>JSON.parse(t.getItem(_.pathname+"."+e)),__md_set=(e,t,_=localStorage,a=__md_scope)=>{try{_.setItem(a.pathname+"."+e,JSON.stringify(t))}catch(e){}},document.documentElement.setAttribute("data-platform",navigator.platform)</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer" aria-hidden="true"></label>
+    <div data-md-component="skip">
+      <a href="#__skip" class="md-skip">
+        Skip to content
+      </a>
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Muster" class="md-header__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-menu" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h16"/></svg>
+      <span class="md-visually-hidden">Navigation</span>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Muster
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Message profiles
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></svg>
+          <span class="md-visually-hidden">Search</span>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog" aria-label="Search">
+  <button type="button" class="md-search__button">
+    Search
+  </button>
+</div>
+      
+    
+    <div class="md-header__source">
+      
+        <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+      
+    </div>
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Muster" class="md-nav__button md-logo" aria-label="Muster" data-md-component="logo">
+      
+  <img src="../../brand/muster-mark.svg" alt="Muster">
+
+    </a>
+    Muster
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/muster-io/muster" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2026 Fonticons, Inc.--><path fill="currentColor" d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    muster-io/muster
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Home
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quick-start/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Quick start
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../first-alert/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  First alert in a messenger
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_4">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Install
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/helm/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Install with Helm
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/database/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The database
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../install/versions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Requirements and tested versions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Configure
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+            <label class="md-nav__title" for="__nav_5">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Configure
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Message profiles
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="././" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Message profiles
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#choose-a-starting-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Choose a starting point
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-from-025" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Upgrade from 0.2.5
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#make-detailed-the-default" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Make Detailed the default
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Make Detailed the default">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-result-with-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Verify the result with Alerts
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#change-one-part-of-a-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Change one part of a message
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Change one part of a message">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#keep-a-route-template" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keep a Route template
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#open-alert-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Open Alert Groups
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Open Alert Groups">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-an-old-api-write-is-ambiguous" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        When an old API write is ambiguous
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bridges" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bridges
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#terraform-and-opentofu" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Terraform and OpenTofu
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../messages-and-templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messages and templates
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../organization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Organization settings
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../api-tokens/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API tokens and automation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Integrations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_6">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Integrations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/alertmanager/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Alertmanager
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/grafana/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Grafana
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../integrations/heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../messengers/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Messengers
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_7" id="__nav_7_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_7">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Messengers
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/mattermost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Mattermost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Telegram
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/telegram-restricted-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Telegram in restricted networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/slack/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect Slack
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/proxies/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Proxies
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Connect a messenger through a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/write-a-bridge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Write a bridge
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/notification-gateways/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification gateways
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../messengers/account-links/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Link your messenger accounts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhooks
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_8">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Outgoing webhooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: events mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/templates/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing webhook: template mode
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../outgoing-webhooks/recipes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Recipes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../sign-in/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_9" id="__nav_9_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Sign-in
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-keycloak/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with Keycloak
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/oidc-gitlab/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Sign-in with GitLab
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/totp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  TOTP
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sign-in/closed-networks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Closed networks
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Concepts
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_10">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Concepts
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/alert-groups/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Alert Groups
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/routes-and-group-keys/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routes and Group keys
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/snapshot-semantics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Snapshot semantics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/loud-and-quiet/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Loud and Quiet
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/statuses-and-commands/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Statuses and commands
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/attach-and-detach/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Attach and Detach
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/broken-destinations/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Broken Destinations
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/testing-a-destination/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Testing a Destination
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/routing-to-teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Routing to Teams
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/how-an-alert-reaches-people/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  How an alert reaches people
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/what-critical-changes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  What critical changes
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/schedules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Schedules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/notification-rules/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Notification rules
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/escalation-chains/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Escalation chains
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/maintenance-windows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Maintenance windows
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/mentions/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Whom a message mentions
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Operations
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Operations
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/backup-and-restore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Backup and restore
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/upgrades/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Upgrades
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/key-rotation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Key rotation
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/high-availability/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  High availability
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/monitoring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Monitoring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/outgoing-heartbeat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Outgoing heartbeat
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  The command line
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/request-log/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Request log
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_11_9" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../operations/runbooks/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Runbooks
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_11_9" id="__nav_11_9_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_11_9_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_11_9">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Runbooks
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDown/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDown
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNoLeader/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNoLeader
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryFailing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryFailing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDestinationBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDestinationBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterHeartbeatLost/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterHeartbeatLost
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterNotificationGatewayBroken/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterNotificationGatewayBroken
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliverySlow/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliverySlow
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterDeliveryQueueGrowing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterDeliveryQueueGrowing
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestBacklog/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestBacklog
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestRejected/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestRejected
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterIngestSnapshotFailed/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterIngestSnapshotFailed
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterTemplateError/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterTemplateError
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterClockSkew/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterClockSkew
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterLoginFailures/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterLoginFailures
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterScheduleGap/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterScheduleGap
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterSnapshotTruncated/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterSnapshotTruncated
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../operations/runbooks/MusterOIDCSecretExpiring/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  MusterOIDCSecretExpiring
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_12" >
+        
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../reference/" class="md-nav__link ">
+              
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Reference
+
+    
+  </span>
+  
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_12" id="__nav_12_label" tabindex="">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        
+          <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_12_label" aria-expanded="false">
+            <label class="md-nav__title" for="__nav_12">
+              <span class="md-nav__icon md-icon"></span>
+              
+  
+  Reference
+
+            </label>
+            <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Metrics
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/log-events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Log events
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/internal-alerts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Internal alerts
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/environment/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Environment variables
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/chart-values/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Chart values
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  API
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/bridge-protocol/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Bridge protocol
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+            </ul>
+          </nav>
+        
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  
+                    
+                    
+                    
+                      
+                    
+                    
+                      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+                      <div class="md-sidebar-button__wrapper">
+                        <label class="md-sidebar-button" for="__toc"></label>
+                      </div>
+                    
+                  
+                  <div class="md-sidebar__inner">
+                    
+
+
+<nav class="md-nav md-nav--secondary" aria-label="On this page">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      On this page
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#choose-a-starting-point" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Choose a starting point
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#upgrade-from-025" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Upgrade from 0.2.5
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#make-detailed-the-default" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Make Detailed the default
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Make Detailed the default">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#verify-the-result-with-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Verify the result with Alerts
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#change-one-part-of-a-message" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Change one part of a message
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Change one part of a message">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#keep-a-route-template" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Keep a Route template
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#open-alert-groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Open Alert Groups
+      </span>
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Open Alert Groups">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#when-an-old-api-write-is-ambiguous" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        When an old API write is ambiguous
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#bridges" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Bridges
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#terraform-and-opentofu" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Terraform and OpenTofu
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                <a id="__skip" tabindex="-1"></a>
+                
+                  
+
+  
+  
+
+
+<h1 id="message-profiles">Message profiles<a class="headerlink" href="#message-profiles" title="Permanent link">&para;</a></h1>
+<p>A <strong>Message profile</strong> controls the Root message and Thread replies in Mattermost, Slack, Telegram and through
+a Bridge. Choose one for the Organization and keep exceptions on individual Routes, including the Default route.
+A <a href="../../concepts/routes-and-group-keys/#route-profiles">Route profile</a> such as Paging controls routing behaviour
+separately.</p>
+<p><strong>Changing the default affects new Alert Groups.</strong> Each Alert Group keeps the presentation it received when
+Muster created it. To check a change, use a new <a href="../../concepts/routes-and-group-keys/#group-keys">Group key</a>
+value. Another Alert in the same Alert Group will use its existing presentation.</p>
+<h2 id="choose-a-starting-point">Choose a starting point<a class="headerlink" href="#choose-a-starting-point" title="Permanent link">&para;</a></h2>
+<p>Open <strong>Organization → Message profiles</strong>. Admins, Responders and Viewers can inspect Compact and Detailed.
+Both are read-only. Select a name to see its Message blocks, who owns it and which Routes use it. An Admin
+can choose <strong>Copy</strong> to make an independent profile or <strong>Create profile</strong> to start with a Heading.</p>
+<p><img alt="The Message profiles catalogue with Compact as the Organization default and Detailed expanded to show its blocks" class="screenshot" src="../../assets/screenshots/configure/message-profiles/01-catalogue.png" /></p>
+<table>
+<thead>
+<tr>
+<th>What people see</th>
+<th>Compact</th>
+<th>Detailed</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Heading</td>
+<td>One status emoji and the linked number and title</td>
+<td>Same</td>
+</tr>
+<tr>
+<td>Summary and Description</td>
+<td>First available value of each</td>
+<td>First summary, shared description once or differences per Alert</td>
+</tr>
+<tr>
+<td>Time</td>
+<td>Start</td>
+<td>Start, plus end and elapsed time once resolved</td>
+</tr>
+<tr>
+<td>Labels</td>
+<td>The Route's selected labels in one line</td>
+<td>Group Labels and Common Labels separately, one pair per line</td>
+</tr>
+<tr>
+<td>Alerts</td>
+<td>Up to five values of one distinguishing label</td>
+<td>Up to ten Alerts with all differences, newest firing first</td>
+</tr>
+</tbody>
+</table>
+<p>Both start with the Summary in bold and extra annotations off. Resolved Alerts follow firing ones, most
+recently resolved first, with their lines struck through. Thread replies inherit the Alert style. The
+Destination supplies the applicable buttons. New messages omit the old status word, the separate Severity,
+Route and Teams fields and the duplicate link in the footer. The heading still opens the Alert Group.</p>
+<h2 id="upgrade-from-025">Upgrade from 0.2.5<a class="headerlink" href="#upgrade-from-025" title="Permanent link">&para;</a></h2>
+<p>For a rehearsal, use an isolated installation with test Destinations in Mattermost and through a Bridge.
+On 0.2.5, create these three Paging Routes with the Group key <code>alertname, batch_key</code>. Use the indicated
+<code>team</code> Matcher and the same Destinations on each.</p>
+<table>
+<thead>
+<tr>
+<th>Route</th>
+<th>Matcher</th>
+<th>Local presentation on 0.2.5</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>History</td>
+<td><code>team=history</code></td>
+<td>In <strong>Message layout</strong>, set the Alert list to 7 values. Select only <code>region</code> under <strong>Labels in the message</strong> and use the Alert line template below</td>
+</tr>
+<tr>
+<td>Operations</td>
+<td><code>team=fixed</code></td>
+<td>Leave the layout and labels at their defaults</td>
+</tr>
+<tr>
+<td>Queues</td>
+<td><code>team=follow</code></td>
+<td>Leave the layout and labels at their defaults</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>Broker {{ .Labels.instance }}
+</code></pre></div>
+<p>Send <a href="#verify-the-result-with-alerts">Alert A</a> to History and wait for its Root message in both
+Destinations. While A is still firing, send Alert B with the same Group key. Wait for the updated Root
+message and a Thread reply in each Destination. Leave both Alerts firing. On a live installation, you
+can instead observe a suitable open Alert Group and its existing configuration.</p>
+<ol>
+<li><strong>Before starting the first new binary or running migrations</strong>, take a <a href="../../operations/backup-and-restore/">database backup</a>
+   and retain the matching master keys and old binary. Follow the <a href="../../operations/upgrades/">upgrade instructions</a>.
+   Downgrades are unsupported. Recovery to the old version requires restoring that backup with its keys.
+   Writes since the backup are lost.</li>
+<li>Record an open Alert Group's number, linked heading, Root message and Thread addresses in each Destination.
+   Note the Route's language, templates, <strong>Labels in the message</strong> and <strong>Message layout</strong>. Keep an example with
+   explicit settings and one Route with no local changes.</li>
+<li>Complete the rollout on every replica. Muster copies existing presentations in batches, resumes interrupted
+   work and reconciles settings changed during the rollout. Normal delivery continues. The upgrade itself
+   sends and edits nothing. Leave the database and delivery queue intact.</li>
+<li>
+<p>Check <strong>Organization → System status</strong> for remaining old replicas. With an
+   <a href="../api-tokens/#call-the-api">API token</a> that has <code>system-status:read</code>, query a new replica.</p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsS<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="nv">$MUSTER</span><span class="s2">/api/v1/message-profile-upgrade"</span>
+</code></pre></div>
+<p>During <code>backfill</code>, <code>missing_presentations</code> counts Alert Groups still to copy and <code>dirty_sources</code> includes
+changes still to reconcile. <code>legacy_replicas</code>, <code>draining</code> and <code>legacy_leases</code> can keep activation waiting
+after copying finishes. A departing replica can still have work in flight. <strong>Wait for <code>phase</code> to be
+<code>active</code></strong> even when the counts are zero. Activation is automatic. If progress stops, check the rollout,
+replica health and logs. A new replica can return <code>501</code> for profile operations before activation.
+5. Reload the web UI. In <strong>Organization → Alert handling</strong>, check that <strong>Default Message profile</strong> is
+   <strong>Compact</strong>. Check the old message against the addresses you recorded. It should still show its previous
+   heading and content unless an Alert, Command or <a href="#open-alert-groups">applicable configuration edit</a>
+   intervened.</p>
+</li>
+</ol>
+<p><strong>Check automation after upgrading.</strong> All built-in Roles gain <code>message-profiles:read</code> and Admin also
+gains <code>message-profiles:write</code>. Service account tokens follow their Role automatically. Existing Personal
+access tokens gain neither Permission. A token must hold every Permission of a Role to assign it to
+a User or Service account. Even a script that never reads profiles can therefore get <code>422</code>
+<code>permission_not_held</code> at <code>/role</code>. If your script needs the new Permissions,
+<a href="../api-tokens/#create-a-personal-access-token">create a replacement token in the web UI</a>
+with only the Permissions it needs, switch the script to it, verify it works and revoke the old token.</p>
+<p>Every Route starts by inheriting Compact unless you choose otherwise. A saved layout keeps its fields,
+order, switches and limits, including choices that matched the old defaults. The old Text block maps to
+Summary and Description together. The list of labels remains independent, including an explicitly empty
+list. Language and existing templates stay in place. There is no need to open and save each Route.</p>
+<p><strong>Check existing Telegram templates.</strong> Muster now escapes URLs for Telegram HTML before the template runs.
+This includes <code>.GeneratorURL</code> on each Alert, <code>.ExternalURL</code> in a Root message and <code>.AlertGroup.URL</code> in
+both Root message and Alert line templates. If a template applies <code>| html</code> to one of these fields,
+<a href="../messages-and-templates/#edit-a-routes-message">preview the Telegram HTML</a> with a URL containing two
+query parameters. A second escape turns <code>&amp;amp;</code> into <code>&amp;amp;amp;</code> and can change the link target. Remove the
+extra <code>| html</code> from that field, for example <code>{{ .GeneratorURL }}</code> in an Alert line, and check that the
+link keeps both parameters before saving.</p>
+<h2 id="make-detailed-the-default">Make Detailed the default<a class="headerlink" href="#make-detailed-the-default" title="Permanent link">&para;</a></h2>
+<p>Use an Admin account. In the <a href="#upgrade-from-025">example above</a>, History already has a layout of its
+own. Operations and Queues start without local changes.</p>
+<ol>
+<li>Go to <strong>Routes → Operations → Assign Message profile</strong>. Under <strong>Message profile for this Route</strong>,
+   choose <strong>Compact</strong> explicitly. Review and select <strong>Confirm changes</strong>. Even though the default is Compact
+   now, this Route will keep it when you change the default. Leave Queues on <strong>Inherit the Organization default</strong>.</li>
+<li>
+<p>In <strong>Organization → Alert handling</strong>, choose <strong>Detailed</strong> as the <strong>Default Message profile</strong> and select
+   <strong>Save</strong>. Review the effects before confirming.</p>
+<ul>
+<li>Queues follows the new default.</li>
+<li>Operations keeps its explicit choice and local settings.</li>
+<li>History pins the previous default to preserve its local settings. Leave the reset option clear.
+  Resetting would discard the listed differences, including order and Thread settings.</li>
+</ul>
+<p><img alt="The change of default lists which Routes will follow Detailed and which will keep Compact" class="screenshot" src="../../assets/screenshots/configure/message-profiles/02-change-default.png" /></p>
+</li>
+<li>
+<p>Select <strong>Confirm changes</strong>. Under <strong>Status styles</strong>, try 🔥 for <strong>Emoji for Firing</strong> and <code>#c81320</code>
+   for <strong>Colour of Firing</strong>. Select <strong>Save</strong>, reload and check the values. Check that the existing Root
+   message has received no edit from either save.</p>
+</li>
+</ol>
+<p>The Organization can choose a built-in or an Organization-owned profile. A Team profile is available only
+on Routes owned by that Team. Before transferring or deleting a profile, review all affected Routes and
+supply any required replacements. A Team must give up even unused profiles before deletion. If another
+Admin changes a dependency, reload and review the new effects.</p>
+<h3 id="verify-the-result-with-alerts">Verify the result with Alerts<a class="headerlink" href="#verify-the-result-with-alerts" title="Permanent link">&para;</a></h3>
+<p>Send <code>alertname=RabbitMQUnroutableMessages</code> with <code>severity=warning</code> through your
+<a href="../../integrations/alertmanager/">Alertmanager Integration</a>. Add the four labels in each row to the
+corresponding Alert. Set <code>team</code> and <code>batch_key</code> both to <code>history</code> before upgrading. After changing the
+default, send a pair with both set to <code>fixed</code> and another with both set to <code>follow</code>. Each pair needs
+its own Group key so that the result shows which profile a <strong>new</strong> Alert Group receives.</p>
+<table>
+<thead>
+<tr>
+<th>Alert</th>
+<th>pod</th>
+<th>instance</th>
+<th>region</th>
+<th>cluster</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>workerA</td>
+<td>nodeA</td>
+<td>eastRegion</td>
+<td>westCluster</td>
+</tr>
+<tr>
+<td>B</td>
+<td>workerB</td>
+<td>nodeB</td>
+<td>eastRegion</td>
+<td>westCluster</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Operations</strong> gets a new Compact message with the new Firing style and a short list of identifiers.</li>
+<li><strong>Queues</strong> gets a new Detailed message. Follow its heading to check the Alert Group. In Mattermost and
+  the Bridge body, look for each shared region and cluster value once and both pod and instance values for
+  each Alert. Resolve B while A still fires. B's lines should now be struck through.</li>
+<li><strong>History</strong> keeps the earlier presentation. While both original Root messages are still editable,
+  send Alert C with the same labels as A on History, changing only <code>pod</code> to <code>workerC</code> and <code>instance</code> to
+  <code>nodeC</code>. Wait until both Root messages show <code>Broker nodeC</code> and each Thread has a new reply. Then
+  resolve C while A and B still fire. Check that both Root messages update again with the same IDs
+  and that replies stay in the original Threads.</li>
+</ul>
+<h2 id="change-one-part-of-a-message">Change one part of a message<a class="headerlink" href="#change-one-part-of-a-message" title="Permanent link">&para;</a></h2>
+<p>Choose <strong>Open profile</strong> in the catalogue. Select a block under <strong>Structure</strong> to see its <strong>Properties</strong>
+and highlight it in <strong>Preview</strong>, or select it in the preview. On a phone, switch panels to see the same
+selection. To change just one Route, open <strong>Routes → a Route → Message → Open Message profile for this Route</strong>.
+The Route editor saves local settings. Choosing a Route as a preview sample in the shared editor still
+saves to the shared profile.</p>
+<p><img alt="Detailed in the read-only profile editor with Structure, Properties and Preview side by side" class="screenshot" src="../../assets/screenshots/configure/message-profiles/03-editor.png" /></p>
+<p>Muster applies settings in this order. A later value takes precedence.</p>
+<ol>
+<li>The profile for all channels.</li>
+<li>The profile for one channel.</li>
+<li>The Route for all channels.</li>
+<li>The Route for one channel.</li>
+</ol>
+<p>For example, set an Alert limit of 10 on a copy of Detailed, 5 for Telegram, 20 on the Route and 7 on the
+Route's Telegram layer. Telegram shows up to 7 Alerts. <strong>Reset Alert limit</strong> on that last layer restores
+20. Reset the Route-wide limit too and Telegram uses 5. Turning a setting off, choosing an empty list or
+pinning the same value as the parent all keep an explicit choice. Reset the setting to follow the parent.</p>
+<p>Each Message block has a stable ID. Moving or renaming a block preserves it. A copy gets new IDs.
+Deleting a block can also remove settings and positions on dependent Routes. Compare them by ID before
+confirming. Returning a Route to inheritance or assigning a different profile clears its local presentation
+settings after confirmation. Its language, recipients and separate Route templates stay in place.</p>
+<ul>
+<li>Use <strong>Excluded labels</strong> in <a href="../organization/#alert-handling">Alert handling</a> for exact keys or patterns
+  such as <code>k8s.*</code>. A block can make exceptions. These display settings do not remove data from the API
+  or prevent templates from showing it.</li>
+<li>Change a Thread setting to override the inherited Alert style. <strong>Inherit all Thread settings</strong> resets
+  that layer. Earlier replies stay as sent.</li>
+<li>Preview each messenger you use. Check <strong>Rendering and shortening</strong> for content dropped to fit a single
+  message. The linked heading, current status and required actions take priority over optional detail.</li>
+</ul>
+<h3 id="keep-a-route-template">Keep a Route template<a class="headerlink" href="#keep-a-route-template" title="Permanent link">&para;</a></h3>
+<p>A working <a href="../messages-and-templates/#what-you-can-change-and-what-you-cannot">Route template</a> keeps control
+of its part of the message. A custom Root message can therefore hide changes to the body. A custom Alert
+line or Ack timeout notice also keeps precedence. To keep the template, leave it enabled.</p>
+<p>To move one, choose <strong>Transfer template</strong> in the Route's profile editor. Compare <strong>Current template</strong> and
+<strong>Proposed message</strong> on the same sample. Save local settings where offered or save an independent profile.
+If assigning a new profile, review and confirm its effects separately. Saving the new settings leaves the
+original template active. Only disable that specific Route template once the comparison looks right.
+Disabling it is a legacy edit and can change open Alert Groups.</p>
+<p>After activation, <a href="../messages-and-templates/#template-failures">template failures</a> follow the same rules
+even for Alert Groups created on 0.2.5. A failed Route Root message template falls back to the pinned
+profile, then to the minimum message if necessary. If one Alert line fails, Muster replaces only that line.</p>
+<h2 id="open-alert-groups">Open Alert Groups<a class="headerlink" href="#open-alert-groups" title="Permanent link">&para;</a></h2>
+<p>An Alert Group's <strong>Pinned presentation</strong> includes the effective blocks and Thread settings for every channel,
+templates, status styles, exclusions and selected Link rule IDs. It survives Reopen, republication and
+delivery to another Destination.
+Changing a profile, an assignment, the palette or exclusions affects future Alert Groups only.
+Real events still update the message with the Alert Group's own presentation.</p>
+<p><strong>Earlier configuration operations can update open Alert Groups.</strong> An accepted change to a Route's old
+labels, layout, language, Snooze durations, Root message or line template updates just the affected fields
+for Alert Groups open on that Route at save time. A reset takes its inherited value at that time. A later
+event sees the change even if the queued edits have yet to run. Edits are Quiet, respect edit windows
+and skip unchanged output. They leave earlier Thread replies alone.</p>
+<p>For example, change <strong>Labels in the message</strong> on History from <code>region</code> to <code>cluster</code>. On an open Alert Group
+with the earlier layout, <code>westCluster</code> replaces <code>eastRegion</code>. The heading, Alert line template and Root
+addresses stay the same. Other Routes keep their settings.</p>
+<p>Changes to the Organization's label names, Instance labels, time zone, workday or week start update the
+values that depend on them. A Team rename can update displayed names. A pinned list of Link rules uses
+the current definitions and Lookup tables for those IDs. Adding a new rule does not add its ID to an
+existing list. Muster always checks current permissions when someone acts.</p>
+<h3 id="when-an-old-api-write-is-ambiguous">When an old API write is ambiguous<a class="headerlink" href="#when-an-old-api-write-is-ambiguous" title="Permanent link">&para;</a></h3>
+<p>The old Route fields still work where each edited setting has a single meaning on the Route and in
+every affected Alert Group, including per-channel settings. Omitting either of
+<code>own_message_labels</code> and <code>own_message_layout</code> preserves that choice. Setting one to <code>false</code> resets just
+that choice and ignores its accompanying value. With <code>own_message_labels: true</code>, <code>message_labels: []</code>
+explicitly selects no labels.</p>
+<ol>
+<li>Read <code>GET /api/v1/routes/{route_id}</code> for Queues. Check that <code>message_layout.show_labels</code> is <code>true</code>.
+   Detailed has two Labels blocks, Group and Common.</li>
+<li>With that Route's <code>ETag</code> in <code>If-Match</code>, send the old Route input to <code>PUT /api/v1/routes/{route_id}</code>.
+   Omit <code>message_profile</code>, set <code>own_message_layout</code> to <code>true</code> and change only
+   <code>message_layout.show_labels</code> to <code>false</code>.</li>
+<li>Expect <code>422</code> with <code>errors[].code</code> equal to <code>ambiguous_message_profile_field</code> at
+   <code>/message_layout/show_labels</code>. The old switch cannot identify which block to hide. The Route, ETag,
+   Audit log and delivery queue are unchanged.</li>
+<li>
+<p>Open the Route's Message profile, select <strong>Common Labels</strong> by its block ID and turn that block off.
+   Keep <strong>Group Labels</strong> enabled. Preview, then save. For the API, read the effective profile's document
+   and find the <code>labels</code> block with <code>settings.source</code> equal to <code>common</code>. In the Route input, keep the
+   existing local settings and add a change for that ID. For a clean inheriting Route the relevant
+   fragment looks like this, with the actual block ID substituted.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"message_profile"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"route_override"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"changes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">        </span><span class="p">{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"MB000000000001"</span><span class="p">,</span><span class="w"> </span><span class="nt">"settings"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"enabled"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">]</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+</li>
+</ol>
+<p>Use a fresh Route ETag and omit the conflicting old change. This block edit affects <strong>new</strong> Alert Groups.
+For assignment changes, preview the operation at <code>POST /api/v1/message-profile-changes/preview</code>. Send the
+same change and returned confirmation to <code>POST /api/v1/message-profile-changes</code> with the preview's ETag
+in <code>If-Match</code>. After a conflict (<code>409</code>) or a stale version (<code>412</code>), read again and review a new preview.
+See the <a href="../../reference/api/">API reference</a>.</p>
+<h2 id="bridges">Bridges<a class="headerlink" href="#bridges" title="Permanent link">&para;</a></h2>
+<p>Every bridge can use the complete CommonMark <code>body</code>. Earlier bridges may also receive a compatible
+four-block layout for a Root message. A bridge that advertises <code>structured_blocks</code> can receive ordered
+blocks for Root messages and Thread replies. Thread editing is a separate capability. See
+<a href="../../messengers/bridge/#what-muster-posts">what Muster posts</a> and
+<a href="../../messengers/write-a-bridge/#render-the-structured-layout">how to render a layout</a>.</p>
+<h2 id="terraform-and-opentofu">Terraform and OpenTofu<a class="headerlink" href="#terraform-and-opentofu" title="Permanent link">&para;</a></h2>
+<p>The server upgrade and the UI steps work independently of the provider. Check the schema of the
+<a href="https://github.com/muster-io/terraform-provider-muster">provider</a> you have installed before adding profile
+attributes. Keep them omitted on earlier servers or while activation is pending. The provider's Service
+account needs <code>system-status:read</code> to check the upgrade status, <code>message-profiles:read</code> to read profiles
+and <code>routes:read</code> to see affected Routes. Check write access for every resource that will change.
+Selecting Link rules by ID also requires <code>link-rules:read</code>.</p>
+<p>With a provider that supports Message profiles, start with the existing singleton settings omitted.
+In a configured workspace, declare the resources you intend to manage.</p>
+<div class="highlight"><pre><span></span><code><span class="kr">resource</span><span class="w"> </span><span class="nc">"muster_organization"</span><span class="w"> </span><span class="nv">"this"</span><span class="w"> </span><span class="p">{}</span>
+<span class="kr">resource</span><span class="w"> </span><span class="nc">"muster_default_route"</span><span class="w"> </span><span class="nv">"this"</span><span class="w"> </span><span class="p">{}</span>
+
+<span class="kr">data</span><span class="w"> </span><span class="nc">"muster_message_profile_builtin"</span><span class="w"> </span><span class="nv">"compact"</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="na">system_key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"compact"</span>
+<span class="p">}</span>
+</code></pre></div>
+<p>If these resources are new to your state, import them before changing a choice or the Default route's
+owning Team. This applies even when the Route inherits its profile. Use <code>tofu</code> in place of <code>terraform</code>
+for OpenTofu.</p>
+<div class="highlight"><pre><span></span><code>terraform<span class="w"> </span>import<span class="w"> </span>muster_organization.this<span class="w"> </span>default
+terraform<span class="w"> </span>import<span class="w"> </span>muster_default_route.this<span class="w"> </span>default
+terraform<span class="w"> </span>plan<span class="w"> </span>-out<span class="o">=</span>review
+terraform<span class="w"> </span>apply<span class="w"> </span>review
+terraform<span class="w"> </span>plan
+</code></pre></div>
+<p>Review the plan before applying. Import reads the settings. The first apply sets <code>managed_by</code> to
+<code>terraform</code> with either CLI. The next plan should show no changes. Omitting the Organization's
+<code>default_message_profile_id</code> or the Route's <code>message_profile</code> keeps the server choice, including on adoption
+and after a UI edit. A UI edit shows a warning and retains the mark.</p>
+<p>To enforce Compact, add <code>message_profile = { profile_id = data.muster_message_profile_builtin.compact.id }</code>
+inside the Default route resource. Use <code>message_profile = { inherit = true }</code> to explicitly restore
+inheritance. Omitting both <code>inherit</code> and <code>profile_id</code> or setting both to null preserves the choice.
+Set local differences in a separate plan. Omitting a layer keeps it, while <code>route_override = {}</code> clears
+that layer. Manage custom profiles with <code>muster_message_profile</code>. Keep block IDs stable and retain the
+intended order.</p>
+<p>When turning on <code>own_message_labels</code>, make sure any explicit Labels block selections on the Route and
+its channels agree with <code>message_labels</code>. Turning it off resets those selections. Remove them from the
+configuration for that apply, then set any you want to keep in a separate plan. The Alerts block has
+its own independent selection.</p>
+<p>Review each proposed loss, replacement and change of ownership. Applying the saved plan confirms those
+effects. If a UI edit intervenes, the CLI can report that Muster changed or that the final plan differs
+at <code>.profile_change_id</code>. Discard that plan and review a new one. An explicit choice will correct drift.
+Destroying either singleton resource clears its management mark and keeps the server settings. Removing
+only the state entry leaves the mark in Muster.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-circle-arrow-up" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16 12-4-4-4 4M12 16V8"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright The Muster Authors
+    </div>
+  
+  
+    Made with
+    <a href="https://zensical.org/" target="_blank" rel="noopener">
+      Zensical
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog" role="status" aria-atomic="true">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      
+      
+        
+        
+      <script id="__config" type="application/json">{"annotate":null,"base":"../..","features":["navigation.sections","navigation.indexes","navigation.top","search.suggest","search.highlight","content.code.copy"],"redirect":null,"search":"../../assets/javascripts/workers/search.c47bb847.min.js","tags":null,"translations":{"clipboard.copied":"Copied to clipboard","clipboard.copy":"Copy to clipboard","clipboard.error":"Could not copy to clipboard","search.result.more.one":"1 more on this page","search.result.more.other":"# more on this page","search.result.none":"No matching documents","search.result.one":"1 matching document","search.result.other":"# matching documents","search.result.placeholder":"Type to start searching","search.result.term.missing":"Missing","select.version":"Select version"},"version":{"provider":"mike"}}</script>
+    
+    
+  
+  
+      <script src="../../assets/javascripts/bundle.77dd0ce9.min.js"></script>
+      
+    
+
+  </body>
+</html>

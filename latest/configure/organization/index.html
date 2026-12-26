@@ -434,6 +434,8 @@
       
         
       
+        
+      
     
     
     
@@ -477,6 +479,33 @@
 
             </label>
             <ul class="md-nav__list" data-md-scrollfix>
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../message-profiles/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+  Message profiles
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
               
                 
                   
@@ -3487,6 +3516,20 @@ counts as warning" and has a <strong>Map</strong> action. If your alerts use <co
 </ol>
 <h2 id="alert-handling">Alert handling<a class="headerlink" href="#alert-handling" title="Permanent link">&para;</a></h2>
 <p><strong>Organization → Alert handling</strong></p>
+<dl>
+<dt><strong>Default Message profile</strong> (<code>organization.default_message_profile_id</code>)</dt>
+<dd>Compact on a new installation and after upgrading. Choose Detailed to show all differences per Alert.
+Review the Routes that will follow, keep a choice or pin the previous default before you confirm.
+A Team-owned profile is available only to Routes owned by that Team.</dd>
+<dt><strong>Status styles</strong> (<code>organization.message_status_styles</code>)</dt>
+<dd>Set one emoji and a six-digit hexadecimal colour for each of Firing, Acknowledged, Snoozed, Resolved
+and Storm. The emoji appears once in the heading. Mattermost and Slack also use the colour.</dd>
+<dt><strong>Excluded labels</strong> (<code>organization.message_label_exclusions</code>)</dt>
+<dd>Enter exact names or patterns with <code>*</code>. Start with an empty list to add no exclusions. Individual
+blocks may override these choices. A template or an API response can still show the values.</dd>
+</dl>
+<p>These settings affect new Alert Groups. See <a href="../message-profiles/">Message profiles</a> for the upgrade,
+the effect of a change on each Route and the separate rules for older configuration edits.</p>
 <dl>
 <dt><strong>Instance labels</strong> (<code>organization.instance_labels</code>, <code>pod</code>, <code>instance</code>, <code>container</code>, <code>endpoint</code>)</dt>
 <dd>A new Alert that differs from a firing one only in these labels is a <strong>Replacement</strong>: it stays in the same Alert
