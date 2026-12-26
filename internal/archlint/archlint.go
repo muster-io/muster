@@ -53,12 +53,14 @@ type Config struct {
 	Gateway MessengerConfig
 	// DirectMessenger sends private Pages from the delivery worker alone.
 	DirectMessenger MessengerConfig
+	// Editor sends test messages through the interactive path alone.
+	Editor MessengerConfig
 
 	// HTTPExempt lists the directories where rule 4 allows HTTP clients and transports and WebSocket dials.
 	HTTPExempt []string
 }
 
-// MessengerConfig describes one interface of rule 3: the messenger adapter, DirectMessenger or the Notification gateway, its
+// MessengerConfig describes one interface of rule 3: the named adapter, its
 // send and edit methods, the only files that may call them, and what a finding says the call does and where it
 // belongs.
 type MessengerConfig struct {
@@ -103,6 +105,11 @@ func DefaultConfig() Config {
 			Package: "internal/delivery", Interface: "DirectMessenger", Methods: []string{"SendDirect", "EditDirect"},
 			AllowedFiles: []string{"internal/delivery/directmessages.go"},
 			Does:         "sends a Page by direct message", Belongs: "the delivery worker",
+		},
+		Editor: MessengerConfig{
+			Package: "internal/delivery", Interface: "Editor", Methods: []string{"PublishEditorRoot", "UpdateEditorRoot"},
+			AllowedFiles: []string{"internal/delivery/interactive.go"},
+			Does:         "writes an editor test message", Belongs: "the interactive path",
 		},
 		HTTPExempt: []string{"internal/outbound", "internal/fakes", "internal/devmode", "test/load", "pkg/apiclient"},
 	}

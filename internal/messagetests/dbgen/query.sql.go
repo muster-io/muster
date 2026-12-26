@@ -12,6 +12,80 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptMessageTestOperation = `-- name: AcceptMessageTestOperation :one
+INSERT INTO message_test_operations (
+    org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access,
+    intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, accepted_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11, $12, $13, $14
+)
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+`
+
+type AcceptMessageTestOperationParams struct {
+	OrgID               int64
+	SessionID           int64
+	PublicID            string
+	OperationKey        string
+	RequestDigest       []byte
+	ContentDigest       []byte
+	SourceAccess        []byte
+	Intent              string
+	Slot                string
+	RootGeneration      int64
+	SlotRevision        int64
+	ReplacesOperationID pgtype.Int8
+	PostID              pgtype.Int8
+	Now                 time.Time
+}
+
+// Use the same locked session for the checks above and acceptance. Commit
+// the accepted row and Audit log entry before starting the interactive path.
+func (q *Queries) AcceptMessageTestOperation(ctx context.Context, arg AcceptMessageTestOperationParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, acceptMessageTestOperation,
+		arg.OrgID,
+		arg.SessionID,
+		arg.PublicID,
+		arg.OperationKey,
+		arg.RequestDigest,
+		arg.ContentDigest,
+		arg.SourceAccess,
+		arg.Intent,
+		arg.Slot,
+		arg.RootGeneration,
+		arg.SlotRevision,
+		arg.ReplacesOperationID,
+		arg.PostID,
+		arg.Now,
+	)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const activateMessageTests = `-- name: ActivateMessageTests :execrows
 WITH live AS (
     SELECT replica_id, message_profile_phase FROM replicas WHERE refreshed_at > $1::timestamptz
@@ -76,6 +150,209 @@ func (q *Queries) ActivateMessageTests(ctx context.Context, arg ActivateMessageT
 	return result.RowsAffected(), nil
 }
 
+const confirmMessageTestRoot = `-- name: ConfirmMessageTestRoot :one
+UPDATE message_test_sessions
+SET root_generation = root_generation + CASE WHEN $1::boolean THEN 1 ELSE 0 END,
+    root_revision = root_revision + 1, source_access = $2,
+    last_activity_at = greatest(last_activity_at, $3::timestamptz)
+WHERE org_id = $4 AND id = $5 AND last_activity_at > $6::timestamptz
+  AND root_generation = $7::bigint AND root_revision = $8::bigint
+RETURNING id, org_id, public_id, actor_kind, actor_id, editor_id, destination_id, destination_public_id, destination_version, connection_id, connection_version, channel, team_id, chat_id, discussion_chat_id, binding_key_id, binding_digest, source_access, root_generation, root_revision, created_at, last_activity_at
+`
+
+type ConfirmMessageTestRootParams struct {
+	NewRoot            bool
+	SourceAccess       []byte
+	Now                time.Time
+	OrgID              int64
+	SessionID          int64
+	IdleBefore         time.Time
+	ExpectedGeneration int64
+	ExpectedRevision   int64
+}
+
+// Advance the generation only for a new publication. Updating the current
+// message increments its revision while keeping its original address.
+func (q *Queries) ConfirmMessageTestRoot(ctx context.Context, arg ConfirmMessageTestRootParams) (MessageTestSession, error) {
+	row := q.db.QueryRow(ctx, confirmMessageTestRoot,
+		arg.NewRoot,
+		arg.SourceAccess,
+		arg.Now,
+		arg.OrgID,
+		arg.SessionID,
+		arg.IdleBefore,
+		arg.ExpectedGeneration,
+		arg.ExpectedRevision,
+	)
+	var i MessageTestSession
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.PublicID,
+		&i.ActorKind,
+		&i.ActorID,
+		&i.EditorID,
+		&i.DestinationID,
+		&i.DestinationPublicID,
+		&i.DestinationVersion,
+		&i.ConnectionID,
+		&i.ConnectionVersion,
+		&i.Channel,
+		&i.TeamID,
+		&i.ChatID,
+		&i.DiscussionChatID,
+		&i.BindingKeyID,
+		&i.BindingDigest,
+		&i.SourceAccess,
+		&i.RootGeneration,
+		&i.RootRevision,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
+}
+
+const countMessageTestPosts = `-- name: CountMessageTestPosts :one
+SELECT count(*) FROM message_test_posts
+WHERE org_id = $1 AND session_id = $2
+  AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
+`
+
+type CountMessageTestPostsParams struct {
+	OrgID     int64
+	SessionID int64
+}
+
+func (q *Queries) CountMessageTestPosts(ctx context.Context, arg CountMessageTestPostsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countMessageTestPosts, arg.OrgID, arg.SessionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const createMessageTestSession = `-- name: CreateMessageTestSession :one
+INSERT INTO message_test_sessions (
+    org_id, public_id, actor_kind, actor_id, editor_id, destination_id, destination_public_id,
+    destination_version, connection_id, connection_version, channel, team_id, chat_id,
+    discussion_chat_id, binding_key_id, binding_digest, source_access, created_at, last_activity_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11, $12, $13,
+    $14, $15, $16, $17, $18, $18
+)
+RETURNING id, org_id, public_id, actor_kind, actor_id, editor_id, destination_id, destination_public_id, destination_version, connection_id, connection_version, channel, team_id, chat_id, discussion_chat_id, binding_key_id, binding_digest, source_access, root_generation, root_revision, created_at, last_activity_at
+`
+
+type CreateMessageTestSessionParams struct {
+	OrgID               int64
+	PublicID            string
+	ActorKind           string
+	ActorID             int64
+	EditorID            string
+	DestinationID       int64
+	DestinationPublicID string
+	DestinationVersion  int64
+	ConnectionID        int64
+	ConnectionVersion   int64
+	Channel             string
+	TeamID              string
+	ChatID              string
+	DiscussionChatID    string
+	BindingKeyID        string
+	BindingDigest       []byte
+	SourceAccess        []byte
+	Now                 time.Time
+}
+
+// Opening does not reserve a slot or authorize any future request.
+func (q *Queries) CreateMessageTestSession(ctx context.Context, arg CreateMessageTestSessionParams) (MessageTestSession, error) {
+	row := q.db.QueryRow(ctx, createMessageTestSession,
+		arg.OrgID,
+		arg.PublicID,
+		arg.ActorKind,
+		arg.ActorID,
+		arg.EditorID,
+		arg.DestinationID,
+		arg.DestinationPublicID,
+		arg.DestinationVersion,
+		arg.ConnectionID,
+		arg.ConnectionVersion,
+		arg.Channel,
+		arg.TeamID,
+		arg.ChatID,
+		arg.DiscussionChatID,
+		arg.BindingKeyID,
+		arg.BindingDigest,
+		arg.SourceAccess,
+		arg.Now,
+	)
+	var i MessageTestSession
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.PublicID,
+		&i.ActorKind,
+		&i.ActorID,
+		&i.EditorID,
+		&i.DestinationID,
+		&i.DestinationPublicID,
+		&i.DestinationVersion,
+		&i.ConnectionID,
+		&i.ConnectionVersion,
+		&i.Channel,
+		&i.TeamID,
+		&i.ChatID,
+		&i.DiscussionChatID,
+		&i.BindingKeyID,
+		&i.BindingDigest,
+		&i.SourceAccess,
+		&i.RootGeneration,
+		&i.RootRevision,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
+}
+
+const currentMessageTestPost = `-- name: CurrentMessageTestPost :one
+SELECT id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at FROM message_test_posts
+WHERE org_id = $1 AND session_id = $2 AND is_current
+  AND slot = $3 AND root_generation = $4
+`
+
+type CurrentMessageTestPostParams struct {
+	OrgID          int64
+	SessionID      int64
+	Slot           string
+	RootGeneration int64
+}
+
+func (q *Queries) CurrentMessageTestPost(ctx context.Context, arg CurrentMessageTestPostParams) (MessageTestPost, error) {
+	row := q.db.QueryRow(ctx, currentMessageTestPost,
+		arg.OrgID,
+		arg.SessionID,
+		arg.Slot,
+		arg.RootGeneration,
+	)
+	var i MessageTestPost
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.RootGeneration,
+		&i.Slot,
+		&i.Revision,
+		&i.IsCurrent,
+		&i.InDiscussion,
+		&i.MessageID,
+		&i.ThreadRef,
+		&i.PublishedAt,
+		&i.RemovalState,
+		&i.RemovalCheckedAt,
+	)
+	return i, err
+}
+
 const editorActivationCandidate = `-- name: EditorActivationCandidate :one
 SELECT EXISTS (
     SELECT FROM message_profile_upgrade u
@@ -103,6 +380,194 @@ func (q *Queries) EditorActivationCandidate(ctx context.Context, arg EditorActiv
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const expireMessageTestClaims = `-- name: ExpireMessageTestClaims :many
+UPDATE message_test_operations
+SET state = 'unknown', reason = 'outcome_unknown', finished_at = $1::timestamptz
+WHERE org_id = $2 AND session_id = $3 AND state = 'started'
+  AND claim_until <= $4::timestamptz
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+`
+
+type ExpireMessageTestClaimsParams struct {
+	Now       time.Time
+	OrgID     int64
+	SessionID int64
+	RealNow   time.Time
+}
+
+// Never claim a started operation again. A stale owner cannot later
+// confirm an address, renew activity or change the outcome.
+func (q *Queries) ExpireMessageTestClaims(ctx context.Context, arg ExpireMessageTestClaimsParams) ([]MessageTestOperation, error) {
+	rows, err := q.db.Query(ctx, expireMessageTestClaims,
+		arg.Now,
+		arg.OrgID,
+		arg.SessionID,
+		arg.RealNow,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MessageTestOperation{}
+	for rows.Next() {
+		var i MessageTestOperation
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.SessionID,
+			&i.PublicID,
+			&i.OperationKey,
+			&i.RequestDigest,
+			&i.ContentDigest,
+			&i.SourceAccess,
+			&i.Intent,
+			&i.Slot,
+			&i.RootGeneration,
+			&i.SlotRevision,
+			&i.ReplacesOperationID,
+			&i.PostID,
+			&i.State,
+			&i.AcceptedAt,
+			&i.StartedAt,
+			&i.StartedBy,
+			&i.ClaimUntil,
+			&i.FinishedAt,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const finishMessageTestOperation = `-- name: FinishMessageTestOperation :one
+UPDATE message_test_operations
+SET state = $1::text, reason = $2, finished_at = $3::timestamptz,
+    post_id = coalesce($4::bigint, post_id)
+WHERE org_id = $5 AND session_id = $6 AND id = $7
+  AND state = 'started' AND started_by = $8::text AND claim_until > $9::timestamptz
+  AND $1 IN ('succeeded', 'failed', 'unknown')
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+`
+
+type FinishMessageTestOperationParams struct {
+	Outcome         string
+	Reason          string
+	Now             time.Time
+	ConfirmedPostID pgtype.Int8
+	OrgID           int64
+	SessionID       int64
+	OperationID     int64
+	ReplicaID       string
+	RealNow         time.Time
+}
+
+// Commit together with any slot change, new address, activity and audit.
+// Zero rows invalidates the entire result transaction.
+func (q *Queries) FinishMessageTestOperation(ctx context.Context, arg FinishMessageTestOperationParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, finishMessageTestOperation,
+		arg.Outcome,
+		arg.Reason,
+		arg.Now,
+		arg.ConfirmedPostID,
+		arg.OrgID,
+		arg.SessionID,
+		arg.OperationID,
+		arg.ReplicaID,
+		arg.RealNow,
+	)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const latestMessageTestOperation = `-- name: LatestMessageTestOperation :one
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2 AND slot = $3
+ORDER BY id DESC LIMIT 1
+`
+
+type LatestMessageTestOperationParams struct {
+	OrgID     int64
+	SessionID int64
+	Slot      string
+}
+
+// The last attempt in a slot is the only one that can offer replacement.
+// Order by acceptance under the session lock, even at a frozen clock.
+func (q *Queries) LatestMessageTestOperation(ctx context.Context, arg LatestMessageTestOperationParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, latestMessageTestOperation, arg.OrgID, arg.SessionID, arg.Slot)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const lockDevelopmentMessageTestGate = `-- name: LockDevelopmentMessageTestGate :one
+SELECT (phase = 'active' AND NOT preexisting AND NOT editor_ready
+        AND editor_since IS NOT DISTINCT FROM '-infinity'::timestamptz)::boolean AS fresh
+FROM message_profile_upgrade WHERE org_id = $1
+FOR SHARE
+`
+
+// Only isolated development can use local fakes before activation. Both
+// supported upgrades predate 0096 and lack this fresh Organization cutoff.
+// Recheck the caller, live registrations and C-44 claims after the wait.
+// The shared lock permits an ordinary C-44 writer while excluding activation.
+func (q *Queries) LockDevelopmentMessageTestGate(ctx context.Context, orgID int64) (bool, error) {
+	row := q.db.QueryRow(ctx, lockDevelopmentMessageTestGate, orgID)
+	var fresh bool
+	err := row.Scan(&fresh)
+	return fresh, err
 }
 
 const lockEditorActivation = `-- name: LockEditorActivation :one
@@ -219,6 +684,162 @@ func (q *Queries) LockMessageTestGate(ctx context.Context, orgID int64) (bool, e
 	return column_1, err
 }
 
+const lockMessageTestSession = `-- name: LockMessageTestSession :one
+SELECT id, org_id, public_id, actor_kind, actor_id, editor_id, destination_id, destination_public_id, destination_version, connection_id, connection_version, channel, team_id, chat_id, discussion_chat_id, binding_key_id, binding_digest, source_access, root_generation, root_revision, created_at, last_activity_at FROM message_test_sessions
+WHERE org_id = $1 AND public_id = $2 AND editor_id = $3
+  AND actor_kind = $4 AND actor_id = $5
+FOR UPDATE
+`
+
+type LockMessageTestSessionParams struct {
+	OrgID     int64
+	PublicID  string
+	EditorID  string
+	ActorKind string
+	ActorID   int64
+}
+
+// Always lock the session before its slots. Read the business clock after
+// the wait and reject idle sessions before using even a recorded result.
+func (q *Queries) LockMessageTestSession(ctx context.Context, arg LockMessageTestSessionParams) (MessageTestSession, error) {
+	row := q.db.QueryRow(ctx, lockMessageTestSession,
+		arg.OrgID,
+		arg.PublicID,
+		arg.EditorID,
+		arg.ActorKind,
+		arg.ActorID,
+	)
+	var i MessageTestSession
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.PublicID,
+		&i.ActorKind,
+		&i.ActorID,
+		&i.EditorID,
+		&i.DestinationID,
+		&i.DestinationPublicID,
+		&i.DestinationVersion,
+		&i.ConnectionID,
+		&i.ConnectionVersion,
+		&i.Channel,
+		&i.TeamID,
+		&i.ChatID,
+		&i.DiscussionChatID,
+		&i.BindingKeyID,
+		&i.BindingDigest,
+		&i.SourceAccess,
+		&i.RootGeneration,
+		&i.RootRevision,
+		&i.CreatedAt,
+		&i.LastActivityAt,
+	)
+	return i, err
+}
+
+const messageTestOperationByID = `-- name: MessageTestOperationByID :one
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2 AND public_id = $3
+`
+
+type MessageTestOperationByIDParams struct {
+	OrgID     int64
+	SessionID int64
+	PublicID  string
+}
+
+func (q *Queries) MessageTestOperationByID(ctx context.Context, arg MessageTestOperationByIDParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, messageTestOperationByID, arg.OrgID, arg.SessionID, arg.PublicID)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const messageTestOperationByKey = `-- name: MessageTestOperationByKey :one
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2 AND operation_key = $3
+`
+
+type MessageTestOperationByKeyParams struct {
+	OrgID        int64
+	SessionID    int64
+	OperationKey string
+}
+
+func (q *Queries) MessageTestOperationByKey(ctx context.Context, arg MessageTestOperationByKeyParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, messageTestOperationByKey, arg.OrgID, arg.SessionID, arg.OperationKey)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const messageTestSlotBusy = `-- name: MessageTestSlotBusy :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = $1 AND session_id = $2 AND state IN ('accepted', 'started')
+      AND ($3::text = 'root' OR slot IN ('root', $3) OR intent = 'remove')
+)::boolean
+`
+
+type MessageTestSlotBusyParams struct {
+	OrgID     int64
+	SessionID int64
+	Slot      string
+}
+
+// Root changes exclude work on any reply, including a reply already
+// claimed by another replica. Distinct event slots remain independent.
+func (q *Queries) MessageTestSlotBusy(ctx context.Context, arg MessageTestSlotBusyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, messageTestSlotBusy, arg.OrgID, arg.SessionID, arg.Slot)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const messageTestsReady = `-- name: MessageTestsReady :one
 SELECT (phase = 'active' AND editor_ready)::boolean
 FROM message_profile_upgrade WHERE org_id = $1
@@ -231,6 +852,174 @@ func (q *Queries) MessageTestsReady(ctx context.Context, orgID int64) (bool, err
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const pruneMessageTestSessions = `-- name: PruneMessageTestSessions :execrows
+DELETE FROM message_test_sessions s
+WHERE s.org_id = $1 AND s.id IN (
+    SELECT v.id FROM message_test_sessions v
+    WHERE v.org_id = $1 AND v.last_activity_at <= $2::timestamptz
+    ORDER BY v.last_activity_at, v.id LIMIT $3::integer FOR UPDATE SKIP LOCKED
+)
+`
+
+type PruneMessageTestSessionsParams struct {
+	OrgID      int64
+	IdleBefore time.Time
+	BatchSize  int32
+}
+
+// Only the database bindings expire. Cascades are scoped to one session.
+func (q *Queries) PruneMessageTestSessions(ctx context.Context, arg PruneMessageTestSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneMessageTestSessions, arg.OrgID, arg.IdleBefore, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const recordMessageTestRoot = `-- name: RecordMessageTestRoot :one
+INSERT INTO message_test_posts (
+    org_id, session_id, root_generation, slot, revision, is_current,
+    in_discussion, message_id, thread_ref, published_at
+) VALUES (
+    $1, $2, $3, 'root', $4, true,
+    false, $5, $6, $7
+)
+RETURNING id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at
+`
+
+type RecordMessageTestRootParams struct {
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+	Revision       int64
+	MessageID      string
+	ThreadRef      pgtype.Text
+	PublishedAt    time.Time
+}
+
+func (q *Queries) RecordMessageTestRoot(ctx context.Context, arg RecordMessageTestRootParams) (MessageTestPost, error) {
+	row := q.db.QueryRow(ctx, recordMessageTestRoot,
+		arg.OrgID,
+		arg.SessionID,
+		arg.RootGeneration,
+		arg.Revision,
+		arg.MessageID,
+		arg.ThreadRef,
+		arg.PublishedAt,
+	)
+	var i MessageTestPost
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.RootGeneration,
+		&i.Slot,
+		&i.Revision,
+		&i.IsCurrent,
+		&i.InDiscussion,
+		&i.MessageID,
+		&i.ThreadRef,
+		&i.PublishedAt,
+		&i.RemovalState,
+		&i.RemovalCheckedAt,
+	)
+	return i, err
+}
+
+const recordMessageTestRootEdit = `-- name: RecordMessageTestRootEdit :one
+UPDATE message_test_posts SET revision = revision + 1
+WHERE org_id = $1 AND session_id = $2 AND id = $3
+  AND slot = 'root' AND is_current AND root_generation = $4 AND revision = $5
+  AND removal_state = 'pending'
+RETURNING id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at
+`
+
+type RecordMessageTestRootEditParams struct {
+	OrgID          int64
+	SessionID      int64
+	PostID         int64
+	RootGeneration int64
+	Revision       int64
+}
+
+func (q *Queries) RecordMessageTestRootEdit(ctx context.Context, arg RecordMessageTestRootEditParams) (MessageTestPost, error) {
+	row := q.db.QueryRow(ctx, recordMessageTestRootEdit,
+		arg.OrgID,
+		arg.SessionID,
+		arg.PostID,
+		arg.RootGeneration,
+		arg.Revision,
+	)
+	var i MessageTestPost
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.RootGeneration,
+		&i.Slot,
+		&i.Revision,
+		&i.IsCurrent,
+		&i.InDiscussion,
+		&i.MessageID,
+		&i.ThreadRef,
+		&i.PublishedAt,
+		&i.RemovalState,
+		&i.RemovalCheckedAt,
+	)
+	return i, err
+}
+
+const refuseMessageTestOperation = `-- name: RefuseMessageTestOperation :one
+UPDATE message_test_operations
+SET state = 'failed', reason = $1, finished_at = $2::timestamptz
+WHERE org_id = $3 AND session_id = $4 AND id = $5 AND state = 'accepted'
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+`
+
+type RefuseMessageTestOperationParams struct {
+	Reason      string
+	Now         time.Time
+	OrgID       int64
+	SessionID   int64
+	OperationID int64
+}
+
+// A preflight refusal never crosses the dispatch boundary.
+func (q *Queries) RefuseMessageTestOperation(ctx context.Context, arg RefuseMessageTestOperationParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, refuseMessageTestOperation,
+		arg.Reason,
+		arg.Now,
+		arg.OrgID,
+		arg.SessionID,
+		arg.OperationID,
+	)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
 }
 
 const retainedEditorClaims = `-- name: RetainedEditorClaims :one
@@ -282,4 +1071,112 @@ func (q *Queries) RetainedEditorClaims(ctx context.Context, arg RetainedEditorCl
 	var i RetainedEditorClaimsRow
 	err := row.Scan(&i.ClaimRevision, &i.Retained)
 	return i, err
+}
+
+const retireMessageTestGeneration = `-- name: RetireMessageTestGeneration :execrows
+UPDATE message_test_posts SET is_current = false
+WHERE org_id = $1 AND session_id = $2 AND root_generation = $3 AND is_current
+`
+
+type RetireMessageTestGenerationParams struct {
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+}
+
+// A new generation begins without any current reply or discussion copy.
+// Preserve the exact earlier addresses for manual cleanup.
+func (q *Queries) RetireMessageTestGeneration(ctx context.Context, arg RetireMessageTestGenerationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retireMessageTestGeneration, arg.OrgID, arg.SessionID, arg.RootGeneration)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const startMessageTestOperation = `-- name: StartMessageTestOperation :one
+UPDATE message_test_operations
+SET state = 'started', started_by = $1::text, started_at = $2::timestamptz,
+    claim_until = $3::timestamptz
+WHERE org_id = $4 AND session_id = $5 AND id = $6
+  AND state = 'accepted' AND request_digest = $7
+RETURNING id, org_id, session_id, public_id, operation_key, request_digest, content_digest, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason
+`
+
+type StartMessageTestOperationParams struct {
+	ReplicaID     string
+	Now           time.Time
+	Deadline      time.Time
+	OrgID         int64
+	SessionID     int64
+	OperationID   int64
+	RequestDigest []byte
+}
+
+// After limiter waits recheck gate, rights, address, capability, expiry
+// and slot in the same transaction. Dispatch only on a successful commit.
+func (q *Queries) StartMessageTestOperation(ctx context.Context, arg StartMessageTestOperationParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, startMessageTestOperation,
+		arg.ReplicaID,
+		arg.Now,
+		arg.Deadline,
+		arg.OrgID,
+		arg.SessionID,
+		arg.OperationID,
+		arg.RequestDigest,
+	)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const uncertainMessageTestPublication = `-- name: UncertainMessageTestPublication :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = $1 AND session_id = $2 AND slot = $3
+      AND root_generation = $4 AND state = 'unknown' AND intent IN ('create', 'replace')
+)::boolean
+`
+
+type UncertainMessageTestPublicationParams struct {
+	OrgID          int64
+	SessionID      int64
+	Slot           string
+	RootGeneration int64
+}
+
+// A failed replacement cannot hide an earlier uncertain publication.
+// An empty slot alone does not establish permission to create.
+func (q *Queries) UncertainMessageTestPublication(ctx context.Context, arg UncertainMessageTestPublicationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, uncertainMessageTestPublication,
+		arg.OrgID,
+		arg.SessionID,
+		arg.Slot,
+		arg.RootGeneration,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

@@ -253,9 +253,11 @@
   [`0094_telegram_publications`](../../internal/db/migrations/0094_telegram_publications.up.sql)
   (the original Telegram channel and discussion, C-44.AC-17),
   [`0095_profile_activation`](../../internal/db/migrations/0095_profile_activation.up.sql)
-  (replica drain and the switch to the saved presentation, C-44.FR-22 and FR-32) and
+  (replica drain and the switch to the saved presentation, C-44.FR-22 and FR-32),
   [`0096_test_destinations`](../../internal/db/migrations/0096_test_destinations.up.sql)
-  (test Destinations and separate Editor test session readiness, C-45.FR-4 and FR-11), in
+  (test Destinations and separate Editor test session readiness, C-45.FR-4 and FR-11) and
+  [`0097_message_test_sessions`](../../internal/db/migrations/0097_message_test_sessions.up.sql)
+  (editor operations, confirmed addresses and idle expiry, C-45.FR-5 through FR-7 and FR-11), in
   `internal/db/migrations/` — golang-migrate
   format, hand-written SQL,
   embedded in the binary, the same directory `sqlc` reads
@@ -371,7 +373,8 @@ the Pages with their people and the runs of the Notification rules, `pages`, `pa
 `maintenance_windows` (0063), and the windows that keep Alert Groups back, `alert_group_maintenance_windows` (0065),
 and the step-by-step tests of Destinations, `destination_test_runs` (0068), and the presses on their Test messages,
 `destination_test_presses` (0069). With `webhook_reach` (0073), `attachment_drain` (0075), `direct_messages` (0083),
-`telegram_chat_holds` (0084) and `message_profiles` (0088) the schema has 100 tables.
+`telegram_chat_holds` (0084) and `message_profiles` (0088) the schema had 100 tables.
+Migration 0097 adds three tables for Editor test sessions.
 
 | Group | Tables | Writer | Retention |
 |---|---|---|---|
@@ -381,6 +384,7 @@ and the step-by-step tests of Destinations, `destination_test_runs` (0068), and 
 | Message profiles | `message_profiles` | messageprofiles | Built-ins are permanent |
 | Alert Group presentations | `alert_group_presentations`, `alert_group_presentation_changes` | groups | with the Alert Group summary |
 | Message profile upgrade | `message_profile_upgrade`, `message_profile_dirty`, `message_profile_drain` | groups, keyring, messagetests, database triggers | a completed sweep clears its checkpoint |
+| Editor test sessions | `message_test_sessions`, `message_test_operations`, `message_test_posts` | messagetests | prune after `message_test.idle_timeout` |
 | Users and sign-in | `users`, `user_totp`, `user_recovery_codes`, `sessions`, `sign_in_throttles`, `password_setups`, `oidc_auth_requests`, `oidc_settings`, `oidc_checks` | users / auth | expired rows pruned |
 | API tokens | `service_accounts`, `api_tokens`, `api_token_permissions` | users / auth | — |
 | Messengers | `connections`, `destinations`, `destination_secrets`, `destination_test_runs`, `destination_test_presses`, `mention_entries`, `account_links`, `account_link_requests`, `bridge_events_seen` | destinations, account links, connections; `teams` clears `destinations.owning_team_id` when it deletes the Team; `mention_entries` mentions, called by destinations at a save and by teams when a Team names a Destination; `destination_test_presses` destinations, called by the interactive path of each messenger | expired requests and handled Bridge event ids pruned; `mention_entries` with their Destination's row; `destination_test_runs` when they end or idle past `destination_test.idle_timeout`, lazily, and with their Destination's row; `destination_test_presses` with their run |
@@ -3093,6 +3097,60 @@ retention and cascade any remaining rows with the pin. Recompute the old and new
 ordered by onset, group, channel, block and slot. Keep the 0001 Route checks. Existing single warnings
 remain readable and are reconciled by the next applicable render. Downgrade drops the new detail,
 leaving the summary intact. Previews neither allocate an attempt nor write a result.
+
+### 4.22 Editor test sessions
+
+Migration 0097 expands the schema without changing the gate, replica registration or any delivery
+queue. The first server using these tables still advertises support 2. The installation gate stays
+closed until support 3 includes replies and manual cleanup. Before then, only an isolated `muster dev`
+can exercise the interactive path against its local fakes. For this path require an active profile
+phase, `preexisting = false` and `editor_since = -infinity` under the same share lock. Recheck the
+live caller, registrations and outstanding leases. Both supported upgrade paths start with an
+Organization older than 0096 and fail this check. Support 2 alone cannot distinguish the intermediate
+0096 server, which has no session handler or worker. See [C-45](../prd/l2/C-45-message-previews-and-editor-tests.md).
+
+`message_test_sessions` binds an `MS` reference to the Organization, User or Service account, editor,
+Destination, Connection, revisions and immutable messenger addresses. `binding_digest` is a Keyring MAC
+over the checked binding including the bot identity. The server checks it with `binding_key_id` and
+rechecks current capabilities separately. Losing the key or changing the binding invalidates the session.
+`source_access` holds the references, versions and permission names needed to repeat the source check.
+It grants no rights. Recheck the current credential and scopes, including when reading a previous operation.
+Opening and later actions may use different drafts. No draft, Alert content, confirmation or credential is saved.
+
+`message_test_operations` records an `MT` ID and a key unique within the session. The request digest
+identifies identical repeats. The content digest ties a confirmed replacement to the earlier input
+while allowing a fresh key. The reference to that attempt must be in the same session. A server-issued
+Bridge key derives from the persisted operation identity. The operation keeps its own source references
+and expected generation and slot revision. An empty root starts at zero for both. Under the session lock
+check the current slot, unresolved earlier publications and competing work. A partial unique index permits
+only one `accepted` or `started` operation per slot. A new root excludes work on its replies.
+
+Commit `accepted` before dispatch. Only a currently authorized request with the same input can attempt
+the transition to `started`. Check the gate again in that transaction. Commit a single `started_by`
+and a real-clock `claim_until` before calling the messenger outside the transaction. The deadline bounds
+ownership. Expiry permits only an `unknown` result. A lost reply or failed result commit never authorizes
+a second call. Store a definitive refusal as `failed`. Neither outcome renews activity. Only an explicitly
+confirmed new attempt may replace an uncertain publication. No delivery worker claims these operations.
+
+`message_test_posts` holds only confirmed addresses. The pair is the unchanged session `chat_id` and
+`message_id`, or `discussion_chat_id` and `message_id` when `in_discussion` is true. Equal local IDs in
+the two chats remain distinct. A Telegram channel publication and its verified `discussion_copy` use
+separate rows in the same generation. A missing copy cannot supply a reply address. A reply keeps its
+event slot, original `thread_ref` and generation, which identifies the parent even after a replacement.
+`published_at` uses real time for messenger limits. The partial current index permits one current row
+per slot in the session. A successful edit advances the slot revision at the same address. A new root
+advances both the root generation and revision and retires every earlier current slot. Replacing a reply
+retires only that slot. Preserve the old rows for manual cleanup. Each address keeps its own removal
+outcome, including `removed_or_absent` for the combined Bridge result.
+
+Commit `succeeded`, the post reference, slot change, Audit log entry and activity together after checking
+ownership and expected revisions. Successful publication or edit advances the expected slot revision by
+one. Only publishing a new root advances the expected generation. The original operation therefore
+retains its result even as later edits advance the post. Opening starts the four-hour business-clock
+deadline. Only a newly confirmed success renews it. Reject at or beyond the deadline even before physical
+pruning. The existing short-lived pruning task scans the activity index in bounded batches and deletes
+expired sessions. Composite foreign keys cascade that deletion to their operations and posts within the
+Organization. Downgrade drops only these three tables. Neither path deletes anything in a messenger.
 
 ## 5. Queues and claims
 

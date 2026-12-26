@@ -1318,7 +1318,9 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	var tests api.MessageTests
 	if p.opts.Development {
 		tests = &messagetests.Service{OrgID: orgID, Pool: pool, Business: p.clocks.Business, Keys: p.keyring,
-			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget}
+			// Registration follows API construction and precedes serving.
+			Real: p.clocks.Real, ReplicaID: func() string { return p.replica.ID() },
+			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget, Audit: w, Holds: p.delivery}
 	}
 	p.routes.SetMessageProfiles(profiles)
 	p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
@@ -1511,6 +1513,9 @@ func (p *process) newKeeper() *leader.Keeper {
 		PruneDelivery: []leader.PruneTable{
 			{Name: "telegram_post_copies", Delete: p.prunePostCopies},
 			{Name: "telegram_chat_holds", Delete: p.delivery.PruneTelegramHolds},
+			{Name: "message_test_sessions", Delete: func(ctx context.Context, orgID int64, now time.Time, limit int32) (int64, error) {
+				return messagetests.Prune(ctx, p.db.MessagesDB(), orgID, now, limit)
+			}},
 		},
 		PruneAccountLinks: []leader.PruneTable{
 			{Name: "account_link_requests", Delete: accountlinks.NewPruner(p.db.AccountLinksDB()).Requests},

@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright The Muster Authors
+
+package messagetests
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/muster-io/muster/internal/audit"
+	"github.com/muster-io/muster/internal/bridge"
+	"github.com/muster-io/muster/internal/connections"
+	"github.com/muster-io/muster/internal/delivery"
+	"github.com/muster-io/muster/internal/destinations"
+	"github.com/muster-io/muster/internal/keyring"
+	"github.com/muster-io/muster/internal/messageprofiles"
+	profiledb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
+	"github.com/muster-io/muster/internal/messagetests/dbgen"
+	"github.com/muster-io/muster/internal/outbound"
+	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/telegram"
+)
+
+const idleTimeout = 4 * time.Hour
+
+var (
+	ErrClosed       = errors.New("editor test sessions are unavailable")
+	ErrSession      = errors.New("no active editor test session")
+	ErrKeyConflict  = errors.New("the operation key has different input")
+	ErrSlotConflict = errors.New("the editor test slot has changed or is busy")
+	ErrConfirmation = errors.New("the editor test requires confirmation")
+)
+
+// Prune drops expired bindings in the existing short-lived pruning task.
+// There is no messenger client on this path.
+func Prune(ctx context.Context, db dbgen.DBTX, orgID int64, now time.Time, limit int32) (int64, error) {
+	return dbgen.New(db).PruneMessageTestSessions(ctx, dbgen.PruneMessageTestSessionsParams{
+		OrgID: orgID, IdleBefore: now.Add(-idleTimeout), BatchSize: limit,
+	})
+}
+
+// lockGate is temporary until the complete editor protocol can activate.
+// Only isolated development supplies the local fake allow-list. Both
+// supported upgrade pairs lack the fresh cutoff, including after restart.
+// Level 2 alone says nothing about support for editor operations.
+func (s *Service) lockGate(ctx context.Context, tx pgx.Tx) error {
+	if s.Allow == nil || s.Real == nil || s.ReplicaID == nil || s.ReplicaID() == "" {
+		return ErrClosed
+	}
+	fresh, err := dbgen.New(tx).LockDevelopmentMessageTestGate(ctx, s.OrgID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !fresh {
+		return ErrClosed
+	}
+
+	// Use the real clock after the phase lock. Include leases retained on
+	// rows outside the pending indexes and the stale scanner's exact owner.
+	now := s.Real.Now().UTC()
+	progress, err := profiledb.New(tx).ReadProfileUpgrade(ctx, profiledb.ReadProfileUpgradeParams{
+		OrgID: s.OrgID, RealNow: now, LiveSince: now.Add(-keyring.LiveExpiry),
+	})
+	if err != nil {
+		return err
+	}
+	if progress.LegacyReplicas != 0 || progress.Draining != 0 || progress.LegacyLeases != 0 {
+		return ErrClosed
+	}
+	live, err := keyring.LiveReplicas(ctx, keyring.NewStore(tx), now)
+	if err != nil {
+		return err
+	}
+	caller := false
+	for _, r := range live {
+		if r.MessageProfilePhase != keyring.MessageProfilePhase {
+			return ErrClosed
+		}
+		caller = caller || r.ID == s.ReplicaID()
+	}
+	if !caller {
+		return ErrClosed
+	}
+	return nil
+}
+
+// lockSession scopes even a duplicate key or result lookup to the original
+// actor and editor. The grant, source and target checks remain mandatory.
+func (s *Service) lockSession(ctx context.Context, q *dbgen.Queries, r Request, id string) (dbgen.MessageTestSession, error) {
+	ref, err := publicid.Parse(publicid.MessageTestSession, id)
+	if err != nil {
+		return dbgen.MessageTestSession{}, ErrSession
+	}
+	session, err := q.LockMessageTestSession(ctx, dbgen.LockMessageTestSessionParams{
+		OrgID: s.OrgID, PublicID: ref, EditorID: r.EditorID, ActorKind: string(r.Actor.Kind), ActorID: r.Actor.ID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
+		return dbgen.MessageTestSession{}, ErrSession
+	}
+	return session, err
+}
+
+type rootRequest struct {
+	key, intent, replaces                      string
+	generation, revision                       int64
+	acknowledged                               bool
+	requestDigest, contentDigest, sourceAccess []byte
+}
+
+func replaceable(op dbgen.MessageTestOperation) bool {
+	if op.State == "unknown" {
+		return true
+	}
+	if op.State != "failed" {
+		return false
+	}
+	// A definitive refusal of a replacement can leave a previous
+	// uncertain publication. Another send still requires confirmation.
+	return op.Intent == "replace" || op.Intent == "update" &&
+		(op.Reason == "unsupported" || op.Reason == "gone" || op.Reason == "edit_window_closed")
+}
+
+func (r rootRequest) confirms(op dbgen.MessageTestOperation) bool {
+	return r.acknowledged && replaceable(op) && publicid.Normalize(r.replaces) == op.PublicID &&
+		r.generation == op.RootGeneration && r.revision == op.SlotRevision && bytes.Equal(r.contentDigest, op.ContentDigest)
+}
+
+// acceptRoot runs under the parent session lock. Resolve a repeat before
+// testing revision changes, including a change made by this very operation.
+// The boolean is true only for the transaction that must audit acceptance.
+func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbgen.MessageTestSession, in rootRequest) (
+	dbgen.MessageTestOperation, bool, error) {
+	var zero dbgen.MessageTestOperation
+	org, id := session.OrgID, session.ID
+	prior, err := q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{OrgID: org, SessionID: id, OperationKey: in.key})
+	if err == nil {
+		if !bytes.Equal(prior.RequestDigest, in.requestDigest) {
+			return zero, false, ErrKeyConflict
+		}
+		return prior, false, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return zero, false, err
+	}
+	if in.generation != session.RootGeneration || in.revision != session.RootRevision {
+		return zero, false, ErrSlotConflict
+	}
+	busy, err := q.MessageTestSlotBusy(ctx, dbgen.MessageTestSlotBusyParams{OrgID: org, SessionID: id, Slot: "root"})
+	if err != nil {
+		return zero, false, err
+	}
+	if busy {
+		return zero, false, ErrSlotConflict
+	}
+	if in.intent != "replace" && (in.replaces != "" || in.acknowledged) {
+		return zero, false, ErrConfirmation
+	}
+	arg := dbgen.AcceptMessageTestOperationParams{
+		OrgID: org, SessionID: id, PublicID: publicid.New(publicid.MessageTestOperation), OperationKey: in.key,
+		RequestDigest: in.requestDigest, ContentDigest: in.contentDigest, SourceAccess: in.sourceAccess,
+		Intent: in.intent, Slot: "root", RootGeneration: in.generation, SlotRevision: in.revision,
+	}
+	switch in.intent {
+	case "create":
+		uncertain, err := q.UncertainMessageTestPublication(ctx, dbgen.UncertainMessageTestPublicationParams{
+			OrgID: org, SessionID: id, Slot: "root", RootGeneration: in.generation,
+		})
+		if err != nil {
+			return zero, false, err
+		}
+		if in.generation != 0 || uncertain {
+			return zero, false, ErrSlotConflict
+		}
+	case "update":
+		post, err := q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{
+			OrgID: org, SessionID: id, Slot: "root", RootGeneration: in.generation,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return zero, false, err
+		}
+		if post.ID == 0 || post.Revision != in.revision || post.RemovalState != "pending" {
+			return zero, false, ErrSlotConflict
+		}
+		arg.PostID = pgtype.Int8{Int64: post.ID, Valid: true}
+	case "replace":
+		last, err := q.LatestMessageTestOperation(ctx, dbgen.LatestMessageTestOperationParams{OrgID: org, SessionID: id, Slot: "root"})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return zero, false, err
+		}
+		if !in.confirms(last) {
+			return zero, false, ErrConfirmation
+		}
+		arg.ReplacesOperationID = pgtype.Int8{Int64: last.ID, Valid: true}
+	default:
+		return zero, false, ErrSlotConflict
+	}
+	arg.Now = s.Business.Now().UTC()
+	if !arg.Now.Before(session.LastActivityAt.Add(idleTimeout)) {
+		return zero, false, ErrSession
+	}
+	op, err := q.AcceptMessageTestOperation(ctx, arg)
+	return op, err == nil, err
+}
+
+// recordRoot runs in the result transaction, together with the conditional
+// finish by the original claimant. Any error, including a lost claim or an
+// unsuccessful COMMIT, invalidates every change to the session and its posts.
+func recordRoot(ctx context.Context, q *dbgen.Queries, op dbgen.MessageTestOperation, address dbgen.MessageTestPost, now time.Time) (int64, error) {
+	session, err := q.ConfirmMessageTestRoot(ctx, dbgen.ConfirmMessageTestRootParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, ExpectedGeneration: op.RootGeneration, ExpectedRevision: op.SlotRevision,
+		NewRoot: op.Intent != "update", SourceAccess: op.SourceAccess, Now: now, IdleBefore: now.Add(-idleTimeout),
+	})
+	if err != nil {
+		return 0, err
+	}
+	if op.Intent == "update" {
+		post, err := q.RecordMessageTestRootEdit(ctx, dbgen.RecordMessageTestRootEditParams{
+			OrgID: op.OrgID, SessionID: op.SessionID, PostID: op.PostID.Int64, RootGeneration: op.RootGeneration, Revision: op.SlotRevision,
+		})
+		return post.ID, err
+	}
+	if _, err := q.RetireMessageTestGeneration(ctx, dbgen.RetireMessageTestGenerationParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, RootGeneration: op.RootGeneration,
+	}); err != nil {
+		return 0, err
+	}
+	post, err := q.RecordMessageTestRoot(ctx, dbgen.RecordMessageTestRootParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, RootGeneration: session.RootGeneration, Revision: session.RootRevision,
+		MessageID: address.MessageID, ThreadRef: address.ThreadRef, PublishedAt: address.PublishedAt,
+	})
+	return post.ID, err
+}
+
+// Render uses the same source and profile resolution as preview. For a
+// Bridge, use the limits returned by this client's live info check.
+type Render func(context.Context, string, json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error)
+
+// Input contains the operation and draft fingerprints, never the on-wire
+// message or a client-selected messenger address.
+type Input struct {
+	Key, Intent, Replaces        string
+	Generation, Revision         int64
+	Acknowledged                 bool
+	RequestDigest, ContentDigest [sha256.Size]byte
+}
+
+// Session is the public view. No external post IDs leave the service.
+type Session struct {
+	ID                                                                string
+	Target                                                            Target
+	RootGeneration, RootRevision, KnownMessageCount, RemainingSeconds int64
+	CreatedAt, LastActivityAt, ExpiresAt                              time.Time
+	LastOperation                                                     *Operation
+}
+
+// Operation reports the committed revision on success and the input
+// revision otherwise. Only the last attempt can offer a replacement.
+type Operation struct {
+	ID, SessionID, Intent, Slot, State, Reason string
+	RootGeneration, SlotRevision               int64
+	AcceptedAt                                 time.Time
+	StartedAt, FinishedAt                      *time.Time
+	ReplacementAvailable, DuplicateRisk        bool
+}
+
+func result(session string, op dbgen.MessageTestOperation, latest bool) Operation {
+	out := Operation{ID: op.PublicID, SessionID: session, Intent: op.Intent, Slot: op.Slot,
+		State: op.State, Reason: op.Reason, AcceptedAt: op.AcceptedAt,
+		RootGeneration: op.RootGeneration, SlotRevision: op.SlotRevision,
+		ReplacementAvailable: latest && replaceable(op)}
+	out.DuplicateRisk = out.ReplacementAvailable || op.State == "unknown"
+	if op.StartedAt.Valid {
+		out.StartedAt = &op.StartedAt.Time
+	}
+	if op.FinishedAt.Valid {
+		out.FinishedAt = &op.FinishedAt.Time
+	}
+	if op.State == "succeeded" {
+		out.SlotRevision++
+		if op.Intent != "update" {
+			out.RootGeneration++
+		}
+	}
+	return out
+}
+
+// work lives for one request. Keep the checked client, the current
+// credential and the draft in memory. Only the access references persist.
+type work struct {
+	s               *Service
+	r               Request
+	editor, claimed bool
+	id, keyID       string
+	session         dbgen.MessageTestSession
+	b               binding
+	client          connections.TestClient
+	probe           probe
+	bindingDigest   []byte
+	source          []byte
+	op              dbgen.MessageTestOperation
+	post            dbgen.MessageTestPost
+	entries         []audit.Entry
+}
+
+func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error {
+	w.entries = nil
+	var publish func()
+	err := pgx.BeginTxFunc(ctx, w.s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := action(tx); err != nil {
+			return err
+		}
+		if len(w.entries) == 0 {
+			return nil
+		}
+		var err error
+		publish, err = w.s.Audit.RecordBatch(ctx, audit.NewStore(tx), w.entries)
+		if err != nil {
+			return err
+		}
+		// Audit can wait, too. Do not accept stale authority.
+		if w.op.State == "accepted" {
+			return w.check(ctx, tx)
+		}
+		return nil
+	})
+	if err == nil && publish != nil {
+		publish()
+	}
+	return err
+}
+
+func (w *work) audit(op dbgen.MessageTestOperation) {
+	action := "message_test.finished"
+	if op.State == "accepted" {
+		action = "message_test.accepted"
+	}
+	w.entries = append(w.entries, audit.Entry{OrgID: w.s.OrgID, Actor: w.r.Actor, Transport: w.r.Transport,
+		SourceAddress: w.r.Address, Action: action,
+		Resource: audit.Resource{Type: destinations.ResourceDestination, PublicID: w.session.DestinationPublicID},
+		Details: map[string]any{"operation_id": op.PublicID, "intent": op.Intent, "slot": op.Slot,
+			"state": op.State, "reason": op.Reason}})
+}
+
+func (w *work) lock(ctx context.Context, tx pgx.Tx) error {
+	if err := w.s.lockGate(ctx, tx); err != nil {
+		return err
+	}
+	if w.id == "" {
+		return nil
+	}
+	session, err := w.s.lockSession(ctx, dbgen.New(tx), w.r, w.id)
+	if err != nil {
+		return err
+	}
+	if !w.s.Keys.Holds(session.BindingKeyID) {
+		return ErrChanged
+	}
+	w.session, w.r.DestinationID, w.keyID = session, session.DestinationPublicID, session.BindingKeyID
+	return nil
+}
+
+// verifyBinding includes the bot tag that is deliberately excluded from
+// JSON. Capabilities are re-evaluated on every operation, so a change to
+// an edit limit can refuse an update without losing the known address.
+func (w *work) verifyBinding(p probe) error {
+	tag, err := w.s.sign(w.keyID, struct {
+		Organization                                     int64
+		Binding                                          binding
+		Bot                                              bot
+		Team, Chat, Discussion, ChatName, DiscussionName string
+	}{w.s.OrgID, w.b, p.bot, p.target.TeamID, p.target.ChatID, p.target.DiscussionChatID, p.target.ChatName, p.target.DiscussionName}, string(w.b.Connection.Bot))
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(tag))
+	w.bindingDigest = sum[:]
+	if w.id != "" && !bytes.Equal(w.session.BindingDigest, sum[:]) {
+		return ErrChanged
+	}
+	return nil
+}
+
+func (w *work) check(ctx context.Context, tx pgx.Tx) error {
+	if w.id != "" {
+		d, c, v := w.b.Destination, w.b.Connection, w.session
+		if v.DestinationID != d.ID || v.DestinationVersion != d.Version || v.ConnectionID != c.ID ||
+			v.ConnectionVersion != c.Version || v.Channel != d.Type {
+			return ErrChanged
+		}
+	}
+	for _, src := range [][]byte{w.session.SourceAccess, w.op.SourceAccess, w.source} {
+		if len(src) == 0 {
+			continue
+		}
+		var a messageprofiles.DraftAccess
+		if err := json.Unmarshal(src, &a); err != nil {
+			return err
+		}
+		if a.DestinationID != w.b.Destination.ID || a.ConnectionID != w.b.Connection.ID || a.Channel != w.b.Destination.Type {
+			return ErrChanged
+		}
+		// The permissions of the request are an upper bound. A grant
+		// added during a wait must not authorize a previously denied read.
+		for _, p := range a.Required {
+			if !slices.Contains(w.r.Permissions, p) {
+				return messageprofiles.Denied(p)
+			}
+		}
+		a.Actor, a.SessionID = w.r.Actor, w.r.SessionID
+		if err := messageprofiles.CheckDraftInTx(ctx, tx, w.s.OrgID, w.s.Business.Now().UTC(), a); err != nil {
+			return err
+		}
+	}
+	if w.id != "" && !w.s.Business.Now().Before(w.session.LastActivityAt.Add(idleTimeout)) {
+		return ErrSession
+	}
+	return nil
+}
+
+func (w *work) draft(ctx context.Context, render Render) (delivery.EditorRoot, error) {
+	root, a, err := render(ctx, w.r.DestinationID, w.probe.info.Raw)
+	if err != nil {
+		return delivery.EditorRoot{}, err
+	}
+	a.Actor, a.SessionID = audit.Actor{}, 0
+	w.source, err = json.Marshal(a)
+	return root, err
+}
+
+func (w *work) view(count int64) Session {
+	v := w.session
+	expires := v.LastActivityAt.Add(idleTimeout)
+	left := expires.Sub(w.s.Business.Now())
+	out := Session{ID: v.PublicID, Target: w.probe.target, RootGeneration: v.RootGeneration,
+		RootRevision: v.RootRevision, CreatedAt: v.CreatedAt, LastActivityAt: v.LastActivityAt,
+		ExpiresAt: expires, RemainingSeconds: max(0, int64((left+time.Second-1)/time.Second)), KnownMessageCount: count}
+	if w.op.ID != 0 {
+		last := result(v.PublicID, w.op, true)
+		out.LastOperation = &last
+	}
+	return out
+}
+
+// Open checks the current proof and the sample without reserving a slot.
+func (s *Service) Open(ctx context.Context, r Request, ordinary bool, render Render) (Session, error) {
+	w := &work{s: s, r: r, editor: true}
+	if r.Confirmation == "" {
+		return Session{}, ErrConfirmation
+	}
+	t, err := w.preview(ctx)
+	if err != nil {
+		return Session{}, err
+	}
+	if !t.IsTest && !ordinary {
+		return Session{}, ErrConfirmation
+	}
+	if _, err := w.draft(ctx, render); err != nil {
+		return Session{}, err
+	}
+	err = w.load(ctx, false, func(tx pgx.Tx) error {
+		d, c := w.b.Destination, w.b.Connection
+		w.session, err = dbgen.New(tx).CreateMessageTestSession(ctx, dbgen.CreateMessageTestSessionParams{
+			OrgID: s.OrgID, PublicID: publicid.New(publicid.MessageTestSession), ActorKind: string(r.Actor.Kind),
+			ActorID: r.Actor.ID, EditorID: r.EditorID, DestinationID: d.ID, DestinationPublicID: d.PublicID,
+			DestinationVersion: d.Version, ConnectionID: c.ID, ConnectionVersion: c.Version,
+			Channel: d.Type, TeamID: t.TeamID, ChatID: t.ChatID, DiscussionChatID: t.DiscussionChatID,
+			BindingKeyID: w.keyID, BindingDigest: w.bindingDigest, SourceAccess: w.source, Now: s.Business.Now().UTC(),
+		})
+		return err
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return w.view(0), nil
+}
+
+func (w *work) expire(ctx context.Context, q *dbgen.Queries) error {
+	expired, err := q.ExpireMessageTestClaims(ctx, dbgen.ExpireMessageTestClaimsParams{
+		OrgID: w.s.OrgID, SessionID: w.session.ID, Now: w.s.Business.Now().UTC(), RealNow: w.s.Real.Now().UTC()})
+	for _, op := range expired {
+		w.audit(op)
+	}
+	return err
+}
+
+func (w *work) latest(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestOperation, error) {
+	return q.LatestMessageTestOperation(ctx, dbgen.LatestMessageTestOperationParams{
+		OrgID: w.s.OrgID, SessionID: w.session.ID, Slot: "root"})
+}
+
+// Session returns a fresh target and a business-clock countdown. Reading
+// does not reset the clock, even when recording an expired claim.
+func (s *Service) Session(ctx context.Context, r Request, id string) (Session, error) {
+	w := &work{s: s, r: r, id: id, editor: true}
+	if _, err := w.preview(ctx); err != nil {
+		return Session{}, err
+	}
+	var count int64
+	err := w.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := w.expire(ctx, q); err != nil {
+			return err
+		}
+		var err error
+		count, err = q.CountMessageTestPosts(ctx, dbgen.CountMessageTestPostsParams{OrgID: s.OrgID, SessionID: w.session.ID})
+		if err != nil {
+			return err
+		}
+		w.op, err = w.latest(ctx, q)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return w.view(count), nil
+}
+
+// Operation rechecks the source of this attempt as well as the current
+// session. Neither a different credential nor a repeat bypasses scopes.
+func (s *Service) Operation(ctx context.Context, r Request, id, operation string) (Operation, error) {
+	w := &work{s: s, r: r, id: id, editor: true}
+	ref, err := publicid.Parse(publicid.MessageTestOperation, operation)
+	if err != nil {
+		return Operation{}, ErrSession
+	}
+	if _, err := w.preview(ctx); err != nil {
+		return Operation{}, err
+	}
+	var out Operation
+	err = w.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := w.expire(ctx, q); err != nil {
+			return err
+		}
+		w.op, err = q.MessageTestOperationByID(ctx, dbgen.MessageTestOperationByIDParams{
+			OrgID: s.OrgID, SessionID: w.session.ID, PublicID: ref})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSession
+		}
+		if err != nil {
+			return err
+		}
+		out, err = w.report(ctx, q)
+		return err
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	return out, nil
+}
+
+func (w *work) report(ctx context.Context, q *dbgen.Queries) (Operation, error) {
+	last, err := w.latest(ctx, q)
+	if err != nil {
+		return Operation{}, err
+	}
+	return result(w.session.PublicID, w.op, last.ID == w.op.ID), nil
+}
+
+// Run resolves duplicate requests under the same lock as acceptance. Only
+// an accepted operation can be continued, and only with the same input.
+func (s *Service) Run(ctx context.Context, r Request, id string, in Input, render Render) (Operation, error) {
+	w := &work{s: s, r: r, id: id, editor: true}
+	if _, err := w.preview(ctx); err != nil {
+		return Operation{}, err
+	}
+	a := rootRequest{key: in.Key, intent: in.Intent, replaces: in.Replaces, generation: in.Generation,
+		revision: in.Revision, acknowledged: in.Acknowledged, requestDigest: in.RequestDigest[:], contentDigest: in.ContentDigest[:]}
+	var out Operation
+	err := w.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := w.expire(ctx, q); err != nil {
+			return err
+		}
+		prior, err := q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{
+			OrgID: s.OrgID, SessionID: w.session.ID, OperationKey: in.Key})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(prior.RequestDigest, a.requestDigest) {
+			return ErrKeyConflict
+		}
+		w.op = prior
+		out, err = w.report(ctx, q)
+		return err
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	if out.ID != "" && out.State != "accepted" {
+		return out, nil
+	}
+	root, err := w.draft(ctx, render)
+	if err != nil {
+		return Operation{}, err
+	}
+	a.sourceAccess = w.source
+	err = w.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		var fresh bool
+		w.op, fresh, err = s.acceptRoot(ctx, q, w.session, a)
+		if err != nil {
+			return err
+		}
+		if fresh {
+			w.audit(w.op)
+		}
+		if w.op.State != "accepted" {
+			out, err = w.report(ctx, q)
+			return err
+		}
+		if w.op.Intent == "update" {
+			w.post, err = w.currentRoot(ctx, q)
+		}
+		return err
+	})
+	if err != nil {
+		return Operation{}, err
+	}
+	if w.op.State != "accepted" {
+		return out, nil
+	}
+	return w.dispatch(ctx, root)
+}
+
+func (w *work) currentRoot(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestPost, error) {
+	p, err := q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{
+		OrgID: w.s.OrgID, SessionID: w.session.ID, Slot: "root", RootGeneration: w.op.RootGeneration})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.ID != w.op.PostID.Int64 ||
+		p.Revision != w.op.SlotRevision || p.RemovalState != "pending") {
+		return p, ErrSlotConflict
+	}
+	return p, err
+}
+
+// The final guard runs after the write limiter. Read the live identity and
+// rights through the very client that will write. Even these reads pass the
+// interactive limiter and a fresh local guard, with no open transaction.
+func (w *work) preflight(ctx context.Context) (string, error) {
+	p := w.probe
+	if err := p.check(ctx, w.client); err != nil {
+		return "", err
+	}
+	p.target.ChatName = w.client.Mask(p.target.ChatName)
+	p.target.DiscussionName = w.client.Mask(p.target.DiscussionName)
+	if err := w.verifyBinding(p); err != nil {
+		return "", err
+	}
+	if !bytes.Equal(p.info.Raw, w.probe.info.Raw) {
+		return "", ErrChanged
+	}
+	w.probe = p
+	if w.client.Telegram != nil {
+		ed := telegram.Editor{Client: w.client.Telegram, ConnectionID: p.connection, Holds: w.s.Holds}
+		if held := ed.CheckHold(ctx, p.target.ChatID); held != nil {
+			_, reason := classify(*held)
+			return reason, nil
+		}
+	}
+	if w.op.Intent != "update" {
+		return "", nil
+	}
+	if !p.target.Capabilities.EditRoot {
+		return "unsupported", nil
+	}
+	if w.client.Mattermost != nil {
+		o, err := p.path.Do(ctx, delivery.Subject{Connection: &p.connection}, delivery.ReadOp(
+			func(ctx context.Context, call delivery.Call) delivery.Outcome {
+				return w.client.Mattermost.CheckEditorRoot(ctx, call.Class, w.post.MessageID, p.target.ChatID, p.bot.ID)
+			}))
+		if err != nil {
+			return "", err
+		}
+		if o.Kind != delivery.OutcomeOK {
+			_, reason := classify(o)
+			if reason == "outcome_unknown" {
+				reason = "unavailable"
+			}
+			return reason, nil
+		}
+	}
+	return "", nil
+}
+
+func (w *work) editorClient() delivery.Editor {
+	switch w.b.Destination.Type {
+	case destinations.TypeTelegram:
+		return telegram.Editor{Client: w.client.Telegram, ConnectionID: w.b.Connection.ID, Holds: w.s.Holds}
+	case destinations.TypeBridge:
+		return bridge.Editor{Client: w.client.Bridge, Info: w.probe.info}
+	case destinations.TypeSlack:
+		return w.client.Slack
+	default:
+		return w.client.Mattermost
+	}
+}
+
+var errNotStarted = errors.New("the editor operation did not start")
+
+func (w *work) dispatch(ctx context.Context, root delivery.EditorRoot) (Operation, error) {
+	d := w.b.Destination
+	ctx, _ = outbound.StartCheck(ctx, outbound.CheckTest, d.ID)
+	root.ChatID, root.BotID, root.Key = w.probe.target.ChatID, w.probe.bot.ID, w.op.PublicID
+	subject := delivery.Subject{Destination: &delivery.Destination{
+		ID: d.ID, PublicID: d.PublicID, Type: d.Type, Connection: &w.b.Connection.ID}}
+	op := delivery.PublishEditorRootOp(w.editorClient(), root)
+	if w.op.Intent == "update" {
+		op = delivery.UpdateEditorRootOp(w.editorClient(), w.post.MessageID, root)
+	}
+
+	var observed Operation
+	var started bool
+	guard := delivery.ProfileTest{Check: func(ctx context.Context) error {
+		reason, err := w.preflight(ctx)
+		if err != nil {
+			return err
+		}
+		observed, started, err = w.start(ctx, reason)
+		if err == nil && !started {
+			return errNotStarted
+		}
+		return err
+	}}
+	o, err := guard.Guard(w.s.Interactive).Do(ctx, subject, op)
+	if errors.Is(err, errNotStarted) {
+		return observed, nil
+	}
+	if !started {
+		// No call was made. A transient failure before the boundary can
+		// still be resumed under the original key and authorization.
+		return Operation{}, err
+	}
+	if err != nil {
+		o = delivery.Outcome{Kind: delivery.OutcomeUnknown}
+	}
+	// A disconnected browser cannot abandon a result. A failed commit
+	// may have succeeded at the database. Never retry the external write.
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), outbound.CallTimeout)
+	defer cancel()
+	out, err := w.finish(finish, o)
+	if err != nil {
+		return w.finish(finish, delivery.Outcome{Kind: delivery.OutcomeUnknown})
+	}
+	return out, nil
+}
+
+func (w *work) readOperation(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestOperation, error) {
+	return q.MessageTestOperationByID(ctx, dbgen.MessageTestOperationByIDParams{
+		OrgID: w.s.OrgID, SessionID: w.session.ID, PublicID: w.op.PublicID})
+}
+
+func (w *work) windowClosed() bool {
+	age := w.probe.target.Capabilities.EditMaxAgeSeconds
+	return w.op.Intent == "update" && age != nil &&
+		!w.s.Business.Now().Before(w.post.PublishedAt.Add(time.Duration(*age)*time.Second))
+}
+
+// start commits the claim first. Every competing request observes that
+// claim or its result. None can take over an expired claim.
+func (w *work) start(ctx context.Context, reason string) (Operation, bool, error) {
+	var out Operation
+	err := w.load(ctx, false, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		current, err := w.readOperation(ctx, q)
+		if err != nil {
+			return err
+		}
+		if current.State != "accepted" {
+			w.op = current
+			out, err = w.report(ctx, q)
+			return err
+		}
+		if w.session.RootGeneration != w.op.RootGeneration || w.session.RootRevision != w.op.SlotRevision {
+			return ErrSlotConflict
+		}
+		if w.op.Intent == "update" {
+			p, err := w.currentRoot(ctx, q)
+			if err != nil {
+				return err
+			}
+			if p != w.post {
+				return ErrSlotConflict
+			}
+			if reason == "" && w.windowClosed() {
+				reason = "edit_window_closed"
+			}
+		}
+		if reason != "" {
+			w.op, err = q.RefuseMessageTestOperation(ctx, dbgen.RefuseMessageTestOperationParams{
+				OrgID: w.s.OrgID, SessionID: w.session.ID, OperationID: w.op.ID,
+				Now: w.s.Business.Now().UTC(), Reason: reason})
+			if err == nil {
+				w.audit(w.op)
+				out = result(w.session.PublicID, w.op, true)
+			}
+			return err
+		}
+		w.op, err = q.StartMessageTestOperation(ctx, dbgen.StartMessageTestOperationParams{
+			OrgID: w.s.OrgID, SessionID: w.session.ID, OperationID: w.op.ID, RequestDigest: w.op.RequestDigest,
+			ReplicaID: w.s.ReplicaID(), Now: w.s.Business.Now().UTC(), Deadline: w.s.Real.Now().UTC().Add(time.Minute)})
+		if err != nil {
+			return err
+		}
+		w.claimed = true
+		return nil
+	})
+	return out, w.claimed && err == nil, err
+}
+
+func classify(o delivery.Outcome) (string, string) {
+	switch o.Kind {
+	case delivery.OutcomeOK:
+		return "succeeded", ""
+	case delivery.OutcomeUnknown:
+		return "unknown", "outcome_unknown"
+	case delivery.OutcomeGone:
+		return "failed", "gone"
+	case delivery.OutcomeEditWindowClosed:
+		return "failed", "edit_window_closed"
+	case delivery.OutcomeRetryAfter:
+		return "failed", "rate_limited"
+	case delivery.OutcomeTransient:
+		return "failed", "unavailable"
+	default:
+		if o.Status == http.StatusForbidden || o.Status == http.StatusUnauthorized {
+			return "failed", "access_denied"
+		}
+		return "failed", "refused"
+	}
+}
+
+func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error) {
+	var out Operation
+	err := w.transaction(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		session, err := w.s.lockSession(ctx, q, w.r, w.id)
+		if err != nil {
+			return err
+		}
+		w.session = session
+		if err := w.expire(ctx, q); err != nil {
+			return err
+		}
+		op, err := w.readOperation(ctx, q)
+		if err != nil {
+			return err
+		}
+		if op.State != "started" || op.StartedBy.String != w.s.ReplicaID() {
+			w.op = op
+			out, err = w.report(ctx, q)
+			return err
+		}
+		state, reason := classify(o)
+		now := w.s.Business.Now().UTC()
+		arg := dbgen.FinishMessageTestOperationParams{OrgID: w.s.OrgID, SessionID: session.ID,
+			OperationID: op.ID, ReplicaID: w.s.ReplicaID(), Now: now, Outcome: state, Reason: reason}
+		if state == "succeeded" {
+			address := dbgen.MessageTestPost{MessageID: o.MessageID, PublishedAt: op.StartedAt.Time,
+				ThreadRef: pgtype.Text{String: o.ThreadRef, Valid: o.ThreadRef != ""}}
+			id, err := recordRoot(ctx, q, op, address, now)
+			if err != nil {
+				return err
+			}
+			arg.ConfirmedPostID = pgtype.Int8{Int64: id, Valid: true}
+		}
+		arg.RealNow = w.s.Real.Now().UTC()
+		finished, err := q.FinishMessageTestOperation(ctx, arg)
+		if err != nil {
+			return err
+		}
+		if !w.s.Real.Now().Before(op.ClaimUntil.Time) || !w.s.Business.Now().Before(session.LastActivityAt.Add(idleTimeout)) {
+			return ErrSession
+		}
+		w.audit(finished)
+		out = result(session.PublicID, finished, true)
+		return nil
+	})
+	return out, err
+}

@@ -730,3 +730,20 @@ func TestDirectMessageRecords(t *testing.T) {
 		t.Fatal("the envelope or its confirmation exposed a private id")
 	}
 }
+
+func TestMaskEditor(t *testing.T) {
+	for _, body := range []string{`{"text":"draft"}`, "malformed draft", ""} {
+		header := http.Header{"Idempotency-Key": {"draft"}, "draft": {"private"}}
+		r := outbound.Record{RequestBody: []byte(body), ResponseBody: []byte(body), RequestHeader: header,
+			ResponseHeader: header, Error: "draft", Operation: "editMessage", Status: http.StatusForbidden}
+		maskEditor(&r)
+		want := privateBody
+		if body == "" {
+			want = ""
+		}
+		if string(r.RequestBody) != want || string(r.ResponseBody) != want || r.Error != redacted ||
+			len(r.ResponseHeader)+len(r.RequestHeader) != 0 || r.Status != http.StatusForbidden || r.Operation != "editMessage" {
+			t.Fatalf("masked record: %+v", r)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,9 @@ var (
 // Request identifies the authenticated credential as well as the editor.
 type Request struct {
 	Actor                                 audit.Actor
+	Permissions                           []string
+	Transport                             audit.Transport
+	Address                               netip.Addr
 	SessionID                             int64
 	DestinationID, EditorID, Confirmation string
 }
@@ -75,9 +79,13 @@ type Service struct {
 	OrgID       int64
 	Pool        messages.Pool
 	Business    clock.Clock
+	Real        clock.Clock
+	ReplicaID   func() string
 	Keys        *keyring.Keyring
 	Connections *connections.Service
 	Interactive delivery.TestPath
+	Audit       *audit.Writer
+	Holds       telegram.ChatHolds
 	Allow       func(connections.TestBinding) bool
 }
 
@@ -98,10 +106,17 @@ type binding struct {
 
 // load holds the same principal and credential locks as a Message profile
 // change. No locks survive a wait for a limiter or a messenger request.
-func (s *Service) load(ctx context.Context, r Request, keyID string, build bool) (binding, connections.TestClient, error) {
+func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) error {
+	s := w.s
 	var b binding
 	var client connections.TestClient
-	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	return w.transaction(ctx, func(tx pgx.Tx) error {
+		if w.editor {
+			if err := w.lock(ctx, tx); err != nil {
+				return err
+			}
+		}
+		r := w.r
 		authorize := func() error {
 			grants, err := profiledb.New(tx).ImpactPermissions(ctx, profiledb.ImpactPermissionsParams{
 				OrgID: s.OrgID, ActorID: r.Actor.ID, ActorPublicID: r.Actor.PublicID, TokenID: r.Actor.TokenID,
@@ -121,7 +136,7 @@ func (s *Service) load(ctx context.Context, r Request, keyID string, build bool)
 		q := dbgen.New(tx)
 		d, err := q.LockMessageTestDestination(ctx, dbgen.LockMessageTestDestinationParams{OrgID: s.OrgID, PublicID: id})
 		if errors.Is(err, pgx.ErrNoRows) {
-			if !build || r.Confirmation != "" {
+			if !build || r.Confirmation != "" || w.id != "" {
 				return ErrChanged
 			}
 			return destinations.ErrNotFound
@@ -142,22 +157,59 @@ func (s *Service) load(ctx context.Context, r Request, keyID string, build bool)
 			return err
 		}
 		b.Destination = d
-		b.Connection, client, err = s.Connections.MessageTestConnection(ctx, tx, cid, keyID, build)
+		b.Connection, client, err = s.Connections.MessageTestConnection(ctx, tx, cid, w.keyID, build)
 		if err != nil || b.Connection.ID != d.ConnectionID.Int64 || b.Connection.Type != d.Type {
 			return ErrUnavailable
 		}
 		// The first read locks the credential before the target. Its
 		// expiry can pass during either wait. Read the business clock
 		// again with all the permission and target rows already held.
-		return authorize()
+		if err := authorize(); err != nil {
+			return err
+		}
+		if build {
+			w.b, w.client = b, client
+		} else if b != w.b {
+			return ErrChanged
+		}
+		if w.editor {
+			if err := w.check(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if act == nil {
+			return nil
+		}
+		if err := act(tx); err != nil {
+			return err
+		}
+		// A session, credential or operation row may have waited. For a
+		// new claim, repeat the gate and check both clocks at commit.
+		if w.claimed {
+			if err := s.lockGate(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := w.check(ctx, tx); err != nil {
+			return err
+		}
+		if w.claimed && (w.windowClosed() || !s.Real.Now().Before(w.op.ClaimUntil.Time)) {
+			return ErrSlotConflict
+		}
+		return nil
 	})
-	return b, client, err
 }
 
 // Preview checks the local part of a previous proof before contacting any
 // messenger. Each interactive read is guarded after its limiter wait. A final
 // read rejects changes that committed during the last messenger request.
 func (s *Service) Preview(ctx context.Context, r Request) (Target, error) {
+	w := &work{s: s, r: r}
+	return w.preview(ctx)
+}
+
+func (w *work) preview(ctx context.Context) (Target, error) {
+	s, r := w.s, w.r
 	keyID := s.Keys.ActiveKeyID()
 	var previous string
 	if r.Confirmation != "" {
@@ -168,10 +220,12 @@ func (s *Service) Preview(ctx context.Context, r Request) (Target, error) {
 			return Target{}, ErrChanged
 		}
 	}
-	b, client, err := s.load(ctx, r, keyID, true)
-	if err != nil {
+	w.keyID = keyID
+	if err := w.load(ctx, true, nil); err != nil {
 		return Target{}, err
 	}
+	b, client := w.b, w.client
+	keyID = w.keyID
 	local, err := s.sign(keyID, struct {
 		Organization, Session int64
 		Actor                 audit.Actor
@@ -188,14 +242,7 @@ func (s *Service) Preview(ctx context.Context, r Request) (Target, error) {
 		return Target{}, ErrUnavailable
 	}
 	guard := delivery.ProfileTest{Check: func(ctx context.Context) error {
-		fresh, _, err := s.load(ctx, r, keyID, false)
-		if err != nil {
-			return err
-		}
-		if fresh != b {
-			return ErrChanged
-		}
-		return nil
+		return w.load(ctx, false, nil)
 	}}
 	d := b.Destination
 	ctx, _ = outbound.StartCheck(ctx, outbound.CheckDestination, d.ID)
@@ -218,10 +265,16 @@ func (s *Service) Preview(ctx context.Context, r Request) (Target, error) {
 	if err != nil {
 		return Target{}, err
 	}
+	if w.editor {
+		if err := w.verifyBinding(p); err != nil {
+			return Target{}, err
+		}
+	}
 	p.target.Confirmation = keyID + "." + local + "." + remote
 	if r.Confirmation != "" && !hmac.Equal([]byte(r.Confirmation), []byte(p.target.Confirmation)) {
 		return Target{}, ErrChanged
 	}
+	w.probe = p
 	return p.target, nil
 }
 
@@ -249,6 +302,7 @@ type probe struct {
 	d          dbgen.LockMessageTestDestinationRow
 	target     Target
 	bot        bot
+	info       bridge.Info
 }
 
 func (p *probe) read(ctx context.Context, f func(context.Context, outbound.Class) delivery.Outcome) error {
@@ -430,6 +484,7 @@ func (p *probe) bridge(ctx context.Context, c *bridge.Client) error {
 	}); err != nil {
 		return err
 	}
+	p.info = info
 	id := p.d.BridgeChannelID.String
 	if id == "" || !info.HasRole(bridge.RoleMessenger) {
 		return ErrUnavailable

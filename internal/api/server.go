@@ -352,6 +352,8 @@ var implemented = map[string]bool{
 	"CreateDestinationTestRunStep": true, "ListDestinationChainPlayOffers": true, "CreateDestinationChainPlay": true,
 	"GetMessageProfileUpgradeStatus": true, "ListMessageProfiles": true, "GetMessageProfile": true, "PreviewMessageProfile": true,
 	"PreviewMessageTestTarget": true, "CreateMessageProfile": true, "UpdateMessageProfile": true,
+	"CreateMessageTestSession": true, "GetMessageTestSession": true,
+	"CreateMessageTestOperation": true, "GetMessageTestOperation": true,
 	"AnalyzeMessageProfileChange": true, "ApplyMessageProfileChange": true,
 	"ListMyAccountLinks": true, "ListLinkableConnections": true,
 	"DeleteMyAccountLink": true, "StartTelegramLink": true, "StartMattermostLink": true, "ConfirmMattermostLink": true,

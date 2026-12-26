@@ -27,3 +27,22 @@ type DirectMessenger interface {
 	SendDirect(ctx context.Context, msg Message) error
 	EditDirect(ctx context.Context, msg Message) error
 }
+
+type Editor interface {
+	PublishEditorRoot(context.Context, Message) error
+	UpdateEditorRoot(context.Context, string, Message) error
+}
+
+type editorClient struct{}
+
+func (editorClient) PublishEditorRoot(context.Context, Message) error        { return nil }
+func (editorClient) UpdateEditorRoot(context.Context, string, Message) error { return nil }
+
+func bypass(ctx context.Context, e Editor, c editorClient, msg Message) {
+	_ = e.PublishEditorRoot(ctx, msg)     // want: 3
+	_ = c.UpdateEditorRoot(ctx, "1", msg) // want: 3
+	send := c.PublishEditorRoot           // want: 3
+	edit := e.UpdateEditorRoot            // want: 3
+	_ = send(ctx, msg)
+	_ = edit(ctx, "1", msg)
+}

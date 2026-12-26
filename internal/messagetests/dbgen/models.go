@@ -3,3 +3,74 @@
 //   sqlc v1.31.1
 
 package dbgen
+
+import (
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type MessageTestOperation struct {
+	ID                  int64
+	OrgID               int64
+	SessionID           int64
+	PublicID            string
+	OperationKey        string
+	RequestDigest       []byte
+	ContentDigest       []byte
+	SourceAccess        []byte
+	Intent              string
+	Slot                string
+	RootGeneration      int64
+	SlotRevision        int64
+	ReplacesOperationID pgtype.Int8
+	PostID              pgtype.Int8
+	State               string
+	AcceptedAt          time.Time
+	StartedAt           pgtype.Timestamptz
+	StartedBy           pgtype.Text
+	ClaimUntil          pgtype.Timestamptz
+	FinishedAt          pgtype.Timestamptz
+	Reason              string
+}
+
+type MessageTestPost struct {
+	ID               int64
+	OrgID            int64
+	SessionID        int64
+	RootGeneration   int64
+	Slot             string
+	Revision         int64
+	IsCurrent        bool
+	InDiscussion     bool
+	MessageID        string
+	ThreadRef        pgtype.Text
+	PublishedAt      time.Time
+	RemovalState     string
+	RemovalCheckedAt pgtype.Timestamptz
+}
+
+type MessageTestSession struct {
+	ID                  int64
+	OrgID               int64
+	PublicID            string
+	ActorKind           string
+	ActorID             int64
+	EditorID            string
+	DestinationID       int64
+	DestinationPublicID string
+	DestinationVersion  int64
+	ConnectionID        int64
+	ConnectionVersion   int64
+	Channel             string
+	TeamID              string
+	ChatID              string
+	DiscussionChatID    string
+	BindingKeyID        string
+	BindingDigest       []byte
+	SourceAccess        []byte
+	RootGeneration      int64
+	RootRevision        int64
+	CreatedAt           time.Time
+	LastActivityAt      time.Time
+}

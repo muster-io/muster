@@ -44,10 +44,11 @@ const (
 
 // Request is a recorded request as GET /_fake/requests lists it.
 type Request struct {
-	Method  string              `json:"method"`
-	Path    string              `json:"path"`
-	Query   string              `json:"query"`
-	Headers map[string][]string `json:"headers"`
+	Method     string              `json:"method"`
+	Path       string              `json:"path"`
+	Query      string              `json:"query"`
+	RemoteAddr string              `json:"remote_addr"`
+	Headers    map[string][]string `json:"headers"`
 	// Body is the body as text, or in base64 when BodyEncoding says so because it is not valid UTF-8.
 	Body         string `json:"body"`
 	BodyEncoding string `json:"body_encoding"`
@@ -62,7 +63,8 @@ type Request struct {
 // with Body, as ContentType when it is set and otherwise as JSON when Body is valid JSON and as text when it is not,
 // and with the Location header when Location is set.
 // Without a Status, the fake answers as usual, but the answer is held for DelayMs after the fake made it: what the
-// request changed is done even when the client gives up waiting.
+// request changed is done even when the client gives up waiting. DisconnectAfter drops the connection
+// immediately after the handler finished, before the first response header.
 //
 // Path is an exact path or a path.Match pattern, in which `*` matches any run of characters within one segment (`?`
 // and `[...]` work as there too). An
@@ -75,6 +77,7 @@ type Fault struct {
 	Status            int    `json:"status"`
 	RetryAfterSeconds int    `json:"retry_after_seconds"`
 	DelayMs           int    `json:"delay_ms"`
+	DisconnectAfter   bool   `json:"disconnect_after,omitempty"`
 	Body              string `json:"body"`
 	ContentType       string `json:"content_type"`
 	Location          string `json:"location"`
@@ -100,8 +103,10 @@ func (f Fault) Validate() error {
 		return errors.New("delay_ms must not be negative")
 	case f.Times < 0:
 		return errors.New("times must not be negative")
-	case f.Status == 0 && f.DelayMs == 0:
-		return errors.New("a fault needs a status or a delay_ms")
+	case f.DisconnectAfter && (f.Status != 0 || f.DelayMs != 0):
+		return errors.New("disconnect_after excludes status and delay_ms")
+	case f.Status == 0 && f.DelayMs == 0 && !f.DisconnectAfter:
+		return errors.New("a fault needs a status or a delay_ms or disconnect_after")
 	case f.Status == 0 && (f.RetryAfterSeconds != 0 || f.Body != "" || f.ContentType != "" || f.Location != ""):
 		return errors.New("retry_after_seconds, body, content_type and location need a status")
 	}
@@ -380,6 +385,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, body string) bool
 	}
 	held := &heldAnswer{header: http.Header{}}
 	s.handler.ServeHTTP(held, r)
+	if f.DisconnectAfter {
+		panic(http.ErrAbortHandler)
+	}
 	if !wait(r.Context(), delay) {
 		return false
 	}
@@ -491,6 +499,7 @@ func (s *Server) record(r *http.Request) *Request {
 		Method:       r.Method,
 		Path:         r.URL.Path,
 		Query:        r.URL.RawQuery,
+		RemoteAddr:   r.RemoteAddr,
 		Headers:      map[string][]string(r.Header.Clone()),
 		Body:         string(body),
 		BodyEncoding: EncodingUTF8,

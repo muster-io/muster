@@ -865,3 +865,62 @@ func TestCloseIdleConnectionsConcurrent(t *testing.T) {
 		t.Errorf("transport of generation %d, want %d", got, policyGeneration.Load())
 	}
 }
+
+func TestSingleAttemptWarmConnection(t *testing.T) {
+	for _, once := range []bool{true, false} {
+		t.Run(fmt.Sprintf("single=%t", once), func(t *testing.T) {
+			var creates atomic.Int32
+			var warm atomic.Value
+			s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					warm.Store(r.RemoteAddr)
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != "create" || r.Header.Get("Idempotency-Key") != "one" {
+					t.Errorf("invalid request body or key: %q, %v", body, err)
+				}
+				if creates.Add(1) == 1 {
+					if r.RemoteAddr != warm.Load() {
+						t.Error("first create did not use the warmed connection")
+					}
+					panic(http.ErrAbortHandler)
+				}
+			}))
+			defer s.Close()
+			c, _ := newTestClient(t, Config{Class: ClassInteractive})
+			ctx := t.Context()
+			if _, err := c.Do(ctx, Request{URL: s.URL}); err != nil {
+				t.Fatal(err)
+			}
+			if once {
+				ctx = WithSingleAttempt(ctx, nil)
+			}
+			res, err := c.Do(ctx, Request{Method: http.MethodPost, URL: s.URL, Body: []byte("create"),
+				Header: http.Header{"Idempotency-Key": {"one"}}})
+			if once && (err == nil || creates.Load() != 1) || !once && (err != nil || creates.Load() != 2) || res.Attempts != 1 {
+				t.Fatalf("HTTP creates=%d, attempts=%d, err=%v", creates.Load(), res.Attempts, err)
+			}
+		})
+	}
+}
+
+func TestSingleAttemptNoBackgroundRetry(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer s.Close()
+	c, _ := newTestClient(t, Config{Class: ClassBackground})
+	req := Request{Method: http.MethodPost, URL: s.URL}
+	ctx := WithSingleAttempt(t.Context(), nil)
+	if _, err := c.Do(ctx, req); err == nil || calls.Load() != 0 {
+		t.Fatal("single attempt accepted an empty body")
+	}
+	req.Body = []byte("write")
+	if _, err := c.Do(ctx, req); err == nil || calls.Load() != 1 {
+		t.Fatalf("calls=%d, err=%v", calls.Load(), err)
+	}
+}

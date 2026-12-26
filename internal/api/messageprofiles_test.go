@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/muster-io/muster/internal/api/gen"
 	"github.com/muster-io/muster/internal/auth"
 	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/connections"
@@ -811,5 +812,35 @@ func TestSimulationBridgeMasksBothLayouts(t *testing.T) {
 		if href != masked || block["links"].([]any)[0].(obj)["url"] != masked || !strings.Contains(wire["body"].(string), "panel=42") {
 			t.Fatalf("Bridge URL and visible text: %v / %v", href, wire)
 		}
+	}
+}
+
+func TestMessageProfileEditorRoot(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	id := x.srv.tokens.(*fakeTokens).idents[fullToken]
+	id.Permissions = []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	ctx := auth.WithIdentity(t.Context(), id)
+	render := &budgetProfileRenderer{}
+	x.srv.messageProfiles, x.srv.templates, x.srv.organization = &fakeProfiles{}, render, newFakeOrganization()
+	fd.list = []destinations.Destination{{ID: 5, PublicID: mattermostID, Version: 2, Type: destinations.TypeBridge,
+		Connection: new("CNAAAAAAAAAAA2"), BridgeChannelID: new("actual")}}
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{ID: 7, Version: 8, PublicID: "CNAAAAAAAAAAA2", Type: connections.TypeBridge,
+		BridgeInfo: json.RawMessage(`{"limits":{"max_body_length":823,"edit_max_age_seconds":null}}`)}}}
+	var draft gen.MessageProfileDraft
+	data := strings.Replace(editorDraft, `"channel":"mattermost"`,
+		`"channel":"bridge","source":{"example":"single_alert"},"simulation":{"event":"reminder"}`, 1)
+	if err := json.Unmarshal([]byte(data), &draft); err != nil {
+		t.Fatal(err)
+	}
+	live := json.RawMessage(`{"capabilities":{},"limits":{"max_body_length":653,"edit_max_age_seconds":null}}`)
+	_, access, err := x.srv.editorRender(&draft)(ctx, mattermostID, live)
+	if err != nil || len(render.profiles) != 1 || access.DestinationVersion != 2 ||
+		access.Chat != "actual" || access.ConnectionID != 7 || access.ConnectionVersion != 8 {
+		t.Fatalf("render or binding: %+v, %v", access, err)
+	}
+	in := render.profiles[0]
+	if in.Test || in.Simulation == nil || in.Simulation.Event != "" || in.Simulation.Example != "single_alert" ||
+		in.NativePayload == nil || in.BridgeLimit != 653 || in.DestinationID != mattermostID {
+		t.Fatal("the editor used a signed test, the simulated reply or the cached Bridge limit")
 	}
 }

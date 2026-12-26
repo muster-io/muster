@@ -586,6 +586,32 @@ func DirectMask(ctx context.Context) func(*outbound.Record) {
 
 const privateBody = `"[redacted]"`
 
+// WithEditor marks one interactive write of an unsaved draft. Its URL may
+// carry a message ID, its headers the operation key and either body may
+// include any part of the draft or a provider's echo of private data.
+func WithEditor(ctx context.Context, ids ...string) context.Context {
+	secrets := make([]logging.Secret, 0, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			secrets = append(secrets, logging.Secret(id))
+		}
+	}
+	return outbound.WithSingleAttempt(outbound.WithSecrets(ctx, secrets...), maskEditor)
+}
+
+func maskEditor(r *outbound.Record) {
+	if len(r.RequestBody) != 0 {
+		r.RequestBody = []byte(privateBody)
+	}
+	if len(r.ResponseBody) != 0 {
+		r.ResponseBody = []byte(privateBody)
+	}
+	r.RequestHeader, r.ResponseHeader = nil, nil
+	if r.Error != "" {
+		r.Error = redacted
+	}
+}
+
 // A press and a provider's reply can repeat private data in any field,
 // including malformed text and header names. Keep the protocol structure,
 // typed results and error class. Never copy free text from a private chat.

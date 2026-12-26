@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/muster-io/muster/internal/clock"
+	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/outbound"
 )
 
@@ -94,6 +96,74 @@ func (o publishOp) call(ctx context.Context, c Call) Outcome {
 
 // PublishOp sends m as a new message through a.
 func PublishOp(a Adapter, m Message) Op { return publishOp{adapter: a, message: m} }
+
+// Editor uses the client of the target check, never a second lookup by
+// Destination. These writes have no delivery row, fallback or retry.
+type Editor interface {
+	PublishEditorRoot(context.Context, EditorRoot) Outcome
+	UpdateEditorRoot(context.Context, string, EditorRoot) Outcome
+}
+
+// EditorRoot is the rendered draft and its checked address. Key is the
+// server-issued operation ID used as the creation key by Bridge.
+type EditorRoot struct {
+	Message            Message
+	ChatID, BotID, Key string
+	Version, PublicURL string
+}
+
+type editorRootOp struct {
+	editor Editor
+	root   EditorRoot
+	edit   bool
+	id     string
+}
+
+// PublishEditorRootOp posts a marked, inert Root message.
+func PublishEditorRootOp(editor Editor, root EditorRoot) Op {
+	return editorRootOp{editor: editor, root: root}
+}
+
+// UpdateEditorRootOp never falls back to a create, even with a missing ID.
+func UpdateEditorRootOp(editor Editor, id string, root EditorRoot) Op {
+	return editorRootOp{editor: editor, root: root, edit: true, id: id}
+}
+
+// EditorMessage supplies identical inert values for native payload
+// measurement and dispatch. Do not change the renderer's buttons.
+func EditorMessage(m Message) Message {
+	m.Buttons = slices.Clone(m.Buttons)
+	for i := range m.Buttons {
+		// Slack's menu needs distinct option values. None is signed.
+		m.Buttons[i].ActionID, m.Buttons[i].KeyID = fmt.Sprintf("preview-%d", i), ""
+	}
+	return m
+}
+
+func (o editorRootOp) call(ctx context.Context, _ Call) Outcome {
+	m := &o.root.Message
+	if o.root.ChatID == "" || o.edit && o.id == "" || m.Kind != messages.KindRoot ||
+		len(m.Blocks) == 0 || m.Blocks[0].Header == nil {
+		return Outcome{Kind: OutcomeFatal, NotSent: true}
+	}
+	*m = EditorMessage(*m)
+	var out Outcome
+	if o.edit {
+		out = o.editor.UpdateEditorRoot(ctx, o.id, o.root)
+	} else {
+		out = o.editor.PublishEditorRoot(ctx, o.root)
+	}
+	// A provider may echo a draft or credential anywhere in its error.
+	out.Error, out.MessageURL = "", ""
+	if out.Unanswered || out.Kind == OutcomeTransient && !out.NotSent ||
+		out.Kind == OutcomeOK && (out.MessageID == "" || o.edit && out.MessageID != o.id) {
+		out.Kind = OutcomeUnknown
+	}
+	if out.Kind != OutcomeOK {
+		out.MessageID, out.ThreadRef = "", ""
+	}
+	return out
+}
 
 type webhookOp struct {
 	op      Op

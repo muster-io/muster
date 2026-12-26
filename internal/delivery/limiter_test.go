@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/delivery/deliverytest"
 	"github.com/muster-io/muster/internal/groups"
+	"github.com/muster-io/muster/internal/messages"
 )
 
 // queue makes n Alert Groups, each with its own delivery to the mattermost Destination.
@@ -463,5 +465,129 @@ func TestInteractiveNotify(t *testing.T) {
 	var limited *delivery.LimitedError
 	if !errors.As(err, &limited) || len(g.calls) != 1 {
 		t.Errorf("a notification without a token = %v, calls %d", err, len(g.calls))
+	}
+}
+
+type recordingEditor struct {
+	published, updated int
+	id                 string
+	root               delivery.EditorRoot
+	answer             delivery.Outcome
+}
+
+func (r *recordingEditor) PublishEditorRoot(_ context.Context, root delivery.EditorRoot) delivery.Outcome {
+	r.published++
+	r.root = root
+	return r.answer
+}
+
+func (r *recordingEditor) UpdateEditorRoot(_ context.Context, id string, root delivery.EditorRoot) delivery.Outcome {
+	r.updated++
+	r.root, r.id = root, id
+	return r.answer
+}
+
+func interactiveDraft() delivery.EditorRoot {
+	return delivery.EditorRoot{ChatID: "chat", BotID: "bot", Key: "operation", Message: messages.Message{
+		Kind: messages.KindRoot, Blocks: []messages.ProfileBlock{{Header: &messages.HeaderBlock{Text: "Draft"}}},
+		Buttons: []messages.Button{{Label: "First", ActionID: "signed1", KeyID: "key"}, {Label: "Second", ActionID: "signed2", KeyID: "key"}},
+	}}
+}
+
+func TestInteractiveEditorRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name, editID string
+		answer       delivery.Outcome
+		want         delivery.OutcomeKind
+	}{
+		{"publish", "", delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "new", ThreadRef: "thread"}, delivery.OutcomeOK},
+		{"edit", "old", delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "old"}, delivery.OutcomeOK},
+		{"no ID", "", delivery.Outcome{Kind: delivery.OutcomeOK}, delivery.OutcomeUnknown},
+		{"changed ID", "old", delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "other"}, delivery.OutcomeUnknown},
+		{"no response", "", delivery.Outcome{Kind: delivery.OutcomeFatal, Unanswered: true}, delivery.OutcomeUnknown},
+		{"transient", "", delivery.Outcome{Kind: delivery.OutcomeTransient}, delivery.OutcomeUnknown},
+		{"before HTTP", "", delivery.Outcome{Kind: delivery.OutcomeTransient, NotSent: true}, delivery.OutcomeTransient},
+		{"markup", "", delivery.Outcome{Kind: delivery.OutcomeMarkupRejected}, delivery.OutcomeMarkupRejected},
+		{"gone", "old", delivery.Outcome{Kind: delivery.OutcomeGone}, delivery.OutcomeGone},
+		{"window", "old", delivery.Outcome{Kind: delivery.OutcomeEditWindowClosed}, delivery.OutcomeEditWindowClosed},
+		{"hold", "old", delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeDestination,
+			RetryAfter: 5 * time.Second}, delivery.OutcomeRetryAfter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.breakDest(destMM, "offline")
+			before := *e.db.dests[destMM]
+			subject := delivery.Subject{Destination: &delivery.Destination{ID: destMM, Type: delivery.TypeMattermost}}
+			draft := interactiveDraft()
+			r := &recordingEditor{answer: tc.answer}
+			r.answer.Error, r.answer.MessageURL = "provider echo", "private"
+			if tc.answer.Kind != delivery.OutcomeOK {
+				r.answer.MessageID, r.answer.ThreadRef = "unconfirmed", "unconfirmed"
+			}
+			op := delivery.PublishEditorRootOp(r, draft)
+			if tc.editID != "" {
+				op = delivery.UpdateEditorRootOp(r, tc.editID, draft)
+			}
+			got, err := e.interactive().Do(t.Context(), subject, op)
+			want := tc.answer
+			want.Kind = tc.want
+			if tc.want != delivery.OutcomeOK {
+				want.MessageID, want.ThreadRef = "", ""
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("outcome %+v, %v, want %+v", got, err, want)
+			}
+			if r.published+r.updated != 1 || (r.updated == 1) != (tc.editID != "") || r.id != tc.editID ||
+				r.root.ChatID != draft.ChatID || r.root.BotID != draft.BotID || r.root.Key != draft.Key {
+				t.Fatalf("unexpected writes %+v", r)
+			}
+			buttons := r.root.Message.Buttons
+			if len(buttons) != 2 || buttons[0].ActionID != "preview-0" || buttons[1].ActionID != "preview-1" ||
+				buttons[0].KeyID != "" || buttons[1].KeyID != "" || !reflect.DeepEqual(draft, interactiveDraft()) {
+				t.Fatalf("buttons %+v, original %+v", buttons, draft.Message.Buttons)
+			}
+			if !reflect.DeepEqual(before, *e.db.dests[destMM]) || len(e.db.deliveries)+len(e.db.replies)+len(e.db.events) != 0 ||
+				len(e.rec.Calls()) != 0 || e.db.calls["TakeTokens"] != 1 {
+				t.Fatal("editor changed Broken, reached production delivery or bypassed the limiter")
+			}
+			if tc.want == delivery.OutcomeRetryAfter {
+				if b := e.db.buckets[bucketKey{"destination", destMM}]; b == nil || !b.refilled.Equal(business0.Add(want.RetryAfter)) {
+					t.Fatalf("missing interactive hold: %+v", b)
+				}
+			}
+		})
+	}
+}
+
+func TestInteractiveEditorRefusals(t *testing.T) {
+	r := &recordingEditor{answer: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "root"}}
+	draft := interactiveDraft()
+	missingChat, reply, empty, noTitle := draft, draft, draft, draft
+	missingChat.ChatID = ""
+	reply.Message.Kind = messages.KindReply
+	empty.Message.Blocks = nil
+	noTitle.Message.Blocks = []messages.ProfileBlock{{Kind: "summary"}}
+	for _, op := range []delivery.Op{
+		delivery.PublishEditorRootOp(r, missingChat), delivery.UpdateEditorRootOp(r, "", draft),
+		delivery.PublishEditorRootOp(r, reply), delivery.PublishEditorRootOp(r, empty), delivery.UpdateEditorRootOp(r, "root", noTitle),
+	} {
+		out, err := new(delivery.Interactive).Do(t.Context(), delivery.Subject{NoLimiter: true}, op)
+		if err != nil || !out.NotSent || out.Kind != delivery.OutcomeFatal || r.published+r.updated != 0 {
+			t.Fatalf("invalid request %+v, %v, writes %+v", out, err, r)
+		}
+	}
+
+	e := newEnv(t)
+	e.db.dests[destMM].limit, e.db.dests[destMM].per = 1, 12
+	path := e.interactive()
+	subject := delivery.Subject{Destination: &delivery.Destination{ID: destMM, Type: delivery.TypeMattermost}}
+	guard := delivery.ProfileTest{Check: func(context.Context) error { return errBoom }}
+	if _, err := guard.Guard(path).Do(t.Context(), subject, delivery.PublishEditorRootOp(r, draft)); !errors.Is(err, errBoom) {
+		t.Fatalf("guard: %v", err)
+	}
+	_, err := path.Do(t.Context(), subject, delivery.UpdateEditorRootOp(r, "root", draft))
+	var limited *delivery.LimitedError
+	if !errors.As(err, &limited) || r.published+r.updated != 0 {
+		t.Fatalf("expected no writes on denied or limited operations: %v, %+v", err, r)
 	}
 }

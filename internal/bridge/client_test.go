@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -741,6 +742,60 @@ func TestPrivateBridgeErrors(t *testing.T) {
 	for _, result := range []Result{code, poll} {
 		if result.Classification.Class != ClassForbidden || strings.Contains(string(result.Error), "private-account") {
 			t.Fatalf("returned provider text or lost classification: %+v", result)
+		}
+	}
+}
+
+func TestEditorCreationKeyAndDisconnect(t *testing.T) {
+	var warm atomic.Value
+	var stored atomic.Int32
+	b := startStandIn(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/channels/ops/check" {
+			warm.Store(r.RemoteAddr)
+			answerJSON(http.StatusOK, "application/json", `{"name":"Ops"}`)(w, r)
+			return
+		}
+		if r.Header.Get("Idempotency-Key") != "MT1234567890AB" || r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
+			t.Errorf("unexpected editor request %s %s", r.Method, r.URL.Path)
+		}
+		if r.RemoteAddr != warm.Load() {
+			t.Error("expected to reuse the checked connection")
+		}
+		stored.Add(1)
+		panic(http.ErrAbortHandler)
+	})
+	c := newClient(t, network(t, nil), Settings{BaseURL: b.srv.URL, Token: testToken})
+	ctx := t.Context()
+	input := gen.MessageInput{ChannelId: "ops", Kind: gen.Test}
+	for _, key := range []string{"", "has space", "\n", strings.Repeat("k", 256)} {
+		if out := c.postEditorMessage(ctx, key, input); !out.NotSent || out.Kind != delivery.OutcomeFatal {
+			t.Fatalf("accepted invalid key: %+v", out)
+		}
+	}
+	if _, r := c.CheckChannel(ctx, outbound.ClassInteractive, "ops"); !r.OK() {
+		t.Fatalf("check: %+v", r)
+	}
+	out := c.postEditorMessage(ctx, "MT1234567890AB", input)
+	if !out.Unanswered || out.MessageID != "" || stored.Load() != 1 || len(b.seen()) != 2 {
+		t.Fatalf("after disconnect: result %+v, stored %d, requests %d", out, stored.Load(), len(b.seen()))
+	}
+}
+
+func TestEditorCreationEvidence(t *testing.T) {
+	for _, body := range []string{
+		`{"message_id":"x","truncated":false}`,
+		`{"message_id":"x","truncated":null,"replayed":false}`,
+		`{"message_id":"x","truncated":false,"replayed":true}`,
+		`{"MESSAGE_ID":"x","truncated":false,"replayed":false}`,
+		`{"message_id":"x","thread_ref":"` + testToken + `","truncated":false,"replayed":false}`,
+		`{"message_id":"` + testToken + `","truncated":false,"replayed":false}`,
+		`{"message_id":"x\u0000y","truncated":false,"replayed":false}`,
+	} {
+		b := startStandIn(t, answerJSON(http.StatusCreated, "application/json", body))
+		c := newClient(t, network(t, nil), Settings{BaseURL: b.srv.URL, Token: testToken})
+		out := c.postEditorMessage(t.Context(), "MT1234567890AB", gen.MessageInput{ChannelId: "ops", Kind: gen.Test})
+		if out.Kind != delivery.OutcomeUnknown || out.MessageID != "" || out.ThreadRef != "" || len(b.seen()) != 1 {
+			t.Fatalf("accepted insufficient evidence: %+v", out)
 		}
 	}
 }

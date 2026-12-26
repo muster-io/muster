@@ -410,33 +410,42 @@ type DraftAccess struct {
 // Release the transaction before the messenger call.
 func (s *Service) CheckDraft(ctx context.Context, a DraftAccess) error {
 	return s.store.InTx(ctx, func(q Queries) error {
-		now := s.business.Now().UTC()
-		rights, err := q.ImpactPermissions(ctx, dbgen.ImpactPermissionsParams{OrgID: s.orgID, ActorID: a.Actor.ID, ActorPublicID: a.Actor.PublicID, TokenID: a.Actor.TokenID, SessionID: a.SessionID, Now: now})
-		if err != nil {
-			return fmt.Errorf("check Message profile test access: %w", err)
-		}
-		for _, p := range a.Required {
-			if !slices.Contains(rights, p) {
-				return Denied(p)
-			}
-		}
-		if a.Rules == nil {
-			a.Rules = map[string]int64{}
-		}
-		rules, _ := json.Marshal(a.Rules)
-		current, err := q.CheckDraftReferences(ctx, dbgen.CheckDraftReferencesParams{
-			OrgID: s.orgID, Now: now, OrganizationVersion: a.OrganizationVersion,
-			DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
-			ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Channel: a.Channel, Chat: a.Chat, Discussion: a.Discussion,
-			Profile: a.Profile, ProfileVersion: a.ProfileVersion, Route: a.Route, RouteVersion: a.RouteVersion,
-			AlertGroup: a.AlertGroup, Snapshot: a.Snapshot, Rules: rules,
-		})
-		if err != nil {
-			return fmt.Errorf("check Message profile test references: %w", err)
-		}
-		if !current {
-			return ErrVersionMismatch
-		}
-		return nil
+		return checkDraft(ctx, q, s.orgID, s.business.Now().UTC(), a)
 	})
+}
+
+// CheckDraftInTx applies the same draft checks to an existing transaction.
+// The caller supplies business time after acquiring its other locks.
+func CheckDraftInTx(ctx context.Context, tx dbgen.DBTX, orgID int64, now time.Time, a DraftAccess) error {
+	return checkDraft(ctx, queriesFor(tx), orgID, now, a)
+}
+
+func checkDraft(ctx context.Context, q Queries, orgID int64, now time.Time, a DraftAccess) error {
+	rights, err := q.ImpactPermissions(ctx, dbgen.ImpactPermissionsParams{OrgID: orgID, ActorID: a.Actor.ID, ActorPublicID: a.Actor.PublicID, TokenID: a.Actor.TokenID, SessionID: a.SessionID, Now: now})
+	if err != nil {
+		return fmt.Errorf("check Message profile test access: %w", err)
+	}
+	for _, p := range a.Required {
+		if !slices.Contains(rights, p) {
+			return Denied(p)
+		}
+	}
+	if a.Rules == nil {
+		a.Rules = map[string]int64{}
+	}
+	rules, _ := json.Marshal(a.Rules)
+	current, err := q.CheckDraftReferences(ctx, dbgen.CheckDraftReferencesParams{
+		OrgID: orgID, Now: now, OrganizationVersion: a.OrganizationVersion,
+		DestinationID: a.DestinationID, DestinationVersion: a.DestinationVersion,
+		ConnectionID: a.ConnectionID, ConnectionVersion: a.ConnectionVersion, Channel: a.Channel, Chat: a.Chat, Discussion: a.Discussion,
+		Profile: a.Profile, ProfileVersion: a.ProfileVersion, Route: a.Route, RouteVersion: a.RouteVersion,
+		AlertGroup: a.AlertGroup, Snapshot: a.Snapshot, Rules: rules,
+	})
+	if err != nil {
+		return fmt.Errorf("check Message profile test references: %w", err)
+	}
+	if !current {
+		return ErrVersionMismatch
+	}
+	return nil
 }
