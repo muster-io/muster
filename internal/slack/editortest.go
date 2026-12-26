@@ -5,6 +5,7 @@ package slack
 
 import (
 	"context"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -82,4 +83,30 @@ func (c *Client) editorPost(ctx context.Context, id, parent string, in delivery.
 		return delivery.Outcome{Kind: delivery.OutcomeUnknown}
 	}
 	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: p.TS, ThreadRef: parent, Status: r.Status}
+}
+
+// RemoveEditorMessage deletes the checked channel and ts, including the
+// reply's own ts in a Thread. A confirmation must name the same message.
+func (c *Client) RemoveEditorMessage(ctx context.Context, in delivery.EditorRemoval) delivery.Outcome {
+	if !ValidChannelID(in.ChatID) || !editorTS.MatchString(in.MessageID) || in.DiscussionChatID != "" ||
+		in.ParentID != "" && (!editorTS.MatchString(in.ParentID) || in.ThreadRef != in.ParentID || in.ParentID == in.MessageID) {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	ctx = requestlog.WithEditor(ctx, in.MessageID, in.ParentID)
+	r := c.deleteMessage(ctx, outbound.ClassInteractive, in.ChatID, in.MessageID)
+	if r.Classification.Class == ClassGoneCandidate && r.Status == http.StatusOK {
+		// The caller verified current membership and chat:write.
+		return delivery.Outcome{Kind: delivery.OutcomeGone, Status: r.Status}
+	}
+	if !r.OK() {
+		if r.ErrorCode == "cant_delete_message" && r.Status == http.StatusOK {
+			return delivery.Outcome{Kind: delivery.OutcomeFatal, Status: r.Status}
+		}
+		return r.Outcome()
+	}
+	var p posted
+	if r.Status != http.StatusOK || r.Decode(&p) != nil || p.Channel != in.ChatID || p.TS != in.MessageID {
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Status: r.Status}
+	}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: p.TS, Status: r.Status}
 }

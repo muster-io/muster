@@ -314,6 +314,7 @@ func New() *Fake {
 	f.api.HandleFunc("POST /api/v4/posts", f.handleCreatePost)
 	f.api.HandleFunc("POST /api/v4/posts/ephemeral", f.handleEphemeral)
 	f.api.HandleFunc("GET /api/v4/posts/{post_id}", f.handleGetPost)
+	f.api.HandleFunc("DELETE /api/v4/posts/{post_id}", f.handleDeleteBotPost)
 	f.api.HandleFunc("PUT /api/v4/posts/{post_id}/patch", f.handlePatchPost)
 	f.api.HandleFunc("POST /api/v4/posts/{post_id}/actions/{action_id}", f.handleAction)
 	f.api.HandleFunc("/", notImplemented)

@@ -473,3 +473,33 @@ func (f *Fake) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// handleDeleteBotPost models the cascade from a root to every reply,
+// including replies posted by a different user.
+func (f *Fake) handleDeleteBotPost(w http.ResponseWriter, r *http.Request) {
+	bot := botOf(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.st.posts[r.PathValue("post_id")]
+	if p == nil || p.DeleteAt != 0 {
+		postNotFound(w)
+		return
+	}
+	if !f.st.members[p.ChannelID][bot] || p.UserID != bot {
+		forbidden(w)
+		return
+	}
+	p.DeleteAt = f.nowMs()
+	p.UpdateAt = p.DeleteAt
+	if p.RootID == "" {
+		for _, reply := range f.st.posts {
+			if reply.RootID == p.ID && reply.DeleteAt == 0 {
+				reply.DeleteAt, reply.UpdateAt = p.DeleteAt, p.DeleteAt
+			}
+		}
+		p.ReplyCount = 0
+	} else if root := f.st.posts[p.RootID]; root != nil && root.ReplyCount > 0 {
+		root.ReplyCount--
+	}
+	fakeserver.WriteJSON(w, http.StatusOK, map[string]string{"status": "OK"})
+}

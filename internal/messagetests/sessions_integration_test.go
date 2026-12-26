@@ -63,6 +63,9 @@ func newEditorDB(t *testing.T, server dbtest.Server) *editorDB {
 	e.write(t, "UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", f.svc.OrgID)
 	e.register(t, "one")
 	e.register(t, "two")
+	if err := f.svc.Activate(ctx); err != nil || !f.svc.Ready(ctx) {
+		t.Fatalf("fresh editor activation: %v", err)
+	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if err := f.svc.lockGate(ctx, tx); err != nil {
 			return err
@@ -90,7 +93,7 @@ func (e *editorDB) register(t *testing.T, id string) {
 	t.Helper()
 	if err := keydb.New(e.pool).RecordReplica(t.Context(), keydb.RecordReplicaParams{
 		ReplicaID: id, KeyIds: []string{"key"}, Version: "dev", StartedAt: e.real.Now(), RefreshedAt: e.real.Now(),
-		MessageProfilePhase: keyring.MessageProfilePhase,
+		MessageProfilePhase: keyring.MessageTestPhase,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +211,8 @@ func TestIntegrationMessageTestGate(t *testing.T) {
 		check := func(want error) {
 			t.Helper()
 			err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error { return e.svc.lockGate(ctx, tx) })
-			if !errors.Is(err, want) {
-				t.Fatalf("dev gate: %v, want %v", err, want)
-			}
-			if ok, err := e.q.LockMessageTestGate(ctx, org); err != nil || ok {
-				t.Fatalf("ordinary gate = %t, %v", ok, err)
+			if ready := e.svc.Ready(ctx); !errors.Is(err, want) || ready != (want == nil) {
+				t.Fatalf("gate: %v, want %v, ready=%t", err, want, ready)
 			}
 		}
 		check(nil)
@@ -221,22 +221,103 @@ func TestIntegrationMessageTestGate(t *testing.T) {
 		}
 		check(ErrClosed)
 		e.register(t, "one")
-		e.write(t, `INSERT INTO open_group_updates(org_id,kind,requested_at,leased_by,lease_until)
-			VALUES($1,'organization_message_settings',$2,'missing',$3)`, org, e.business.Now(), e.real.Now().Add(time.Minute))
-		check(ErrClosed)
-		e.write(t, "UPDATE open_group_updates SET leased_by='two' WHERE org_id=$1", org)
 		check(nil)
 		e.real.Advance(keyring.LiveExpiry)
 		check(ErrClosed)
 		e.register(t, "one")
 		check(nil)
-		e.write(t, "UPDATE message_profile_upgrade SET editor_since=NULL WHERE org_id=$1", org)
+		// The same version label on a genuine C-44 registration must
+		// close access even to the other, fully supporting process.
+		if err := keydb.New(e.pool).RecordReplica(ctx, keydb.RecordReplicaParams{
+			ReplicaID: "two", KeyIds: []string{"key"}, Version: "dev", StartedAt: e.real.Now(),
+			RefreshedAt: e.real.Now(), MessageProfilePhase: keyring.MessageProfilePhase,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		check(ErrClosed)
+		if ok, err := e.q.LockMessageTestGate(ctx, org); err != nil || ok {
+			t.Fatalf("incompatible registration left gate open: %t, %v", ok, err)
+		}
+		e.register(t, "two")
 		check(ErrClosed)
 		if r := e.accept(ctx, rootInput("never", "create", 0, 0)); !errors.Is(r.err, ErrClosed) || r.added {
-			t.Fatal("accepted on a pre-expansion installation")
+			t.Fatal("accepted before reactivation")
 		}
-		e.write(t, "UPDATE message_profile_upgrade SET editor_since='-infinity',phase='backfill' WHERE org_id=$1", org)
-		check(ErrClosed)
+		poll := func(want error) {
+			t.Helper()
+			if err := e.svc.Activate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+		}
+		e.real.Advance(keyring.LiveExpiry - time.Microsecond)
+		e.register(t, "one")
+		poll(ErrClosed)
+		e.real.Advance(time.Microsecond)
+		poll(nil)
+		poll(nil)
+		// On an existing installation the supporting registration
+		// during backfill cannot start the editor drain prematurely.
+		e.write(t, "UPDATE message_profile_upgrade SET editor_ready=false,editor_since=NULL,phase='backfill' WHERE org_id=$1", org)
+		e.register(t, "one")
+		poll(ErrClosed)
+		e.real.Advance(keyring.LiveExpiry)
+		e.write(t, "UPDATE message_profile_upgrade SET phase='active' WHERE org_id=$1", org)
+		e.register(t, "one")
+		poll(ErrClosed)
+		e.real.Advance(keyring.LiveExpiry - time.Microsecond)
+		e.register(t, "one")
+		poll(ErrClosed)
+		e.real.Advance(time.Microsecond)
+		poll(nil)
+	})
+}
+
+func TestIntegrationMessageTestActivation(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := newEditorDB(t, server)
+		ctx, org := t.Context(), e.svc.OrgID
+		e.write(t, "UPDATE replicas SET message_profile_phase=2 WHERE replica_id='two'")
+		// A stale lease remains after its owner and the whole drain.
+		// The same lease held by a live supporting process is harmless.
+		e.write(t, `INSERT INTO open_group_updates(org_id,kind,requested_at,presentation_work,leased_by,lease_until)
+			VALUES($1,'organization_message_settings',$2,true,'two',$3)`, org, e.business.Now(), e.real.Now().Add(keyring.LiveExpiry+time.Minute))
+		if err := keydb.New(e.pool).DeleteReplica(ctx, "two"); err != nil {
+			t.Fatal(err)
+		}
+		e.real.Advance(keyring.LiveExpiry)
+		e.register(t, "one")
+		if err := e.svc.Activate(ctx); err != nil || e.svc.Ready(ctx) {
+			t.Fatalf("missing lease owner: %v", err)
+		}
+		e.register(t, "two")
+		e.write(t, `CREATE FUNCTION reject_editor_activation() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'abort activation'; END; $$;
+			CREATE CONSTRAINT TRIGGER reject_editor_activation AFTER UPDATE ON message_profile_upgrade
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.editor_ready)
+			EXECUTE FUNCTION reject_editor_activation()`)
+		err := e.svc.Activate(ctx)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Code != "P0001" || e.svc.Ready(ctx) {
+			t.Fatalf("expected an aborted activation and a closed gate: %v", err)
+		}
+		e.write(t, "DROP TRIGGER reject_editor_activation ON message_profile_upgrade")
+		// Competing polls after rollback can commit only one opening.
+		var before, after int64
+		const revision = "SELECT editor_claim_revision FROM message_profile_drain WHERE singleton"
+		if err := e.pool.QueryRow(ctx, revision).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		other := *e.svc
+		other.ReplicaID = func() string { return "two" }
+		done := make(chan error, 1)
+		go func() { done <- other.Activate(ctx) }()
+		if err := errors.Join(e.svc.Activate(ctx), <-done); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.pool.QueryRow(ctx, revision).Scan(&after); err != nil || after != before+1 ||
+			!e.svc.Ready(ctx) || !other.Ready(ctx) {
+			t.Fatalf("competing activation revisions %d -> %d: %v", before, after, err)
+		}
 	})
 }
 
@@ -887,6 +968,33 @@ func (e *editorDB) waitForAudit(ctx context.Context, t *testing.T, advance func(
 		}
 	}()
 	return released
+}
+
+func TestIntegrationMessageTestCallerExpiry(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		e.write(t, `CREATE FUNCTION hold_editor_acceptance() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN PERFORM pg_advisory_xact_lock(288,2); RETURN NEW; END; $$;
+			CREATE TRIGGER hold_editor_acceptance BEFORE INSERT ON audit_log_p197001 FOR EACH ROW
+			WHEN (NEW.action='message_test.accepted') EXECUTE FUNCTION hold_editor_acceptance()`)
+		released := e.waitForAudit(ctx, t, func() { e.real.Advance(keyring.LiveExpiry) })
+		in := rootOperation("caller", "create", 0, 0)
+		_, err := e.svc.Run(ctx, e.req, v.ID, in, e.render)
+		cancel()
+		if waitErr := <-released; waitErr != nil || !errors.Is(err, ErrClosed) || e.writes() != 0 {
+			t.Fatalf("expired caller: wait=%v, writes=%d, err=%v", waitErr, e.writes(), err)
+		}
+		if _, err := e.q.MessageTestOperationByKey(t.Context(), dbgen.MessageTestOperationByKeyParams{
+			OrgID: e.svc.OrgID, SessionID: e.session.ID, OperationKey: in.Key}); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("acceptance survived an expired caller: %v", err)
+		}
+		e.register(t, "one")
+		if op, err := e.svc.Run(t.Context(), e.req, v.ID, in, e.render); err != nil || op.State != "succeeded" || e.writes() != 1 {
+			t.Fatalf("fresh registration: state=%q, writes=%d, err=%v", op.State, e.writes(), err)
+		}
+	})
 }
 
 func TestIntegrationMessageTestReadAuditWait(t *testing.T) {
@@ -1606,5 +1714,522 @@ func TestIntegrationMessageTestReplyTelegram(t *testing.T) {
 			t.Fatalf("wrong discussion post: %+v", p)
 		}
 		e.check(t, 1, 1, 2, e.business.Now())
+	})
+}
+
+const cleanupDelete = "DELETE /api/v4/posts/" + editorReplyID
+
+func (e *editorDB) cleanupFixture(t *testing.T) {
+	t.Helper()
+	e.publishRoot(t, editorPost)
+	reply := e.slot("reply", "reminder", "create", 1, 0)
+	confirmReply(t, e.startReply(t, e.accepted(t, reply)), editorReplyID, editorPost)
+	e.fake.answer(replyGet, childReply)
+	e.fake.answer(cleanupDelete, `{"status":"OK"}`)
+}
+
+func (e *editorDB) cleanupAudit(t *testing.T, attempts, unknown int) {
+	t.Helper()
+	var accepted, finished, uncertain, invalid int
+	err := e.pool.QueryRow(t.Context(), `SELECT
+		count(*) FILTER (WHERE action='message_test.accepted'),
+		count(*) FILTER (WHERE action='message_test.finished'),
+		count(*) FILTER (WHERE action='message_test.finished' AND details->>'removal_state'='unknown'),
+		count(*) FILTER (WHERE resource_public_id <> $2 OR NOT (details ?& ARRAY[
+			'root_generation','slot_revision','operation_id','slot','state','removal_state'])
+			OR details::text LIKE '%Synthetic%' OR details::text LIKE '%'||$3::text||'%'
+			OR details::text LIKE '%'||$4::text||'%')
+		FROM audit_log WHERE org_id=$1 AND details->>'intent'='remove'`,
+		e.svc.OrgID, e.session.DestinationPublicID, editorReplyID, editorPost).Scan(&accepted, &finished, &uncertain, &invalid)
+	if err != nil || accepted != attempts || finished != attempts || uncertain != unknown || invalid != 0 {
+		t.Fatalf("cleanup audit: %d/%d unknown=%d invalid=%d, %v", accepted, finished, uncertain, invalid, err)
+	}
+}
+
+func TestIntegrationMessageTestCleanupGenerations(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		ctx := t.Context()
+		e.cleanupFixture(t)
+		// Replace an address in the same slot before replacing its root.
+		gone := e.accepted(t, e.slot("gone", "reminder", "update", 1, 1))
+		if _, err := e.q.RefuseMessageTestOperation(ctx, dbgen.RefuseMessageTestOperationParams{
+			OrgID: gone.OrgID, SessionID: gone.SessionID, OperationID: gone.ID, Reason: "gone", Now: e.business.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		const (
+			replacement = "cdefghijklmnopqrstuvwxyzab"
+			parent      = "defghijklmnopqrstuvwxyzabc"
+			child       = "efghijklmnopqrstuvwxyzabcd"
+			get         = "GET /api/v4/posts/"
+			remove      = "DELETE /api/v4/posts/"
+		)
+		in := e.slot("replace", "reminder", "replace", 1, 1)
+		in.acknowledged, in.replaces = true, gone.PublicID
+		confirmReply(t, e.startReply(t, e.accepted(t, in)), replacement, editorPost)
+		e.fake.answer(get+replacement, `{"id":"`+replacement+`","user_id":"bot-1","channel_id":"alerts","root_id":"`+editorPost+`"}`)
+		e.fake.answer(remove+replacement, "") // Only this reply is refused.
+		e.replaceRoot(t, 1, parent)
+		e.fake.answer(get+parent, `{"id":"`+parent+`","user_id":"bot-1","channel_id":"alerts"}`)
+		next := e.slot("new", "reminder", "create", 2, 0)
+		published := confirmReply(t, e.startReply(t, e.accepted(t, next)), child, parent)
+		e.fake.answer(get+child, `{"id":"`+child+`","user_id":"bot-1","channel_id":"alerts","root_id":"`+parent+`"}`)
+		e.fake.answer(remove+child, `{"status":"OK"}`)
+		e.business.Advance(time.Second)
+		revision := e.readRevision(t, v.ID)
+		got, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", revision)
+		if err != nil || got.RemainingCount != 3 || got.UnlocatedCount != 0 || len(got.Items) != 5 ||
+			got.Items[0].Current || got.Items[0].State != "removed" || got.Items[0].SlotRevision != 1 ||
+			got.Items[1].State != "inaccessible" || got.Items[1].SlotRevision != 2 || got.Items[1].RootGeneration != 1 ||
+			!got.Items[2].Current || got.Items[2].State != "removed" || got.Items[2].RootGeneration != 2 ||
+			got.Items[3].State != "unsupported" || got.Items[3].Current || got.Items[4].State != "unsupported" || !got.Items[4].Current {
+			t.Fatalf("partial cleanup: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 5, 0)
+		first := e.business.Now()
+		e.business.Advance(time.Second)
+		e.fake.answer(remove+replacement, `{"status":"OK"}`)
+		if again, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", revision); err != nil || !reflect.DeepEqual(again, got) {
+			t.Fatalf("replayed cleanup: %+v, %v", again, err)
+		}
+		view, err := e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || view.Cleanup == nil || !reflect.DeepEqual(*view.Cleanup, got) ||
+			view.LastOperation == nil || view.LastOperation.Intent != "replace" || len(view.ReplyOperations) != 1 ||
+			view.ReplyOperations[0].ID != published.ID || !view.LastActivityAt.Equal(first) {
+			t.Fatalf("read changed history: %+v, %v", view, err)
+		}
+		e.check(t, 2, 2, 3, first)
+		e.cleanupAudit(t, 5, 0)
+		again, err := e.svc.Cleanup(ctx, e.req, v.ID, "retry", view.CleanupRevision)
+		if err != nil || again.RemainingCount != 2 || len(again.Items) != 5 || again.Items[1].State != "removed" ||
+			e.callsTo(cleanupDelete) != 1 || e.callsTo(remove+replacement) != 2 || e.callsTo(remove+child) != 1 ||
+			e.callsTo(remove+parent) != 0 || e.callsTo(remove+editorPost) != 0 {
+			t.Fatalf("retry removed the wrong address: %+v, %v", again, err)
+		}
+		e.cleanupAudit(t, 8, 0)
+		e.check(t, 2, 2, 2, e.business.Now())
+	})
+}
+
+// Pause after the messenger response while the committed claim is still
+// visible. No connection or session lock may block the other replica.
+type cleanupResponse struct {
+	delivery.TestPath
+	received func()
+}
+
+func (p cleanupResponse) Do(ctx context.Context, s delivery.Subject, op delivery.Op) (delivery.Outcome, error) {
+	out, err := p.TestPath.Do(ctx, s, op)
+	if s.Destination != nil && out.Kind == delivery.OutcomeOK && !out.NotSent {
+		p.received()
+	}
+	return out, err
+}
+
+func TestIntegrationMessageTestCleanupConcurrent(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		e.cleanupFixture(t)
+		revision := e.readRevision(t, v.ID)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		second := *e.svc
+		second.ReplicaID = func() string { return "two" }
+		observed := 0
+		e.svc.Interactive = cleanupResponse{e.path.TestPath, func() {
+			observed++
+			repeat, err := second.Cleanup(ctx, e.req, v.ID, "clean", revision)
+			if err != nil || len(repeat.Items) != 2 || repeat.Items[0].State != "started" ||
+				repeat.Items[1].State != "pending" || e.callsTo(cleanupDelete) != 1 {
+				t.Fatalf("competing call: %+v, %v", repeat, err)
+			}
+			if _, err := second.Cleanup(ctx, e.req, v.ID, "other", revision); !errors.Is(err, ErrSlotConflict) {
+				t.Fatalf("new key during cleanup: %v", err)
+			}
+			edit := rootOperation("edit", "update", 1, 1)
+			if _, err := second.Run(ctx, e.req, v.ID, edit, e.render); !errors.Is(err, ErrSlotConflict) || e.writes() != 0 {
+				t.Fatalf("concurrent edit: %v", err)
+			}
+		}}
+		got, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision)
+		if err != nil || observed != 1 || got.RemainingCount != 1 || len(got.Items) != 2 ||
+			got.Items[0].State != "removed" || got.Items[1].State != "unsupported" || e.callsTo(cleanupDelete) != 1 {
+			t.Fatalf("attempts=%d result=%+v, %v", observed, got, err)
+		}
+		e.cleanupAudit(t, 2, 0)
+	})
+}
+
+func TestIntegrationMessageTestCleanupLostResult(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, failure := range []string{"commit", "claim", "session"} {
+			t.Run(failure, func(t *testing.T) {
+				e, v := runningEditor(t, server)
+				e.cleanupFixture(t)
+				revision := e.readRevision(t, v.ID)
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				e.write(t, `UPDATE api_tokens SET expires_at=$3 WHERE org_id=$1 AND id=$2`,
+					e.svc.OrgID, e.req.Actor.TokenID, e.business.Now().Add(8*time.Hour))
+				var released <-chan error
+				if failure == "commit" {
+					e.write(t, `CREATE FUNCTION deny_cleanup_result() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN RAISE EXCEPTION 'refuse cleanup result at commit'; END; $$;
+						CREATE CONSTRAINT TRIGGER deny_cleanup_result AFTER UPDATE ON message_test_operations
+						DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='succeeded' AND NEW.intent='remove')
+						EXECUTE FUNCTION deny_cleanup_result()`)
+				} else {
+					e.write(t, `CREATE FUNCTION hold_cleanup_result() RETURNS trigger LANGUAGE plpgsql AS $$
+						BEGIN PERFORM pg_advisory_xact_lock(288,2); RETURN NEW; END; $$;
+						CREATE TRIGGER hold_cleanup_result BEFORE INSERT ON audit_log_p197001 FOR EACH ROW
+						WHEN (NEW.action='message_test.finished' AND NEW.details->>'state'='succeeded' AND NEW.details->>'intent'='remove')
+						EXECUTE FUNCTION hold_cleanup_result()`)
+					released = e.waitForAudit(ctx, t, func() {
+						if failure == "claim" {
+							e.real.Advance(time.Minute)
+						} else {
+							e.business.Set(v.ExpiresAt)
+						}
+					})
+				}
+				e.business.Advance(time.Second)
+				got, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision)
+				cancel()
+				if released != nil {
+					if waitErr := <-released; waitErr != nil {
+						t.Fatalf("did not observe the result INSERT: %v (%v)", waitErr, err)
+					}
+				}
+				ctx = t.Context()
+				s, lockErr := e.svc.lockBoundSession(ctx, e.q, e.req, v.ID)
+				if lockErr != nil || !s.LastActivityAt.Equal(v.CreatedAt) || e.callsTo(cleanupDelete) != 1 ||
+					e.current(t, "reminder", 1).RemovalState != "unknown" {
+					t.Fatalf("late result changed activity or address: %v, %v", lockErr, err)
+				}
+				if failure == "session" {
+					if !errors.Is(err, ErrSession) || !reflect.DeepEqual(got, Cleanup{}) {
+						t.Fatalf("expired response: %+v, %v", got, err)
+					}
+					for range 2 {
+						if _, err := e.svc.Prune(ctx, e.svc.OrgID, e.business.Now(), 10); err != nil {
+							t.Fatal(err)
+						}
+					}
+					e.cleanupAudit(t, 1, 1)
+				} else {
+					if err != nil || got.RemainingCount != 2 || len(got.Items) != 2 || got.Items[0].State != "unknown" {
+						t.Fatalf("lost result: %+v, %v", got, err)
+					}
+					e.svc.ReplicaID = func() string { return "two" }
+					if again, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision); err != nil || !reflect.DeepEqual(again, got) {
+						t.Fatalf("duplicate after loss: %+v, %v", again, err)
+					}
+					view, err := e.svc.Session(ctx, e.req, v.ID)
+					if err != nil || view.Cleanup == nil || !reflect.DeepEqual(*view.Cleanup, got) {
+						t.Fatalf("other replica: %+v, %v", view, err)
+					}
+					e.check(t, 1, 1, 2, v.CreatedAt)
+					e.cleanupAudit(t, 2, 1)
+				}
+				if e.callsTo(cleanupDelete) != 1 {
+					t.Fatal("lost result dispatched another DELETE")
+				}
+			})
+		}
+	})
+}
+
+func TestIntegrationMessageTestCleanupAccess(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		ctx := t.Context()
+		e.publishRoot(t, editorPost)
+		org, tokenID := e.svc.OrgID, e.req.Actor.TokenID
+		const permission = "alerts:read"
+		e.req.Permissions = append(e.req.Permissions, permission)
+		grant := func() {
+			e.write(t, `INSERT INTO api_token_permissions(org_id,api_token_id,permission) VALUES ($1,$2,$3)`, org, tokenID, permission)
+		}
+		revoke := func() {
+			e.write(t, `DELETE FROM api_token_permissions WHERE org_id=$1 AND api_token_id=$2 AND permission=$3`, org, tokenID, permission)
+		}
+		grant()
+		var source messageprofiles.DraftAccess
+		if err := json.Unmarshal(e.session.SourceAccess, &source); err != nil {
+			t.Fatal(err)
+		}
+		source.Required = append(source.Required, permission)
+		original := e.slot("reply", "reminder", "create", 1, 0)
+		var err error
+		original.sourceAccess, err = json.Marshal(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		confirmReply(t, e.startReply(t, e.accepted(t, original)), editorReplyID, editorPost)
+		e.fake.answer(replyGet, childReply)
+		e.fake.answer(cleanupDelete, `{"status":"OK"}`)
+		// Only the previous generation's reply needs alerts:read.
+		e.replaceRoot(t, 1, "cdefghijklmnopqrstuvwxyzab")
+		revision := e.readRevision(t, v.ID)
+		e.svc.Interactive = editorWait{e.path.TestPath, revoke}
+		if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision); !errors.Is(err, messageprofiles.Denied(permission)) ||
+			e.callsTo(cleanupDelete) != 0 {
+			t.Fatalf("permission revoked in limiter: %v", err)
+		}
+		e.svc.Interactive = e.path.TestPath
+		if view, err := e.svc.Session(ctx, e.req, v.ID); !errors.Is(err, messageprofiles.Denied(permission)) ||
+			!reflect.DeepEqual(view, Session{}) {
+			t.Fatalf("read historical source: %+v, %v", view, err)
+		}
+		if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision); !errors.Is(err, messageprofiles.Denied(permission)) {
+			t.Fatalf("resumed without permission: %v", err)
+		}
+		grant()
+		foreign := e.req
+		foreign.EditorID = "another"
+		if _, err := e.svc.Cleanup(ctx, foreign, v.ID, "clean", revision); !errors.Is(err, ErrSession) {
+			t.Fatalf("another editor: %v", err)
+		}
+		view, err := e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || view.Cleanup == nil || len(view.Cleanup.Items) != 3 || view.Cleanup.Items[0].State != "accepted" {
+			t.Fatalf("original acceptance: %+v, %v", view, err)
+		}
+		got, err := e.svc.Cleanup(ctx, e.req, v.ID, "clean", revision)
+		if err != nil || got.RemainingCount != 2 || len(got.Items) != 3 || got.Items[0].State != "removed" ||
+			got.Items[1].State != "pending" || got.Items[2].State != "pending" || e.callsTo(cleanupDelete) != 1 {
+			t.Fatalf("authorized repeat selected new addresses: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 1, 0)
+	})
+}
+
+func TestIntegrationMessageTestCleanupTelegram(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := newEditorDB(t, server)
+		ctx, v := t.Context(), e.telegramRoot(t)
+		revision := e.readRevision(t, v.ID)
+		const copyCall, postCall = "deleteMessage -1002", "deleteMessage -1001"
+		if got, err := e.svc.Cleanup(ctx, e.req, v.ID, "missing", revision); err != nil || got.RemainingCount != 1 ||
+			len(got.Items) != 1 || got.Items[0].State != "pending" || e.callsTo(postCall) != 0 {
+			t.Fatalf("missing discussion copy: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 0, 0)
+		e.write(t, `INSERT INTO telegram_post_copies
+			(org_id,connection_id,channel_chat_id,channel_message_id,discussion_chat_id,copy_message_id,learned_from,received_at)
+			VALUES ($1,$2,-1001,45,-1002,45,'automatic_forward',$3)`, e.svc.OrgID, e.session.ConnectionID, e.business.Now())
+		e.business.Advance(time.Second)
+		if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "missing", revision); !errors.Is(err, ErrSlotConflict) ||
+			e.callsTo(postCall) != 0 || e.callsTo(copyCall) != 0 {
+			t.Fatalf("empty selection picked up a later copy: %v", err)
+		}
+		e.cleanupAudit(t, 0, 0)
+		withCopy := e.readRevision(t, v.ID)
+		if withCopy == revision {
+			t.Fatal("discussion copy did not change the cleanup revision")
+		}
+		revision = withCopy
+		if got, err := e.svc.Cleanup(ctx, e.req, v.ID, "denied", revision); err != nil || got.RemainingCount != 2 ||
+			len(got.Items) != 2 || !got.Items[0].DiscussionCopy || got.Items[0].State != "inaccessible" ||
+			got.Items[1].State != "pending" || e.callsTo(postCall) != 0 || e.callsTo(copyCall) != 0 {
+			t.Fatalf("copy without deletion rights: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 1, 0)
+		e.check(t, 1, 1, 1, v.CreatedAt)
+		const chat = `getChat "@ops"`
+		e.fake.answer("getChatMember -1002 42", `{"ok":true,"result":{"status":"administrator","can_delete_messages":true}}`)
+		e.svc.Interactive = editorWait{e.path.TestPath, func() {
+			e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1003}}`)
+		}}
+		if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "copy", revision); !errors.Is(err, ErrChanged) ||
+			e.callsTo(copyCall) != 0 || e.callsTo(postCall) != 0 {
+			t.Fatalf("followed changed discussion: %v", err)
+		}
+		e.svc.Interactive = e.path.TestPath
+		e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1002}}`)
+		e.fake.answer(copyCall, `{"ok":true,"result":true}`)
+		e.fake.answer(postCall, `{"ok":true,"result":true}`)
+		got, err := e.svc.Cleanup(ctx, e.req, v.ID, "copy", revision)
+		if err != nil || got.RemainingCount != 1 || len(got.Items) != 2 || got.Items[0].State != "removed" ||
+			got.Items[1].State != "pending" || e.callsTo(copyCall) != 1 || e.callsTo(postCall) != 0 {
+			t.Fatalf("copy and publication with equal IDs: %+v, %v", got, err)
+		}
+		e.business.Advance(time.Second)
+		got, err = e.svc.Cleanup(ctx, e.req, v.ID, "publication", revision)
+		if err != nil || got.RemainingCount != 0 || len(got.Items) != 2 || got.Items[1].State != "removed" ||
+			e.callsTo(copyCall) != 1 || e.callsTo(postCall) != 1 {
+			t.Fatalf("publication after copy: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 3, 0)
+		e.check(t, 1, 1, 0, e.business.Now())
+	})
+}
+
+func TestIntegrationMessageTestCleanupNoRenewal(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, state := range []string{"absent", "removed_or_absent"} {
+			t.Run(state, func(t *testing.T) {
+				var e *editorDB
+				var endpoint string
+				if state == "absent" {
+					e, _ = runningEditor(t, server)
+					e.publishRoot(t, editorPost)
+					endpoint = editorGet
+					e.fake.status(endpoint, 404)
+				} else {
+					e = bridgeReplyDB(t, server)
+					e.fake.answer("GET /v1/info", bridgeEditorPrefix+
+						`"capabilities":{"delete":{"max_age_seconds":null}},"limits":{"max_body_length":1000,"edit_max_age_seconds":600}}`)
+					endpoint = "DELETE /v1/messages/p"
+					e.fake.status(endpoint, 204)
+				}
+				e.business.Advance(time.Second)
+				revision := e.readRevision(t, e.session.PublicID)
+				for _, key := range []string{"manual", "manual", "again"} {
+					got, err := e.svc.Cleanup(t.Context(), e.req, e.session.PublicID, key, revision)
+					if err != nil || got.RemainingCount != 0 || len(got.Items) != 1 || got.Items[0].State != state ||
+						e.callsTo(endpoint) != 1 || e.callsTo("DELETE /api/v4/posts/"+editorPost) != 0 {
+						t.Fatalf("expected %s once: %+v, %v", state, got, err)
+					}
+					e.check(t, 1, 1, 0, e.session.CreatedAt)
+				}
+				e.cleanupAudit(t, 1, 0)
+			})
+		}
+	})
+}
+
+func TestIntegrationMessageTestCleanupUnlocated(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := bridgeReplyDB(t, server)
+		ctx := t.Context()
+		e.fake.answer("GET /v1/info", bridgeEditorPrefix+
+			`"capabilities":{"delete":{"max_age_seconds":null}},"limits":{"max_body_length":1000,"edit_max_age_seconds":600}}`)
+		revision := e.readRevision(t, e.session.PublicID)
+		w := e.startReply(t, e.accepted(t, e.slot("unknown", "reminder", "create", 1, 0)))
+		if op, err := w.finish(ctx, delivery.Outcome{Kind: delivery.OutcomeUnknown}); err != nil || op.State != "unknown" {
+			t.Fatalf("lost reply: %+v, %v", op, err)
+		}
+		e.business.Advance(time.Second)
+		if e.readRevision(t, e.session.PublicID) != revision {
+			t.Fatal("an unlocated reply changed the confirmed address set")
+		}
+		if got, err := e.svc.Cleanup(ctx, e.req, e.session.PublicID, "manual", revision); err != nil || got.UnlocatedCount != 1 ||
+			got.RemainingCount != 1 || len(got.Items) != 1 || got.Items[0].State != "pending" ||
+			e.callsTo("DELETE /v1/messages/p") != 0 {
+			t.Fatalf("unlocated child selected a parent: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 0, 0)
+		e.check(t, 1, 1, 1, e.session.CreatedAt)
+	})
+}
+
+func TestIntegrationMessageTestCleanupRevision(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e, v := runningEditor(t, server)
+		ctx := t.Context()
+		empty := v.CleanupRevision
+		if e.readRevision(t, v.ID) != empty {
+			t.Fatal("initial revision changed on read")
+		}
+		checkEmpty := func(unknown int64) {
+			t.Helper()
+			got, err := e.svc.Cleanup(ctx, e.req, v.ID, "empty", empty)
+			if err != nil || got.UnlocatedCount != unknown || got.RemainingCount != 0 || len(got.Items) != 0 {
+				t.Fatalf("empty cleanup with %d uncertain publications: %+v, %v", unknown, got, err)
+			}
+		}
+		checkEmpty(0)
+		lost := e.start(t, e.accepted(t, e.slot("lost", "root", "create", 0, 0)))
+		w := work{s: e.svc, r: e.req, id: v.ID, op: lost}
+		if op, err := w.finish(ctx, delivery.Outcome{Kind: delivery.OutcomeUnknown}); err != nil || op.State != "unknown" {
+			t.Fatalf("lost root: %+v, %v", op, err)
+		}
+		checkEmpty(1)
+		in := e.slot("replace", "root", "replace", 0, 0)
+		in.acknowledged, in.replaces = true, lost.PublicID
+		if err := e.confirm(t, e.start(t, e.accepted(t, in)), editorPost); err != nil {
+			t.Fatal(err)
+		}
+		stale := func(key, revision string) {
+			t.Helper()
+			if _, err := e.svc.Cleanup(ctx, e.req, v.ID, key, revision); !errors.Is(err, ErrSlotConflict) ||
+				e.callsTo(editorGet) != 0 || e.callsTo(replyGet) != 0 || e.callsTo(cleanupDelete) != 0 {
+				t.Fatalf("used stale selection %s: %v", key, err)
+			}
+			e.cleanupAudit(t, 0, 0)
+		}
+		stale("empty", empty)
+		root := e.readRevision(t, v.ID)
+		reply := e.slot("reply", "reminder", "create", 1, 0)
+		confirmReply(t, e.startReply(t, e.accepted(t, reply)), editorReplyID, editorPost)
+		stale("before-reply", root)
+		old := e.readRevision(t, v.ID)
+		edited := e.slot("edit", "reminder", "update", 1, 1)
+		confirmReply(t, e.startReply(t, e.accepted(t, edited)), editorReplyID, editorPost)
+		stale("before-edit", old)
+		e.fake.answer(replyGet, childReply)
+		e.fake.answer(cleanupDelete, `{"status":"OK"}`)
+		got, err := e.svc.Cleanup(ctx, e.req, v.ID, "new", e.readRevision(t, v.ID))
+		if err != nil || got.UnlocatedCount != 1 || len(got.Items) != 2 || got.Items[0].SlotRevision != 2 ||
+			got.Items[0].State != "removed" || e.callsTo(cleanupDelete) != 1 {
+			t.Fatalf("confirmed edited reply: %+v, %v", got, err)
+		}
+		e.cleanupAudit(t, 2, 0)
+	})
+}
+
+func TestIntegrationMessageTestCleanupLateCopy(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		for _, when := range []string{"accepted", "started"} {
+			t.Run(when, func(t *testing.T) {
+				e := newEditorDB(t, server)
+				ctx, v := t.Context(), e.telegramRoot(t)
+				e.replaceRoot(t, 1, "46")
+				addCopy := func(id int64) {
+					e.write(t, `INSERT INTO telegram_post_copies
+						(org_id,connection_id,channel_chat_id,channel_message_id,discussion_chat_id,copy_message_id,learned_from,received_at)
+						VALUES ($1,$2,-1001,$3,-1002,$3,'automatic_forward',$4)`, e.svc.OrgID, e.session.ConnectionID, id, e.business.Now())
+				}
+				addCopy(46)
+				const copyCall, postCall = "deleteMessage -1002", "deleteMessage -1001"
+				e.fake.answer("getChatMember -1002 42", `{"ok":true,"result":{"status":"administrator","can_delete_messages":true}}`)
+				e.fake.answer(copyCall, `{"ok":true,"result":true}`)
+				original := e.readRevision(t, v.ID)
+				if when == "accepted" {
+					const chat = `getChat "@ops"`
+					e.svc.Interactive = editorWait{e.path.TestPath, func() {
+						e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1003}}`)
+					}}
+					if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", original); !errors.Is(err, ErrChanged) {
+						t.Fatalf("expected a pending acceptance: %v", err)
+					}
+					e.svc.Interactive = e.path.TestPath
+					e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1002}}`)
+					addCopy(45)
+					e.svc.ReplicaID = func() string { return "two" }
+					current := e.readRevision(t, v.ID)
+					if _, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", current); !errors.Is(err, ErrKeyConflict) ||
+						current == original || e.callsTo(copyCall) != 0 {
+						t.Fatalf("accepted key with different input: %v", err)
+					}
+				} else {
+					e.svc.Interactive = cleanupResponse{e.path.TestPath, func() { addCopy(45) }}
+				}
+				got, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", original)
+				if err != nil || len(got.Items) != 4 || got.RemainingCount != 3 ||
+					!got.Items[0].DiscussionCopy || got.Items[0].Current || got.Items[0].State != "pending" ||
+					!got.Items[1].DiscussionCopy || !got.Items[1].Current || got.Items[1].State != "removed" ||
+					got.Items[2].State != "pending" || got.Items[3].State != "pending" {
+					t.Fatalf("new address entered the original cleanup: %+v, %v", got, err)
+				}
+				e.svc.Interactive = e.path.TestPath
+				if again, err := e.svc.Cleanup(ctx, e.req, v.ID, "manual", original); err != nil || !reflect.DeepEqual(got, again) ||
+					e.callsTo(copyCall) != 1 || e.callsTo(postCall) != 0 {
+					t.Fatalf("repeat after late copy: %+v, %v", again, err)
+				}
+				e.cleanupAudit(t, 1, 0)
+			})
+		}
 	})
 }

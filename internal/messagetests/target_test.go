@@ -166,19 +166,30 @@ func (p *path) Do(ctx context.Context, s delivery.Subject, op delivery.Op) (deli
 	return out, err
 }
 
-// The fake accepts a fixed set of read operations. Telegram keys also
+// The fake accepts a fixed set of operations. Telegram keys also
 // include the numeric chat and user arguments of each membership check.
 type messenger struct {
-	t       *testing.T
-	mu      sync.Mutex
-	replies map[string]string
-	calls   []string
+	t        *testing.T
+	mu       sync.Mutex
+	replies  map[string]string
+	statuses map[string]int
+	calls    []string
 }
 
 func (m *messenger) answer(key, body string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	delete(m.statuses, key)
 	m.replies[key] = body
+}
+
+func (m *messenger) status(key string, code int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.statuses == nil {
+		m.statuses = make(map[string]int)
+	}
+	m.statuses[key] = code
 }
 
 func (m *messenger) count() int {
@@ -208,6 +219,10 @@ func (m *messenger) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	m.calls = append(m.calls, key)
+	if code := m.statuses[key]; code != 0 {
+		w.WriteHeader(code)
+		return
+	}
 	answer, ok := m.replies[key]
 	if !ok {
 		m.t.Errorf("unexpected messenger operation %q", key)
@@ -337,8 +352,10 @@ func mattermostFixture(t *testing.T) *fixture {
 func TestTargetConfirmation(t *testing.T) {
 	f := mattermostFixture(t)
 	got := f.preview(t)
+	want := ownMessages()
+	want.DeleteRoot = false
 	if got.IsTest || got.ChatID != "alerts" || got.ChatName != "alerts" || got.TeamID != "team" ||
-		got.Capabilities != ownMessages() {
+		got.Capabilities != want {
 		t.Fatalf("ordinary Destination = %+v", got)
 	}
 	f.req.Confirmation = got.Confirmation
@@ -474,7 +491,7 @@ func TestTargetTelegram(t *testing.T) {
 	got := f.preview(t)
 	caps := got.Capabilities
 	if got.ChatID != "-1001" || got.DiscussionChatID != "-1002" || got.ChatName != "Ops" || got.DiscussionName != "Talk" ||
-		caps.EditRoot || !caps.EditReply || !caps.DeleteRoot || !caps.DeleteReply || caps.DeleteMaxAgeSeconds == nil ||
+		caps.EditRoot || !caps.EditReply || !caps.DeleteRoot || !caps.DeleteReply || caps.DeleteDiscussionCopy || caps.DeleteMaxAgeSeconds == nil ||
 		*caps.DeleteMaxAgeSeconds != 172800 || caps.EditMaxAgeSeconds != nil {
 		t.Fatalf("telegram = %+v", got)
 	}
@@ -489,6 +506,10 @@ func TestTargetTelegram(t *testing.T) {
 	f.req.Confirmation = ""
 	if !f.preview(t).Capabilities.EditRoot {
 		t.Fatal("creator cannot edit")
+	}
+	f.fake.answer(reply, `{"ok":true,"result":{"status":"administrator","can_delete_messages":true}}`)
+	if !f.preview(t).Capabilities.DeleteDiscussionCopy {
+		t.Fatal("missing separate right to delete the discussion copy")
 	}
 	f.fake.answer(reply, `{"ok":true,"result":{"status":"left"}}`)
 	f.refuse(t, ErrUnavailable, 5)

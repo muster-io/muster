@@ -39,8 +39,16 @@ type rootEditor struct {
 	draft                      profileJSON
 }
 
+func waitForEditor(c *compact) {
+	c.t.Helper()
+	c.r.waitFor(c.t, "editor activation", func() bool {
+		return c.h.count(c.t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active' AND editor_ready`) == 1
+	})
+}
+
 func newRootEditor(c *compact, id, channel string) *rootEditor {
 	c.t.Helper()
+	waitForEditor(c)
 	h := c.h
 	e := &rootEditor{compact: c, id: id, channel: channel, a: c.api, b: c.api}
 	e.b.base = h.Replicas[len(h.Replicas)-1].App
@@ -161,7 +169,7 @@ func (e *rootEditor) audited(op profileJSON) {
 func (e *rootEditor) owner(op profileJSON) string {
 	e.t.Helper()
 	return e.h.text(e.t, `SELECT o.started_by FROM message_test_operations o JOIN replicas r
-		ON r.replica_id=o.started_by AND r.message_profile_phase=2 WHERE o.public_id='`+op["id"].(string)+`'`)
+		ON r.replica_id=o.started_by AND r.message_profile_phase=3 WHERE o.public_id='`+op["id"].(string)+`'`)
 }
 
 func (e *rootEditor) address(generation, revision int) string {
@@ -237,9 +245,14 @@ type editorResponse struct {
 // A request may still be in flight when another operation starts or the
 // server dies. Report errors on the test goroutine.
 func (e *rootEditor) send(api patClient, body string) <-chan editorResponse {
+	e.t.Helper()
+	return e.sendAt(api, e.path+"/operations", body)
+}
+
+func (e *rootEditor) sendAt(api patClient, path, body string) <-chan editorResponse {
 	t := e.t
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, api.base+e.path+"/operations", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, api.base+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,6 +570,65 @@ func (e *rootEditor) exercise(firstID, secondID string, structured bool) (string
 	return owner, other
 }
 
+func TestEditorTestActivation(t *testing.T) {
+	h := Start(t, DevProcess)
+	c, ids := newCompact(t, h, h.Replicas[0])
+	e := newRootEditor(c, ids[0], "mattermost")
+	view := e.open(false)
+	create := e.input("new-root", "create", 0, 0)
+	cleanup := draftJSON(t, profileJSON{"editor_id": "active-editor", "operation_key": "clean",
+		"cleanup_revision": view["cleanup_revision"]})
+	var open []string
+	for i, channel := range []string{"mattermost", "telegram", "slack", "bridge"} {
+		editor := newRootEditor(c, ids[i], channel)
+		target := e.a.json(http.MethodPost, targetPreview, targetRequest(t, editor.id, nil), 200)
+		open = append(open, draftJSON(t, profileJSON{"editor_id": "active-editor", "destination_id": editor.id,
+			"draft": editor.draft, "confirmation": target["confirmation"], "acknowledge_ordinary": true}))
+	}
+	availability := func(ready bool) {
+		t.Helper()
+		for _, api := range []patClient{e.a, e.b} {
+			me := api.json(http.MethodGet, "/api/v1/me", "", 200)
+			if me["message_profiles_ready"] != true || me["message_tests_ready"] != ready {
+				t.Fatalf("%s: expected profiles ready and editor ready=%t", api.base, ready)
+			}
+		}
+	}
+	availability(true)
+	// Simulate a returning profile-only replica with the same version
+	// label. Its registration closes the editor before it becomes visible.
+	h.exec(t, `INSERT INTO replicas(replica_id,version,key_ids,started_at,refreshed_at,supports_attachments,message_profile_phase)
+		SELECT 'returning-editor-reader',version,key_ids,clock_timestamp(),clock_timestamp(),true,2 FROM replicas LIMIT 1`)
+	availability(false)
+	for _, api := range []patClient{e.a, e.b} {
+		for _, body := range open {
+			api.json(http.MethodPost, editorSessions, body, http.StatusNotImplemented)
+		}
+		api.json(http.MethodGet, e.path+editorQuery, "", http.StatusNotImplemented)
+		api.json(http.MethodPost, e.path+"/operations", draftJSON(t, create), http.StatusNotImplemented)
+		api.json(http.MethodPost, e.path+"/cleanup", cleanup, http.StatusNotImplemented)
+	}
+	h.exec(t, "DELETE FROM replicas WHERE replica_id='returning-editor-reader'")
+	if len(h.Replicas) == 2 {
+		h.Replicas[1].Restart(t)
+	}
+	availability(false)
+	if h.count(t, "SELECT count(*) FROM message_test_sessions") != 1 ||
+		h.count(t, "SELECT count(*) FROM message_test_operations") != 0 || len(e.creates()) != 0 {
+		t.Fatal("closed editor admitted work during the drain")
+	}
+	// The drain uses real time. Age only the departed registration in
+	// this database and wait for the existing preparation poll.
+	h.fixtureWrite(t, `UPDATE message_profile_drain SET editor_legacy_at=editor_legacy_at-interval '121 seconds' WHERE singleton`)
+	waitForEditor(c)
+	availability(true)
+	op := e.run(e.b, create, "succeeded")
+	if e.owner(op) == "" || len(e.creates()) != 1 {
+		t.Fatal("expected one authorized publication after reactivation")
+	}
+	e.audited(op)
+}
+
 func TestEditorTestRootSessions(t *testing.T) {
 	h := Start(t, DevProcess)
 	if len(h.Replicas) != replicaCount(t) {
@@ -603,9 +675,9 @@ func TestEditorTestRootSessions(t *testing.T) {
 			t.Errorf("replica %d changed real delivery, command or page counters", r.PID())
 		}
 	}
-	if h.count(t, activity) != before || h.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE editor_ready`) != 0 ||
+	if h.count(t, activity) != before || h.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE editor_ready`) != 1 ||
 		h.count(t, `SELECT count(*) FROM audit_log WHERE action='destination.tested'`) != 0 {
-		t.Fatal("editor changed real work, opened the gate or ran a Destination test")
+		t.Fatal("editor changed real work, closed the gate or ran a Destination test")
 	}
 }
 

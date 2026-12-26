@@ -924,3 +924,45 @@ func TestSingleAttemptNoBackgroundRetry(t *testing.T) {
 		t.Fatalf("calls=%d, err=%v", calls.Load(), err)
 	}
 }
+
+func TestSingleAttemptDeleteWarmConnection(t *testing.T) {
+	var warm atomic.Value
+	var deletes atomic.Int32
+	var present atomic.Bool
+	present.Store(true)
+	s := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			warm.Store(r.RemoteAddr)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || len(body) != 0 || r.Method != http.MethodDelete || r.RemoteAddr != warm.Load() ||
+			r.Header.Values("Idempotency-Key") != nil || r.Header.Values("X-Idempotency-Key") != nil {
+			t.Error("unexpected DELETE on the warmed connection")
+		}
+		deletes.Add(1)
+		if !present.Swap(false) {
+			t.Error("replayed DELETE")
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	defer s.Close()
+	c, _ := newTestClient(t, Config{Class: ClassInteractive})
+	if _, err := c.Do(t.Context(), Request{URL: s.URL}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := WithSingleAttempt(t.Context(), nil)
+	for _, req := range []Request{
+		{URL: s.URL, Method: http.MethodDelete, Header: http.Header{"idempotency-key": {"key"}}},
+		{URL: s.URL, Method: http.MethodDelete, Header: http.Header{"X-Idempotency-Key": {}}},
+		{URL: s.URL, Method: http.MethodDelete, Body: []byte("extra")},
+	} {
+		if _, err := c.Do(ctx, req); err == nil || deletes.Load() != 0 {
+			t.Fatal("unsafe DELETE reached the server")
+		}
+	}
+	res, err := c.Do(ctx, Request{URL: s.URL, Method: http.MethodDelete})
+	if err == nil || res.Attempts != 1 || deletes.Load() != 1 || present.Load() {
+		t.Fatalf("deletes=%d, present=%t, attempts=%d, err=%v", deletes.Load(), present.Load(), res.Attempts, err)
+	}
+}

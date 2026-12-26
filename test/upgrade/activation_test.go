@@ -119,10 +119,10 @@ func TestPresentationActivationUpgrade(t *testing.T) {
 		writer := scalar[time.Time](f, "SELECT writer_since FROM message_profile_upgrade WHERE org_id=$1", f.org)
 		status := f.profileStatus(next)
 		if status["phase"] != "backfill" || status["legacy_replicas"] != float64(1) || status["draining"] != float64(1) ||
-			!scalar[bool](f, "SELECT started_at <= $2 AND $2 <= refreshed_at FROM replicas WHERE replica_id=$1 AND message_profile_phase=2", id, writer) {
+			!scalar[bool](f, "SELECT started_at <= $2 AND $2 <= refreshed_at FROM replicas WHERE replica_id=$1 AND message_profile_phase=3", id, writer) {
 			t.Fatalf("live barrier %v", status)
 		}
-		t.Logf("support 0 refreshed=%v, support 2 writer_since=%v, status=%v", oldRefresh, writer, status)
+		t.Logf("support 0 refreshed=%v, support 3 writer_since=%v, status=%v", oldRefresh, writer, status)
 		old.Interrupt(t)
 		old.WaitExit(t)
 		drain := scalar[time.Time](f, "SELECT refreshed_at FROM message_profile_drain WHERE registered")

@@ -328,6 +328,8 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.sendMessage(r.Context(), w, token, p)
 	case "editmessagetext":
 		f.editMessageText(r.Context(), w, token, p)
+	case "deletemessage":
+		f.chats.remove(token, p)(w)
 	case "answercallbackquery":
 		f.answerCallbackQuery(w, p)
 	default:

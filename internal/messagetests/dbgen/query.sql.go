@@ -160,7 +160,7 @@ WITH parents AS MATERIALIZED (
     FROM message_test_posts p
     JOIN message_test_sessions s ON s.org_id = p.org_id AND s.id = p.session_id
     WHERE p.org_id = $1 AND p.session_id = $2 AND s.channel = 'telegram'
-      AND p.slot = 'root' AND p.removal_state = 'pending'
+      AND p.slot = 'root' AND p.removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
       AND NOT EXISTS (
           SELECT FROM message_test_posts d
           WHERE d.org_id = p.org_id AND d.session_id = p.session_id
@@ -616,6 +616,50 @@ func (q *Queries) FinishMessageTestOperation(ctx context.Context, arg FinishMess
 	return i, err
 }
 
+const lastMessageTestRemoval = `-- name: LastMessageTestRemoval :one
+SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2 AND intent = 'remove'
+ORDER BY id DESC LIMIT 1
+`
+
+type LastMessageTestRemovalParams struct {
+	OrgID     int64
+	SessionID int64
+}
+
+// At most one pending removal per session. A duplicate request can resume
+// that accepted attempt only under the original request digest. Reads
+// expose progress separately from the publication and edit history.
+func (q *Queries) LastMessageTestRemoval(ctx context.Context, arg LastMessageTestRemovalParams) (MessageTestOperation, error) {
+	row := q.db.QueryRow(ctx, lastMessageTestRemoval, arg.OrgID, arg.SessionID)
+	var i MessageTestOperation
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.SessionID,
+		&i.PublicID,
+		&i.OperationKey,
+		&i.RequestDigest,
+		&i.ContentDigest,
+		&i.AuditContext,
+		&i.SourceAccess,
+		&i.Intent,
+		&i.Slot,
+		&i.RootGeneration,
+		&i.SlotRevision,
+		&i.ReplacesOperationID,
+		&i.PostID,
+		&i.State,
+		&i.AcceptedAt,
+		&i.StartedAt,
+		&i.StartedBy,
+		&i.ClaimUntil,
+		&i.FinishedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const latestMessageTestOperation = `-- name: LatestMessageTestOperation :one
 SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
 WHERE org_id = $1 AND session_id = $2 AND slot = $3 AND intent <> 'remove'
@@ -665,6 +709,109 @@ func (q *Queries) LatestMessageTestOperation(ctx context.Context, arg LatestMess
 		&i.Reason,
 	)
 	return i, err
+}
+
+const listMessageTestCleanupPosts = `-- name: ListMessageTestCleanupPosts :many
+SELECT id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at FROM message_test_posts
+WHERE org_id = $1 AND session_id = $2
+ORDER BY CASE slot WHEN 'root' THEN 2 WHEN 'discussion_copy' THEN 1 ELSE 0 END,
+         root_generation, id
+`
+
+type ListMessageTestCleanupPostsParams struct {
+	OrgID     int64
+	SessionID int64
+}
+
+// Select only the locked session's confirmed addresses. Multiple posts
+// can occupy the same event across replacements, including in a single
+// generation. The session lock serializes writes between these reads.
+func (q *Queries) ListMessageTestCleanupPosts(ctx context.Context, arg ListMessageTestCleanupPostsParams) ([]MessageTestPost, error) {
+	rows, err := q.db.Query(ctx, listMessageTestCleanupPosts, arg.OrgID, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MessageTestPost{}
+	for rows.Next() {
+		var i MessageTestPost
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.SessionID,
+			&i.RootGeneration,
+			&i.Slot,
+			&i.Revision,
+			&i.IsCurrent,
+			&i.InDiscussion,
+			&i.MessageID,
+			&i.ThreadRef,
+			&i.PublishedAt,
+			&i.RemovalState,
+			&i.RemovalCheckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMessageTestCleanupSources = `-- name: ListMessageTestCleanupSources :many
+SELECT DISTINCT ON (coalesce(post_id, -id))
+       post_id, intent, slot, root_generation, slot_revision, source_access
+FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2
+  AND ((state = 'succeeded' AND intent <> 'remove' AND post_id IS NOT NULL)
+    OR (state = 'unknown' AND intent IN ('create', 'replace') AND post_id IS NULL))
+ORDER BY coalesce(post_id, -id), id DESC
+`
+
+type ListMessageTestCleanupSourcesParams struct {
+	OrgID     int64
+	SessionID int64
+}
+
+type ListMessageTestCleanupSourcesRow struct {
+	PostID         pgtype.Int8
+	Intent         string
+	Slot           string
+	RootGeneration int64
+	SlotRevision   int64
+	SourceAccess   []byte
+}
+
+// The last successful write supplies the source of each confirmed post.
+// A copy uses its publication's source. Keep all unlocated publications
+// distinct, even after later replacements. They confer no delete address.
+func (q *Queries) ListMessageTestCleanupSources(ctx context.Context, arg ListMessageTestCleanupSourcesParams) ([]ListMessageTestCleanupSourcesRow, error) {
+	rows, err := q.db.Query(ctx, listMessageTestCleanupSources, arg.OrgID, arg.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMessageTestCleanupSourcesRow{}
+	for rows.Next() {
+		var i ListMessageTestCleanupSourcesRow
+		if err := rows.Scan(
+			&i.PostID,
+			&i.Intent,
+			&i.Slot,
+			&i.RootGeneration,
+			&i.SlotRevision,
+			&i.SourceAccess,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listMessageTestReplyOperations = `-- name: ListMessageTestReplyOperations :many
@@ -768,24 +915,6 @@ func (q *Queries) ListMessageTestReplySources(ctx context.Context, arg ListMessa
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockDevelopmentMessageTestGate = `-- name: LockDevelopmentMessageTestGate :one
-SELECT (phase = 'active' AND NOT preexisting AND NOT editor_ready
-        AND editor_since IS NOT DISTINCT FROM '-infinity'::timestamptz)::boolean AS fresh
-FROM message_profile_upgrade WHERE org_id = $1
-FOR SHARE
-`
-
-// Only isolated development can use local fakes before activation. Both
-// supported upgrades predate 0096 and lack this fresh Organization cutoff.
-// Recheck the caller, live registrations and C-44 claims after the wait.
-// The shared lock permits an ordinary C-44 writer while excluding activation.
-func (q *Queries) LockDevelopmentMessageTestGate(ctx context.Context, orgID int64) (bool, error) {
-	row := q.db.QueryRow(ctx, lockDevelopmentMessageTestGate, orgID)
-	var fresh bool
-	err := row.Scan(&fresh)
-	return fresh, err
 }
 
 const lockEditorActivation = `-- name: LockEditorActivation :one
@@ -992,6 +1121,54 @@ func (q *Queries) LockMessageTestSession(ctx context.Context, arg LockMessageTes
 		&i.LastActivityAt,
 	)
 	return i, err
+}
+
+const messageTestCallerReady = `-- name: MessageTestCallerReady :one
+SELECT EXISTS (
+    SELECT FROM replicas r
+    WHERE r.replica_id = $1::text AND r.replica_id <> ''
+      AND r.refreshed_at > $2::timestamptz AND r.message_profile_phase >= 3
+      AND NOT EXISTS (
+          SELECT FROM replicas other
+          WHERE other.refreshed_at > $2 AND other.message_profile_phase < 3)
+)::boolean
+`
+
+type MessageTestCallerReadyParams struct {
+	ReplicaID string
+	LiveSince time.Time
+}
+
+// After the gate lock, take a fresh real-clock cutoff. A missing caller
+// cannot exercise an open gate. Neither a display version nor readiness
+// on a different replica establishes this process's support.
+func (q *Queries) MessageTestCallerReady(ctx context.Context, arg MessageTestCallerReadyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, messageTestCallerReady, arg.ReplicaID, arg.LiveSince)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const messageTestCleanupSuperseded = `-- name: MessageTestCleanupSuperseded :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = $1 AND session_id = $2 AND id > $3::bigint
+)::boolean
+`
+
+type MessageTestCleanupSupersededParams struct {
+	OrgID            int64
+	SessionID        int64
+	AfterOperationID int64
+}
+
+// Between two removals a different request can win the session lock.
+// End the pass on any intervening operation, even one already finished.
+func (q *Queries) MessageTestCleanupSuperseded(ctx context.Context, arg MessageTestCleanupSupersededParams) (bool, error) {
+	row := q.db.QueryRow(ctx, messageTestCleanupSuperseded, arg.OrgID, arg.SessionID, arg.AfterOperationID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const messageTestOperationByID = `-- name: MessageTestOperationByID :one
@@ -1245,6 +1422,45 @@ func (q *Queries) RecordMessageTestPost(ctx context.Context, arg RecordMessageTe
 	return i, err
 }
 
+const recordMessageTestRemoval = `-- name: RecordMessageTestRemoval :execrows
+UPDATE message_test_posts p
+SET removal_state = $1, removal_checked_at = o.finished_at
+FROM message_test_operations o
+WHERE p.org_id = $2 AND p.session_id = $3 AND p.id = $4
+  AND o.org_id = $2 AND o.session_id = p.session_id AND o.post_id = p.id
+  AND o.id = $5::bigint AND o.intent = 'remove'
+  AND o.root_generation = p.root_generation AND o.slot = p.slot AND o.slot_revision = p.revision
+  AND p.removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
+  AND ((o.state = 'succeeded' AND $1 IN ('removed', 'absent', 'removed_or_absent'))
+    OR (o.state = 'failed' AND $1 IN ('absent', 'unsupported', 'inaccessible', 'retryable'))
+    OR (o.state = 'unknown' AND $1 = 'unknown'))
+`
+
+type RecordMessageTestRemovalParams struct {
+	RemovalState string
+	OrgID        int64
+	SessionID    int64
+	PostID       int64
+	OperationID  int64
+}
+
+// Record the checked outcome in the transaction finishing this exact
+// operation, including an expired claim discovered by an active read.
+// Never change the message revision, address or publication history.
+func (q *Queries) RecordMessageTestRemoval(ctx context.Context, arg RecordMessageTestRemovalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordMessageTestRemoval,
+		arg.RemovalState,
+		arg.OrgID,
+		arg.SessionID,
+		arg.PostID,
+		arg.OperationID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const refuseMessageTestOperation = `-- name: RefuseMessageTestOperation :one
 UPDATE message_test_operations
 SET state = 'failed', reason = $1, finished_at = $2::timestamptz
@@ -1295,6 +1511,43 @@ func (q *Queries) RefuseMessageTestOperation(ctx context.Context, arg RefuseMess
 		&i.Reason,
 	)
 	return i, err
+}
+
+const renewMessageTestCleanup = `-- name: RenewMessageTestCleanup :execrows
+UPDATE message_test_sessions s
+SET last_activity_at = greatest(s.last_activity_at, $1::timestamptz)
+WHERE s.org_id = $2 AND s.id = $3::bigint
+  AND s.last_activity_at > $4::timestamptz
+  AND EXISTS (
+      SELECT FROM message_test_posts p
+      WHERE p.org_id = s.org_id AND p.session_id = s.id AND p.id = $5::bigint
+        AND p.removal_state = 'removed' AND p.removal_checked_at = $1
+  )
+`
+
+type RenewMessageTestCleanupParams struct {
+	Now        time.Time
+	OrgID      int64
+	SessionID  int64
+	IdleBefore time.Time
+	PostID     int64
+}
+
+// Only a newly confirmed deletion advances activity. Absence and Bridge
+// v1's combined 204 result settle the address without advancing the clock.
+// Use the same original idle deadline and owner checks as for a send.
+func (q *Queries) RenewMessageTestCleanup(ctx context.Context, arg RenewMessageTestCleanupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, renewMessageTestCleanup,
+		arg.Now,
+		arg.OrgID,
+		arg.SessionID,
+		arg.IdleBefore,
+		arg.PostID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const retainedEditorClaims = `-- name: RetainedEditorClaims :one

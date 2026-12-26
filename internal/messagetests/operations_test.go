@@ -25,12 +25,9 @@ import (
 	"github.com/muster-io/muster/internal/clock"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/fakes/fakeserver"
-	"github.com/muster-io/muster/internal/keyring"
-	keydb "github.com/muster-io/muster/internal/keyring/dbgen"
 	"github.com/muster-io/muster/internal/logging"
 	"github.com/muster-io/muster/internal/mattermost"
 	"github.com/muster-io/muster/internal/messageprofiles"
-	profiledb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/messagetests/dbgen"
 	"github.com/muster-io/muster/internal/outbound"
@@ -90,9 +87,8 @@ func TestMessageTestReplacement(t *testing.T) {
 
 type operationTx struct {
 	pgx.Tx
-	rows     map[string]any
-	replicas []keydb.Replica
-	fail     string
+	rows map[string]any
+	fail string
 }
 
 var errQuery = errors.New("editor query failed")
@@ -116,35 +112,12 @@ func (tx *operationTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.Com
 	return pgconn.NewCommandTag("UPDATE 1"), nil
 }
 
-type replicaRows struct {
-	pgx.Rows
-	all []keydb.Replica
-}
-
-func (r *replicaRows) Next() bool { return len(r.all) != 0 }
-func (r *replicaRows) Close()     {}
-func (r *replicaRows) Err() error { return nil }
-func (r *replicaRows) Scan(out ...any) error {
-	v := r.all[0]
-	r.all = r.all[1:]
-	return (row{v}).Scan(out...)
-}
-
-func (tx *operationTx) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	if !strings.Contains(sql, "ListLiveReplicas") || tx.fail == "ListLiveReplicas" {
-		return nil, errQuery
-	}
-	return &replicaRows{all: tx.replicas}, nil
-}
-
 type flag struct{ Value bool }
 
-func TestMessageTestDevelopmentGate(t *testing.T) {
+func TestMessageTestGate(t *testing.T) {
 	f, ctx := mattermostFixture(t), t.Context()
 	s := f.svc
-	tx := &operationTx{rows: map[string]any{"LockDevelopmentMessageTestGate": flag{true},
-		"ReadProfileUpgrade": profiledb.ReadProfileUpgradeRow{Phase: "active"}},
-		replicas: []keydb.Replica{{ReplicaID: "one", MessageProfilePhase: keyring.MessageProfilePhase}}}
+	tx := &operationTx{rows: map[string]any{"LockMessageTestGate": flag{true}, "MessageTestCallerReady": flag{true}}}
 	check := func(want error) {
 		t.Helper()
 		if err := s.lockGate(ctx, tx); !errors.Is(err, want) {
@@ -152,21 +125,95 @@ func TestMessageTestDevelopmentGate(t *testing.T) {
 		}
 	}
 	check(ErrClosed)
-	s.Real, s.ReplicaID = clock.Real{}, func() string { return "one" }
+	s.Real, s.ReplicaID = clock.Real{}, func() string { return "" }
+	check(ErrClosed)
+	s.ReplicaID = func() string { return "one" }
 	check(nil)
-	for _, failure := range []string{"LockDevelopmentMessageTestGate", "ReadProfileUpgrade", "ListLiveReplicas"} {
+	for _, failure := range []string{"LockMessageTestGate", "MessageTestCallerReady"} {
 		tx.fail = failure
 		check(errQuery)
+		tx.fail = ""
+		tx.rows[failure] = flag{false}
+		check(ErrClosed)
+		tx.rows[failure] = flag{true}
 	}
-	tx.fail = ""
-	tx.replicas[0].ReplicaID = "other"
+	delete(tx.rows, "LockMessageTestGate")
 	check(ErrClosed)
-	tx.replicas[0].MessageProfilePhase = 1
-	check(ErrClosed)
-	tx.rows["ReadProfileUpgrade"] = profiledb.ReadProfileUpgradeRow{LegacyLeases: 1}
-	check(ErrClosed)
-	delete(tx.rows, "LockDevelopmentMessageTestGate")
-	check(ErrClosed)
+}
+
+type activationPool struct {
+	*operationTx
+	inTx    bool
+	commits int
+}
+
+func (p *activationPool) BeginTx(_ context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	if p.inTx || opts.IsoLevel != pgx.ReadCommitted {
+		return nil, errQuery
+	}
+	p.inTx = true
+	return p, nil
+}
+
+func (p *activationPool) Commit(context.Context) error {
+	p.commits++
+	p.inTx = false
+	return nil
+}
+
+func (p *activationPool) Rollback(context.Context) error {
+	p.inTx = false
+	return nil
+}
+
+func (p *activationPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if p.inTx != strings.Contains(sql, "name: LockEditorActivation ") {
+		return brokenRow{}
+	}
+	return p.operationTx.QueryRow(ctx, sql, args...)
+}
+
+func TestMessageTestActivation(t *testing.T) {
+	ctx := t.Context()
+	p := &activationPool{operationTx: &operationTx{rows: map[string]any{
+		"MessageTestsReady": flag{true}, "MessageTestCallerReady": flag{true},
+		"EditorActivationCandidate": flag{true}, "LockEditorActivation": struct{ Revision int64 }{7},
+		"RetainedEditorClaims": dbgen.RetainedEditorClaimsRow{ClaimRevision: 7, Retained: []byte("{}")},
+	}}}
+	s := &Service{OrgID: 1, Pool: p, Real: clock.Real{}}
+	if s.Ready(ctx) || s.Activate(ctx) != nil || p.commits != 0 {
+		t.Fatal("missing caller admitted")
+	}
+	s.ReplicaID = func() string { return "one" }
+	if !s.Ready(ctx) {
+		t.Fatal("registered caller on an active installation")
+	}
+	for _, query := range []string{"MessageTestsReady", "MessageTestCallerReady"} {
+		p.fail = query
+		if s.Ready(ctx) {
+			t.Fatalf("reported readiness after failure of %s", query)
+		}
+	}
+	for _, query := range []string{"EditorActivationCandidate", "LockEditorActivation", "RetainedEditorClaims", "ActivateMessageTests"} {
+		p.fail = query
+		if err := s.Activate(ctx); !errors.Is(err, errQuery) || p.inTx {
+			t.Fatalf("%s: activation error %v, locked=%t", query, err, p.inTx)
+		}
+	}
+	// A changed revision discards the scan without attempting the write.
+	p.rows["LockEditorActivation"] = struct{ Revision int64 }{8}
+	if err := s.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	delete(p.rows, "RetainedEditorClaims")
+	if err := s.Activate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p.rows["RetainedEditorClaims"] = dbgen.RetainedEditorClaimsRow{ClaimRevision: 8, Retained: []byte("{}")}
+	p.commits, p.fail = 0, ""
+	if err := s.Activate(ctx); err != nil || p.commits != 2 || p.inTx {
+		t.Fatalf("activation commits=%d locked=%t: %v", p.commits, p.inTx, err)
+	}
 }
 
 func TestMessageTestRootStorage(t *testing.T) {
@@ -252,7 +299,7 @@ func TestMessageTestRootStorage(t *testing.T) {
 			t.Fatalf("%s: %v", tx.fail, err)
 		}
 	}
-	if _, err := operationEntry(op, "destination"); err == nil {
+	if _, err := operationEntry(op, "destination", "mattermost"); err == nil {
 		t.Fatal("missing original audit context")
 	}
 }
@@ -441,11 +488,12 @@ func TestEditorRootAdapters(t *testing.T) {
 // Mirror a root and one reply for the service tests. PostgreSQL integration tests
 // cover uniqueness, row locks, lease races and deferred commit failures.
 type editorRows struct {
-	session dbgen.MessageTestSession
-	post    dbgen.MessageTestPost
-	reply   dbgen.MessageTestPost
-	op      dbgen.MessageTestOperation
-	audits  int
+	session     dbgen.MessageTestSession
+	post        dbgen.MessageTestPost
+	reply       dbgen.MessageTestPost
+	op          dbgen.MessageTestOperation
+	publication dbgen.MessageTestOperation
+	audits      int
 }
 
 type editorPool struct {
@@ -486,7 +534,10 @@ func (tx *editorTx) Exec(_ context.Context, sql string, args ...any) (pgconn.Com
 			}
 		}
 		tx.audits++
-	case "ConfirmMessageTestReply":
+	case "RecordMessageTestRemoval":
+		tx.post.RemovalState = args[0].(string)
+		tx.post.RemovalCheckedAt = tx.op.FinishedAt
+	case "ConfirmMessageTestReply", "RenewMessageTestCleanup":
 		tx.session.LastActivityAt = args[0].(time.Time)
 	case "SetMessageTestThreadRef":
 		tx.post.ThreadRef = text(args[0].(string))
@@ -515,10 +566,19 @@ func (r *editorList) Scan(out ...any) error {
 
 func (tx *editorTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	switch strings.Fields(sql)[2] {
+	case "ListMessageTestCleanupPosts":
+		if tx.post.ID != 0 {
+			return &editorList{value: tx.post}, nil
+		}
+		return &editorList{}, nil
+	case "ListMessageTestCleanupSources":
+		if op := tx.publication; op.ID != 0 {
+			return &editorList{value: dbgen.ListMessageTestCleanupSourcesRow{PostID: op.PostID, Intent: op.Intent,
+				Slot: op.Slot, RootGeneration: op.RootGeneration, SlotRevision: op.SlotRevision, SourceAccess: op.SourceAccess}}, nil
+		}
+		return &editorList{}, nil
 	case "ListMessageTestReplyOperations", "ListMessageTestReplySources":
 		return &editorList{}, nil
-	case "ListLiveReplicas":
-		return &replicaRows{all: []keydb.Replica{{ReplicaID: "one", MessageProfilePhase: keyring.MessageProfilePhase}}}, nil
 	case "LockIdleMessageTestSessions":
 		if tx.session.ID == 0 || tx.session.LastActivityAt.After(args[1].(time.Time)) {
 			return &editorList{}, nil
@@ -537,10 +597,8 @@ func (tx *editorTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 
 func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row {
 	switch strings.Fields(sql)[2] {
-	case "LockDevelopmentMessageTestGate":
+	case "LockMessageTestGate", "MessageTestCallerReady":
 		return row{flag{true}}
-	case "ReadProfileUpgrade":
-		return row{profiledb.ReadProfileUpgradeRow{Phase: "active"}}
 	case "CheckDraftReferences":
 		return row{flag{!tx.pool.stale}}
 	case "CreateMessageTestSession":
@@ -559,7 +617,7 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 		return row{tx.session}
 	case "CountMessageTestPosts":
 		return row{struct{ Count int64 }{tx.session.RootGeneration}}
-	case "MessageTestSlotBusy", "UncertainMessageTestPublication":
+	case "MessageTestSlotBusy", "UncertainMessageTestPublication", "MessageTestCleanupSuperseded":
 		return row{flag{}}
 	case "MessageTestOperationByKey":
 		if a[2] != tx.op.OperationKey {
@@ -569,7 +627,14 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 		if a[2] != tx.op.PublicID {
 			return row{}
 		}
+	case "LastMessageTestRemoval":
+		if tx.op.Intent != "remove" {
+			return row{}
+		}
 	case "LatestMessageTestOperation":
+		if tx.op.Intent == "remove" {
+			return row{tx.publication}
+		}
 		if tx.op.ID == 0 {
 			return row{}
 		}
@@ -600,7 +665,8 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 		tx.session.SourceAccess, tx.session.LastActivityAt = a[1].([]byte), a[2].(time.Time)
 		return row{tx.session}
 	case "RecordMessageTestPost":
-		post := dbgen.MessageTestPost{ID: tx.post.ID + 1, Slot: a[3].(string), Revision: a[4].(int64),
+		post := dbgen.MessageTestPost{ID: tx.post.ID + 1, OrgID: a[0].(int64), SessionID: a[1].(int64), RootGeneration: a[2].(int64),
+			IsCurrent: true, Slot: a[3].(string), Revision: a[4].(int64),
 			InDiscussion: a[5].(bool), MessageID: a[6].(string), ThreadRef: a[7].(pgtype.Text),
 			PublishedAt: a[8].(time.Time), RemovalState: "pending"}
 		if post.Slot == "root" {
@@ -627,7 +693,12 @@ func (tx *editorTx) QueryRow(ctx context.Context, sql string, a ...any) pgx.Row 
 	case "FinishMessageTestOperation":
 		tx.op.State, tx.op.Reason = a[0].(string), a[1].(string)
 		tx.op.FinishedAt = pgtype.Timestamptz{Time: a[2].(time.Time), Valid: true}
-		tx.op.PostID = a[3].(pgtype.Int8)
+		if postID := a[3].(pgtype.Int8); postID.Valid {
+			tx.op.PostID = postID
+		}
+		if tx.op.Intent != "remove" && tx.op.State == "succeeded" {
+			tx.publication = tx.op
+		}
 	default:
 		return tx.Tx.QueryRow(ctx, sql, a...)
 	}

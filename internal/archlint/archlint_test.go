@@ -293,6 +293,20 @@ type Editor interface { PublishEditorRoot(); UpdateEditorRoot(); PublishEditorRe
 			},
 			want: "rule 3: internal/delivery.Editor has no method UpdateEditorReply",
 		},
+		{
+			name: "editor removal missing",
+			files: map[string]string{
+				"go.mod": goMod,
+				"internal/delivery/adapter.go": `package delivery
+
+type Adapter interface { Publish(); Update(); Reply() }
+type Gateway interface { Notify() }
+type DirectMessenger interface { SendDirect(); EditDirect() }
+type Editor interface { PublishEditorRoot(); UpdateEditorRoot(); PublishEditorReply(); UpdateEditorReply() }
+`,
+			},
+			want: "rule 3: internal/delivery.Editor has no method RemoveEditorMessage",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

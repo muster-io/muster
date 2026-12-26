@@ -528,16 +528,17 @@ func commandClocks(ctx context.Context, opts Options, d database, log *logging.L
 }
 
 type process struct {
-	opts       Options
-	cfg        config.Config
-	log        *logging.Logger
-	db         database
-	clocks     clock.Clocks
-	keyring    *keyring.Keyring
-	replica    *keyring.Recorder
-	partitions *partitions.Maintainer
-	keeper     *leader.Keeper
-	api        http.Handler
+	opts         Options
+	cfg          config.Config
+	log          *logging.Logger
+	db           database
+	clocks       clock.Clocks
+	keyring      *keyring.Keyring
+	replica      *keyring.Recorder
+	partitions   *partitions.Maintainer
+	keeper       *leader.Keeper
+	api          http.Handler
+	messageTests *messagetests.Service
 	// hub, notices and listener carry the live-update hints to the streams of this replica.
 	hub      *live.Hub
 	notices  *live.Notices
@@ -1315,13 +1316,22 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 	// Every replica has both paths before registration. Each request or
 	// transaction follows the committed phase of its Organization.
 	profiles := messageprofiles.New(orgID, p.db.MessageProfilesStore()).WithWrites(w, p.clocks.Business, p.sandbox).WithImpact(p.keyring)
-	var tests api.MessageTests
+	// Use the checked Connection and its ordinary outbound policy. In
+	// development additionally require a direct route to a local fake.
+	allow := func(connections.TestBinding) bool { return true }
 	if p.opts.Development {
-		tests = &messagetests.Service{OrgID: orgID, Pool: pool, Business: p.clocks.Business, Keys: p.keyring,
-			// Registration follows API construction and precedes serving.
-			Real: p.clocks.Real, ReplicaID: func() string { return p.replica.ID() },
-			Connections: conns, Interactive: interactive, Allow: devMessageTestTarget, Audit: w, Holds: p.delivery}
+		allow = devMessageTestTarget
 	}
+	// Registration follows API construction and precedes serving.
+	replicaID := func() string {
+		if p.replica == nil {
+			return ""
+		}
+		return p.replica.ID()
+	}
+	p.messageTests = &messagetests.Service{OrgID: orgID, Pool: pool, Business: p.clocks.Business, Keys: p.keyring,
+		Real: p.clocks.Real, ReplicaID: replicaID,
+		Connections: conns, Interactive: interactive, Allow: allow, Audit: w, Holds: p.delivery}
 	p.routes.SetMessageProfiles(profiles)
 	p.routes.SetPresentationChanges(p.groups.SaveRoutePresentation)
 	settings.SetPresentationChanges(p.groups.SaveOrganizationPresentation)
@@ -1356,7 +1366,7 @@ func (p *process) newAPI(ctx context.Context) (http.Handler, error) {
 		Templates:       p.renderer,
 		Links:           linkService,
 		MessageProfiles: profiles,
-		MessageTests:    tests,
+		MessageTests:    p.messageTests,
 		ProfileUpgrade:  profiles,
 		AccountLinks:    p.links,
 		GatewayContacts: p.gatewayContacts,
@@ -1718,7 +1728,7 @@ func (p *process) startWork(ctx context.Context) func(context.Context) {
 	presentationTicks, stopPresentationTicks := every(time.Second)
 	wg.Go(func() {
 		defer stopPresentationTicks()
-		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer, p.replica.ID())
+		p.groups.RunPresentationBackfill(ctx, presentationTicks, p.renderer, p.replica.ID(), p.messageTests.Activate)
 	})
 	wg.Go(func() { p.deliverer.Run(ctx) })
 	wg.Go(func() { p.gatewaySender.Run(ctx) })

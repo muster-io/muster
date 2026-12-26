@@ -104,6 +104,7 @@ type Editor interface {
 	UpdateEditorRoot(context.Context, string, EditorRoot) Outcome
 	PublishEditorReply(context.Context, EditorReply) Outcome
 	UpdateEditorReply(context.Context, string, EditorReply) Outcome
+	RemoveEditorMessage(context.Context, EditorRemoval) Outcome
 }
 
 // EditorRoot is the rendered draft and its checked address. Key is the
@@ -120,6 +121,46 @@ type EditorRoot struct {
 type EditorReply struct {
 	EditorRoot
 	ParentID, ThreadRef, DiscussionChatID string
+}
+
+// EditorRemoval names a single confirmed post. ChatID is the publication
+// channel. A discussion copy refers back to that publication, a comment
+// refers to the copy. Local message IDs are scoped to the respective chat.
+type EditorRemoval struct {
+	ChatID, BotID, MessageID              string
+	ParentID, ThreadRef, DiscussionChatID string
+	DiscussionCopy                        bool
+}
+
+type editorRemovalOp struct {
+	editor  Editor
+	address EditorRemoval
+}
+
+// RemoveEditorMessageOp removes one known post, never its Thread.
+func RemoveEditorMessageOp(editor Editor, address EditorRemoval) Op {
+	return editorRemovalOp{editor: editor, address: address}
+}
+
+func (o editorRemovalOp) call(ctx context.Context, _ Call) Outcome {
+	a := o.address
+	valid := a.ChatID != "" && a.BotID != "" && a.MessageID != "" && a.ChatID != a.DiscussionChatID
+	switch {
+	case a.ParentID == "":
+		valid = valid && a.ThreadRef == "" && a.DiscussionChatID == "" && !a.DiscussionCopy
+	case a.DiscussionCopy:
+		valid = valid && a.DiscussionChatID != "" && a.ThreadRef == a.ParentID
+	case a.DiscussionChatID != "":
+		valid = valid && a.ThreadRef != "" && a.ThreadRef != a.MessageID
+	default:
+		valid = valid && a.ThreadRef != "" && a.MessageID != a.ParentID
+	}
+	if !valid {
+		return Outcome{Kind: OutcomeFatal, NotSent: true}
+	}
+	out := o.editor.RemoveEditorMessage(ctx, a)
+	out.ThreadRef = ""
+	return editorOutcome(out, a.MessageID)
 }
 
 type editorRootOp struct {

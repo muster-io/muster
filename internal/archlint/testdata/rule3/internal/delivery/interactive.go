@@ -30,3 +30,7 @@ func testReply(ctx context.Context, e Editor, c editorClient, msg Message) error
 	}
 	return e.UpdateEditorReply(ctx, "2", msg)
 }
+
+func removeTest(ctx context.Context, e Editor, msg Message) error {
+	return e.RemoveEditorMessage(ctx, msg)
+}

@@ -24,9 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/connections"
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/destinations"
-	"github.com/muster-io/muster/internal/keyring"
 	"github.com/muster-io/muster/internal/messageprofiles"
-	profiledb "github.com/muster-io/muster/internal/messageprofiles/dbgen"
 	"github.com/muster-io/muster/internal/messagetests/dbgen"
 	"github.com/muster-io/muster/internal/outbound"
 	"github.com/muster-io/muster/internal/publicid"
@@ -83,7 +81,7 @@ func (s *Service) Prune(ctx context.Context, orgID int64, now time.Time, limit i
 		}
 		entries := make([]audit.Entry, 0, len(expired))
 		for _, op := range expired {
-			entry, err := operationEntry(op, targets[op.SessionID])
+			entry, err := operationEntry(op, targets[op.SessionID], "")
 			if err != nil {
 				return err
 			}
@@ -109,49 +107,18 @@ func (s *Service) Prune(ctx context.Context, orgID int64, now time.Time, limit i
 	return n, nil
 }
 
-// lockGate is temporary until the complete editor protocol can activate.
-// Only isolated development supplies the local fake allow-list. Both
-// supported upgrade pairs lack the fresh cutoff, including after restart.
-// Level 2 alone says nothing about support for editor operations.
+// lockGate holds the committed gate against an incompatible registration.
+// Recheck the live caller with a fresh cutoff after any wait for the lock.
 func (s *Service) lockGate(ctx context.Context, tx pgx.Tx) error {
-	if s.Allow == nil || s.Real == nil || s.ReplicaID == nil || s.ReplicaID() == "" {
-		return ErrClosed
-	}
-	fresh, err := dbgen.New(tx).LockDevelopmentMessageTestGate(ctx, s.OrgID)
+	q := dbgen.New(tx)
+	open, err := q.LockMessageTestGate(ctx, s.OrgID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if !fresh {
+	if !open {
 		return ErrClosed
 	}
-
-	// Use the real clock after the phase lock. Include leases retained on
-	// rows outside the pending indexes and the stale scanner's exact owner.
-	now := s.Real.Now().UTC()
-	progress, err := profiledb.New(tx).ReadProfileUpgrade(ctx, profiledb.ReadProfileUpgradeParams{
-		OrgID: s.OrgID, RealNow: now, LiveSince: now.Add(-keyring.LiveExpiry),
-	})
-	if err != nil {
-		return err
-	}
-	if progress.LegacyReplicas != 0 || progress.Draining != 0 || progress.LegacyLeases != 0 {
-		return ErrClosed
-	}
-	live, err := keyring.LiveReplicas(ctx, keyring.NewStore(tx), now)
-	if err != nil {
-		return err
-	}
-	caller := false
-	for _, r := range live {
-		if r.MessageProfilePhase != keyring.MessageProfilePhase {
-			return ErrClosed
-		}
-		caller = caller || r.ID == s.ReplicaID()
-	}
-	if !caller {
-		return ErrClosed
-	}
-	return nil
+	return s.checkCaller(ctx, q)
 }
 
 // lockSession scopes even a duplicate key or result lookup to the original
@@ -350,12 +317,13 @@ type Input struct {
 
 // Session is the public view. No external post IDs leave the service.
 type Session struct {
-	ID                                                                string
+	ID, CleanupRevision                                               string
 	Target                                                            Target
 	RootGeneration, RootRevision, KnownMessageCount, RemainingSeconds int64
 	CreatedAt, LastActivityAt, ExpiresAt                              time.Time
 	LastOperation                                                     *Operation
 	ReplyOperations                                                   []Operation
+	Cleanup                                                           *Cleanup
 }
 
 // Operation reports the committed revision on success and the input
@@ -380,7 +348,7 @@ func result(session string, op dbgen.MessageTestOperation, latest bool) Operatio
 	if op.FinishedAt.Valid {
 		out.FinishedAt = &op.FinishedAt.Time
 	}
-	if op.State == "succeeded" {
+	if op.State == "succeeded" && op.Intent != "remove" {
 		out.SlotRevision++
 		if op.Slot == "root" && op.Intent != "update" {
 			out.RootGeneration++
@@ -407,6 +375,8 @@ type work struct {
 	reply                     replyAddress
 	replySources              [][]byte
 	replyOperations           []Operation
+	cleanup                   *Cleanup
+	cleanupRevision           string
 	entries                   []audit.Entry
 	beforeCommit              func() error
 }
@@ -414,7 +384,7 @@ type work struct {
 func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error {
 	w.entries, w.beforeCommit = nil, nil
 	var publish func()
-	err := pgx.BeginTxFunc(ctx, w.s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, w.s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if w.claiming {
 			// One millisecond is PostgreSQL's shortest positive lock
 			// timeout. Include the phase, session and permission rows.
@@ -454,7 +424,7 @@ func (w *work) transaction(ctx context.Context, action func(pgx.Tx) error) error
 	return err
 }
 
-func operationEntry(op dbgen.MessageTestOperation, destination string) (audit.Entry, error) {
+func operationEntry(op dbgen.MessageTestOperation, destination, channel string) (audit.Entry, error) {
 	var original auditContext
 	if err := json.Unmarshal(op.AuditContext, &original); err != nil {
 		return audit.Entry{}, err
@@ -463,15 +433,20 @@ func operationEntry(op dbgen.MessageTestOperation, destination string) (audit.En
 	if op.State == "accepted" {
 		action = "message_test.accepted"
 	}
+	details := map[string]any{"operation_id": op.PublicID, "intent": op.Intent, "slot": op.Slot,
+		"state": op.State, "reason": op.Reason}
+	if op.Intent == "remove" {
+		details["root_generation"], details["slot_revision"] = op.RootGeneration, op.SlotRevision
+		details["removal_state"] = removalState(op, channel)
+	}
 	return audit.Entry{OrgID: op.OrgID, Actor: original.Actor, Transport: original.Transport,
 		SourceAddress: original.Address, Action: action,
 		Resource: audit.Resource{Type: destinations.ResourceDestination, PublicID: destination},
-		Details: map[string]any{"operation_id": op.PublicID, "intent": op.Intent, "slot": op.Slot,
-			"state": op.State, "reason": op.Reason}}, nil
+		Details:  details}, nil
 }
 
 func (w *work) audit(op dbgen.MessageTestOperation) error {
-	entry, err := operationEntry(op, w.session.DestinationPublicID)
+	entry, err := operationEntry(op, w.session.DestinationPublicID, w.session.Channel)
 	if err != nil {
 		return err
 	}
@@ -559,7 +534,12 @@ func (w *work) check(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return w.checkIdle()
+	if err := w.checkIdle(); err != nil {
+		return err
+	}
+	// The phase lock remains held, but the caller can age out while
+	// waiting for a session, a source or the Audit log insert.
+	return w.s.checkCaller(ctx, dbgen.New(tx))
 }
 
 func (w *work) checkIdle() error {
@@ -583,8 +563,9 @@ func (w *work) view(count int64) Session {
 	v := w.session
 	expires := v.LastActivityAt.Add(idleTimeout)
 	left := expires.Sub(w.s.Business.Now())
-	out := Session{ID: v.PublicID, Target: w.probe.target, RootGeneration: v.RootGeneration,
-		RootRevision: v.RootRevision, CreatedAt: v.CreatedAt, LastActivityAt: v.LastActivityAt, ReplyOperations: w.replyOperations,
+	out := Session{ID: v.PublicID, Target: w.probe.target, Cleanup: w.cleanup, CleanupRevision: w.cleanupRevision,
+		RootGeneration: v.RootGeneration,
+		RootRevision:   v.RootRevision, CreatedAt: v.CreatedAt, LastActivityAt: v.LastActivityAt, ReplyOperations: w.replyOperations,
 		ExpiresAt: expires, RemainingSeconds: max(0, int64((left+time.Second-1)/time.Second)), KnownMessageCount: count}
 	if w.op.ID != 0 {
 		last := result(v.PublicID, w.op, true)
@@ -618,6 +599,10 @@ func (s *Service) Open(ctx context.Context, r Request, ordinary bool, render Ren
 			Channel: d.Type, TeamID: t.TeamID, ChatID: t.ChatID, DiscussionChatID: t.DiscussionChatID,
 			BindingKeyID: w.keyID, BindingDigest: w.bindingDigest, SourceAccess: w.source, Now: s.Business.Now().UTC(),
 		})
+		if err != nil {
+			return err
+		}
+		w.cleanupRevision, err = s.cleanupRevision(w.session, nil)
 		return err
 	})
 	if err != nil {
@@ -635,7 +620,7 @@ func (w *work) expire(ctx context.Context, q *dbgen.Queries) error {
 		return err
 	}
 	for _, op := range expired {
-		if err := w.audit(op); err != nil {
+		if err := w.recordOutcome(ctx, q, op); err != nil {
 			return err
 		}
 	}
@@ -663,7 +648,13 @@ func (s *Service) Session(ctx context.Context, r Request, id string) (Session, e
 		if err := w.readReplies(ctx, q); err != nil {
 			return err
 		}
-		var err error
+		plan, err := w.readCleanup(ctx, q, true)
+		if err != nil {
+			return err
+		}
+		if plan.view.SessionID != "" {
+			w.cleanup = &plan.view
+		}
 		count, err = q.CountMessageTestPosts(ctx, dbgen.CountMessageTestPostsParams{OrgID: s.OrgID, SessionID: w.session.ID})
 		if err != nil {
 			return err
@@ -699,7 +690,7 @@ func (s *Service) Operation(ctx context.Context, r Request, id, operation string
 		}
 		w.op, err = q.MessageTestOperationByID(ctx, dbgen.MessageTestOperationByIDParams{
 			OrgID: s.OrgID, SessionID: w.session.ID, PublicID: ref})
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && w.op.Intent == "remove" {
 			return ErrSession
 		}
 		if err != nil {
@@ -715,6 +706,9 @@ func (s *Service) Operation(ctx context.Context, r Request, id, operation string
 }
 
 func (w *work) report(ctx context.Context, q *dbgen.Queries) (Operation, error) {
+	if w.op.Intent == "remove" {
+		return result(w.session.PublicID, w.op, false), nil
+	}
 	if w.op.Slot != "root" {
 		if w.op.RootGeneration != w.session.RootGeneration {
 			return result(w.session.PublicID, w.op, false), nil
@@ -755,7 +749,7 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(prior.RequestDigest, a.requestDigest) {
+		if prior.Intent == "remove" || !bytes.Equal(prior.RequestDigest, a.requestDigest) {
 			return ErrKeyConflict
 		}
 		w.op = prior
@@ -809,6 +803,13 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 func (w *work) selection(ctx context.Context, q *dbgen.Queries) (replyAddress, dbgen.MessageTestPost, error) {
 	s, op := w.session, w.op
 	var none dbgen.MessageTestPost
+	if op.Intent == "remove" {
+		plan, err := w.readCleanup(ctx, q, false)
+		if err != nil {
+			return replyAddress{}, none, err
+		}
+		return plan.selectOperation(op)
+	}
 	if s.RootGeneration != op.RootGeneration || op.Slot == "root" && s.RootRevision != op.SlotRevision {
 		return replyAddress{}, none, ErrSlotConflict
 	}
@@ -867,10 +868,10 @@ func (w *work) preflight(ctx context.Context) (string, error) {
 	if !root {
 		publish, update = caps.Reply, caps.EditReply
 	}
-	if edit && !update || !edit && !publish {
+	if w.op.Intent != "remove" && (edit && !update || !edit && !publish) {
 		return "unsupported", nil
 	}
-	if !sameRenderCapabilities(p.info, w.probe.info, root) {
+	if w.op.Intent != "remove" && !sameRenderCapabilities(p.info, w.probe.info, root) {
 		// A definitive preflight refusal must free the pending slot.
 		return "target_changed", nil
 	}
@@ -887,6 +888,9 @@ func (w *work) preflight(ctx context.Context) (string, error) {
 			_, reason := classify(*held)
 			return reason, nil
 		}
+	}
+	if w.op.Intent == "remove" {
+		return w.removalCheck(ctx)
 	}
 	if w.client.Mattermost == nil {
 		return "", nil
@@ -926,7 +930,7 @@ func (w *work) checkPost(ctx context.Context, id, parent string) (string, error)
 func (w *work) editorClient() delivery.Editor {
 	switch w.b.Destination.Type {
 	case destinations.TypeTelegram:
-		return telegram.Editor{Client: w.client.Telegram, ConnectionID: w.b.Connection.ID, Holds: w.s.Holds}
+		return &telegram.Editor{Client: w.client.Telegram, ConnectionID: w.b.Connection.ID, Holds: w.s.Holds}
 	case destinations.TypeBridge:
 		return &bridge.Editor{Client: w.client.Bridge, Info: w.probe.info}
 	case destinations.TypeSlack:
@@ -992,6 +996,9 @@ func (w *work) progress(ctx context.Context) (Operation, error) {
 }
 
 func (w *work) sendOperation(editor delivery.Editor, draft delivery.EditorRoot) delivery.Op {
+	if w.op.Intent == "remove" {
+		return delivery.RemoveEditorMessageOp(editor, w.removalAddress())
+	}
 	draft.ChatID, draft.BotID, draft.Key = w.probe.target.ChatID, w.probe.bot.ID, w.op.PublicID
 	if w.op.Slot == "root" {
 		if w.op.Intent == "update" {
@@ -1024,6 +1031,9 @@ func (w *work) dispatch(ctx context.Context, draft delivery.EditorRoot) (Operati
 		observed, started, err = w.claim(ctx)
 		if err == nil && !started {
 			return errNotStarted
+		}
+		if tg, ok := editor.(*telegram.Editor); ok && started {
+			tg.CanDeleteCopy = w.probe.target.Capabilities.DeleteDiscussionCopy
 		}
 		if br, ok := editor.(*bridge.Editor); ok && started {
 			// The limiter and any rolled-back claim may have delayed
@@ -1061,6 +1071,10 @@ func (w *work) readOperation(ctx context.Context, q *dbgen.Queries) (dbgen.Messa
 }
 
 func (w *work) windowClosed() bool {
+	if w.op.Intent == "remove" {
+		age := w.probe.target.Capabilities.DeleteMaxAgeSeconds
+		return age != nil && int64(w.s.Business.Now().Sub(w.post.PublishedAt)/time.Second) >= *age
+	}
 	age := w.probe.target.Capabilities.EditMaxAgeSeconds
 	return w.op.Intent == "update" && age != nil &&
 		!w.s.Business.Now().Before(w.post.PublishedAt.Add(time.Duration(*age)*time.Second))
@@ -1090,13 +1104,16 @@ func (w *work) start(ctx context.Context, reason string) (Operation, bool, error
 		}
 		if reason == "" && w.windowClosed() {
 			reason = "edit_window_closed"
+			if w.op.Intent == "remove" {
+				reason = "unsupported"
+			}
 		}
 		if reason != "" {
 			w.op, err = q.RefuseMessageTestOperation(ctx, dbgen.RefuseMessageTestOperationParams{
 				OrgID: w.s.OrgID, SessionID: w.session.ID, OperationID: w.op.ID,
 				Now: w.s.Business.Now().UTC(), Reason: reason})
 			if err == nil {
-				err = w.audit(w.op)
+				err = w.recordOutcome(ctx, q, w.op)
 				out = result(w.session.PublicID, w.op, true)
 			}
 			return err
@@ -1163,7 +1180,7 @@ func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error
 		now := w.s.Business.Now().UTC()
 		arg := dbgen.FinishMessageTestOperationParams{OrgID: w.s.OrgID, SessionID: session.ID,
 			OperationID: op.ID, ReplicaID: w.s.ReplicaID(), Now: now, Outcome: state, Reason: reason}
-		if state == "succeeded" {
+		if state == "succeeded" && op.Intent != "remove" {
 			address := dbgen.MessageTestPost{MessageID: o.MessageID, PublishedAt: op.StartedAt.Time,
 				ThreadRef: pgtype.Text{String: o.ThreadRef, Valid: o.ThreadRef != ""}}
 			var id int64
@@ -1189,7 +1206,7 @@ func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error
 			return nil
 		}
 		out = result(session.PublicID, finished, true)
-		return w.audit(finished)
+		return w.recordOutcome(ctx, q, finished)
 	})
 	return out, err
 }

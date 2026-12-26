@@ -15,6 +15,7 @@ import type {
   MessageProfileList,
   MessageProfilePreview,
   MessageProfileUpgradeStatus,
+  MessageTestCleanup,
   MessageTestOperation,
   MessageTestSession,
   MessageTestTarget,
@@ -24,6 +25,7 @@ import type {
 import {
   getAnalyzeMessageProfileChangeResponseMock,
   getApplyMessageProfileChangeResponseMock,
+  getCleanupMessageTestsResponseMock,
   getCreateMessageProfileResponseMock,
   getCreateMessageTestOperationResponseMock,
   getCreateMessageTestSessionResponseMock,
@@ -37,7 +39,7 @@ import {
   getUpdateMessageProfileResponseMock
 } from './message-profiles.faker';
 
-export { getGetMessageProfileUpgradeStatusResponseMock, getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getAnalyzeMessageProfileChangeResponseMock, getApplyMessageProfileChangeResponseMock, getPreviewMessageTestTargetResponseMock, getCreateMessageTestSessionResponseMock, getGetMessageTestSessionResponseMock, getCreateMessageTestOperationResponseMock, getGetMessageTestOperationResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
+export { getGetMessageProfileUpgradeStatusResponseMock, getListMessageProfilesResponseMock, getCreateMessageProfileResponseMock, getGetMessageProfileResponseMock, getUpdateMessageProfileResponseMock, getAnalyzeMessageProfileChangeResponseMock, getApplyMessageProfileChangeResponseMock, getPreviewMessageTestTargetResponseMock, getCreateMessageTestSessionResponseMock, getGetMessageTestSessionResponseMock, getCleanupMessageTestsResponseMock, getCreateMessageTestOperationResponseMock, getGetMessageTestOperationResponseMock, getPreviewMessageProfileResponseMock } from './message-profiles.faker';
 
 
 export const getGetMessageProfileUpgradeStatusMockHandler = (overrideResponse?: MessageProfileUpgradeStatus | ((info: Parameters<Parameters<typeof http.get>[1]>[0]) => Promise<MessageProfileUpgradeStatus> | MessageProfileUpgradeStatus), options?: RequestHandlerOptions) => {
@@ -160,6 +162,18 @@ export const getGetMessageTestSessionMockHandler = (overrideResponse?: MessageTe
   }, options)
 }
 
+export const getCleanupMessageTestsMockHandler = (overrideResponse?: MessageTestCleanup | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<MessageTestCleanup> | MessageTestCleanup), options?: RequestHandlerOptions) => {
+  return http.post('*/message-test-sessions/:sessionId/cleanup', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
+
+
+    return HttpResponse.json(overrideResponse !== undefined
+    ? (typeof overrideResponse === "function" ? await overrideResponse(info) : overrideResponse)
+    : getCleanupMessageTestsResponseMock(),
+      { status: 200
+      })
+  }, options)
+}
+
 export const getCreateMessageTestOperationMockHandler = (overrideResponse?: MessageTestOperation | ((info: Parameters<Parameters<typeof http.post>[1]>[0]) => Promise<MessageTestOperation> | MessageTestOperation), options?: RequestHandlerOptions) => {
   return http.post('*/message-test-sessions/:sessionId/operations', async (info: Parameters<Parameters<typeof http.post>[1]>[0]) => {
 
@@ -206,6 +220,7 @@ export const getMessageProfilesMock = () => [
   getPreviewMessageTestTargetMockHandler(),
   getCreateMessageTestSessionMockHandler(),
   getGetMessageTestSessionMockHandler(),
+  getCleanupMessageTestsMockHandler(),
   getCreateMessageTestOperationMockHandler(),
   getGetMessageTestOperationMockHandler(),
   getPreviewMessageProfileMockHandler()

@@ -310,7 +310,12 @@ func (s *Service) presentationTail(ctx context.Context, q presentationQueries) (
 // RunPresentationBackfill starts immediately and polls for late writes even
 // after an empty sweep. Once activation commits the same poll applies
 // template results without executing a template or enqueuing a delivery.
-func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer, replica string) {
+// Poll dependent gates only after that commit, even while results keep
+// arriving. Run them outside any presentation transaction.
+func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time.Time, renderer *msg.Renderer, replica string,
+	afterActivation ...func(context.Context) error,
+) {
+	poll := true
 	var active bool
 	var scan activationScan
 	for ctx.Err() == nil {
@@ -328,6 +333,14 @@ func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time
 				work = false
 			}
 		}
+		if active && poll {
+			for _, check := range afterActivation {
+				if err = check(ctx); err != nil {
+					break
+				}
+			}
+			poll = false
+		}
 		if active && renderer != nil {
 			n, resultErr := renderer.ApplyProfileResults(ctx, PresentationBatch, func(ctx context.Context, tx msg.DBTX, id int64, at time.Time, detail string) error {
 				return RecordSystemEntry(ctx, tx, SystemEntry{OrgID: s.orgID, AlertGroupID: id, At: at, System: SystemFallbackTemplateUsed, Detail: detail})
@@ -337,16 +350,22 @@ func (s *Service) RunPresentationBackfill(ctx context.Context, ticks <-chan time
 			}
 			work = work || n == PresentationBatch
 		}
-		if work {
-			continue
-		}
 		if err != nil && ctx.Err() == nil {
 			s.log.Log(ctx, logging.PresentationBackfillFailed)
+		}
+		if work {
+			select {
+			case <-ticks:
+				poll = true
+			default:
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+			poll = true
 		}
 	}
 }

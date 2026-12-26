@@ -836,3 +836,16 @@ func TestMaskTelegramEditorReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskEditorRemoval(t *testing.T) {
+	const echo = "synthetic-echo-of-private-message"
+	r := outbound.Record{Method: http.MethodDelete, Operation: "deleteMessage", Status: http.StatusForbidden,
+		ResponseBody: []byte(echo), RequestHeader: http.Header{"Authorization": {echo}},
+		ResponseHeader: http.Header{"X-Echo": {echo}}, Error: echo}
+	maskEditor(&r)
+	if r.RequestBody != nil || r.RequestBodyBytes != 0 || string(r.ResponseBody) != privateBody ||
+		r.Error != redacted || r.RequestHeader != nil || r.ResponseHeader != nil ||
+		r.Method != http.MethodDelete || r.Status != http.StatusForbidden || r.Operation != "deleteMessage" {
+		t.Fatalf("masked removal: %+v", r)
+	}
+}

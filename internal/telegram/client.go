@@ -290,10 +290,11 @@ const (
 // ChatMember is a membership as getChatMember answers it; the rights to post and edit are named for channels only, and
 // is_member for a restricted member only.
 type ChatMember struct {
-	Status          string `json:"status"`
-	CanPostMessages bool   `json:"can_post_messages"`
-	CanEditMessages bool   `json:"can_edit_messages"`
-	IsMember        bool   `json:"is_member"`
+	Status            string `json:"status"`
+	CanPostMessages   bool   `json:"can_post_messages"`
+	CanEditMessages   bool   `json:"can_edit_messages"`
+	CanDeleteMessages bool   `json:"can_delete_messages"`
+	IsMember          bool   `json:"is_member"`
 }
 
 // GetChat reads the chat named by an id or an @username.
@@ -575,7 +576,7 @@ func (c *Client) call(ctx context.Context, k clientKey, httpMethod, method strin
 	}
 	var received, business time.Time
 	var onRetryAfter func(time.Time)
-	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText") {
+	if c.settings.Business != nil && (method == "sendMessage" || method == "editMessageText" || method == "deleteMessage") {
 		onRetryAfter = func(at time.Time) {
 			received, business = at, c.settings.Business.Now()
 		}
