@@ -93,8 +93,11 @@ issue: 1019
    The server rechecks Organization, User, editor, target, sources, permissions and expiry. A verified
    reload continues. A new tab or duplicate starts separately. A verified restoration shows the Destination,
    `known_message_count`, remaining time and **Continue** or **Start new** first. Never grant automatic
-   control on ambiguity. Start new leaves
-   old messages untouched. Check a User switch, lost rights, failed reads and late results from the old tab.
+   control on ambiguity. Require a direct reload of this editor document for automatic continuation.
+   Test leaving the editor by full navigation, duplicating the catalogue, reloading the copy and returning
+   through a client-side link. Start new leaves old messages untouched. Check a User switch, lost rights,
+   failed reads and late results. A delayed or retried GET must preserve any newer Destination, channel
+   and Timeline selection. Show the checked session separately until the User selects its target again.
 5. Use only the successful current `preview.request` with the selected Destination and ETag. Test changed
    input during a check, A to B to A, invalid JSON, stale parents and a late result. Keep C-38's
    `profile-test` selector and original request separate. For a Thread reply require a confirmed current
@@ -106,10 +109,19 @@ issue: 1019
    zero cannot authorize create after an unknown send. Allow an unsupported edit to obtain the server's
    refusal. Offer **Send new** or **Cancel** only with `replacement_available`. Require the same draft,
    slot, generation and revision, the previous `MT` in `replaces_operation_id`, a fresh key and explicit
-   `acknowledge_duplicate`. Invalidate confirmation on change. Check zero calls on cancellation.
+   `acknowledge_duplicate`. Invalidate confirmation on change. Check zero calls on cancellation, including
+   two simultaneous replacement offers with distinct keyboard-accessible names in both languages.
+   Only the tab that holds the lock may retain bounded recovery metadata with its session reference.
+   Store opaque keys and IDs, slot, intent, revisions and a fingerprint for matching the exact request.
+   Never store the body, source values, sample content or confirmations. After a fresh GET and matching
+   preview allow an explicit repeat or a newly confirmed replacement. Exercise reload after an unsupported
+   edit, an unknown send and an interrupted request. Changed input and restoration alone issue no writes.
 6. Read the session for each new cleanup decision. Confirm its `cleanup_revision` with a fresh key.
    After a lost answer read again and allow an explicit repeat with the original revision and key.
-   On 409 refresh and require a new decision. Test an empty selection, a late Telegram copy, a concurrent
+   Recheck after 409 or 403, including a subsequent grant of source access. If the request was already
+   accepted, allow only an explicit repeat with its original key and revision, even after reload or
+   arrival of a Telegram copy. A conflict before acceptance requires a new decision and a fresh key.
+   Test an empty selection, a late Telegram copy, a concurrent
    edit, an interrupted cleanup and loss of source access after an uncertain edit. Check `cleanup.items`
    by generation, slot, revision and discussion copy, including earlier messages. Use `current` and the
    address state before offering an edit or reply. Send history survives removal. Display every outcome,

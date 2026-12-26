@@ -62,6 +62,7 @@ const panel = (page: Page) => page.getByTestId("editor-tests");
 const profile = () => "/message-profiles/" + seed.profile.id;
 const route = () => "/routes/" + seed.route.id + "/message-layout?profile=true";
 const storage = () => "muster.editor.test." + seed.profile.id;
+const stored = (tab: Page) => tab.evaluate((key) => sessionStorage.getItem(key), storage());
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
@@ -210,6 +211,68 @@ async function openSession(page: Page, language: Language, ordinary = false) {
   return { id: session.id, editor: input.editor_id };
 }
 
+// Keep interception active until the browser finishes recovery. Removing the
+// last route at abort time can race the session GET issued by that abort.
+// Each GET repeats three interactive Mattermost checks with separate limiter
+// waits. Observe both real responses before measuring the UI transition.
+async function loseRootResponse(page: Page, language: Language, id: string) {
+  const sessionPath = sessions + "/" + id;
+  const operationPath = sessionPath + "/operations";
+  const matches = (url: URL) =>
+    url.pathname === sessionPath || url.pathname.startsWith(operationPath);
+  const results: string[] = [];
+  const reads: string[] = [];
+  await page.route(matches, async (intercepted) => {
+    const request = intercepted.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "POST" && path === operationPath && results.length === 0) {
+      const response = await intercepted.fetch();
+      expect(response.status()).toBe(200);
+      const committed: MessageTestOperation = await response.json();
+      expect(committed.state).toBe("succeeded");
+      results.push(committed.id);
+      await intercepted.abort("failed");
+      return;
+    }
+    if (request.method() === "GET" && results.length) {
+      reads.push(path);
+      await expect(panel(page)).toBeVisible();
+      await expect(panel(page).getByRole("button")).toHaveCount(0);
+      await expect(page.locator("#profile-target")).toBeEnabled();
+    }
+    await intercepted.continue();
+  });
+  try {
+    const [state, operation] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          results.length === 1 &&
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === sessionPath,
+        { timeout: 30_000 },
+      ),
+      page.waitForResponse(
+        (response) =>
+          results.length === 1 &&
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname.startsWith(operationPath + "/"),
+        { timeout: 45_000 },
+      ),
+      enter(button(page, "send", language)),
+    ]);
+    expect([state.status(), operation.status()]).toEqual([200, 200]);
+    const session: MessageTestSession = await state.json();
+    const checked: MessageTestOperation = await operation.json();
+    expect(session.last_operation?.id).toBe(results[0]);
+    expect(checked.id).toBe(results[0]);
+    expect(checked.state).toBe("succeeded");
+    expect(reads).toEqual([sessionPath, operationPath + "/" + checked.id]);
+    await expect(button(page, "repeat", language)).toBeVisible();
+  } finally {
+    await page.unroute(matches);
+  }
+}
+
 async function run(
   page: Page,
   action: "send" | "update" | "reply" | "editReply" | "repeat",
@@ -244,11 +307,35 @@ async function cleanup(page: Page, language: Language) {
   return result;
 }
 
-async function restoredTab(page: Page, language: Language) {
+async function copiedCatalogue(page: Page, language: Language) {
+  const opened = page.waitForEvent("popup");
+  await page.evaluate(() => {
+    window.open("/message-profiles", "_blank");
+  });
+  const copy = await opened;
+  await copy.waitForURL("**/message-profiles");
+  const reference = await stored(page);
+  expect(reference !== null && (await stored(copy)) === reference).toBe(true);
+  const log = observe(copy);
+  await copy.reload();
+  await enter(copy.getByRole("button", { name: marker, exact: true }));
+  await enter(copy.locator('a[href="' + profile() + '"]'));
+  await expect(button(copy, "proceed", language)).toBeVisible();
+  await expect(button(copy, "restart", language)).toBeVisible();
+  await expect(button(copy, "review", language)).toHaveCount(0);
+  expect(log.writes).toEqual([]);
+  await copy.close();
+}
+
+async function restoredTab(page: Page, language: Language, checkCopy = false) {
   // Playwright does not expose the browser's Reopen Closed Tab command.
   // Restore just the tab's actual stored reference after closing its owner.
   const context = page.context();
-  const reference = await page.evaluate((key) => sessionStorage.getItem(key), storage());
+  // A full navigation fires pagehide. Carry the reference the browser
+  // actually retained, including the handoff left by the departing owner.
+  await page.goto("/message-profiles");
+  if (checkCopy) await copiedCatalogue(page, language);
+  const reference = await stored(page);
   if (!reference) throw new Error("Missing test reference");
   await page.close();
   const next = await context.newPage();
@@ -272,7 +359,6 @@ async function restoredTab(page: Page, language: Language) {
   return { next, log };
 }
 
-const stored = (tab: Page) => tab.evaluate((key) => sessionStorage.getItem(key), storage());
 const liveBridgeIds = async () =>
   (await bridgePosts()).filter((post) => !post.deleted).map((post) => post.id);
 
@@ -355,17 +441,7 @@ for (const language of ["en", "ru"] as const) {
       expect(log.writes).toEqual([checkPath, sessions]);
       expect((await creates("mattermost")).length).toBe(before);
       const operationPath = sessions + "/" + id + "/operations";
-      await page.route(
-        "**" + operationPath,
-        async (request) => {
-          const response = await request.fetch();
-          expect(response.status()).toBe(200);
-          await request.abort("failed");
-        },
-        { times: 1 },
-      );
-      await enter(button(page, "send", language));
-      await expect(button(page, "repeat", language)).toBeVisible();
+      await loseRootResponse(page, language, id);
       const committed = await readOnCompanion(page, id, editor);
       const first = committed.last_operation;
       if (!first) throw new Error("Missing committed Root message");
@@ -375,6 +451,12 @@ for (const language of ["en", "ru"] as const) {
       expect(log.operations.length).toBe(1);
       expect(isDeepStrictEqual(log.operations[0]?.draft, log.latest())).toBe(true);
       expect((await creates("mattermost")).length).toBe(before + 1);
+      await page.reload();
+      await expect(page.locator("#profile-target")).toHaveValue(seed.destination("mattermost"));
+      await expect(button(page, "repeat", language)).toHaveCount(0);
+      await reminder(page);
+      await expect(button(page, "repeat", language)).toBeVisible();
+      expect(log.operations.length).toBe(1);
       const replay = await run(page, "repeat", language);
       expect(replay.id).toBe(first.id);
       expect(isDeepStrictEqual(log.operations[0], log.operations[1])).toBe(true);
@@ -407,7 +489,7 @@ for (const language of ["en", "ru"] as const) {
       expect(replies.map((item) => item.id)).toEqual([reply.id]);
       expect(replies[0]?.edits?.length).toBe(1);
       expect(log.writes).toEqual([checkPath, sessions, ...Array<string>(5).fill(operationPath)]);
-      const restored = await restoredTab(page, language);
+      const restored = await restoredTab(page, language, true);
       await expect(restored.next.getByTestId("editor-test-count")).toContainText(
         ru ? "Известно 2 сообщения" : "2 known messages",
       );
@@ -451,6 +533,7 @@ for (const language of ["en", "ru"] as const) {
     "Bridge without Layout and unsupported reply edit in " + language,
     async ({ page, signInAdmin }) => {
       await signInAdmin(admin, language);
+      const log = observe(page);
       await page.goto(route());
       await choose(page, "bridge");
       const root = page.getByTestId("profile-preview");
@@ -465,6 +548,19 @@ for (const language of ["en", "ru"] as const) {
       const refused = await run(page, "editReply", language, "failed");
       expect(refused.reason).toBe("unsupported");
       expect(refused.replacement_available).toBe(true);
+      const review = panel(page).getByRole("button", {
+        name: ru ? "Проверить замену · Напоминание" : "Review replacement · Reminder",
+      });
+      await enter(review);
+      await page.reload();
+      await expect(page.locator("#profile-target")).toHaveValue(seed.destination("bridge"));
+      await expect(review).toHaveCount(0);
+      await reminder(page);
+      await expect(review).toBeVisible();
+      await expect(panel(page).getByRole("button", { name: ru ? "Отмена" : "Cancel" })).toHaveCount(
+        0,
+      );
+      expect(log.operations.length).toBe(3);
       const result = await cleanup(page, language);
       expect(result.items.map((item) => item.state)).toEqual([
         "removed_or_absent",
@@ -552,6 +648,12 @@ test("a lost messenger answer needs confirmed replacement and idle expiry never 
   await enter(panel(page).getByRole("button", { name: "Cancel", exact: true }));
   expect(log.writes.length).toBe(requests);
   expect((await creates("bridge")).slice(before)).toEqual([0]);
+  await page.reload();
+  await expect(page.locator("#profile-target")).toHaveValue(seed.destination("bridge"));
+  await expect(review).toHaveCount(0);
+  await reminder(page);
+  await expect(review).toBeVisible();
+  expect(log.writes.length).toBe(requests);
   await enter(review);
   await enter(panel(page).getByRole("button", { name: "Send new · Root message" }));
   await expect(button(page, "update", "en")).toBeVisible();

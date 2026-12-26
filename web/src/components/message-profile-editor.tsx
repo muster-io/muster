@@ -194,12 +194,13 @@ function Editor({
   const [channelOnly, setChannelOnly] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [removing, setRemoving] = useState<string>();
-  const [sample, setSample] = useState<Sample>({
+  const [initialSample] = useState<Sample>({
     channel: "mattermost",
     language: route?.policy.language ?? (i18n.language === "ru" ? "ru" : "en"),
     destinationId: "",
     groupId: "",
   });
+  const [sample, setSample] = useState(initialSample);
   const canEditProfile = useCan("message-profiles:write");
   const canEditRoute = useCan("routes:write");
   const canReadRoutes = useCan("routes:read");
@@ -861,13 +862,18 @@ function Editor({
                   }
                   onDestinationChanged={clearDestination}
                   onRestore={(restored) =>
-                    setSample((previous) => ({
-                      ...previous,
-                      channel: restored.channel,
-                      destinationId: restored.destination_id,
-                      destinationEtag: restored.destination_etag,
-                      entry: undefined,
-                    }))
+                    // The user may already have changed the channel, target
+                    // or Timeline selection while the session read was pending.
+                    setSample((previous) =>
+                      previous === initialSample
+                        ? {
+                            ...previous,
+                            channel: restored.channel,
+                            destinationId: restored.destination_id,
+                            destinationEtag: restored.destination_etag,
+                          }
+                        : previous,
+                    )
                   }
                 />
               )}

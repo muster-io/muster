@@ -2,7 +2,7 @@
 // Copyright The Muster Authors
 
 import { onlineManager, useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   cleanupMessageTests,
@@ -28,7 +28,7 @@ import {
   useProfileCheck,
 } from "./message-profile-requests";
 import { profileUnsupported } from "./message-profiles";
-import { type EditorTab, testKey } from "./message-test-session";
+import { type EditorTab, type TestRecovery, testKey } from "./message-test-session";
 
 type Slot = MessageTestSlot;
 type Session = MessageTestSession;
@@ -170,7 +170,7 @@ export function operationInput(
 // A lost browser response does not tell us whether the server even accepted
 // this key. Read the slot, then its MT if known. A changed slot alone never
 // proves that the other request was ours. Only the original POST can do that.
-async function readSession(id: string, editor_id: string, signal: AbortSignal, lost?: TestRequest) {
+async function readSession(id: string, editor_id: string, signal: AbortSignal, lostSlot?: Slot) {
   const options = { signal, cache: "no-store" } as const;
   const load = async () => {
     const session = await getMessageTestSession(id, { editor_id }, options);
@@ -186,7 +186,7 @@ async function readSession(id: string, editor_id: string, signal: AbortSignal, l
       !(
         operation.state === "started" ||
         operation.state === "accepted" ||
-        (lost && "slot" in lost && lost.slot === operation.slot)
+        lostSlot === operation.slot
       )
     )
       continue;
@@ -201,6 +201,100 @@ async function readSession(id: string, editor_id: string, signal: AbortSignal, l
 interface Write {
   signal: AbortSignal;
   input: TestRequest;
+}
+
+// A request can be interrupted after acceptance and before the messenger
+// call. The slot GET tells us when the original key can still make progress.
+// Keep raw input only in memory if this browser cannot fingerprint it.
+type MessageRecord = TestRecovery["messages"][number] & { memory?: MessageProfileDraft };
+interface History extends TestRecovery {
+  messages: MessageRecord[];
+}
+
+async function fingerprint(value: string) {
+  if (!crypto.subtle) return "";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function useFingerprint(value: string | undefined) {
+  const [computed, setComputed] = useState<{ value: string; digest: string }>();
+  useEffect(() => {
+    if (!value) return undefined;
+    let active = true;
+    void fingerprint(value).then((digest) => {
+      if (active) setComputed({ value, digest });
+    });
+    return () => {
+      active = false;
+    };
+  }, [value]);
+  return computed && computed.value === value ? computed.digest : undefined;
+}
+
+function recover(
+  history: History,
+  session: Session | undefined,
+  editor_id: string,
+  draft: MessageProfileDraft,
+  digest: string | undefined,
+) {
+  const submissions: Submissions = {};
+  let lost: TestRequest | undefined;
+  let needsDraft = false;
+  const removal = history.cleanup;
+  const cleanup = removal && {
+    editor_id,
+    operation_key: removal.operation_key,
+    cleanup_revision: removal.cleanup_revision,
+  };
+  if (removal?.phase === "sent") lost = cleanup;
+  if (session) {
+    for (const saved of history.messages) {
+      const {
+        id,
+        operation_key,
+        slot,
+        intent,
+        root_generation,
+        slot_revision,
+        replaces_operation_id,
+      } = saved;
+      const latest = latestOperation(session, slot);
+      const accepted =
+        latest?.state === "accepted" &&
+        latest.intent === intent &&
+        latest.root_generation === root_generation &&
+        latest.slot_revision === slot_revision &&
+        (!id || latest.id === id);
+      const matches = saved.memory
+        ? JSON.stringify(saved.memory) === JSON.stringify(draft)
+        : !!digest && saved.fingerprint === digest;
+      if (!matches) {
+        if (saved.phase === "sent" || accepted) needsDraft = true;
+        continue;
+      }
+      const input: MessageTestOperationInput = {
+        editor_id,
+        operation_key,
+        root_generation,
+        slot,
+        slot_revision,
+        intent,
+        draft,
+        ...(intent === "replace" && { replaces_operation_id, acknowledge_duplicate: true }),
+      };
+      if (saved.phase === "sent") lost = input;
+      if (
+        latest &&
+        (accepted ||
+          latest.id === id ||
+          (saved.phase === "check" && latest.id === replaces_operation_id))
+      )
+        submissions[slot] = { id: latest.id, input };
+    }
+  }
+  return { submissions, lost, needsDraft, cleanup };
 }
 
 async function send(id: string, input: TestRequest, signal: AbortSignal) {
@@ -244,17 +338,25 @@ export function useTestOperations({
 }: Options) {
   const [instance, refresh] = useState(testKey);
   const [reviewed, setReviewed] = useState<{ revision: string; updatedAt: number }>();
-  const [lost, setLost] = useState<TestRequest>();
-  const [submissions, setSubmissions] = useState<Submissions>({});
-  const [cleanup, setCleanup] = useState<{
-    input: MessageTestCleanupInput;
-    result?: MessageTestCleanup;
-  }>();
+  const [history, setHistory] = useState<History>(tab.recovery ?? { messages: [] });
+  const [emptyCleanup, setEmptyCleanup] = useState<MessageTestCleanup>();
+  const source = JSON.stringify([tab.editor, id, draft]);
+  const digest = useFingerprint(current && history.messages.length ? source : undefined);
+  function save(value: History) {
+    if (tab.signal.aborted) return;
+    setHistory(value);
+    tab.record(id, value);
+  }
   const begin = useProfileCheck(current && JSON.stringify(draft));
   const read = useQuery({
     queryKey: ["editor-session", instance],
     queryFn: ({ signal }) =>
-      readSession(id, tab.editor, AbortSignal.any([signal, tab.signal]), lost),
+      readSession(
+        id,
+        tab.editor,
+        AbortSignal.any([signal, tab.signal]),
+        history.messages.find((entry) => entry.phase === "sent")?.slot,
+      ),
     gcTime: 0,
     retry: false,
     enabled: (q) => !profileUnsupported(q.state.error),
@@ -269,30 +371,70 @@ export function useTestOperations({
         await checkParents(parents, signal);
         await checkDestination(input.draft, signal);
       }
-      signal.throwIfAborted();
-      // After dispatch a draft change cannot cancel the server operation.
-      // Keep its answer and the exact request until we resolve the result.
-      return send(id, input, tab.signal);
-    },
-    onSuccess: (answer, { input }) => {
-      if (tab.signal.aborted) return;
-      setLost(answer.lost ? input : undefined);
+      const { operation_key } = input;
+      const pending: History = { messages: history.messages };
       if ("slot" in input) {
-        setCleanup(undefined);
-        const op = answer.operation;
-        if (op) {
-          const retain =
-            op.replacement_available || op.state === "accepted" || op.state === "started";
-          setSubmissions((previous) => ({
-            ...(op.state === "succeeded" && op.slot === "root" && op.intent !== "update"
-              ? {}
-              : previous),
-            [input.slot]: retain ? { id: op.id, input } : undefined,
-          }));
-        }
+        const { slot, intent, root_generation, slot_revision, replaces_operation_id } = input;
+        const proof = digest ?? (await fingerprint(source));
+        const entry: MessageRecord = {
+          operation_key,
+          slot,
+          intent,
+          root_generation,
+          slot_revision,
+          replaces_operation_id,
+          phase: "sent",
+          fingerprint: proof,
+          ...(!proof && { memory: input.draft }),
+        };
+        pending.messages = [...history.messages.filter((item) => item.slot !== slot), entry];
       } else {
-        setCleanup({ input, result: answer.cleanup });
+        pending.cleanup = {
+          operation_key,
+          cleanup_revision: input.cleanup_revision,
+          phase: "sent",
+        };
       }
+      signal.throwIfAborted();
+      // Save before dispatch. Even an HTTP refusal can follow acceptance.
+      // A fresh GET gates continuation, never an error code alone.
+      save(pending);
+      setEmptyCleanup(undefined);
+      try {
+        const answer = await send(id, input, tab.signal);
+        if (!answer.lost) {
+          const op = answer.operation;
+          if (op) {
+            const keep =
+              op.replacement_available || op.state === "accepted" || op.state === "started";
+            const reset = op.state === "succeeded" && op.slot === "root" && op.intent !== "update";
+            save({
+              messages: reset
+                ? []
+                : pending.messages.flatMap((entry): MessageRecord[] => {
+                    if (entry.operation_key !== operation_key) return [entry];
+                    return keep ? [{ ...entry, phase: "answered", id: op.id }] : [];
+                  }),
+            });
+          } else if (pending.cleanup) {
+            save({ ...pending, cleanup: { ...pending.cleanup, phase: "answered" } });
+          }
+        }
+        return answer;
+      } catch (error) {
+        if (!tab.signal.aborted)
+          save({
+            messages: pending.messages.map((entry) =>
+              entry.operation_key === operation_key ? { ...entry, phase: "check" } : entry,
+            ),
+            cleanup: pending.cleanup && { ...pending.cleanup, phase: "check" },
+          });
+        throw error;
+      }
+    },
+    onSuccess: (answer) => {
+      if (tab.signal.aborted) return;
+      setEmptyCleanup(answer.cleanup);
       refresh(testKey());
     },
     onError: (error) => {
@@ -302,10 +444,6 @@ export function useTestOperations({
         return;
       }
       if (error instanceof DestinationChanged) onDestinationChanged();
-      if (isApiError(error) && error.status === 409) {
-        setLost(undefined);
-        setCleanup(undefined);
-      }
       refresh(testKey());
     },
   });
@@ -326,12 +464,16 @@ export function useTestOperations({
     busy: write.isPending,
     error: write.error,
     submit,
-    submissions,
-    lost,
-    cleanup: cleanup?.input,
+    ...recover(
+      history,
+      read.isSuccess && !read.isFetching ? read.data : undefined,
+      tab.editor,
+      draft,
+      digest,
+    ),
     // A cleanup that found no work has no accepted key and no GET history.
     emptyCleanup:
-      cleanup?.input.cleanup_revision === read.data?.cleanup_revision ? cleanup?.result : undefined,
+      history.cleanup?.cleanup_revision === read.data?.cleanup_revision ? emptyCleanup : undefined,
     review,
     reviewed:
       reviewed?.updatedAt === read.dataUpdatedAt &&

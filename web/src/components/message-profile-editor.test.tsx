@@ -22,6 +22,7 @@ import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import type { MessageProfile, Permission, Route } from "../api/gen/model";
 import i18n from "../i18n";
 import { applyHint } from "../lib/live";
+import { testKey } from "../lib/message-test-session";
 import { MessageLayoutPage } from "../routes/routes.$routeId_.message-layout";
 import { alertGroup } from "../test/fixtures/alert-groups";
 import { mattermostDestination } from "../test/fixtures/destinations";
@@ -36,7 +37,7 @@ import {
   opsTarget,
   profilePreview,
 } from "../test/fixtures/message-profiles";
-import { checked, opened, tester } from "../test/fixtures/message-tests";
+import { checked, opened, published, tester } from "../test/fixtures/message-tests";
 import { PETR, SERGEY, problem, reply, seedSession } from "../test/fixtures/schedules";
 // oxlint-disable-next-line import/no-unassigned-import -- panel visibility and pointer interaction depend on CSS
 import "../styles.css";
@@ -1832,6 +1833,77 @@ test("an unsupported preview stops new requests and keeps the current order avai
 });
 
 const previewSource = () => page.getByLabelText("Preview source", { exact: true });
+
+test.each(["delayed", "retried"])(
+  "a %s restoration keeps a newer Destination and Timeline entry",
+  async (kind) => {
+    const permissions: Permission[] = [...testers, "alert-groups:read", "alerts:read"];
+    const group = alertGroup();
+    const entry = { id: "TE000000000011", event: "alerts_added", at: "2026-12-01T12:00:00Z" };
+    const second = { ...opsTarget, id: "DS0000000000BB", name: "Second target" };
+    const storage = "muster.editor.test." + opsRoute.id;
+    sessionStorage.setItem(
+      storage,
+      JSON.stringify({ actor: PETR.id, editor: testKey(), session: opened.id }),
+    );
+    let finish!: (response: Response) => void;
+    const waiting = new Promise<Response>((done) => {
+      finish = done;
+    });
+    let reads = 0;
+    try {
+      const { client } = await show({
+        permissions,
+        route: opsRoute,
+        respond: (path) => {
+          if (path === targets)
+            return reply(200, { items: [opsTarget, second], next_cursor: null });
+          if (path === targets + "/" + second.id) return reply(200, second);
+          if (path === "/api/v1/alert-groups")
+            return reply(200, { items: [group], next_cursor: null });
+          if (path.endsWith("/timeline")) return reply(200, { items: [entry], next_cursor: null });
+          if (path === "/api/v1/message-test-sessions/" + opened.id) {
+            reads++;
+            if (reads === 2) return kind === "retried" ? reply(503, problem(503)) : waiting;
+            return reply(200, published);
+          }
+          return undefined;
+        },
+      });
+      client.setQueryData(getGetMeQueryKey(), { ...tester, permissions });
+      const panel = page.getByTestId("editor-tests");
+      const proceed = panel.getByRole("button", { name: "Continue", exact: true });
+      const refresh = panel.getByRole("button", { name: "Check session" });
+      await proceed.click();
+      await expect.poll(() => reads).toBe(2);
+      const picker = page.getByLabelText("Destination", { exact: true });
+      await picker.selectOptions(second.id);
+      await page.getByLabelText("Alert Group", { exact: true }).selectOptions(group.id);
+      await page.getByLabelText("Message", { exact: true }).selectOptions("thread");
+      const timeline = page.getByLabelText("Timeline entry");
+      await timeline.selectOptions(entry.id);
+      if (kind === "retried") {
+        await refresh.click();
+        await proceed.click();
+      } else finish(reply(200, published));
+      await expect
+        .element(panel)
+        .toMatchTextContent("Preview the current draft with this Destination");
+      await expect.element(panel).toMatchTextContent(checked.chat_id);
+      await expect.element(picker).toHaveValue(second.id);
+      await expect.element(timeline).toHaveValue(entry.id);
+      const update = panel.getByRole("button", { name: "Update Root message" });
+      await page.getByLabelText("Message", { exact: true }).selectOptions("root");
+      await expect.poll(latest).toMatchObject({ destination_id: second.id });
+      await expect.element(update).not.toBeInTheDocument();
+      await picker.selectOptions(opsTarget.id);
+      await expect.element(update).toBeEnabled();
+      expect(writes()).toEqual([]);
+    } finally {
+      sessionStorage.removeItem(storage);
+    }
+  },
+);
 
 test("opening an editor session takes just the current successful interactive preview", async () => {
   const target = "/api/v1/message-test-targets/preview";

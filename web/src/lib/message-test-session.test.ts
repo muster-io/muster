@@ -4,7 +4,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { opened, tester } from "../test/fixtures/message-tests";
-import { acquireTab, testKey } from "./message-test-session";
+import { acquireTab, editorReload, testKey } from "./message-test-session";
 
 const scope = "test-" + testKey();
 const storage = "muster.editor.test." + scope;
@@ -47,6 +47,37 @@ test("only one of two simultaneous tabs can claim a copied reference", async () 
   const pair = await Promise.all([tab(true), tab(true)]);
   expect(pair.filter((t) => t.session === opened.id)).toHaveLength(1);
   expect(pair[0].editor).not.toBe(pair[1].editor);
+});
+
+test("reloading the catalogue never counts as a direct reload of its editor", () => {
+  const catalogue = new URL("/message-profiles", location.href).href;
+  const editor = catalogue + "/MP000000000001";
+  expect(editorReload({ name: catalogue, type: "reload" }, editor)).toBe(false);
+  expect(editorReload({ name: editor, type: "back_forward" }, editor)).toBe(false);
+  expect(editorReload({ name: editor, type: "reload" }, editor)).toBe(true);
+});
+
+test("only a verified lock owner persists bounded recovery metadata for the same session", async () => {
+  const original = await tab();
+  const allowed = { operation_key: testKey(), phase: "check" as const, cleanup_revision: "first" };
+  const details = { ...allowed, draft: { source: "private-example" }, confirmation: "proof" };
+  const recovery = { messages: [], cleanup: details };
+  original.record(opened.id, recovery);
+  expect(sessionStorage.getItem(storage)).toBeNull();
+  original.remember(opened.id);
+  original.record("MS000000000099", recovery);
+  expect(JSON.parse(sessionStorage.getItem(storage) ?? "null")).not.toHaveProperty("recovery");
+  original.record(opened.id, recovery);
+  original.remember(opened.id);
+  original.leave();
+  await original.release();
+  original.record(opened.id, { messages: [] });
+  const restored = await tab(true);
+  expect(restored.recovery).toEqual({ messages: [], cleanup: allowed });
+  expect(sessionStorage.getItem(storage)).not.toContain("private-example");
+  expect(sessionStorage.getItem(storage)).not.toContain("proof");
+  restored.forget();
+  expect(sessionStorage.getItem(storage)).toBeNull();
 });
 
 test("a live editor excludes a duplicate even when the copy claims reload", async () => {

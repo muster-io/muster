@@ -3,7 +3,7 @@
 
 import { I18nextProvider } from "react-i18next";
 import { beforeEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 import type { MessageTestSession } from "../api/gen/model";
@@ -14,7 +14,9 @@ import {
   opened,
   published,
   replied,
+  replySent,
   rootAddress,
+  rootSent,
   testDraft,
   unknownRoot,
 } from "../test/fixtures/message-tests";
@@ -78,6 +80,49 @@ test("a reply needs its previewed event, a source and a confirmed Root message",
     expect.objectContaining({ slot: "reminder", intent: "update", slot_revision: 1 }),
   );
 });
+
+test.each(["en", "ru"])(
+  "keyboard navigation leaves one named replacement decision at a time in %s",
+  async (language) => {
+    await i18n.changeLanguage(language);
+    const ru = language === "ru";
+    const root = operationInput(replied, editor, testDraft, "root", "update");
+    const child = operationInput(replied, editor, testDraft, "reminder", "update");
+    if (!root || !child) throw new Error("Missing update");
+    const failure = {
+      state: "failed",
+      intent: "update",
+      replacement_available: true,
+      reason: "unsupported",
+    } as const;
+    const { submit } = await show(
+      {
+        ...replied,
+        last_operation: { ...rootSent, ...failure },
+        reply_operations: [{ ...replySent, ...failure }],
+      },
+      { root: { id: rootSent.id, input: root }, reminder: { id: replySent.id, input: child } },
+    );
+    const first = ru
+      ? "Проверить замену · Корневое сообщение"
+      : "Review replacement · Root message";
+    const second = ru ? "Проверить замену · Напоминание" : "Review replacement · Reminder";
+    for (const name of [first, second]) {
+      button(name).element().focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.element(page.getByRole("group", { name, exact: true })).toBeVisible();
+    }
+    await expect
+      .element(page.getByRole("group", { name: first, exact: true }))
+      .not.toBeInTheDocument();
+    const cancel = button(ru ? "Отмена" : "Cancel");
+    cancel.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(button(first)).toBeVisible();
+    await expect.element(button(second)).toBeVisible();
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
 
 test("unknown exposes the risk and no create, cancellation and a draft change revoke replacement", async () => {
   const input = operationInput(opened, editor, testDraft, "root", "create");

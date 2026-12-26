@@ -1,9 +1,39 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright The Muster Authors
 
-// Only opaque references cross a navigation. An address, an acknowledgement,
-// the draft and operation bodies stay out of browser storage.
 import { useEffect, useState } from "react";
+import { z } from "zod";
+
+import { MessageTestIntent } from "../api/gen/model/messageTestIntent";
+import { MessageTestSlot } from "../api/gen/model/messageTestSlot";
+
+// Whitelist the recovery fields on both read and write. One record per slot
+// and one removal attempt are enough. No address, sample or consent belongs
+// to the tab reference. The server remains authoritative for every action.
+const operationId = z.string().regex(/^MT[0-9A-HJKMNP-TV-Z]{12}$/);
+const attempt = z.object({
+  operation_key: z.string().regex(/^[a-f0-9]{32}$/),
+  phase: z.enum(["sent", "check", "answered"]),
+});
+const recoverySchema = z.object({
+  messages: z
+    .array(
+      attempt.extend({
+        slot: z.enum(MessageTestSlot),
+        intent: z.enum(MessageTestIntent),
+        root_generation: z.int().nonnegative(),
+        slot_revision: z.int().nonnegative(),
+        replaces_operation_id: operationId.optional(),
+        id: operationId.optional(),
+        fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+      }),
+    )
+    .max(Object.keys(MessageTestSlot).length),
+  cleanup: attempt
+    .extend({ cleanup_revision: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) })
+    .optional(),
+});
+export type TestRecovery = z.infer<typeof recoverySchema>;
 
 export function testKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
@@ -16,6 +46,7 @@ interface Reference {
   editor: string;
   session: string;
   reload?: boolean;
+  recovery?: TestRecovery;
 }
 
 function read(key: string, actor: string): Reference | undefined {
@@ -40,6 +71,7 @@ function read(key: string, actor: string): Reference | undefined {
         editor: value.editor,
         session: value.session,
         reload: "reload" in value && value.reload === true,
+        recovery: "recovery" in value ? recoverySchema.safeParse(value.recovery).data : undefined,
       };
   } catch {
     // A blocked or damaged store starts a separate editor.
@@ -85,6 +117,8 @@ export interface EditorTab {
   session?: string;
   prompt: boolean;
   signal: AbortSignal;
+  recovery?: TestRecovery;
+  record: (session: string, recovery: TestRecovery) => void;
   remember: (session: string) => void;
   forget: () => void;
   leave: () => void;
@@ -108,7 +142,9 @@ export async function acquireTab(
   if (!previous) locked = await claim(editor, signal);
   if (signal.aborted) return undefined;
   const prompt = !!previous && !(previous.reload && reload);
-  let reference = previous ? { actor, editor, session: previous.session } : undefined;
+  let reference: Reference | undefined = previous
+    ? { actor, editor, session: previous.session, recovery: previous.recovery }
+    : undefined;
   let active = false;
   persist(key, reference);
   return {
@@ -116,13 +152,19 @@ export async function acquireTab(
     session: previous?.session,
     prompt,
     signal,
+    recovery: reference?.recovery,
+    record(session, recovery) {
+      if (!active || signal.aborted || !locked || reference?.session !== session) return;
+      reference.recovery = recoverySchema.safeParse(recovery).data;
+      persist(key, reference);
+    },
     leave() {
       if (!signal.aborted && reference && active) persist(key, { ...reference, reload: true });
     },
     remember(session) {
       if (signal.aborted || !locked) return;
       active = true;
-      reference = { actor, editor, session };
+      if (reference?.session !== session) reference = { actor, editor, session };
       persist(key, reference);
     },
     forget() {
@@ -131,6 +173,17 @@ export async function acquireTab(
       persist(key);
     },
   };
+}
+
+// The navigation entry describes the entire document. A reload of a copied
+// catalogue followed by an SPA link is not a reload of the editor.
+export function editorReload(
+  navigation: Pick<PerformanceNavigationTiming, "type" | "name">,
+  url: string,
+) {
+  return (
+    navigation.type === "reload" && new URL(navigation.name).pathname === new URL(url).pathname
+  );
 }
 
 export function useEditorTab(scope: string, actor: string) {
@@ -143,7 +196,7 @@ export function useEditorTab(scope: string, actor: string) {
     const reload =
       instance === 0 &&
       navigation instanceof PerformanceNavigationTiming &&
-      navigation.type === "reload";
+      editorReload(navigation, window.location.href);
     void acquireTab(scope, actor, lease.signal, reload).then((next) => {
       if (next && !lease.signal.aborted) {
         current = next;

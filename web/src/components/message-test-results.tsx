@@ -34,6 +34,7 @@ interface ResultsProps {
   reply?: string;
   submissions: Submissions;
   lost?: TestRequest;
+  needsDraft?: boolean;
   cleanup?: MessageTestCleanupInput;
   emptyCleanup?: MessageTestCleanup;
   submit: (input: TestRequest) => void;
@@ -156,9 +157,14 @@ function SlotAction({
   draft,
   submissions,
   submit,
-}: ResultsProps & { slot: MessageTestSlot }) {
+  confirm,
+  select,
+}: ResultsProps & {
+  slot: MessageTestSlot;
+  confirm: boolean;
+  select: (slot?: MessageTestSlot) => void;
+}) {
   const { t } = useTranslation();
-  const [confirm, setConfirm] = useState(false);
   const previous = submissions[slot];
   const last = latestOperation(session, slot);
   const name = slotName(t, slot);
@@ -170,12 +176,16 @@ function SlotAction({
   };
   if (intent === "replace" && confirm) {
     return (
-      <div className="grid gap-2 rounded-md border border-amber-500/60 p-3">
+      <div
+        role="group"
+        aria-label={t("messageTests.reviewReplacement", { name })}
+        className="grid gap-2 rounded-md border border-amber-500/60 p-3"
+      >
         <p>{t("messageTests.replaceRisk", { name })}</p>
         <Button type="button" onClick={request}>
           {t("messageTests.sendNew", { name })}
         </Button>
-        <Button type="button" variant="outline" onClick={() => setConfirm(false)}>
+        <Button type="button" variant="outline" onClick={() => select()}>
           {t("common.cancel")}
         </Button>
       </div>
@@ -185,7 +195,7 @@ function SlotAction({
     <Button
       type="button"
       variant={intent === "replace" ? "outline" : "default"}
-      onClick={intent === "replace" ? () => setConfirm(true) : request}
+      onClick={intent === "replace" ? () => select(slot) : request}
     >
       {intent === "replace"
         ? t("messageTests.reviewReplacement", { name })
@@ -227,8 +237,39 @@ function CleanupControls({ session, editor, submit, reviewed, review, cancel }: 
   );
 }
 
+function RepeatAction({ input, submit }: { input: TestRequest; submit: ResultsProps["submit"] }) {
+  const { t } = useTranslation();
+  const [confirm, setConfirm] = useState(false);
+  if ("slot" in input && input.intent === "replace") {
+    const name = slotName(t, input.slot);
+    if (!confirm)
+      return (
+        <Button type="button" onClick={() => setConfirm(true)}>
+          {t("messageTests.reviewReplacement", { name })}
+        </Button>
+      );
+    return (
+      <>
+        <p>{t("messageTests.replaceRisk", { name })}</p>
+        <Button type="button" onClick={() => submit(input)}>
+          {t("messageTests.repeat")}
+        </Button>
+        <Button type="button" variant="outline" onClick={() => setConfirm(false)}>
+          {t("common.cancel")}
+        </Button>
+      </>
+    );
+  }
+  return (
+    <Button type="button" onClick={() => submit(input)}>
+      {"draft" in input ? t("messageTests.repeat") : t("messageTests.repeatCleanup")}
+    </Button>
+  );
+}
+
 function Actions(props: ResultsProps & { operations: MessageTestOperation[] }) {
   const { t } = useTranslation();
+  const [confirm, select] = useState<MessageTestSlot>();
   const { session, current, draft, reply, lost, submit, operations, cleanup, submissions } = props;
   const interrupted = operations.find((operation) => operation.state === "accepted");
   const removals = session.cleanup?.items ?? [];
@@ -240,6 +281,7 @@ function Actions(props: ResultsProps & { operations: MessageTestOperation[] }) {
   const repeat =
     lost ??
     (pendingCleanup ? cleanup : previous?.id === interrupted?.id ? previous?.input : undefined);
+  if (props.needsDraft) return <p>{t("messageTests.draftRequired")}</p>;
   if (repeat || started || interrupted || pendingCleanup) {
     const canRepeat = repeat && (!("draft" in repeat) || (current && sameDraft(repeat, draft)));
     return (
@@ -248,9 +290,7 @@ function Actions(props: ResultsProps & { operations: MessageTestOperation[] }) {
         {started || !repeat ? (
           <p>{t("messageTests.checkProgress")}</p>
         ) : canRepeat ? (
-          <Button type="button" onClick={() => submit(repeat)}>
-            {"draft" in repeat ? t("messageTests.repeat") : t("messageTests.repeatCleanup")}
-          </Button>
+          <RepeatAction input={repeat} submit={submit} />
         ) : (
           <p>{t("messageTests.draftRequired")}</p>
         )}
@@ -264,14 +304,16 @@ function Actions(props: ResultsProps & { operations: MessageTestOperation[] }) {
     <>
       {canSend && (
         <>
-          <SlotAction {...props} slot="root" />
+          <SlotAction {...props} slot="root" select={select} confirm={confirm === "root"} />
           {draft.source &&
             event &&
             event === reply &&
             (session.root_revision === 0 ? (
               <p>{t("messageTests.rootRequired")}</p>
             ) : (
-              threadAvailable(session) && <SlotAction {...props} slot={event} />
+              threadAvailable(session) && (
+                <SlotAction {...props} slot={event} select={select} confirm={confirm === event} />
+              )
             ))}
         </>
       )}
@@ -304,7 +346,13 @@ export function MessageTestResults(props: ResultsProps) {
       <Actions
         {...props}
         operations={operations}
-        key={JSON.stringify([props.draft, props.reply, operations, session.cleanup_revision])}
+        key={JSON.stringify([
+          props.current,
+          props.draft,
+          props.reply,
+          operations,
+          session.cleanup_revision,
+        ])}
       />
     </div>
   );

@@ -104,6 +104,7 @@ async function show(
   const screen = await render(view(testDraft));
   return {
     client,
+    unmount: () => screen.unmount(),
     onRestore,
     onDestinationChanged,
     change: (draft: MessageProfileDraft, current = true) => screen.rerender(view(draft, current)),
@@ -290,8 +291,8 @@ const remove = () => button("Remove test messages");
 const repeat = () => button("Repeat original request");
 const repeatCleanup = () => button("Repeat original cleanup");
 
-async function active(initial: MessageTestSession) {
-  const editor = restored();
+async function active(initial: MessageTestSession, resume?: string) {
+  const editor = resume ?? restored();
   const wire: {
     session: MessageTestSession;
     answer?: (path: string) => Response | Promise<Response> | undefined;
@@ -308,6 +309,177 @@ async function active(initial: MessageTestSession) {
   await expect.element(refresh()).toBeVisible();
   return { ...panel, wire, editor };
 }
+
+async function reopen(panel: Awaited<ReturnType<typeof active>>) {
+  await panel.unmount();
+  await expect
+    .poll(async () =>
+      (await navigator.locks.query()).held?.some(
+        (lock) => lock.name === "muster-editor-" + panel.editor,
+      ),
+    )
+    .toBe(false);
+  return active(panel.wire.session, panel.editor);
+}
+
+test.each([409, 403])(
+  "an operation accepted before HTTP %i preserves its key across loss of access and reload",
+  async (status) => {
+    const original = await active(opened);
+    const accepted: MessageTestOperation = {
+      ...rootSent,
+      state: "accepted",
+      root_generation: 0,
+      slot_revision: 0,
+    };
+    let denied = status === 403;
+    original.wire.answer = (path) => {
+      if (path === read && denied) return reply(403, problem(403));
+      if (path !== sendPath) return undefined;
+      original.wire.session = { ...opened, last_operation: accepted };
+      return reply(status, problem(status));
+    };
+    await button("Send Root message").click();
+    if (denied) {
+      await expect.element(page.getByRole("alert")).toBeVisible();
+      await expect.element(address()).not.toBeInTheDocument();
+      denied = false;
+      await refresh().click();
+    }
+    await expect.element(repeat()).toBeVisible();
+    const reference = sessionStorage.getItem(storage);
+    for (const field of [
+      "mixed_statuses",
+      "profile_id",
+      "document",
+      "confirmation",
+      "acknowledge_duplicate",
+    ])
+      expect(reference).not.toContain(field);
+    const resumed = await reopen(original);
+    await resumed.change({ ...testDraft, language: "ru" });
+    await expect.element(repeat()).not.toBeInTheDocument();
+    await resumed.change(testDraft);
+    await expect.element(repeat()).toBeVisible();
+    expect(writes()).toHaveLength(1);
+    resumed.wire.answer = (path) => {
+      if (path !== sendPath) return undefined;
+      resumed.wire.session = published;
+      return reply(200, rootSent);
+    };
+    await repeat().click();
+    await expect.element(button("Update Root message")).toBeVisible();
+    expect(writes()[1]?.body).toEqual(writes()[0]?.body);
+  },
+);
+
+test.each([409, 403])(
+  "cleanup accepted before HTTP %i resumes the original selection after a late Telegram copy",
+  async (status) => {
+    const session: MessageTestSession = {
+      ...published,
+      target: { ...checked, channel: "telegram" },
+      cleanup_revision: "original",
+    };
+    const original = await active(session);
+    const late = { ...rootAddress, discussion_copy: true };
+    let denied = false;
+    original.wire.answer = (path) => {
+      if (path === read && denied) return reply(403, problem(403));
+      if (path !== cleanupPath) return undefined;
+      original.wire.session = {
+        ...session,
+        cleanup_revision: "expanded",
+        cleanup: cleanupState({ ...rootAddress, state: "accepted" }, late),
+      };
+      denied = status === 403;
+      return reply(status, problem(status));
+    };
+    await review().click();
+    await remove().click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    if (denied) {
+      await expect.element(address()).not.toBeInTheDocument();
+      denied = false;
+      await refresh().click();
+    }
+    await expect.element(repeatCleanup()).toBeVisible();
+    const resumed = await reopen(original);
+    await expect.element(repeatCleanup()).toBeVisible();
+    await expect.element(review()).not.toBeInTheDocument();
+    expect(writes()).toHaveLength(1);
+    resumed.wire.answer = (path) => {
+      if (path !== cleanupPath) return undefined;
+      const cleanup = cleanupState({ ...rootAddress, state: "removed" }, late);
+      resumed.wire.session = { ...original.wire.session, cleanup };
+      return reply(200, cleanup);
+    };
+    await repeatCleanup().click();
+    await expect.element(review()).toBeVisible();
+    expect(writes()).toHaveLength(2);
+    expect(writes()[0]?.body).toMatchObject({ cleanup_revision: "original" });
+    expect(writes()[1]?.body).toEqual(writes()[0]?.body);
+    await expect
+      .element(page.getByTestId("editor-test-cleanup"))
+      .toMatchTextContent("No removal attempted");
+  },
+);
+
+test("recovery keeps the original MT and key but never carries duplicate consent across a reload", async () => {
+  const first = await active(opened);
+  first.wire.answer = (path) => {
+    if (path !== sendPath) return undefined;
+    first.wire.session = { ...opened, last_operation: unknownRoot };
+    return reply(200, unknownRoot);
+  };
+  const reviewNew = button("Review replacement · Root message");
+  await button("Send Root message").click();
+  await reviewNew.click();
+  const next = await reopen(first);
+  await next.change({ ...testDraft, language: "ru" });
+  await expect.element(reviewNew).not.toBeInTheDocument();
+  await next.change(testDraft);
+  await expect.element(reviewNew).toBeVisible();
+  await expect.element(button("Send new · Root message")).not.toBeInTheDocument();
+  expect(writes()).toHaveLength(1);
+  next.wire.answer = (path) => {
+    if (path !== sendPath) return undefined;
+    const accepted: MessageTestOperation = {
+      ...unknownRoot,
+      id: "MT000000000003",
+      state: "accepted",
+      intent: "replace",
+      replacement_available: false,
+      duplicate_risk: false,
+      reason: undefined,
+    };
+    next.wire.session = { ...opened, last_operation: accepted };
+    return reply(200, accepted);
+  };
+  await reviewNew.click();
+  await button("Send new · Root message").click();
+  await expect.element(reviewNew).toBeVisible();
+  await expect.element(repeat()).not.toBeInTheDocument();
+  expect(sessionStorage.getItem(storage)).not.toContain("acknowledge_duplicate");
+  const last = await reopen(next);
+  await reviewNew.click();
+  await button("Cancel").click();
+  expect(writes()).toHaveLength(2);
+  await reviewNew.click();
+  last.wire.answer = (path) => {
+    if (path !== sendPath) return undefined;
+    const op: MessageTestOperation = { ...rootSent, id: "MT000000000003", intent: "replace" };
+    last.wire.session = { ...published, last_operation: op };
+    return reply(200, op);
+  };
+  await repeat().click();
+  await expect.element(button("Update Root message")).toBeVisible();
+  expect(writes()[1]?.body).toMatchObject({
+    replaces_operation_id: unknownRoot.id,
+    acknowledge_duplicate: true,
+  });
+  expect(writes()[2]?.body).toEqual(writes()[1]?.body);
+});
 
 test("browser response loss checks MS and MT then repeats only the exact POST after an explicit click", async () => {
   const { wire, editor, change } = await active(opened);
