@@ -316,8 +316,12 @@ function Editor({
   // A missing sort key follows its order selector. A cleared key belongs
   // to the layer that wrote the empty string, even when its rows are hidden.
   const sortKey = issue?.field === "order_label" || issue?.field === "resolved_order_label";
-  const threadOrigin =
-    issue?.thread && !sortKey
+  // A server pointer names the submitted Thread layer. Only a local check
+  // or a proven inherited conflict needs to look up the effective owner.
+  const directThread = issue?.thread && !localIssue && issue.code !== "compact_inherited";
+  const threadOrigin = directThread
+    ? issue.source
+    : issue?.thread && !sortKey
       ? threadStyle(issueDraft, invalidBlock, issueRoute, issue.channel).sources[issue.field]
       : undefined;
   const reviewThread =

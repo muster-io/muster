@@ -359,6 +359,40 @@ test("a refused Thread value uses the saved Route override only when omitted", (
   ).toBeUndefined();
 });
 
+test.each([
+  { source: "profile", path: "/document", channel: undefined },
+  { source: "profile_channel", path: "/document/profile_channels/telegram", channel: "telegram" },
+  { source: "route", path: "/message_profile/route_override", channel: undefined },
+  {
+    source: "route_channel",
+    path: "/message_profile/route_channels/telegram",
+    channel: "telegram",
+  },
+])(
+  "a $source Thread pointer selects the submitted field even with both pins",
+  ({ source, path, channel }) => {
+    const thread = { format: "b", template: '{{ println "first" }}second' };
+    const telegram = { thread };
+    const request = {
+      document: { blocks: [list({ format: "d" })], thread, profile_channels: { telegram } },
+      route_override: { thread },
+      route_channels: { telegram },
+    };
+    for (const field of ["format", "template"]) {
+      const pointer = path + "/thread/" + field;
+      const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);
+      expect(serverIssue(error, request)).toMatchObject({
+        id,
+        source,
+        channel,
+        thread: true,
+        field,
+        code: "invalid_format",
+      });
+    }
+  },
+);
+
 test("a rejected Route Thread format uses the matching profile channel and inherited pins", () => {
   const pointer = "/message_profile/route_channels/telegram/thread/format";
   const error = new ApiError(422, { errors: [{ pointer, code: "invalid_format" }] }, undefined);

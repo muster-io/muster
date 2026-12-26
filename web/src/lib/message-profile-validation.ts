@@ -403,8 +403,7 @@ function threadContext(
   const alerts = structure(draft, undefined, channel).blocks.find(
     (block) => block.kind === "alerts",
   );
-  const { settings } = threadStyle(draft, alerts, undefined, channel);
-  return { alerts, settings };
+  return { draft, alerts };
 }
 
 // Resolve the server's JSON pointer in the submitted layer, never against the
@@ -441,15 +440,16 @@ export function serverIssue(
     if (path[0] === "thread" && path[1]) {
       const thread = source === "profile" ? (request.thread ?? layer?.thread) : layer?.thread;
       if (!thread || !Object.hasOwn(thread, path[1])) continue;
-      const { alerts, settings } = threadContext(request, source, channel, savedOverride);
+      const { draft, alerts } = threadContext(request, source, channel, savedOverride);
+      // Only a proven format A conflict identifies a dependent setting.
+      // An inherited template alone tells us nothing about which field failed.
       const conflict =
-        path[1] === "format" && thread.format === "a" ? compactConflict(settings) : undefined;
-      const field =
-        conflict ??
-        (path[1] === "format" && settings.template !== undefined ? "template" : path[1]);
+        path[1] === "format" && thread.format === "a"
+          ? compactConflict(threadStyle(draft, alerts, undefined, channel).settings)
+          : undefined;
       return {
         id: alerts?.id ?? "thread",
-        field,
+        field: conflict ?? path[1],
         source,
         channel,
         thread: true,

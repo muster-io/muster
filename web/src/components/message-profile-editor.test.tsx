@@ -2171,6 +2171,95 @@ test.each([
   },
 );
 
+test.each([
+  { owner: "Route Thread", canPreview: false },
+  { owner: "Route Thread", canPreview: true },
+  { owner: "profile Alerts", canPreview: false },
+  { owner: "Telegram Thread", canPreview: false },
+])(
+  "a rejected Telegram Thread format keeps focus with a $owner template and preview permission $canPreview",
+  async ({ owner, canPreview }) => {
+    const line = '{{ println "first" }}second';
+    const base = profileWithLabels();
+    const blocks = base.document.blocks.map((block) =>
+      block.id === alerts && owner === "profile Alerts"
+        ? { ...block, settings: { ...block.settings, template: line } }
+        : block,
+    );
+    const profile = { ...base, document: { blocks } };
+    const shared = owner === "Route Thread" ? { format: "d", template: line } : { format: "d" };
+    const telegram = owner === "Telegram Thread" ? { template: line } : undefined;
+    const route = {
+      ...opsRoute,
+      message_profile: {
+        profile_id: profile.id,
+        route_override: { thread: shared },
+        ...(telegram && { route_channels: { telegram: { thread: telegram } } }),
+      },
+    };
+    const pointer = "/message_profile/route_channels/telegram/thread/format";
+    await show({
+      route,
+      profile,
+      permissions: canPreview ? testers : editors,
+      respond: (path, method) => {
+        if (method === "PUT")
+          return reply(422, problem(422, { errors: [{ pointer, code: "invalid_format" }] }));
+        if (path === preview) return reply(200, profilePreview("Profile", blocks));
+        return undefined;
+      },
+    });
+    if (canPreview) {
+      await page.getByLabelText("Preview mode").selectOptions("profile");
+      await expect.element(output()).toBeVisible();
+    }
+    const layer = page.getByLabelText("Settings layer");
+    const channel = page.getByLabelText("Channel", { exact: true });
+    const message = page.getByLabelText("Message", { exact: true });
+    const panel = page.getByTestId("thread-settings");
+    const format = panel.getByLabelText("Alert format", { exact: true });
+    const template = panel.getByLabelText("Alert line template", { exact: true });
+    await layer.selectOptions("channel");
+    await channel.selectOptions("telegram");
+    await message.selectOptions("thread");
+    await expect.element(template).toHaveValue(line);
+    await expect.element(format).toHaveValue("d");
+    await format.selectOptions("b");
+    await save().click();
+    await expect.element(page.getByText(pointer)).toBeVisible();
+    const { name, group_key, matchers, policy } = route;
+    expect(writes()[0]?.body).toEqual({
+      name,
+      group_key,
+      matchers,
+      policy,
+      message_profile: { route_channels: { telegram: { thread: { ...telegram, format: "b" } } } },
+    });
+    await expect.element(format).toHaveAttribute("aria-invalid", "true");
+    await expect.element(template).toHaveAttribute("aria-invalid", "false");
+    await channel.selectOptions("mattermost");
+    await layer.selectOptions("common");
+    await expect.element(format).toHaveAttribute("aria-invalid", "false");
+    await expect.element(template).toHaveAttribute("aria-invalid", "false");
+    await message.selectOptions("root");
+    await page.getByRole("button", { name: "Check Thread" }).click();
+    await expect.element(layer).toHaveValue("channel");
+    await expect.element(channel).toHaveValue("telegram");
+    await expect.element(message).toHaveValue("thread");
+    await expect.element(format).toHaveValue("b");
+    await expect.element(format).toHaveAttribute("aria-invalid", "true");
+    await expect.element(format).toHaveFocus();
+    await expect.element(template).toHaveValue(line);
+    await expect.element(template).toHaveAttribute("aria-invalid", "false");
+    await expect.element(save()).toBeDisabled();
+    await format.selectOptions("d");
+    await expect.element(format).toHaveAttribute("aria-invalid", "false");
+    await expect.element(save()).toBeEnabled();
+    expect(writes()).toHaveLength(1);
+    expect(calls.some((call) => call.path === preview)).toBe(canPreview);
+  },
+);
+
 const privateBody = {
   groupKey: "preview",
   status: "firing",
