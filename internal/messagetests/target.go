@@ -102,13 +102,16 @@ func (s *Service) load(ctx context.Context, r Request, keyID string, build bool)
 	var b binding
 	var client connections.TestClient
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		grants, err := profiledb.New(tx).ImpactPermissions(ctx, profiledb.ImpactPermissionsParams{
-			OrgID: s.OrgID, ActorID: r.Actor.ID, ActorPublicID: r.Actor.PublicID, TokenID: r.Actor.TokenID,
-			SessionID: r.SessionID, Now: s.Business.Now().UTC()})
-		if err != nil {
-			return err
+		authorize := func() error {
+			grants, err := profiledb.New(tx).ImpactPermissions(ctx, profiledb.ImpactPermissionsParams{
+				OrgID: s.OrgID, ActorID: r.Actor.ID, ActorPublicID: r.Actor.PublicID, TokenID: r.Actor.TokenID,
+				SessionID: r.SessionID, Now: s.Business.Now().UTC()})
+			if err != nil {
+				return err
+			}
+			return Require(func(p string) bool { return slices.Contains(grants, p) })
 		}
-		if err := Require(func(p string) bool { return slices.Contains(grants, p) }); err != nil {
+		if err := authorize(); err != nil {
 			return err
 		}
 		id, err := publicid.Parse(publicid.Destination, r.DestinationID)
@@ -143,7 +146,10 @@ func (s *Service) load(ctx context.Context, r Request, keyID string, build bool)
 		if err != nil || b.Connection.ID != d.ConnectionID.Int64 || b.Connection.Type != d.Type {
 			return ErrUnavailable
 		}
-		return nil
+		// The first read locks the credential before the target. Its
+		// expiry can pass during either wait. Read the business clock
+		// again with all the permission and target rows already held.
+		return authorize()
 	})
 	return b, client, err
 }

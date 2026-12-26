@@ -19,6 +19,7 @@ files_touched:
   - internal/api/profile.go
   - internal/api/server.go
   - internal/api/server_test.go
+  - internal/archlint/secretleak.go
   - internal/connections/connections.go
   - internal/connections/connections_test.go
   - internal/db/db_test.go
@@ -36,6 +37,7 @@ files_touched:
   - internal/messagetests/query.sql
   - internal/messagetests/target.go
   - internal/messagetests/target_test.go
+  - internal/messagetests/target_integration_test.go
   - internal/runtime/runtime.go
   - internal/runtime/runtime_test.go
   - sqlc.yaml
@@ -86,14 +88,18 @@ issue: 1016
    indexes against the scan, checking commit and rollback on both database versions. A live support-3 owner's
    work remains valid. Hold `LockPresentationBatch` while changing display labels, refreshing and replacing real
    registrations and removing earlier replicas. Check that registration and removal take phase locks before
-   updating the shared history. Check that all registration paths of the current binary still report 2.
+   updating the shared history. Bind each scan to the revision at its first phase lock. Test a second candidate
+   opening the gate between that lock and the scan, then closing it while a writer holds a lease. Check that all
+   registration paths of the current binary still report 2.
 3. Implement marker reads, writes and filtering for the four messengers. Exercise the default, an omitted marker
    on update, explicit false, If-Match, `managed_by`, the Audit log, an Outgoing webhook and an unchanged Broken
    Destination. Test user, token and Service account permissions separately.
 4. Resolve the actual target under the C-44 access rules. Use the interactive clients with fresh bot and channel
    checks, including Telegram's numeric channel and linked discussion and the current Bridge `info` and
    `checkChannel`. Test changed addresses, revisions, bot identity at the same revision, capabilities, edit and
-   delete limits and revocation during a wait. Check the ordinary warning and a stale confirmation in isolated dev.
+   delete limits and revocation during a wait. Expire a token and a session while waiting for a Destination lock.
+   Exercise a reflected bot token on success and failure through lint 5. Check the ordinary warning and a stale
+   confirmation in isolated dev.
 5. Exercise the running binary in `test/e2e/mark_test_destinations_test.go`. Compare fake requests, Broken,
    delivery and audit observations. Run `make ci test-integration e2e-go` and both `make upgrade-check` pairs below.
 
@@ -137,6 +143,9 @@ None.
   The active profile phase stops tracking retained claims. A separate revision on `message_profile_drain`
   keeps the editor switch short without reversing the lock order of presentation changes.
   The [defaults](../prd/l1/defaults.md#message-profiles) already define `destination.is_test` as false.
+- The target integration test uses database lock observation and the business clock to reproduce credential
+  expiry between messenger reads and before issuing a confirmation. The rule 5 registry exercises the new
+  credential path through the same target reader and checks its output, errors and logs.
 - Suggested commit — `feat(destinations): mark test Destinations and bind confirmation to the actual target`.
 
 ## Coverage

@@ -1656,8 +1656,11 @@ so even a removal takes the key-share locks in `message_profile_registration_his
 refresh and removal can finish while `LockPresentationBatch` holds a no-key-update lock.
 
 Before scanning the queues, briefly lock the phase exclusively in a separate transaction to drain
-writers that could have seen an earlier open gate. Release it and read retained leases outside
-the pending indexes and `message_profile_drain.editor_claim_revision` in the same snapshot.
+writers that could have seen an earlier open gate. Keep the `message_profile_drain.editor_claim_revision`
+returned by that lock. Release the lock and read retained leases outside the pending indexes. The scan
+must see both a closed gate and that same revision in its snapshot. Restart from the first lock on a
+mismatch. This also covers an activation followed by a close while a writer from the open interval
+still holds its claim transaction.
 During the transition from active profiles
 to editor readiness, a new or changed retained lease advances this counter under the writer's
 existing phase lock. The singleton avoids upgrading that lock after the writer has locked

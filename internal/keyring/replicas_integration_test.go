@@ -113,24 +113,32 @@ func (e *editorInstallation) lock(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func (e *editorInstallation) scan() editordb.RetainedEditorClaimsRow {
+func (e *editorInstallation) fence() int64 {
 	e.t.Helper()
 	ctx := e.t.Context()
-	// Fence work admitted before a return to the closed state, then
-	// release the phase lock before scanning outside the pending indexes.
-	if err := db.Write(ctx, e.pool, func(tx pgx.Tx) error { return e.lock(ctx, tx) }); err != nil {
+	var revision int64
+	if err := db.Write(ctx, e.pool, func(tx pgx.Tx) error {
+		var err error
+		revision, err = editordb.New(tx).LockEditorActivation(ctx, e.org)
+		return err
+	}); err != nil {
 		e.t.Fatal(err)
 	}
-	held, err := e.retained()
+	return revision
+}
+
+func (e *editorInstallation) scan() editordb.RetainedEditorClaimsRow {
+	e.t.Helper()
+	held, err := e.retained(e.fence())
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	return held
 }
 
-func (e *editorInstallation) retained() (editordb.RetainedEditorClaimsRow, error) {
+func (e *editorInstallation) retained(revision int64) (editordb.RetainedEditorClaimsRow, error) {
 	return editordb.New(e.pool).RetainedEditorClaims(e.t.Context(), editordb.RetainedEditorClaimsParams{
-		OrgID: e.org, RealNow: e.now, LiveSince: e.now.Add(-LiveExpiry),
+		OrgID: e.org, RealNow: e.now, LiveSince: e.now.Add(-LiveExpiry), FenceRevision: revision,
 	})
 }
 
@@ -535,6 +543,59 @@ func (e *editorInstallation) seedDelivery() {
 		FROM alert_groups g JOIN destinations d ON d.org_id=g.org_id`)
 }
 
+// Candidate A opens after B's first lock. A writer admitted in that
+// interval can still be finishing when a previous replica closes the gate.
+// B must never adopt A's revision or use a scan from the earlier cycle.
+func TestIntegrationEditorActivationCycle(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
+		e, ctx := newEditorInstallation(t, s), t.Context()
+		e.seedDelivery()
+		e.record("departing")
+		held := e.scan()
+		second := e.fence()
+		e.attempt(held, 1)
+		refuseScan := func(revision int64) {
+			t.Helper()
+			if _, err := e.retained(revision); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("accepted scan at revision %d: %v", revision, err)
+			}
+		}
+		refuseScan(second)
+		refuseScan(held.ClaimRevision + 1) // even the current revision is invalid while open
+
+		writer := e.begin()
+		until := e.now.Add(2 * LiveExpiry)
+		if _, err := writer.Exec(ctx, `UPDATE deliveries SET state='withheld', lease_owner='departing',
+			lease_until=$2 WHERE org_id=$1`, e.org, until); err != nil {
+			t.Fatal(err)
+		}
+		q := dbgen.New(e.pool)
+		if err := q.DeleteReplica(ctx, "departing"); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.RecordReplica(ctx, e.registration("previous", MessageProfilePhase)); err != nil {
+			t.Fatal(err)
+		}
+		e.ready(false)
+		refuseScan(second) // the uncommitted retained claim is still invisible
+		if err := writer.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.DeleteReplica(ctx, "previous"); err != nil {
+			t.Fatal(err)
+		}
+		e.now = e.now.Add(LiveExpiry)
+		e.record("current")
+		e.candidate(true)
+		e.attempt(held, 0)
+		refuseScan(e.fence()) // a fresh scan sees the missing owner
+		e.now = until
+		e.record("current")
+		refuseScan(second)
+		e.attempt(e.scan(), 1)
+	})
+}
+
 func TestIntegrationEditorRetainedClaims(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		e, ctx := newEditorInstallation(t, s), t.Context()
@@ -547,15 +608,13 @@ func TestIntegrationEditorRetainedClaims(t *testing.T) {
 		// The scan sees the old pending row. If the change commits, only
 		// the revision can tell the final check that its scan is obsolete.
 		for _, commit := range []bool{false, true} {
-			if err := db.Write(ctx, e.pool, func(tx pgx.Tx) error { return e.lock(ctx, tx) }); err != nil {
-				t.Fatal(err)
-			}
+			revision := e.fence()
 			owner := e.begin()
 			if _, err := owner.Exec(ctx, `UPDATE deliveries SET state='withheld', lease_owner='gone'
 				WHERE org_id=$1`, e.org); err != nil {
 				t.Fatal(err)
 			}
-			held, err := e.retained()
+			held, err := e.retained(revision)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -570,7 +629,7 @@ func TestIntegrationEditorRetainedClaims(t *testing.T) {
 			}
 			e.ready(false)
 		}
-		if _, err := e.retained(); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := e.retained(e.fence()); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("retained claim without a live owner: %v", err)
 		}
 		e.record("departing")
@@ -592,7 +651,7 @@ func TestIntegrationEditorRetainedClaims(t *testing.T) {
 			SELECT org_id,id,alert_group_id,destination_id,'alerts_added','{1}','quiet','dropped',$2,$2,'gone',$3
 			FROM deliveries WHERE org_id=$1`, e.org, e.now, until)
 		e.attempt(held, 0)
-		if _, err := e.retained(); !errors.Is(err, pgx.ErrNoRows) {
+		if _, err := e.retained(e.fence()); !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatalf("retained reply without a live owner: %v", err)
 		}
 		e.now = until

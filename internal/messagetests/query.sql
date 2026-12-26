@@ -48,16 +48,20 @@ SELECT EXISTS (
 )::boolean;
 
 -- Use in two separate short transactions. First fence writers that saw
--- an earlier open gate, then release before scanning retained leases.
--- Take the lock again before the final fresh-snapshot activation check.
+-- an earlier open gate. Keep this revision and release the phase lock
+-- before scanning retained leases. Take the lock again before the final
+-- fresh-snapshot activation check. Only the phase row needs a lock.
 -- name: LockEditorActivation :one
-SELECT org_id FROM message_profile_upgrade
-WHERE org_id = @org_id AND phase = 'active' AND NOT editor_ready
-FOR UPDATE;
+SELECT h.editor_claim_revision
+FROM message_profile_upgrade u CROSS JOIN message_profile_drain h
+WHERE u.org_id = @org_id AND u.phase = 'active' AND NOT u.editor_ready
+  AND h.singleton AND h.registered
+FOR UPDATE OF u;
 
--- Read the revision and the retained deadlines in one snapshot without
--- the phase lock. Group by owner to bound the result by live replicas.
--- An absent or unsupported owner postpones activation.
+-- Read retained deadlines in one snapshot without the phase lock. A
+-- competing activation invalidates the first lock even if a previous
+-- replica has already closed the gate again. Restart at that lock on
+-- a different revision, an open gate or an absent or unsupported owner.
 -- name: RetainedEditorClaims :one
 WITH held AS (
     SELECT d.lease_owner, d.lease_until FROM deliveries d
@@ -74,7 +78,9 @@ FROM message_profile_drain h
 LEFT JOIN owners o ON true
 LEFT JOIN replicas r ON r.replica_id = o.owner AND o.owner <> ''
     AND r.refreshed_at > @live_since::timestamptz AND r.message_profile_phase >= 3
-WHERE h.singleton AND h.registered
+WHERE h.singleton AND h.registered AND h.editor_claim_revision = @fence_revision::bigint
+  AND EXISTS (SELECT FROM message_profile_upgrade u
+              WHERE u.org_id = @org_id AND u.phase = 'active' AND NOT u.editor_ready)
 GROUP BY h.editor_claim_revision
 HAVING bool_and(o.owner IS NULL OR r.replica_id IS NOT NULL);
 

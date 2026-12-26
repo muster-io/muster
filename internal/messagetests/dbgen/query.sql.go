@@ -106,19 +106,22 @@ func (q *Queries) EditorActivationCandidate(ctx context.Context, arg EditorActiv
 }
 
 const lockEditorActivation = `-- name: LockEditorActivation :one
-SELECT org_id FROM message_profile_upgrade
-WHERE org_id = $1 AND phase = 'active' AND NOT editor_ready
-FOR UPDATE
+SELECT h.editor_claim_revision
+FROM message_profile_upgrade u CROSS JOIN message_profile_drain h
+WHERE u.org_id = $1 AND u.phase = 'active' AND NOT u.editor_ready
+  AND h.singleton AND h.registered
+FOR UPDATE OF u
 `
 
 // Use in two separate short transactions. First fence writers that saw
-// an earlier open gate, then release before scanning retained leases.
-// Take the lock again before the final fresh-snapshot activation check.
+// an earlier open gate. Keep this revision and release the phase lock
+// before scanning retained leases. Take the lock again before the final
+// fresh-snapshot activation check. Only the phase row needs a lock.
 func (q *Queries) LockEditorActivation(ctx context.Context, orgID int64) (int64, error) {
 	row := q.db.QueryRow(ctx, lockEditorActivation, orgID)
-	var org_id int64
-	err := row.Scan(&org_id)
-	return org_id, err
+	var editor_claim_revision int64
+	err := row.Scan(&editor_claim_revision)
+	return editor_claim_revision, err
 }
 
 const lockMessageTestConnection = `-- name: LockMessageTestConnection :one
@@ -233,9 +236,9 @@ func (q *Queries) MessageTestsReady(ctx context.Context, orgID int64) (bool, err
 const retainedEditorClaims = `-- name: RetainedEditorClaims :one
 WITH held AS (
     SELECT d.lease_owner, d.lease_until FROM deliveries d
-    WHERE d.org_id = $2 AND d.state <> 'pending' AND d.lease_until > $3::timestamptz
+    WHERE d.org_id = $3 AND d.state <> 'pending' AND d.lease_until > $4::timestamptz
     UNION ALL SELECT t.lease_owner, t.lease_until FROM thread_replies t
-    WHERE t.org_id = $2 AND t.state NOT IN ('pending', 'collecting') AND t.lease_until > $3
+    WHERE t.org_id = $3 AND t.state NOT IN ('pending', 'collecting') AND t.lease_until > $4
 ), owners AS (
     SELECT coalesce(h.lease_owner, '') AS owner, max(h.lease_until) AS deadline
     FROM held h GROUP BY h.lease_owner
@@ -246,15 +249,18 @@ FROM message_profile_drain h
 LEFT JOIN owners o ON true
 LEFT JOIN replicas r ON r.replica_id = o.owner AND o.owner <> ''
     AND r.refreshed_at > $1::timestamptz AND r.message_profile_phase >= 3
-WHERE h.singleton AND h.registered
+WHERE h.singleton AND h.registered AND h.editor_claim_revision = $2::bigint
+  AND EXISTS (SELECT FROM message_profile_upgrade u
+              WHERE u.org_id = $3 AND u.phase = 'active' AND NOT u.editor_ready)
 GROUP BY h.editor_claim_revision
 HAVING bool_and(o.owner IS NULL OR r.replica_id IS NOT NULL)
 `
 
 type RetainedEditorClaimsParams struct {
-	LiveSince time.Time
-	OrgID     int64
-	RealNow   time.Time
+	LiveSince     time.Time
+	FenceRevision int64
+	OrgID         int64
+	RealNow       time.Time
 }
 
 type RetainedEditorClaimsRow struct {
@@ -262,11 +268,17 @@ type RetainedEditorClaimsRow struct {
 	Retained      []byte
 }
 
-// Read the revision and the retained deadlines in one snapshot without
-// the phase lock. Group by owner to bound the result by live replicas.
-// An absent or unsupported owner postpones activation.
+// Read retained deadlines in one snapshot without the phase lock. A
+// competing activation invalidates the first lock even if a previous
+// replica has already closed the gate again. Restart at that lock on
+// a different revision, an open gate or an absent or unsupported owner.
 func (q *Queries) RetainedEditorClaims(ctx context.Context, arg RetainedEditorClaimsParams) (RetainedEditorClaimsRow, error) {
-	row := q.db.QueryRow(ctx, retainedEditorClaims, arg.LiveSince, arg.OrgID, arg.RealNow)
+	row := q.db.QueryRow(ctx, retainedEditorClaims,
+		arg.LiveSince,
+		arg.FenceRevision,
+		arg.OrgID,
+		arg.RealNow,
+	)
 	var i RetainedEditorClaimsRow
 	err := row.Scan(&i.ClaimRevision, &i.Retained)
 	return i, err
