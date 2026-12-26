@@ -22,10 +22,10 @@ import {
 } from "../api/gen/endpoints/message-profiles/message-profiles";
 import { getGetMeQueryKey } from "../api/gen/endpoints/profile/profile";
 import { getListTeamsQueryKey } from "../api/gen/endpoints/teams/teams";
-import type { Permission } from "../api/gen/model";
+import type { Permission, ProfileImpact } from "../api/gen/model";
 import i18n from "../i18n";
 import { applyHint } from "../lib/live";
-import { defaults, detailed, managed } from "../test/fixtures/message-profiles";
+import { defaults, detailed, managed, operations } from "../test/fixtures/message-profiles";
 import { PETR, problem, reply, seedSession } from "../test/fixtures/schedules";
 // oxlint-disable-next-line import/no-unassigned-import -- position the dialog above Base UI's inert backdrop
 import "../styles.css";
@@ -112,7 +112,116 @@ async function show(
   return client;
 }
 
+const primary = { ...operations, name: "Primary", etag: '"4"' };
+
+async function renameDefault(handle: (url: URL, init: RequestInit) => Response | undefined) {
+  let current = operations;
+  const client = await show(
+    [read, "message-profiles:write", "organization:read", "organization:write"],
+    true,
+    (url, init) => {
+      const response = handle(url, init);
+      if (response) return response;
+      if (url.pathname === profiles)
+        return reply(200, {
+          ...defaults,
+          default_message_profile_id: current.id,
+          items: [current, detailed],
+          next_cursor: null,
+        });
+      if (url.pathname === profiles + "/" + current.id) {
+        if (init.method === "PUT") current = primary;
+        return reply(200, current);
+      }
+      return undefined;
+    },
+  );
+  await button(operations.name).click();
+  await button("Rename").click();
+  await page.getByLabelText("Profile name").fill(primary.name);
+  await button("Save").click();
+  await expect.element(button(primary.name)).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("Saved Primary.")).toBeVisible();
+  return client;
+}
+
 describe("Message profile catalogue", () => {
+  test("a refreshed catalogue clears the saved default after deletion even if the Organization read fails", async () => {
+    const changes = "/api/v1/message-profile-changes";
+    const organization = "/api/v1/organization";
+    let deleted = false;
+    const proposals: unknown[] = [];
+    await renameDefault((url, init) => {
+      if (url.pathname === profiles && deleted)
+        return reply(200, { ...defaults, items: [detailed], next_cursor: null });
+      if (url.pathname === organization) return reply(503, problem(503));
+      if (url.pathname === changes + "/preview")
+        proposals.push(typeof init.body === "string" ? JSON.parse(init.body) : null);
+      else if (url.pathname === changes) deleted = true;
+      else return undefined;
+      const complete = proposals.length === 2;
+      const impact: ProfileImpact = {
+        action: "delete_profile",
+        target_id: primary.id,
+        etag: primary.etag,
+        organization_id: "RG000000000001",
+        organization_etag: '"8"',
+        default_profile_id: primary.id,
+        new_default_profile_id: complete ? detailed.id : null,
+        default_required: !complete,
+        complete,
+        applied: deleted,
+        confirmation: complete && !deleted ? "approved" : undefined,
+        routes: [],
+        teams: [],
+        profiles: [
+          {
+            id: primary.id,
+            etag: primary.etag,
+            content_revision: primary.content_revision,
+            owning_team_id: null,
+            new_owning_team_id: null,
+            deleted: true,
+          },
+        ],
+      };
+      return reply(200, impact);
+    });
+    await button("Delete profile").click();
+    await page.getByLabelText("Replacement Organization default").selectOptions(detailed.id);
+    await expect.element(button("Confirm changes")).toBeEnabled();
+    const change = { action: "delete_profile", profile_id: primary.id };
+    expect(proposals).toEqual([change, { ...change, default_profile_id: detailed.id }]);
+    const before = calls.length;
+    await button("Confirm changes").click();
+    await expect.element(button(primary.name)).not.toBeInTheDocument();
+    await expect.element(button(detailed.name)).toBeVisible();
+    await expect.element(page.getByText("Saved Primary.")).not.toBeInTheDocument();
+    expect(calls.slice(before)).toEqual([
+      "POST " + changes,
+      "GET " + organization,
+      "GET " + profiles + "?limit=500",
+    ]);
+  });
+
+  test.each([
+    { ...primary, name: "Renamed" },
+    { ...primary, id: managed.id },
+  ])("a catalogue refresh with $name at $id cannot reuse the saved notice", async (replacement) => {
+    let changed = false;
+    const client = await renameDefault((url) =>
+      changed && url.pathname === profiles
+        ? reply(200, { ...defaults, items: [replacement, detailed], next_cursor: null })
+        : undefined,
+    );
+    changed = true;
+    const before = calls.length;
+    await client.invalidateQueries({ queryKey: getListMessageProfilesQueryKey() });
+    await expect.element(button(replacement.name)).toBeVisible();
+    await expect.element(page.getByText(/^Saved /)).not.toBeInTheDocument();
+    expect(calls.slice(before)).toEqual(["GET " + profiles + "?limit=500"]);
+  });
+
   test.each([undefined, false])(
     "no requests from a direct visit with readiness %s",
     async (ready) => {

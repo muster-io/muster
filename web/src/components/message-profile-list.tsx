@@ -25,6 +25,8 @@ import {
 import { NoPermission, useCan } from "./app-shell";
 import { ManagedByBadge } from "./managed-by";
 import { MessageProfileForm } from "./message-profile-form";
+import { MessageProfileImpact } from "./message-profile-impact";
+import { Button } from "./ui/button";
 import { MessageProfileReadError } from "./message-profile-read-error";
 import { PageHeading } from "./organization-form";
 import { Card, CardContent } from "./ui/card";
@@ -43,9 +45,11 @@ function ProfileContent({
 }: {
   id: string;
   teams: readonly Team[];
-  onSaved: (profile: MessageProfile) => void;
+  onSaved: (profile: MessageProfile | undefined) => void;
 }) {
   const { t } = useTranslation();
+  const writable = useCan("message-profiles:write");
+  const [action, setAction] = useState<"transfer_profile" | "delete_profile">();
   const read = useGetMessageProfile(id, {
     query: { retry: false, enabled: (query) => !profileUnsupported(query.state.error) },
   });
@@ -76,6 +80,27 @@ function ProfileContent({
             teams={teams}
             onSaved={onSaved}
           />
+          {writable && profile.system_key === null && (
+            <>
+              <Button type="button" variant="outline" onClick={() => setAction("transfer_profile")}>
+                {t("profileImpact.transfer")}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setAction("delete_profile")}>
+                {t("profileImpact.delete")}
+              </Button>
+              {action && (
+                <MessageProfileImpact
+                  change={{ action, profile_id: id }}
+                  owner={profile.owning_team_id}
+                  close={() => setAction(undefined)}
+                  onApplied={({ profile: updated }) => {
+                    setAction(undefined);
+                    onSaved(updated);
+                  }}
+                />
+              )}
+            </>
+          )}
         </div>
       </div>
       <ol className="grid list-inside list-decimal gap-2 marker:text-muted-foreground sm:grid-cols-2 lg:grid-cols-3">
@@ -128,12 +153,15 @@ export function MessageProfileList() {
     );
   }
   const { items, default_message_profile_id: defaultId } = data;
+  // The catalogue may already reflect a deletion or another rename even
+  // when a separate Organization read prevented the dialog's onApplied.
+  const savedProfile = saved && items.find((item) => item.id === expanded && item.name === saved);
   const owners = canReadTeams ? (profileReadData(teams)?.items ?? []) : [];
   const usage =
     canReadRoutes && routes.isSuccess ? profileUsage(routes.data.items, defaultId) : undefined;
-  const onSaved = (profile: MessageProfile) => {
-    setExpanded(profile.id);
-    setSaved(profile.name);
+  const onSaved = (profile: MessageProfile | undefined) => {
+    setExpanded(profile?.id ?? null);
+    setSaved(profile?.name ?? "");
   };
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -144,9 +172,9 @@ export function MessageProfileList() {
         />
         <MessageProfileForm action={{ kind: "create" }} teams={owners} onSaved={onSaved} />
       </div>
-      {saved && (
+      {savedProfile && (
         <p role="status" className="text-sm wrap-anywhere">
-          {t("messageProfiles.saved", { name: saved })}
+          {t("messageProfiles.saved", { name: savedProfile.name })}
         </p>
       )}
       {catalogue.isError && <MessageProfileReadError read={catalogue} />}

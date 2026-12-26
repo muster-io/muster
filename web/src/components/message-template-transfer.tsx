@@ -46,6 +46,7 @@ import {
 import { useCan } from "./app-shell";
 import { ProfileIssues } from "./message-profile-preview";
 import { MessageTemplateComparison } from "./message-template-comparison";
+import { MessageProfileImpact } from "./message-profile-impact";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -73,6 +74,45 @@ interface TransferProps {
 type Mode = "copy" | "local" | "existing" | "assigned";
 type Action = "create" | "assign" | "override" | "disable";
 type Progress = { profile: MessageProfile; route?: Route; done?: boolean };
+
+// Mount the action inside the successful comparison. A new version, sample
+// or failed preview disposes of the dialog and its confirmation together.
+function AssignmentReview({
+  route,
+  target,
+  parent,
+  disabled,
+  onAssigned,
+}: {
+  route: Route;
+  target: MessageProfile;
+  parent: MessageProfile;
+  disabled: boolean;
+  onAssigned: (fresh: Route) => void;
+}) {
+  const { t } = useTranslation();
+  const [review, setReview] = useState(false);
+  return (
+    <>
+      <Button type="button" variant="outline" disabled={disabled} onClick={() => setReview(true)}>
+        {t("profileImpact.review")}
+      </Button>
+      {review && (
+        <MessageProfileImpact
+          change={{ action: "assign_route", route_id: route.id, profile_id: target.id }}
+          etag={route.etag}
+          compared={{ target, parent }}
+          disabled={disabled}
+          close={() => setReview(false)}
+          onApplied={({ route: fresh }) => {
+            setReview(false);
+            if (fresh) onAssigned(fresh);
+          }}
+        />
+      )}
+    </>
+  );
+}
 
 export function MessageTemplateTransfer(props: TransferProps) {
   const { t } = useTranslation();
@@ -290,7 +330,9 @@ function Transfer({
   const error =
     check?.aborted && !(check.reason instanceof ProfileOffline) ? undefined : mutation.error;
   const conflict = isStale(error) || stale;
-  const held = isApiError(error) && error.code === "profile_impact_required";
+  // The comparison's signal expires on a version change. A completed
+  // assignment refusal still requires review for the refreshed comparison.
+  const held = isApiError(mutation.error) && mutation.error.code === "profile_impact_required";
   const canSubmit =
     !pending &&
     !conflict &&
@@ -428,6 +470,29 @@ function Transfer({
               slot={slot}
               onDestinationChanged={onDestinationChanged}
             >
+              {held && action === "assign" && (
+                <AssignmentReview
+                  key={hashKey([
+                    current.id,
+                    current.etag,
+                    parent.id,
+                    parent.etag,
+                    target.id,
+                    target.etag,
+                    sample,
+                    slot,
+                  ])}
+                  route={current}
+                  parent={parent}
+                  target={target}
+                  disabled={stale || pending}
+                  onAssigned={(fresh) => {
+                    mutation.reset();
+                    setProgress({ profile: target, route: fresh });
+                    onChanged(fresh);
+                  }}
+                />
+              )}
               {action === "disable" && (
                 <p className="text-xs text-muted-foreground">
                   {t("templateTransfer.warning", { route: current.name })}

@@ -62,6 +62,11 @@ import {
   workingHoursText,
 } from "../components/working-hours-editor";
 import { fieldErrorText, isApiError, isStale, problemText } from "../lib/api";
+import {
+  profileReadData,
+  useMessageProfilesReady,
+  useProfileCatalogue,
+} from "../lib/message-profiles";
 
 export const Route = createFileRoute("/teams/$teamId")({
   staticData: { shell: true },
@@ -590,8 +595,19 @@ function DeleteTeam({ team, onReload }: { team: Team; onReload: () => void }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const ready = useMessageProfilesReady();
+  const readProfiles = useCan("message-profiles:read");
+  const checkProfiles = open && readProfiles && ready === true;
+  const profiles = useProfileCatalogue(checkProfiles);
+  const owned = checkProfiles
+    ? profileReadData(profiles)?.items.filter((profile) => profile.owning_team_id === team.id)
+    : undefined;
   const remove = useMutation({
     mutationFn: () => deleteTeam(team.id, { headers: { "If-Match": team.etag } }),
+    onError: (error) => {
+      if (checkProfiles && isApiError(error) && error.code === "team_in_use")
+        void profiles.refetch();
+    },
     onSuccess: async () => {
       await navigate({ to: "/teams" });
       queryClient.removeQueries({ queryKey: getGetTeamQueryKey(team.id) });
@@ -620,6 +636,19 @@ function DeleteTeam({ team, onReload }: { team: Team; onReload: () => void }) {
             <DialogDescription>{t("teams.delete.description")}</DialogDescription>
             <ManagedByDeleteLine tool={team.managed_by} />
           </DialogHeader>
+          {!!owned?.length && (
+            <div className="grid min-w-0 gap-2 wrap-anywhere" role="alert">
+              <p>{t("profileImpact.blocked")}</p>
+              <ul className="max-h-44 overflow-y-auto">
+                {owned.map((p) => (
+                  <li key={p.id}>{p.name}</li>
+                ))}
+              </ul>
+              <Link to="/message-profiles" className="text-primary underline">
+                {t("organization.nav.messageProfiles")}
+              </Link>
+            </div>
+          )}
           {remove.isError && (
             <Alert variant="destructive">
               <AlertDescription className="flex flex-wrap items-center gap-3 text-current">
@@ -650,7 +679,9 @@ function DeleteTeam({ team, onReload }: { team: Team; onReload: () => void }) {
             <DialogClose render={<Button variant="outline" />}>{t("common.cancel")}</DialogClose>
             <Button
               variant="destructive"
-              disabled={remove.isPending}
+              disabled={
+                remove.isPending || !!owned?.length || (checkProfiles && profiles.isPending)
+              }
               onClick={() => remove.mutate()}
             >
               {t("teams.delete.action")}

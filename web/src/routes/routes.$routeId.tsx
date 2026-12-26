@@ -40,18 +40,20 @@ export const Route = createFileRoute("/routes/$routeId")({
   component: RoutePage,
 });
 
-function EditForm({ current }: { current: RouteModel }) {
+function EditForm({ current, routeId }: { current: RouteModel; routeId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const canWrite = useCan("routes:write");
   const [base, setBase] = useState(current);
+  const [formKey, setFormKey] = useState(current.etag);
   const [dirty, setDirty] = useState(false);
   const [replaced, setReplaced] = useState(false);
   const [reloadError, setReloadError] = useState<unknown>(null);
   // A newer version (another Admin, another tab) replaces an untouched form, which says so.
   if (current.etag !== base.etag && !dirty) {
     setBase(current);
+    setFormKey(current.etag);
     setReplaced(true);
   }
   return (
@@ -70,7 +72,12 @@ function EditForm({ current }: { current: RouteModel }) {
         </Alert>
       )}
       <RouteForm
-        key={base.etag}
+        key={formKey}
+        routeKey={getGetRouteQueryKey(routeId)}
+        onAdopt={(fresh) => {
+          setBase(fresh);
+          setReplaced(false);
+        }}
         base={base}
         route={base}
         readOnly={!canWrite}
@@ -93,11 +100,12 @@ function EditForm({ current }: { current: RouteModel }) {
         onReload={() => {
           setReloadError(null);
           queryClient
-            .fetchQuery({ ...getGetRouteQueryOptions(base.id), staleTime: 0 })
+            .fetchQuery({ ...getGetRouteQueryOptions(routeId), staleTime: 0 })
             .then((fresh) => {
               setDirty(false);
               setReplaced(false);
               setBase(fresh);
+              setFormKey(fresh.etag);
             })
             .catch((err: unknown) => setReloadError(err));
         }}
@@ -152,7 +160,7 @@ export function RouteEditor({ routeId }: { routeId: string }) {
             maintenance={route.maintenance}
             className="rounded-lg border p-4"
           />
-          <EditForm current={route} />
+          <EditForm key={route.id} current={route} routeId={routeId} />
         </>
       )}
     </div>

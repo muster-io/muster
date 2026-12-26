@@ -252,7 +252,10 @@ test("a dependent deletion stops for impact and a concurrent channel save keeps 
   await open(page, false);
   await pick(page, seed.labels.id);
   await button(page, "Remove block").click();
-  await submit(page, profilePath(), 409);
+  const dialog = page.getByRole("dialog", { name: "Delete saved block" });
+  await expect(dialog).toContainText(seed.labels.id);
+  await expect(dialog.getByTestId("impact-route")).toContainText("Remove only the settings");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(save(page)).toBeDisabled();
   expect((await readProfile()).etag).toBe(profile.etag);
   await page.reload();
@@ -304,20 +307,56 @@ test("a local Line transfer keeps route order and a document-only notice cannot 
   });
   await button(page, "Disable the Route template for Alert line").click();
   await expect(page.getByRole("dialog").getByRole("status")).toContainText("is off");
+  const lineOff = await readRoute();
+  expect(lineOff.policy.templates).toEqual({ ...initial.policy.templates, line: null });
+  expect(lineOff.message_profile).toEqual(local.message_profile);
   await page.reload();
   await button(page, "Transfer template").click();
   await page.locator("#transfer-slot").selectOption("ack_timeout_notice");
   await expect(page.locator('#transfer-target option[value="local"]')).toHaveCount(0);
   const name = overridesName + " · notice";
   await page.locator("#transfer-name").fill(name);
+  const created = page.waitForResponse(
+    (res) => res.url().endsWith(profiles) && res.request().method() === "POST",
+  );
   await button(page, "Save independent profile").click();
+  const copy: MessageProfile = await (await created).json();
+  expect(copy.name).toBe(name);
   await button(page, "Assign " + name + " to this Route").click();
   await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
     "needs impact confirmation",
   );
-  expect((await readRoute()).policy.templates.ack_timeout_notice).toBe(
-    initial.policy.templates.ack_timeout_notice,
+  expect(await readRoute()).toEqual(lineOff);
+  expect((await readProfile()).etag).toBe(profile.etag);
+  await button(page, "Review changes").click();
+  const impact = page.getByRole("dialog", { name: "Assign Message profile" });
+  const affected = impact.getByTestId("impact-route");
+  await expect(affected).toContainText("Block order");
+  await expect(affected).toContainText("clear all local presentation settings");
+  await expect(affected.getByText(/Removed block settings and positions/)).toContainText(
+    seed.alerts.id,
   );
-  expect((await readRoute()).message_profile).toEqual(local.message_profile);
+  await affected.getByText("Compare settings by block ID").click();
+  const states = affected.locator("pre");
+  await expect(states).toHaveCount(2);
+  await expect(states.first()).toContainText("MovedLine");
+  await expect(states.last()).not.toContainText("MovedLine");
+  await impact.getByRole("button", { name: "Cancel" }).click();
+  expect(await readRoute()).toEqual(lineOff);
+  await button(page, "Review changes").click();
+  await impact.getByRole("button", { name: "Confirm changes" }).click();
+  await expect(impact).toHaveCount(0);
+  await expect(page.getByTestId("transfer-after")).toContainText("MovedTimeout");
+  const assigned = await readRoute();
+  expect(assigned.message_profile).toEqual({ profile_id: copy.id });
+  expect(assigned.policy.templates).toEqual(lineOff.policy.templates);
+  await button(page, "Disable the Route template for Ack timeout notice").click();
+  await expect(page.getByRole("dialog").getByRole("status")).toContainText("is off");
+  const noticeOff = await readRoute();
+  expect(noticeOff.message_profile).toEqual(assigned.message_profile);
+  expect(noticeOff.policy.templates).toEqual({
+    ...lineOff.policy.templates,
+    ack_timeout_notice: null,
+  });
   expect((await readProfile()).etag).toBe(profile.etag);
 });

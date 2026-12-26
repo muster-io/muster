@@ -58,7 +58,7 @@ export function MessageTemplateComparison({
   }, [result.error, onDestinationChanged]);
   if (result.error instanceof DestinationChanged) return null;
   if (result.isError) return <ProfileIssues error={result.error} />;
-  if (!result.isSuccess) return <p role="status">{t("common.loading")}</p>;
+  if (!result.isSuccess || result.isFetching) return <p role="status">{t("common.loading")}</p>;
   const [old, next] = result.data;
   const expected = sample.groupId ? "alert_group" : "example";
   const valid =
