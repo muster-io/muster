@@ -17,7 +17,8 @@ export interface MessageTestSession {
   /** @minimum 0 */
   remaining_seconds: number;
   /**
-     * Current and earlier confirmed test messages still known to this session.
+     * Current and earlier confirmed editor sends still known to this session. A Telegram
+     * discussion copy is a separate address for cleanup and adds no second send.
      * @minimum 0
      */
   known_message_count: number;
@@ -31,6 +32,13 @@ export interface MessageTestSession {
      * @minimum 0
      */
   root_revision: number;
-  /** The most recently accepted operation, if any. */
+  /** The most recently accepted root operation, if any. */
   last_operation?: MessageTestOperation;
+  /**
+     * The last operation in each attempted event slot of the current root generation,
+     * ordered by slot. An unattempted slot has revision zero. A failed or unknown attempt
+     * keeps the previous revision, even when that revision is zero. Omitted when empty.
+     * @maxItems 18
+     */
+  reply_operations?: MessageTestOperation[];
 }

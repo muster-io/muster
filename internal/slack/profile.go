@@ -79,7 +79,7 @@ func profileLayout(m messages.Message, l look, names []string) (outgoing, outgoi
 		heading := joinLines(fallback, line)
 		o.Blocks = append(o.Blocks, section(blockHeading, heading))
 		text = append(text, heading)
-	} else if line != "" {
+	} else if line = joinLines(l.mark, line); line != "" {
 		blocks = append(blocks, section(blockSummary, line))
 		text = append(text, line)
 	}

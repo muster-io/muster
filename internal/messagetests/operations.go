@@ -180,8 +180,8 @@ func (s *Service) lockBoundSession(ctx context.Context, q *dbgen.Queries, r Requ
 	return session, err
 }
 
-type rootRequest struct {
-	key, intent, replaces                      string
+type slotRequest struct {
+	key, intent, replaces, slot                string
 	generation, revision                       int64
 	acknowledged                               bool
 	requestDigest, contentDigest, sourceAccess []byte
@@ -201,15 +201,15 @@ func replaceable(op dbgen.MessageTestOperation) bool {
 		(op.Reason == "unsupported" || op.Reason == "gone" || op.Reason == "edit_window_closed")
 }
 
-func (r rootRequest) confirms(op dbgen.MessageTestOperation) bool {
-	return r.acknowledged && replaceable(op) && publicid.Normalize(r.replaces) == op.PublicID &&
+func (r slotRequest) confirms(op dbgen.MessageTestOperation) bool {
+	return r.acknowledged && r.slot == op.Slot && replaceable(op) && publicid.Normalize(r.replaces) == op.PublicID &&
 		r.generation == op.RootGeneration && r.revision == op.SlotRevision && bytes.Equal(r.contentDigest, op.ContentDigest)
 }
 
-// acceptRoot runs under the parent session lock. Resolve a repeat before
+// acceptOperation runs under the parent session lock. Resolve a repeat before
 // testing revision changes, including a change made by this very operation.
 // The boolean is true only for the transaction that must audit acceptance.
-func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbgen.MessageTestSession, in rootRequest) (
+func (s *Service) acceptOperation(ctx context.Context, q *dbgen.Queries, session dbgen.MessageTestSession, in slotRequest) (
 	dbgen.MessageTestOperation, bool, error) {
 	var zero dbgen.MessageTestOperation
 	org, id := session.OrgID, session.ID
@@ -223,10 +223,11 @@ func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbge
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return zero, false, err
 	}
-	if in.generation != session.RootGeneration || in.revision != session.RootRevision {
+	if in.generation != session.RootGeneration || in.slot == "root" && in.revision != session.RootRevision {
 		return zero, false, ErrSlotConflict
 	}
-	busy, err := q.MessageTestSlotBusy(ctx, dbgen.MessageTestSlotBusyParams{OrgID: org, SessionID: id, Slot: "root"})
+	busy, err := q.MessageTestSlotBusy(ctx, dbgen.MessageTestSlotBusyParams{OrgID: org, SessionID: id, Slot: in.slot,
+		BridgeCreate: session.Channel == destinations.TypeBridge && in.intent != "update"})
 	if err != nil {
 		return zero, false, err
 	}
@@ -236,6 +237,16 @@ func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbge
 	if in.intent != "replace" && (in.replaces != "" || in.acknowledged) {
 		return zero, false, ErrConfirmation
 	}
+	if err := bindCopies(ctx, q, session); err != nil {
+		return zero, false, err
+	}
+	var post dbgen.MessageTestPost
+	if in.slot != "root" {
+		_, post, err = resolveReply(ctx, q, session, in.slot, in.intent, in.revision)
+		if err != nil {
+			return zero, false, err
+		}
+	}
 	original, err := json.Marshal(in.original)
 	if err != nil {
 		return zero, false, err
@@ -243,32 +254,35 @@ func (s *Service) acceptRoot(ctx context.Context, q *dbgen.Queries, session dbge
 	arg := dbgen.AcceptMessageTestOperationParams{AuditContext: original,
 		OrgID: org, SessionID: id, PublicID: publicid.New(publicid.MessageTestOperation), OperationKey: in.key,
 		RequestDigest: in.requestDigest, ContentDigest: in.contentDigest, SourceAccess: in.sourceAccess,
-		Intent: in.intent, Slot: "root", RootGeneration: in.generation, SlotRevision: in.revision,
+		Intent: in.intent, Slot: in.slot, RootGeneration: in.generation, SlotRevision: in.revision,
 	}
 	switch in.intent {
 	case "create":
 		uncertain, err := q.UncertainMessageTestPublication(ctx, dbgen.UncertainMessageTestPublicationParams{
-			OrgID: org, SessionID: id, Slot: "root", RootGeneration: in.generation,
+			OrgID: org, SessionID: id, Slot: in.slot, RootGeneration: in.generation,
 		})
 		if err != nil {
 			return zero, false, err
 		}
-		if in.generation != 0 || uncertain {
+		if in.revision != 0 || uncertain {
 			return zero, false, ErrSlotConflict
 		}
 	case "update":
-		post, err := q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{
-			OrgID: org, SessionID: id, Slot: "root", RootGeneration: in.generation,
-		})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zero, false, err
+		if in.slot == "root" {
+			post, err = q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{
+				OrgID: org, SessionID: id, Slot: in.slot, RootGeneration: in.generation,
+			})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return zero, false, err
+			}
 		}
 		if post.ID == 0 || post.Revision != in.revision || post.RemovalState != "pending" {
 			return zero, false, ErrSlotConflict
 		}
 		arg.PostID = pgtype.Int8{Int64: post.ID, Valid: true}
 	case "replace":
-		last, err := q.LatestMessageTestOperation(ctx, dbgen.LatestMessageTestOperationParams{OrgID: org, SessionID: id, Slot: "root"})
+		last, err := q.LatestMessageTestOperation(ctx, dbgen.LatestMessageTestOperationParams{
+			OrgID: org, SessionID: id, Slot: in.slot, RootGeneration: in.generation})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return zero, false, err
 		}
@@ -299,9 +313,7 @@ func recordRoot(ctx context.Context, q *dbgen.Queries, op dbgen.MessageTestOpera
 		return 0, err
 	}
 	if op.Intent == "update" {
-		post, err := q.RecordMessageTestRootEdit(ctx, dbgen.RecordMessageTestRootEditParams{
-			OrgID: op.OrgID, SessionID: op.SessionID, PostID: op.PostID.Int64, RootGeneration: op.RootGeneration, Revision: op.SlotRevision,
-		})
+		post, err := recordEdit(ctx, q, op)
 		return post.ID, err
 	}
 	if _, err := q.RetireMessageTestGeneration(ctx, dbgen.RetireMessageTestGenerationParams{
@@ -309,11 +321,18 @@ func recordRoot(ctx context.Context, q *dbgen.Queries, op dbgen.MessageTestOpera
 	}); err != nil {
 		return 0, err
 	}
-	post, err := q.RecordMessageTestRoot(ctx, dbgen.RecordMessageTestRootParams{
-		OrgID: op.OrgID, SessionID: op.SessionID, RootGeneration: session.RootGeneration, Revision: session.RootRevision,
+	post, err := q.RecordMessageTestPost(ctx, dbgen.RecordMessageTestPostParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, Slot: "root", RootGeneration: session.RootGeneration, Revision: session.RootRevision,
 		MessageID: address.MessageID, ThreadRef: address.ThreadRef, PublishedAt: address.PublishedAt,
 	})
 	return post.ID, err
+}
+
+func recordEdit(ctx context.Context, q *dbgen.Queries, op dbgen.MessageTestOperation) (dbgen.MessageTestPost, error) {
+	return q.RecordMessageTestEdit(ctx, dbgen.RecordMessageTestEditParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, PostID: op.PostID.Int64, Slot: op.Slot,
+		RootGeneration: op.RootGeneration, Revision: op.SlotRevision,
+	})
 }
 
 // Render uses the same source and profile resolution as preview. For a
@@ -323,7 +342,7 @@ type Render func(context.Context, string, json.RawMessage) (delivery.EditorRoot,
 // Input contains the operation and draft fingerprints, never the on-wire
 // message or a client-selected messenger address.
 type Input struct {
-	Key, Intent, Replaces        string
+	Key, Intent, Replaces, Slot  string
 	Generation, Revision         int64
 	Acknowledged                 bool
 	RequestDigest, ContentDigest [sha256.Size]byte
@@ -336,6 +355,7 @@ type Session struct {
 	RootGeneration, RootRevision, KnownMessageCount, RemainingSeconds int64
 	CreatedAt, LastActivityAt, ExpiresAt                              time.Time
 	LastOperation                                                     *Operation
+	ReplyOperations                                                   []Operation
 }
 
 // Operation reports the committed revision on success and the input
@@ -362,7 +382,7 @@ func result(session string, op dbgen.MessageTestOperation, latest bool) Operatio
 	}
 	if op.State == "succeeded" {
 		out.SlotRevision++
-		if op.Intent != "update" {
+		if op.Slot == "root" && op.Intent != "update" {
 			out.RootGeneration++
 		}
 	}
@@ -384,6 +404,9 @@ type work struct {
 	source                    []byte
 	op                        dbgen.MessageTestOperation
 	post                      dbgen.MessageTestPost
+	reply                     replyAddress
+	replySources              [][]byte
+	replyOperations           []Operation
 	entries                   []audit.Entry
 	beforeCommit              func() error
 }
@@ -502,11 +525,21 @@ func (w *work) check(ctx context.Context, tx pgx.Tx) error {
 			v.ConnectionVersion != c.Version || v.Channel != d.Type {
 			return ErrChanged
 		}
+		// The locked session supplies the lookup for the discussion
+		// copy. It must still describe the pair verified by this client.
+		t := w.probe.target
+		if len(w.bindingDigest) != 0 && (!bytes.Equal(v.BindingDigest, w.bindingDigest) ||
+			v.TeamID != t.TeamID || v.ChatID != t.ChatID || v.DiscussionChatID != t.DiscussionChatID) {
+			return ErrChanged
+		}
 	}
-	for _, src := range [][]byte{w.session.SourceAccess, w.op.SourceAccess, w.source} {
-		if len(src) == 0 {
+	sources := [][]byte{w.session.SourceAccess, w.op.SourceAccess, w.source}
+	seen := make(map[string]bool)
+	for _, src := range append(sources, w.replySources...) {
+		if len(src) == 0 || seen[string(src)] {
 			continue
 		}
+		seen[string(src)] = true
 		var a messageprofiles.DraftAccess
 		if err := json.Unmarshal(src, &a); err != nil {
 			return err
@@ -551,7 +584,7 @@ func (w *work) view(count int64) Session {
 	expires := v.LastActivityAt.Add(idleTimeout)
 	left := expires.Sub(w.s.Business.Now())
 	out := Session{ID: v.PublicID, Target: w.probe.target, RootGeneration: v.RootGeneration,
-		RootRevision: v.RootRevision, CreatedAt: v.CreatedAt, LastActivityAt: v.LastActivityAt,
+		RootRevision: v.RootRevision, CreatedAt: v.CreatedAt, LastActivityAt: v.LastActivityAt, ReplyOperations: w.replyOperations,
 		ExpiresAt: expires, RemainingSeconds: max(0, int64((left+time.Second-1)/time.Second)), KnownMessageCount: count}
 	if w.op.ID != 0 {
 		last := result(v.PublicID, w.op, true)
@@ -609,9 +642,9 @@ func (w *work) expire(ctx context.Context, q *dbgen.Queries) error {
 	return nil
 }
 
-func (w *work) latest(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestOperation, error) {
+func (w *work) latest(ctx context.Context, q *dbgen.Queries, slot string) (dbgen.MessageTestOperation, error) {
 	return q.LatestMessageTestOperation(ctx, dbgen.LatestMessageTestOperationParams{
-		OrgID: w.s.OrgID, SessionID: w.session.ID, Slot: "root"})
+		OrgID: w.s.OrgID, SessionID: w.session.ID, Slot: slot, RootGeneration: w.session.RootGeneration})
 }
 
 // Session returns a fresh target and a business-clock countdown. Reading
@@ -627,12 +660,15 @@ func (s *Service) Session(ctx context.Context, r Request, id string) (Session, e
 		if err := w.expire(ctx, q); err != nil {
 			return err
 		}
+		if err := w.readReplies(ctx, q); err != nil {
+			return err
+		}
 		var err error
 		count, err = q.CountMessageTestPosts(ctx, dbgen.CountMessageTestPostsParams{OrgID: s.OrgID, SessionID: w.session.ID})
 		if err != nil {
 			return err
 		}
-		w.op, err = w.latest(ctx, q)
+		w.op, err = w.latest(ctx, q, "root")
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -679,7 +715,17 @@ func (s *Service) Operation(ctx context.Context, r Request, id, operation string
 }
 
 func (w *work) report(ctx context.Context, q *dbgen.Queries) (Operation, error) {
-	last, err := w.latest(ctx, q)
+	if w.op.Slot != "root" {
+		if w.op.RootGeneration != w.session.RootGeneration {
+			return result(w.session.PublicID, w.op, false), nil
+		}
+		// A duplicate POST must check the current reply's source just
+		// like an operation GET, even if the latest attempt failed.
+		if err := w.currentReplySources(ctx, q, w.op.Slot); err != nil {
+			return Operation{}, err
+		}
+	}
+	last, err := w.latest(ctx, q, w.op.Slot)
 	if err != nil {
 		return Operation{}, err
 	}
@@ -693,7 +739,7 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 	if _, err := w.preview(ctx); err != nil {
 		return Operation{}, err
 	}
-	a := rootRequest{original: r.auditContext(), key: in.Key, intent: in.Intent, replaces: in.Replaces, generation: in.Generation,
+	a := slotRequest{original: r.auditContext(), slot: in.Slot, key: in.Key, intent: in.Intent, replaces: in.Replaces, generation: in.Generation,
 		revision: in.Revision, acknowledged: in.Acknowledged, requestDigest: in.RequestDigest[:], contentDigest: in.ContentDigest[:]}
 	var out Operation
 	err := w.load(ctx, false, func(tx pgx.Tx) error {
@@ -722,15 +768,18 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 	if out.ID != "" && out.State != "accepted" {
 		return out, nil
 	}
-	root, err := w.draft(ctx, render)
+	draft, err := w.draft(ctx, render)
 	if err != nil {
 		return Operation{}, err
+	}
+	if in.Slot != "root" && !matchesReply(draft.Message, in.Slot) {
+		return Operation{}, ErrEventMismatch
 	}
 	a.sourceAccess = w.source
 	err = w.load(ctx, false, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		var fresh bool
-		w.op, fresh, err = s.acceptRoot(ctx, q, w.session, a)
+		w.op, fresh, err = s.acceptOperation(ctx, q, w.session, a)
 		if err != nil {
 			return err
 		}
@@ -743,9 +792,7 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 			out, err = w.report(ctx, q)
 			return err
 		}
-		if w.op.Intent == "update" {
-			w.post, err = w.currentRoot(ctx, q)
-		}
+		w.reply, w.post, err = w.selection(ctx, q)
 		return err
 	})
 	if err != nil {
@@ -754,31 +801,51 @@ func (s *Service) Run(ctx context.Context, r Request, id string, in Input, rende
 	if w.op.State != "accepted" {
 		return out, nil
 	}
-	return w.dispatch(ctx, root)
+	return w.dispatch(ctx, draft)
 }
 
-func (w *work) currentRoot(ctx context.Context, q *dbgen.Queries) (dbgen.MessageTestPost, error) {
+// selection is taken under the session lock on acceptance and checked
+// again after the last probe, in the transaction that records started.
+func (w *work) selection(ctx context.Context, q *dbgen.Queries) (replyAddress, dbgen.MessageTestPost, error) {
+	s, op := w.session, w.op
+	var none dbgen.MessageTestPost
+	if s.RootGeneration != op.RootGeneration || op.Slot == "root" && s.RootRevision != op.SlotRevision {
+		return replyAddress{}, none, ErrSlotConflict
+	}
+	if op.Slot != "root" {
+		if err := w.currentReplySources(ctx, q, op.Slot); err != nil {
+			return replyAddress{}, none, err
+		}
+		address, post, err := resolveReply(ctx, q, s, op.Slot, op.Intent, op.SlotRevision)
+		if err == nil && op.Intent == "update" && (post.ID == 0 || post.ID != op.PostID.Int64) {
+			return replyAddress{}, none, ErrSlotConflict
+		}
+		return address, post, err
+	}
+	if op.Intent != "update" {
+		return replyAddress{}, none, nil
+	}
 	p, err := q.CurrentMessageTestPost(ctx, dbgen.CurrentMessageTestPostParams{
 		OrgID: w.s.OrgID, SessionID: w.session.ID, Slot: "root", RootGeneration: w.op.RootGeneration})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.ID != w.op.PostID.Int64 ||
 		p.Revision != w.op.SlotRevision || p.RemovalState != "pending") {
-		return p, ErrSlotConflict
+		return replyAddress{}, none, ErrSlotConflict
 	}
-	return p, err
+	return replyAddress{}, p, err
 }
 
-// Compare the parsed properties that shape this Root message. In
+// Compare the parsed properties that shape the selected message. In
 // particular, the order of JSON members, unknown extensions, a reported
 // build version and the capabilities of direct messages are immaterial.
-func sameRootCapabilities(a, b bridge.Info) bool {
+func sameRenderCapabilities(a, b bridge.Info, root bool) bool {
 	enabled := func(v *bool) bool { return v != nil && *v }
 	x, y := a.Capabilities, b.Capabilities
 	return a.Limits.MaxBodyLength == b.Limits.MaxBodyLength &&
 		enabled(x.StructuredBlocks) == enabled(y.StructuredBlocks) &&
 		enabled(x.QuietMessages) == enabled(y.QuietMessages) &&
-		enabled(x.StatusColor) == enabled(y.StatusColor) &&
 		reflect.DeepEqual(x.Buttons, y.Buttons) &&
-		(x.Buttons != nil || reflect.DeepEqual(x.ThreadMessages, y.ThreadMessages))
+		(!root || enabled(x.StatusColor) == enabled(y.StatusColor) &&
+			(x.Buttons != nil || reflect.DeepEqual(x.ThreadMessages, y.ThreadMessages)))
 }
 
 // The final guard runs after the write limiter. Read the live identity and
@@ -794,7 +861,16 @@ func (w *work) preflight(ctx context.Context) (string, error) {
 	if err := w.verifyBinding(p); err != nil {
 		return "", err
 	}
-	if !sameRootCapabilities(p.info, w.probe.info) {
+	root, edit := w.op.Slot == "root", w.op.Intent == "update"
+	caps := p.target.Capabilities
+	publish, update := caps.Publish, caps.EditRoot
+	if !root {
+		publish, update = caps.Reply, caps.EditReply
+	}
+	if edit && !update || !edit && !publish {
+		return "unsupported", nil
+	}
+	if !sameRenderCapabilities(p.info, w.probe.info, root) {
 		// A definitive preflight refusal must free the pending slot.
 		return "target_changed", nil
 	}
@@ -803,34 +879,48 @@ func (w *work) preflight(ctx context.Context) (string, error) {
 	w.probe = p
 	if w.client.Telegram != nil {
 		ed := telegram.Editor{Client: w.client.Telegram, ConnectionID: p.connection, Holds: w.s.Holds}
-		if held := ed.CheckHold(ctx, p.target.ChatID); held != nil {
+		chat := p.target.ChatID
+		if w.reply.discussion {
+			chat = p.target.DiscussionChatID
+		}
+		if held := ed.CheckHold(ctx, chat); held != nil {
 			_, reason := classify(*held)
 			return reason, nil
 		}
 	}
-	if w.op.Intent != "update" {
+	if w.client.Mattermost == nil {
 		return "", nil
 	}
-	if !p.target.Capabilities.EditRoot {
-		return "unsupported", nil
+	// Mattermost can check known addresses. A reply is always tied to
+	// our own root, and an edit must also verify the selected child.
+	if !root {
+		if reason, err := w.checkPost(ctx, w.reply.parent, ""); err != nil || reason != "" {
+			return reason, err
+		}
 	}
-	if w.client.Mattermost != nil {
-		o, err := p.path.Do(ctx, delivery.Subject{Connection: &p.connection}, delivery.ReadOp(
-			func(ctx context.Context, call delivery.Call) delivery.Outcome {
-				return w.client.Mattermost.CheckEditorRoot(ctx, call.Class, w.post.MessageID, p.target.ChatID, p.bot.ID)
-			}))
-		if err != nil {
-			return "", err
-		}
-		if o.Kind != delivery.OutcomeOK {
-			_, reason := classify(o)
-			if reason == "outcome_unknown" {
-				reason = "unavailable"
-			}
-			return reason, nil
-		}
+	if edit {
+		return w.checkPost(ctx, w.post.MessageID, w.reply.parent)
 	}
 	return "", nil
+}
+
+func (w *work) checkPost(ctx context.Context, id, parent string) (string, error) {
+	p := w.probe
+	o, err := p.path.Do(ctx, delivery.Subject{Connection: &p.connection}, delivery.ReadOp(
+		func(ctx context.Context, call delivery.Call) delivery.Outcome {
+			if parent != "" {
+				return w.client.Mattermost.CheckEditorReply(ctx, call.Class, id, p.target.ChatID, p.bot.ID, parent)
+			}
+			return w.client.Mattermost.CheckEditorRoot(ctx, call.Class, id, p.target.ChatID, p.bot.ID)
+		}))
+	if err != nil {
+		return "", err
+	}
+	_, reason := classify(o)
+	if reason == "outcome_unknown" {
+		reason = "unavailable"
+	}
+	return reason, nil
 }
 
 func (w *work) editorClient() delivery.Editor {
@@ -838,7 +928,7 @@ func (w *work) editorClient() delivery.Editor {
 	case destinations.TypeTelegram:
 		return telegram.Editor{Client: w.client.Telegram, ConnectionID: w.b.Connection.ID, Holds: w.s.Holds}
 	case destinations.TypeBridge:
-		return bridge.Editor{Client: w.client.Bridge, Info: w.probe.info}
+		return &bridge.Editor{Client: w.client.Bridge, Info: w.probe.info}
 	case destinations.TypeSlack:
 		return w.client.Slack
 	default:
@@ -901,16 +991,31 @@ func (w *work) progress(ctx context.Context) (Operation, error) {
 	return out, err
 }
 
-func (w *work) dispatch(ctx context.Context, root delivery.EditorRoot) (Operation, error) {
+func (w *work) sendOperation(editor delivery.Editor, draft delivery.EditorRoot) delivery.Op {
+	draft.ChatID, draft.BotID, draft.Key = w.probe.target.ChatID, w.probe.bot.ID, w.op.PublicID
+	if w.op.Slot == "root" {
+		if w.op.Intent == "update" {
+			return delivery.UpdateEditorRootOp(editor, w.post.MessageID, draft)
+		}
+		return delivery.PublishEditorRootOp(editor, draft)
+	}
+	reply := delivery.EditorReply{EditorRoot: draft, ParentID: w.reply.parent, ThreadRef: w.reply.thread}
+	if w.reply.discussion {
+		reply.DiscussionChatID = w.probe.target.DiscussionChatID
+	}
+	if w.op.Intent == "update" {
+		return delivery.UpdateEditorReplyOp(editor, w.post.MessageID, reply)
+	}
+	return delivery.PublishEditorReplyOp(editor, reply)
+}
+
+func (w *work) dispatch(ctx context.Context, draft delivery.EditorRoot) (Operation, error) {
 	d := w.b.Destination
 	ctx, _ = outbound.StartCheck(ctx, outbound.CheckTest, d.ID)
-	root.ChatID, root.BotID, root.Key = w.probe.target.ChatID, w.probe.bot.ID, w.op.PublicID
 	subject := delivery.Subject{Destination: &delivery.Destination{
 		ID: d.ID, PublicID: d.PublicID, Type: d.Type, Connection: &w.b.Connection.ID}}
-	op := delivery.PublishEditorRootOp(w.editorClient(), root)
-	if w.op.Intent == "update" {
-		op = delivery.UpdateEditorRootOp(w.editorClient(), w.post.MessageID, root)
-	}
+	editor := w.editorClient()
+	op := w.sendOperation(editor, draft)
 
 	var observed Operation
 	var started bool
@@ -919,6 +1024,11 @@ func (w *work) dispatch(ctx context.Context, root delivery.EditorRoot) (Operatio
 		observed, started, err = w.claim(ctx)
 		if err == nil && !started {
 			return errNotStarted
+		}
+		if br, ok := editor.(*bridge.Editor); ok && started {
+			// The limiter and any rolled-back claim may have delayed
+			// the call. Use the final live info on this checked client.
+			br.Info = w.probe.info
 		}
 		return err
 	}}
@@ -971,20 +1081,15 @@ func (w *work) start(ctx context.Context, reason string) (Operation, bool, error
 			out, err = w.report(ctx, q)
 			return err
 		}
-		if w.session.RootGeneration != w.op.RootGeneration || w.session.RootRevision != w.op.SlotRevision {
+		address, post, err := w.selection(ctx, q)
+		if err != nil {
+			return err
+		}
+		if address != w.reply || post != w.post {
 			return ErrSlotConflict
 		}
-		if w.op.Intent == "update" {
-			p, err := w.currentRoot(ctx, q)
-			if err != nil {
-				return err
-			}
-			if p != w.post {
-				return ErrSlotConflict
-			}
-			if reason == "" && w.windowClosed() {
-				reason = "edit_window_closed"
-			}
+		if reason == "" && w.windowClosed() {
+			reason = "edit_window_closed"
 		}
 		if reason != "" {
 			w.op, err = q.RefuseMessageTestOperation(ctx, dbgen.RefuseMessageTestOperationParams{
@@ -1017,7 +1122,7 @@ func classify(o delivery.Outcome) (string, string) {
 		return "succeeded", ""
 	case delivery.OutcomeUnknown:
 		return "unknown", "outcome_unknown"
-	case delivery.OutcomeGone:
+	case delivery.OutcomeGone, delivery.OutcomeThreadLost:
 		return "failed", "gone"
 	case delivery.OutcomeEditWindowClosed:
 		return "failed", "edit_window_closed"
@@ -1061,7 +1166,12 @@ func (w *work) finish(ctx context.Context, o delivery.Outcome) (Operation, error
 		if state == "succeeded" {
 			address := dbgen.MessageTestPost{MessageID: o.MessageID, PublishedAt: op.StartedAt.Time,
 				ThreadRef: pgtype.Text{String: o.ThreadRef, Valid: o.ThreadRef != ""}}
-			id, err := recordRoot(ctx, q, op, address, now)
+			var id int64
+			if op.Slot == "root" {
+				id, err = recordRoot(ctx, q, op, address, now)
+			} else {
+				id, err = w.reply.record(ctx, q, op, address, now)
+			}
 			if err != nil {
 				return err
 			}

@@ -154,10 +154,42 @@ WHERE org_id = @org_id AND public_id = @public_id AND editor_id = @editor_id
   AND actor_kind = @actor_kind AND actor_id = @actor_id
 FOR UPDATE;
 
+-- An automatic copy is a separate address for cleanup, not a second
+-- message sent by the editor.
 -- name: CountMessageTestPosts :one
 SELECT count(*) FROM message_test_posts
 WHERE org_id = @org_id AND session_id = @session_id
-  AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent');
+  AND slot <> 'discussion_copy' AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent');
+
+-- Learn only copies of confirmed publications. A copy may arrive before
+-- the response or after a replacement. The latter stays non-current.
+-- Materialize the Telegram parents before converting their numeric IDs.
+-- The session lock serializes attachment with publication and retirement.
+-- name: BindMessageTestDiscussionCopies :execrows
+WITH parents AS MATERIALIZED (
+    SELECT p.org_id, p.session_id, p.root_generation, p.is_current, p.message_id, p.published_at,
+           s.connection_id, s.chat_id, s.discussion_chat_id
+    FROM message_test_posts p
+    JOIN message_test_sessions s ON s.org_id = p.org_id AND s.id = p.session_id
+    WHERE p.org_id = @org_id AND p.session_id = @session_id AND s.channel = 'telegram'
+      AND p.slot = 'root' AND p.removal_state = 'pending'
+      AND NOT EXISTS (
+          SELECT FROM message_test_posts d
+          WHERE d.org_id = p.org_id AND d.session_id = p.session_id
+            AND d.root_generation = p.root_generation AND d.slot = 'discussion_copy')
+)
+INSERT INTO message_test_posts (
+    org_id, session_id, root_generation, slot, revision, is_current,
+    in_discussion, message_id, thread_ref, published_at
+)
+SELECT p.org_id, p.session_id, p.root_generation, 'discussion_copy', 1, p.is_current,
+       true, c.copy_message_id::text, p.message_id, p.published_at
+FROM parents p
+JOIN telegram_post_copies c ON c.org_id = p.org_id AND c.connection_id = p.connection_id
+    AND c.channel_chat_id = p.chat_id::bigint AND c.channel_message_id = p.message_id::bigint
+    AND c.discussion_chat_id = p.discussion_chat_id::bigint
+WHERE c.org_id = @org_id AND c.copy_message_id > 0
+ON CONFLICT DO NOTHING;
 
 -- name: CurrentMessageTestPost :one
 SELECT * FROM message_test_posts
@@ -176,8 +208,29 @@ WHERE org_id = @org_id AND session_id = @session_id AND public_id = @public_id;
 -- Order by acceptance under the session lock, even at a frozen clock.
 -- name: LatestMessageTestOperation :one
 SELECT * FROM message_test_operations
-WHERE org_id = @org_id AND session_id = @session_id AND slot = @slot
+WHERE org_id = @org_id AND session_id = @session_id AND slot = @slot AND intent <> 'remove'
+  AND (@slot::text = 'root' OR root_generation = @root_generation)
 ORDER BY id DESC LIMIT 1;
+
+-- The last attempt carries the current revision even after a failed or
+-- unknown send. Historical generations are visible only by operation ID.
+-- name: ListMessageTestReplyOperations :many
+SELECT DISTINCT ON (slot) * FROM message_test_operations
+WHERE org_id = @org_id AND session_id = @session_id AND root_generation = @root_generation
+  AND slot NOT IN ('root', 'discussion_copy') AND intent <> 'remove'
+ORDER BY slot, id DESC;
+
+-- A failed attempt can use a different source from the confirmed reply.
+-- Recheck the current source too, for one slot or the entire session.
+-- name: ListMessageTestReplySources :many
+SELECT DISTINCT ON (p.slot) o.source_access
+FROM message_test_posts p
+JOIN message_test_operations o
+  ON o.org_id = p.org_id AND o.session_id = p.session_id AND o.post_id = p.id
+WHERE p.org_id = @org_id AND p.session_id = @session_id AND p.root_generation = @root_generation
+  AND p.is_current AND p.slot NOT IN ('root', 'discussion_copy') AND (@slot::text = '' OR p.slot = @slot)
+  AND o.slot = p.slot AND o.root_generation = p.root_generation AND o.state = 'succeeded' AND o.intent <> 'remove'
+ORDER BY p.slot, o.id DESC;
 
 -- A failed replacement cannot hide an earlier uncertain publication.
 -- An empty slot alone does not establish permission to create.
@@ -189,12 +242,14 @@ SELECT EXISTS (
 )::boolean;
 
 -- Root changes exclude work on any reply, including a reply already
--- claimed by another replica. Distinct event slots remain independent.
+-- claimed by another replica. Only Bridge creations, including confirmed
+-- replacements, share a mutable Thread reference across event slots.
 -- name: MessageTestSlotBusy :one
 SELECT EXISTS (
     SELECT FROM message_test_operations
     WHERE org_id = @org_id AND session_id = @session_id AND state IN ('accepted', 'started')
-      AND (@slot::text = 'root' OR slot IN ('root', @slot) OR intent = 'remove')
+      AND (@slot::text = 'root' OR slot IN ('root', @slot) OR intent = 'remove'
+           OR (@bridge_create::boolean AND intent IN ('create', 'replace')))
 )::boolean;
 
 -- Use the same locked session for the checks above and acceptance. Commit
@@ -270,26 +325,59 @@ WHERE org_id = @org_id AND id = @session_id AND last_activity_at > @idle_before:
   AND root_generation = @expected_generation::bigint AND root_revision = @expected_revision::bigint
 RETURNING *;
 
+-- A reply renews the session only in the generation it addressed. Leave
+-- the root revision and its source alone. The operation holds the reply
+-- source. The session lock covers this check and all post writes below.
+-- name: ConfirmMessageTestReply :execrows
+UPDATE message_test_sessions s
+SET last_activity_at = greatest(s.last_activity_at, @now::timestamptz)
+WHERE s.org_id = @org_id AND s.id = @session_id AND s.last_activity_at > @idle_before::timestamptz
+  AND s.root_generation = @expected_generation::bigint AND @slot::text NOT IN ('root', 'discussion_copy')
+  AND EXISTS (
+      SELECT FROM message_test_posts r
+      WHERE r.org_id = s.org_id AND r.session_id = s.id AND r.root_generation = s.root_generation
+        AND r.slot = 'root' AND r.is_current AND r.message_id = @root_message_id::text AND r.removal_state = 'pending')
+  AND coalesce((
+      SELECT p.revision FROM message_test_posts p
+      WHERE p.org_id = s.org_id AND p.session_id = s.id AND p.root_generation = s.root_generation
+        AND p.slot = @slot AND p.is_current
+  ), 0) = @expected_revision::bigint;
+
+-- Only a confirmed Bridge creation advances the reference for subsequent
+-- replies. Editing uses the reference stored on the reply itself.
+-- name: SetMessageTestThreadRef :execrows
+UPDATE message_test_posts SET thread_ref = @next_ref::text
+WHERE org_id = @org_id AND session_id = @session_id AND root_generation = @root_generation
+  AND slot = 'root' AND is_current AND message_id = @root_message_id::text AND removal_state = 'pending'
+  AND thread_ref IS NOT DISTINCT FROM sqlc.narg(previous_ref)::text AND @next_ref <> '';
+
 -- A new generation begins without any current reply or discussion copy.
 -- Preserve the exact earlier addresses for manual cleanup.
 -- name: RetireMessageTestGeneration :execrows
 UPDATE message_test_posts SET is_current = false
 WHERE org_id = @org_id AND session_id = @session_id AND root_generation = @root_generation AND is_current;
 
--- name: RecordMessageTestRoot :one
+-- A confirmed new reply retires only its own previous address.
+-- name: RetireMessageTestReply :execrows
+UPDATE message_test_posts SET is_current = false
+WHERE org_id = @org_id AND session_id = @session_id AND root_generation = @root_generation
+  AND slot = @slot AND slot NOT IN ('root', 'discussion_copy')
+  AND is_current AND revision = @revision AND removal_state = 'pending';
+
+-- name: RecordMessageTestPost :one
 INSERT INTO message_test_posts (
     org_id, session_id, root_generation, slot, revision, is_current,
     in_discussion, message_id, thread_ref, published_at
 ) VALUES (
-    @org_id, @session_id, @root_generation, 'root', @revision, true,
-    false, @message_id, @thread_ref, @published_at
+    @org_id, @session_id, @root_generation, @slot, @revision, true,
+    @in_discussion, @message_id, @thread_ref, @published_at
 )
 RETURNING *;
 
--- name: RecordMessageTestRootEdit :one
+-- name: RecordMessageTestEdit :one
 UPDATE message_test_posts SET revision = revision + 1
 WHERE org_id = @org_id AND session_id = @session_id AND id = @post_id
-  AND slot = 'root' AND is_current AND root_generation = @root_generation AND revision = @revision
+  AND slot = @slot AND is_current AND root_generation = @root_generation AND revision = @revision
   AND removal_state = 'pending'
 RETURNING *;
 

@@ -382,8 +382,9 @@ type inlineButton struct {
 
 // sentMessage is the message a send or an edit answers with.
 type sentMessage struct {
-	MessageID int64 `json:"message_id"`
-	Chat      Chat  `json:"chat"`
+	MessageID       int64 `json:"message_id"`
+	MessageThreadID int64 `json:"message_thread_id"`
+	Chat            Chat  `json:"chat"`
 }
 
 // sendMessage sends m. Only the adapter calls it, from the delivery worker and the interactive path (lint 3).

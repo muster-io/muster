@@ -8128,10 +8128,13 @@ paths:
       operationId: getMessageTestSession
       tags:
       - Message profiles
-      summary: Read the active editor's target and current slot
+      summary: Read the active editor's target, Root message and current reply slots
       description: |
         Repeat the source and target access checks of createMessageTestSession, including the
         actual binding and current token scopes. A foreign, missing or expired session returns 404.
+        Read the latest root operation and the latest operation per attempted Thread event of
+        the current generation. The server can associate a verified Telegram discussion copy
+        with an already confirmed channel post. This does not change a message slot.
         Reading or restoring a session never renews it or triggers a messenger write.
         A stale source revision returns 412 even when the messenger target is unchanged.
       x-permission: destinations:test
@@ -8172,11 +8175,18 @@ paths:
       operationId: createMessageTestOperation
       tags:
       - Message profiles
-      summary: Send or update a test Root message
+      summary: Send or update a test Root message or Thread reply
       description: |
         Requires the active owner, editor, target and all rights to the supplied draft and
         source as in createMessageTestSession. The server chooses the address. It rechecks
         permissions, binding, slot, expiry and operation support after limiter waits.
+        For a reply choose the event slot equal to draft.simulation.event and supply draft.source.
+        Missing or mismatched event selection returns 422. A reply without a confirmed root
+        returns 409 message_test_root_required. A missing verified Telegram discussion copy
+        returns 409 message_test_thread_unavailable. A reply never becomes a root.
+        A root change excludes all reply operations. Different events have independent revisions.
+        Bridge reply creations under one root share the last confirmed Thread reference. Another
+        creation during a pending creation returns 409 message_test_slot_conflict.
         A key is unique in this session. An identical request returns the recorded state.
         A changed input under that key, a busy or stale slot or an invalid replacement
         returns 409. Accepted work may be started once by an authorized request. A started
@@ -8237,6 +8247,7 @@ paths:
         Check the active session, owner, editor, actual target and source permissions again.
         An unknown operation ID, a different owner or an expired session returns 404.
         An unknown outcome is a recorded state. Reading it never repeats a send or renews the session.
+        A previous generation's reply can be read but no longer offers a replacement.
         A stale source revision returns 412 even when the messenger target is unchanged.
       x-permission: destinations:test
       x-listener: app
@@ -23978,7 +23989,9 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: Current and earlier confirmed test messages still known to this session.
+          description: |
+            Current and earlier confirmed editor sends still known to this session. A Telegram
+            discussion copy is a separate address for cleanup and adds no second send.
         root_generation:
           type: integer
           format: int64
@@ -23991,15 +24004,46 @@ components:
           description: The current Root message slot revision. Zero before its first successful publication.
         last_operation:
           $ref: '#/components/schemas/MessageTestOperation'
-          description: The most recently accepted operation, if any.
+          description: The most recently accepted root operation, if any.
+        reply_operations:
+          type: array
+          maxItems: 18
+          description: |
+            The last operation in each attempted event slot of the current root generation,
+            ordered by slot. An unattempted slot has revision zero. A failed or unknown attempt
+            keeps the previous revision, even when that revision is zero. Omitted when empty.
+          items:
+            $ref: '#/components/schemas/MessageTestOperation'
     MessageTestIntent:
       type: string
       enum: [create, update, replace]
       description: Create an empty slot, edit a known message or explicitly confirm a new publication.
     MessageTestSlot:
       type: string
-      enum: [root]
-      description: The Root message of this session.
+      enum:
+      - root
+      - alerts_added
+      - alert_replaced
+      - ack_timeout
+      - unacknowledged
+      - notices_missed
+      - maintenance_ended
+      - reminder
+      - attached
+      - detached
+      - reopened
+      - takeover
+      - snooze_ended
+      - urgency_raised
+      - resolved
+      - unclaimed
+      - auto_unacknowledged
+      - paged
+      - republication
+      description: |
+        The Root message or one PreviewThreadEvent under the current Root message. For a reply
+        this value must equal draft.simulation.event. Choosing root sends only the Root message
+        even if the draft also previews a reply.
     MessageTestOperationInput:
       type: object
       additionalProperties: false
@@ -24021,12 +24065,17 @@ components:
           type: integer
           format: int64
           minimum: 0
-          description: The expected generation from getMessageTestSession. Supply zero for the first publication.
+          description: |
+            The expected generation from getMessageTestSession. Supply zero for the first root.
+            A reply requires the current positive generation. Editing a root keeps its generation.
         slot_revision:
           type: integer
           format: int64
           minimum: 0
-          description: The expected root_revision for the root slot. Supply zero for an empty slot.
+          description: |
+            The session's root_revision for root, or slot_revision from the matching entry in
+            reply_operations for an event. Supply zero for an empty slot. Revision zero does not
+            authorize a new create after an unknown publication.
         replaces_operation_id:
           $ref: '#/components/schemas/PublicId'
           description: Required only for replace. The failed or unknown MT operation for this exact slot and draft.
@@ -24035,7 +24084,10 @@ components:
           description: Required true for replace after accepting the risk that an earlier message may remain.
         draft:
           $ref: '#/components/schemas/MessageProfileDraft'
-          description: The draft and source to render now. The channel and any explicit Destination must match this session.
+          description: |
+            The draft and source to render now. The channel and any explicit Destination must
+            match this session. A reply uses only the selected reply of an explicit preview
+            with source and simulation.event. Never supply messenger IDs or Thread references.
     MessageTestOperation:
       type: object
       required: [id, session_id, slot, intent, root_generation, slot_revision, state, accepted_at,

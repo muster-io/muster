@@ -661,7 +661,7 @@ func (f *simulationRenderer) PreviewProfile(_ context.Context, in messages.Profi
 		Message: messages.Message{Kind: messages.KindRoot, Language: "en", Blocks: []messages.ProfileBlock{part}}}
 	reply := messages.ProfilePreview{ThreadEvent: &messages.ThreadPresentation{Kind: s.Event, Notice: text},
 		Sections: []messages.ProfileSection{{ID: part.ID, Status: "hidden"}},
-		Message:  messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "thread_event", Text: text}}}}
+		Message:  messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "thread_event", Source: s.Event, Text: text}}}}
 	if f.link != "" {
 		link := messages.ProfileLink{Kind: "source", Name: "Source", Href: f.link}
 		block := messages.ProfileBlock{ID: "MB0000000000AB", Kind: "links", Links: []messages.ProfileLink{link}}
@@ -815,6 +815,20 @@ func TestSimulationBridgeMasksBothLayouts(t *testing.T) {
 	}
 }
 
+// Give the two independently rendered messages opposite budgets.
+type editorReplyRenderer struct {
+	simulationRenderer
+	fits bool
+}
+
+func (f *editorReplyRenderer) PreviewProfile(ctx context.Context, in messages.ProfileRequest) (messages.ProfilePreview, error) {
+	p, err := f.simulationRenderer.PreviewProfile(ctx, in)
+	if err == nil {
+		p.Budget.Fits, p.Reply.Budget.Fits = !f.fits, f.fits
+	}
+	return p, err
+}
+
 func TestMessageProfileEditorRoot(t *testing.T) {
 	x, fd, _ := newDestinationsAPI(t)
 	id := x.srv.tokens.(*fakeTokens).idents[fullToken]
@@ -833,7 +847,7 @@ func TestMessageProfileEditorRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	live := json.RawMessage(`{"capabilities":{},"limits":{"max_body_length":653,"edit_max_age_seconds":null}}`)
-	_, access, err := x.srv.editorRender(&draft)(ctx, mattermostID, live)
+	_, access, err := x.srv.editorRender(&draft, "root")(ctx, mattermostID, live)
 	if err != nil || len(render.profiles) != 1 || access.DestinationVersion != 2 ||
 		access.Chat != "actual" || access.ConnectionID != 7 || access.ConnectionVersion != 8 {
 		t.Fatalf("render or binding: %+v, %v", access, err)
@@ -842,5 +856,19 @@ func TestMessageProfileEditorRoot(t *testing.T) {
 	if in.Test || in.Simulation == nil || in.Simulation.Event != "" || in.Simulation.Example != "single_alert" ||
 		in.NativePayload == nil || in.BridgeLimit != 653 || in.DestinationID != mattermostID {
 		t.Fatal("the editor used a signed test, the simulated reply or the cached Bridge limit")
+	}
+
+	reply := &editorReplyRenderer{fits: true}
+	x.srv.templates = reply
+	var selected gen.MessageProfileDraft
+	data = strings.Replace(data, `"source":{"example":"single_alert"}`, simulationJSON, 1)
+	if err := json.Unmarshal([]byte(data), &selected); err != nil {
+		t.Fatal(err)
+	}
+	child, binding, err := x.srv.editorRender(&selected, "reminder")(ctx, mattermostID, live)
+	if err != nil || child.Message.Kind != messages.KindReply || len(reply.profiles) != 1 ||
+		reply.profiles[0].BridgeLimit != 653 || reply.profiles[0].Simulation.Event != "reminder" ||
+		binding.Chat != access.Chat || binding.ConnectionVersion != access.ConnectionVersion {
+		t.Fatalf("reply used the wrong preview, limits or address: %+v, %v", binding, err)
 	}
 }

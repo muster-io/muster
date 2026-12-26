@@ -472,6 +472,7 @@ type recordingEditor struct {
 	published, updated int
 	id                 string
 	root               delivery.EditorRoot
+	reply              delivery.EditorReply
 	answer             delivery.Outcome
 }
 
@@ -484,6 +485,18 @@ func (r *recordingEditor) PublishEditorRoot(_ context.Context, root delivery.Edi
 func (r *recordingEditor) UpdateEditorRoot(_ context.Context, id string, root delivery.EditorRoot) delivery.Outcome {
 	r.updated++
 	r.root, r.id = root, id
+	return r.answer
+}
+
+func (r *recordingEditor) PublishEditorReply(_ context.Context, reply delivery.EditorReply) delivery.Outcome {
+	r.published++
+	r.reply = reply
+	return r.answer
+}
+
+func (r *recordingEditor) UpdateEditorReply(_ context.Context, id string, reply delivery.EditorReply) delivery.Outcome {
+	r.updated++
+	r.reply, r.id = reply, id
 	return r.answer
 }
 
@@ -589,5 +602,102 @@ func TestInteractiveEditorRefusals(t *testing.T) {
 	var limited *delivery.LimitedError
 	if !errors.As(err, &limited) || r.published+r.updated != 0 {
 		t.Fatalf("expected no writes on denied or limited operations: %v, %+v", err, r)
+	}
+}
+
+func interactiveReply() delivery.EditorReply {
+	r := delivery.EditorReply{EditorRoot: interactiveDraft(), ParentID: "parent", ThreadRef: "prior"}
+	r.Message.Kind, r.Message.Blocks = messages.KindReply, nil
+	r.Message.Lines = []string{"test reminder"}
+	messages.StructureThread(&r.Message, "reminder")
+	return r
+}
+
+func TestInteractiveEditorReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, editID, discussion, message, thread string
+		want                                      delivery.OutcomeKind
+	}{
+		{"create", "", "", "sent", "next", delivery.OutcomeOK},
+		{"edit", "sent", "", "sent", "prior", delivery.OutcomeOK},
+		{"local ID in two chats", "parent", "group", "parent", "prior", delivery.OutcomeOK},
+		{"missing reply", "", "", "", "prior", delivery.OutcomeUnknown},
+		{"missing Thread", "", "", "sent", "", delivery.OutcomeUnknown},
+		{"unexpected parent", "", "", "parent", "prior", delivery.OutcomeUnknown},
+		{"discussion copy", "", "group", "prior", "prior", delivery.OutcomeUnknown},
+		{"different reply", "sent", "", "other", "prior", delivery.OutcomeUnknown},
+		{"moved reply", "sent", "", "sent", "next", delivery.OutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.breakDest(destMM, "offline")
+			before := *e.db.dests[destMM]
+			subject := delivery.Subject{Destination: &delivery.Destination{ID: destMM, Type: delivery.TypeMattermost}}
+			draft := interactiveReply()
+			draft.DiscussionChatID = tc.discussion
+			r := &recordingEditor{answer: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: tc.message,
+				ThreadRef: tc.thread, Error: "private", MessageURL: "private"}}
+			op := delivery.PublishEditorReplyOp(r, draft)
+			if tc.editID != "" {
+				op = delivery.UpdateEditorReplyOp(r, tc.editID, draft)
+			}
+			got, err := e.interactive().Do(t.Context(), subject, op)
+			want := delivery.Outcome{Kind: tc.want}
+			if tc.want == delivery.OutcomeOK {
+				want.MessageID, want.ThreadRef = tc.message, tc.thread
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %+v, %v, want %+v", got, err, want)
+			}
+			if r.published+r.updated != 1 || (r.updated == 1) != (tc.editID != "") || r.id != tc.editID ||
+				r.root.ChatID != "" || r.reply.ParentID != draft.ParentID || r.reply.ThreadRef != draft.ThreadRef ||
+				r.reply.DiscussionChatID != tc.discussion || r.reply.Key != draft.Key {
+				t.Fatalf("unexpected write %+v", r)
+			}
+			buttons := r.reply.Message.Buttons
+			if len(buttons) != 2 || buttons[0].ActionID != "preview-0" || buttons[1].ActionID != "preview-1" ||
+				buttons[0].KeyID != "" || buttons[1].KeyID != "" || !reflect.DeepEqual(draft.Message, interactiveReply().Message) {
+				t.Fatalf("buttons %+v, original %+v", buttons, draft.Message.Buttons)
+			}
+			if !reflect.DeepEqual(before, *e.db.dests[destMM]) || len(e.db.deliveries)+len(e.db.replies)+len(e.db.events) != 0 ||
+				len(e.rec.Calls()) != 0 || e.db.calls["TakeTokens"] != 1 {
+				t.Fatal("editor changed Broken, reached production delivery or bypassed the limiter")
+			}
+		})
+	}
+}
+
+func TestInteractiveEditorReplyRefusals(t *testing.T) {
+	r := &recordingEditor{}
+	draft := interactiveReply()
+	missingParent, missingThread, root, empty, other := draft, draft, draft, draft, interactiveReply()
+	missingParent.ParentID, missingThread.ThreadRef = "", ""
+	root.Message, empty.Message.Blocks = interactiveDraft().Message, nil
+	other.Message.Blocks[0].Source = "unknown_event"
+	discussion := draft
+	discussion.DiscussionChatID = "group"
+	for _, op := range []delivery.Op{
+		delivery.PublishEditorReplyOp(r, missingParent), delivery.UpdateEditorReplyOp(r, "id", missingThread),
+		delivery.UpdateEditorReplyOp(r, "", draft), delivery.PublishEditorReplyOp(r, root),
+		delivery.UpdateEditorReplyOp(r, draft.ParentID, draft), delivery.UpdateEditorReplyOp(r, draft.ThreadRef, discussion),
+		delivery.PublishEditorReplyOp(r, empty), delivery.PublishEditorReplyOp(r, other),
+	} {
+		out, err := new(delivery.Interactive).Do(t.Context(), delivery.Subject{NoLimiter: true}, op)
+		if err != nil || !out.NotSent || out.Kind != delivery.OutcomeFatal || r.published+r.updated != 0 {
+			t.Fatalf("invalid request %+v, %v, writes %+v", out, err, r)
+		}
+	}
+	e := newEnv(t)
+	e.db.dests[destMM].limit, e.db.dests[destMM].per = 1, 12
+	path := e.interactive()
+	subject := delivery.Subject{Destination: &delivery.Destination{ID: destMM, Type: delivery.TypeMattermost}}
+	guard := delivery.ProfileTest{Check: func(context.Context) error { return errBoom }}
+	if _, err := guard.Guard(path).Do(t.Context(), subject, delivery.PublishEditorReplyOp(r, draft)); !errors.Is(err, errBoom) {
+		t.Fatalf("guard: %v", err)
+	}
+	_, err := path.Do(t.Context(), subject, delivery.UpdateEditorReplyOp(r, "id", draft))
+	var limited *delivery.LimitedError
+	if !errors.As(err, &limited) || r.published+r.updated != 0 {
+		t.Fatalf("unexpected calls after refusal or hold: %v, %+v", err, r)
 	}
 }

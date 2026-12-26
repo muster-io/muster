@@ -107,7 +107,9 @@ func DefaultConfig() Config {
 			Does:         "sends a Page by direct message", Belongs: "the delivery worker",
 		},
 		Editor: MessengerConfig{
-			Package: "internal/delivery", Interface: "Editor", Methods: []string{"PublishEditorRoot", "UpdateEditorRoot"},
+			Package:      "internal/delivery",
+			Interface:    "Editor",
+			Methods:      []string{"PublishEditorRoot", "UpdateEditorRoot", "PublishEditorReply", "UpdateEditorReply"},
 			AllowedFiles: []string{"internal/delivery/interactive.go"},
 			Does:         "writes an editor test message", Belongs: "the interactive path",
 		},

@@ -4,11 +4,31 @@
  */
 
 /**
- * The Root message of this session.
+ * The Root message or one PreviewThreadEvent under the current Root message. For a reply
+ * this value must equal draft.simulation.event. Choosing root sends only the Root message
+ * even if the draft also previews a reply.
  */
 export type MessageTestSlot = typeof MessageTestSlot[keyof typeof MessageTestSlot];
 
 
 export const MessageTestSlot = {
   root: 'root',
+  alerts_added: 'alerts_added',
+  alert_replaced: 'alert_replaced',
+  ack_timeout: 'ack_timeout',
+  unacknowledged: 'unacknowledged',
+  notices_missed: 'notices_missed',
+  maintenance_ended: 'maintenance_ended',
+  reminder: 'reminder',
+  attached: 'attached',
+  detached: 'detached',
+  reopened: 'reopened',
+  takeover: 'takeover',
+  snooze_ended: 'snooze_ended',
+  urgency_raised: 'urgency_raised',
+  resolved: 'resolved',
+  unclaimed: 'unclaimed',
+  auto_unacknowledged: 'auto_unacknowledged',
+  paged: 'paged',
+  republication: 'republication',
 } as const;

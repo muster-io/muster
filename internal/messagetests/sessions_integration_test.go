@@ -7,8 +7,10 @@ package messagetests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
@@ -114,15 +116,15 @@ func (e *editorDB) begin(t *testing.T) pgx.Tx {
 	return tx
 }
 
-type acceptedRoot struct {
+type acceptedOperation struct {
 	op    dbgen.MessageTestOperation
 	added bool
 	err   error
 }
 
-func (e *editorDB) accept(ctx context.Context, in rootRequest) acceptedRoot {
+func (e *editorDB) accept(ctx context.Context, in slotRequest) acceptedOperation {
 	in.original = e.req.auditContext()
-	var r acceptedRoot
+	var r acceptedOperation
 	r.err = pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
 		if err := e.svc.lockGate(ctx, tx); err != nil {
 			return err
@@ -132,13 +134,13 @@ func (e *editorDB) accept(ctx context.Context, in rootRequest) acceptedRoot {
 		if err != nil {
 			return err
 		}
-		r.op, r.added, err = e.svc.acceptRoot(ctx, q, session, in)
+		r.op, r.added, err = e.svc.acceptOperation(ctx, q, session, in)
 		return err
 	})
 	return r
 }
 
-func (e *editorDB) accepted(t *testing.T, in rootRequest) dbgen.MessageTestOperation {
+func (e *editorDB) accepted(t *testing.T, in slotRequest) dbgen.MessageTestOperation {
 	t.Helper()
 	r := e.accept(t.Context(), in)
 	if r.err != nil || !r.added || r.op.State != "accepted" || r.op.StartedBy.Valid {
@@ -250,11 +252,11 @@ func TestIntegrationMessageTestConcurrentKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		in := rootInput("same", "create", 0, 0)
-		first, added, err := e.svc.acceptRoot(ctx, q, session, in)
+		first, added, err := e.svc.acceptOperation(ctx, q, session, in)
 		if err != nil || !added {
 			t.Fatalf("first: new=%t, %v", added, err)
 		}
-		same, other := make(chan acceptedRoot, 1), make(chan acceptedRoot, 1)
+		same, other := make(chan acceptedOperation, 1), make(chan acceptedOperation, 1)
 		go func() { same <- e.accept(ctx, in) }()
 		go func() { other <- e.accept(ctx, rootInput("another", "create", 0, 0)) }()
 		for {
@@ -697,12 +699,12 @@ func TestIntegrationMessageTestOrphanPruning(t *testing.T) {
 			if err != nil || n != want || e.writes() != 0 {
 				t.Fatalf("pruned %d, want %d: %v", n, want, err)
 			}
-			e.assertUnknown(t, op.PublicID)
+			e.assertUnknown(t, op.PublicID, "root")
 		}
 	})
 }
 
-func (e *editorDB) assertUnknown(t *testing.T, id string) {
+func (e *editorDB) assertUnknown(t *testing.T, id, slot string) {
 	t.Helper()
 	var total, accepted, finished int
 	err := e.pool.QueryRow(t.Context(), `SELECT count(*),
@@ -711,10 +713,10 @@ func (e *editorDB) assertUnknown(t *testing.T, id string) {
 		    AND details->>'reason'='outcome_unknown' AND actor_user_id=$3 AND api_token_id=$4
 		    AND token_name='test' AND transport=$5 AND host(source_address)=$6 AND resource_public_id=$7
 		    AND details - ARRAY['state','reason','operation_id','slot','intent'] = '{}'::jsonb
-		    AND details->>'slot'='root' AND details->>'intent'='create')
+		    AND details->>'slot'=$8 AND details->>'intent'='create')
 		FROM audit_log WHERE org_id=$1 AND details->>'operation_id'=$2`,
 		e.svc.OrgID, id, e.req.Actor.ID, e.req.Actor.TokenID, string(e.req.Transport), e.req.Address.String(),
-		e.session.DestinationPublicID).Scan(&total, &accepted, &finished)
+		e.session.DestinationPublicID, slot).Scan(&total, &accepted, &finished)
 	if err != nil || total != 2 || accepted != 1 || finished != 1 {
 		t.Fatalf("audit total=%d accepted=%d unknown=%d: %v", total, accepted, finished, err)
 	}
@@ -749,7 +751,7 @@ func TestIntegrationMessageTestAuditWait(t *testing.T) {
 				if err != nil || waitErr != nil || op.State != "unknown" || e.writes() != 1 {
 					t.Fatalf("wait=%v, result=%+v, writes=%d: %v", waitErr, op, e.writes(), err)
 				}
-				e.assertUnknown(t, op.ID)
+				e.assertUnknown(t, op.ID, "root")
 				s, err := e.svc.lockBoundSession(t.Context(), e.q, e.req, v.ID)
 				if err != nil || s.RootGeneration != 0 || s.RootRevision != 0 || !s.LastActivityAt.Equal(v.CreatedAt) {
 					t.Fatalf("late result renewed the session: %+v, %v", s, err)
@@ -785,43 +787,50 @@ func (p *afterStartConflict) Do(ctx context.Context, subject delivery.Subject, o
 	return p.TestPath.Do(ctx, subject, op)
 }
 
+func (e *editorDB) telegramRoot(t *testing.T) Session {
+	t.Helper()
+	ctx := t.Context()
+	f := telegramEditorFixture(t)
+	f.svc.Pool, f.svc.Business, f.svc.Real, f.svc.ReplicaID = e.pool, e.business, e.real, e.svc.ReplicaID
+	f.req.Actor, f.req.SessionID, f.req.DestinationID = e.req.Actor, e.req.SessionID, "DSAAAAAAAAAAC1"
+	f.setupEditor()
+	c := &f.db.c
+	if err := e.pool.QueryRow(ctx, `INSERT INTO connections (org_id,public_id,type,name,
+		telegram_bot_api_base_url,telegram_update_mode,bot_token_ciphertext,bot_token_key_id,
+		bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+		VALUES ($1,'CNAAAAAAAAAAC1','telegram','tg',$2,'long_polling',$3,$4,$5,100,1,$5,$5)
+		RETURNING id,version,public_id,name`, f.svc.OrgID, c.TelegramBotApiBaseUrl.String, c.BotTokenCiphertext, c.BotTokenKeyID.String,
+		e.business.Now()).Scan(&c.ID, &c.Version, &c.PublicID, &c.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,
+		telegram_channel_id,telegram_channel_chat_id,telegram_discussion_chat_id,mentions,limiter_limit,
+		limiter_per_seconds,health,created_at,updated_at)
+		VALUES ($1,$2,'telegram','channel',$3,'@ops',-1001,-1002,'{}',100,1,'healthy',$4,$4)
+		RETURNING id,version,public_id,name,connection_id`, f.svc.OrgID, f.req.DestinationID, c.ID, e.business.Now()).
+		Scan(&f.db.d.ID, &f.db.d.Version, &f.db.d.PublicID, &f.db.d.Name, &f.db.d.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	e.fixture = f
+	f.fake.answer("sendMessage -1001", `{"ok":true,"result":{"message_id":45,"chat":{"id":-1001}}}`)
+	v := f.open(t)
+	var err error
+	e.session, err = e.svc.lockSession(ctx, e.q, e.req, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("publish", "create", 0, 0), e.render); err != nil || got.State != "succeeded" {
+		t.Fatalf("publish: %+v, %v", got, err)
+	}
+	return v
+}
+
 func TestIntegrationMessageTestStartRights(t *testing.T) {
 	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
 		e := newEditorDB(t, server)
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		defer cancel()
-		f := telegramEditorFixture(t)
-		f.svc.Pool, f.svc.Business, f.svc.Real, f.svc.ReplicaID = e.pool, e.business, e.real, e.svc.ReplicaID
-		f.req.Actor, f.req.SessionID, f.req.DestinationID = e.req.Actor, e.req.SessionID, "DSAAAAAAAAAAC1"
-		f.setupEditor()
-		c := &f.db.c
-		if err := e.pool.QueryRow(ctx, `INSERT INTO connections (org_id,public_id,type,name,
-			telegram_bot_api_base_url,telegram_update_mode,bot_token_ciphertext,bot_token_key_id,
-			bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
-			VALUES ($1,'CNAAAAAAAAAAC1','telegram','tg',$2,'long_polling',$3,$4,$5,100,1,$5,$5)
-			RETURNING id,version,public_id,name`, f.svc.OrgID, c.TelegramBotApiBaseUrl.String, c.BotTokenCiphertext, c.BotTokenKeyID.String,
-			e.business.Now()).Scan(&c.ID, &c.Version, &c.PublicID, &c.Name); err != nil {
-			t.Fatal(err)
-		}
-		if err := e.pool.QueryRow(ctx, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,
-			telegram_channel_id,telegram_channel_chat_id,telegram_discussion_chat_id,mentions,limiter_limit,
-			limiter_per_seconds,health,created_at,updated_at)
-			VALUES ($1,$2,'telegram','channel',$3,'@ops',-1001,-1002,'{}',100,1,'healthy',$4,$4)
-			RETURNING id,version,public_id,name,connection_id`, f.svc.OrgID, f.req.DestinationID, c.ID, e.business.Now()).
-			Scan(&f.db.d.ID, &f.db.d.Version, &f.db.d.PublicID, &f.db.d.Name, &f.db.d.ConnectionID); err != nil {
-			t.Fatal(err)
-		}
-		e.fixture = f
-		f.fake.answer("sendMessage -1001", `{"ok":true,"result":{"message_id":45,"chat":{"id":-1001}}}`)
-		v := f.open(t)
-		var err error
-		e.session, err = e.svc.lockSession(ctx, e.q, e.req, v.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("publish", "create", 0, 0), e.render); err != nil || got.State != "succeeded" {
-			t.Fatalf("publish: %+v, %v", got, err)
-		}
+		v := e.telegramRoot(t)
 		e.write(t, `CREATE SEQUENCE editor_attempt;
 			CREATE FUNCTION hold_editor_claim() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN PERFORM nextval('editor_attempt'); PERFORM pg_advisory_xact_lock(288,3); RETURN NEW; END; $$;
@@ -914,7 +923,7 @@ func TestIntegrationMessageTestReadAuditWait(t *testing.T) {
 				}
 				cancel()
 				waitErr := <-released
-				if waitErr != nil || !errors.Is(err, ErrSession) || session != (Session{}) || result != (Operation{}) || e.writes() != 0 {
+				if waitErr != nil || !errors.Is(err, ErrSession) || !reflect.DeepEqual(session, Session{}) || result != (Operation{}) || e.writes() != 0 {
 					t.Fatalf("wait=%v, expired read returned %q/%q, writes=%d: %v", waitErr, session.ID, result.ID, e.writes(), err)
 				}
 				s, err := e.svc.lockBoundSession(t.Context(), e.q, e.req, v.ID)
@@ -926,9 +935,676 @@ func TestIntegrationMessageTestReadAuditWait(t *testing.T) {
 					if err != nil || n != want || e.writes() != 0 {
 						t.Fatalf("pruned %d, want %d, writes=%d: %v", n, want, e.writes(), err)
 					}
-					e.assertUnknown(t, op.PublicID)
+					e.assertUnknown(t, op.PublicID, "root")
 				}
 			})
 		}
+	})
+}
+
+// Use the real draft references from opening. Tests of storage below
+// provide an external result directly, without any adapter or retry.
+func (e *editorDB) slot(key, slot, intent string, generation, revision int64) slotRequest {
+	in := rootInput(key, intent, generation, revision)
+	in.slot, in.sourceAccess = slot, e.session.SourceAccess
+	in.requestDigest = digest(key + slot + intent)
+	in.original = e.req.auditContext()
+	return in
+}
+
+func (e *editorDB) publishRoot(t *testing.T, message string) {
+	t.Helper()
+	in := e.slot("publish", "root", "create", 0, 0)
+	if err := e.confirm(t, e.start(t, e.accepted(t, in)), message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *editorDB) replaceRoot(t *testing.T, previous int64, message string) {
+	t.Helper()
+	revision := e.current(t, "root", previous).Revision
+	op := e.accepted(t, e.slot("gone"+message, "root", "update", previous, revision))
+	if _, err := e.q.RefuseMessageTestOperation(t.Context(), dbgen.RefuseMessageTestOperationParams{
+		OrgID: op.OrgID, SessionID: op.SessionID, OperationID: op.ID, Reason: "gone", Now: e.business.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	in := e.slot("replace"+message, "root", "replace", previous, revision)
+	in.acknowledged, in.replaces = true, op.PublicID
+	if err := e.confirm(t, e.start(t, e.accepted(t, in)), message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *editorDB) startReply(t *testing.T, op dbgen.MessageTestOperation) *work {
+	t.Helper()
+	ctx := t.Context()
+	w := &work{s: e.svc, r: e.req, id: e.session.PublicID, editor: true}
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := w.lock(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		w.reply, w.post, err = resolveReply(ctx, q, w.session, op.Slot, op.Intent, op.SlotRevision)
+		if err != nil {
+			return err
+		}
+		w.op, err = q.StartMessageTestOperation(ctx, e.claim(op, w.s.ReplicaID()))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func confirmReply(t *testing.T, w *work, message, thread string) Operation {
+	t.Helper()
+	out, err := w.finish(t.Context(), delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: message, ThreadRef: thread})
+	if err != nil || out.State != "succeeded" || out.RootGeneration != w.op.RootGeneration ||
+		out.Slot != w.op.Slot || out.SlotRevision != w.op.SlotRevision+1 {
+		t.Fatalf("confirm %s: %+v, %v", w.op.Slot, out, err)
+	}
+	return out
+}
+
+func (e *editorDB) current(t *testing.T, slot string, generation int64) dbgen.MessageTestPost {
+	t.Helper()
+	post, err := e.q.CurrentMessageTestPost(t.Context(), dbgen.CurrentMessageTestPostParams{
+		OrgID: e.svc.OrgID, SessionID: e.session.ID, RootGeneration: generation, Slot: slot})
+	if err != nil {
+		t.Fatalf("current %s: %v", slot, err)
+	}
+	return post
+}
+
+func TestIntegrationMessageTestReplySlots(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		e, v := runningEditor(t, server)
+		if r := e.accept(ctx, e.slot("empty", "resolved", "create", 0, 0)); !errors.Is(r.err, ErrRootRequired) || r.added {
+			t.Fatalf("missing parent: %v", r.err)
+		}
+		e.publishRoot(t, "p1")
+		in := e.slot("one", "resolved", "create", 1, 0)
+		first := e.startReply(t, e.accepted(t, in))
+		for _, conflict := range []slotRequest{
+			e.slot("other", "resolved", "create", 1, 0),
+			e.slot("parent", "root", "update", 1, 1),
+		} {
+			if r := e.accept(ctx, conflict); !errors.Is(r.err, ErrSlotConflict) || r.added {
+				t.Fatalf("busy %s: %v", conflict.slot, r.err)
+			}
+		}
+		if r := e.accept(ctx, e.slot("one", "reminder", "create", 1, 0)); !errors.Is(r.err, ErrKeyConflict) {
+			t.Fatalf("changed event with same key: %v", r.err)
+		}
+		second := e.startReply(t, e.accepted(t, e.slot("two", "reminder", "create", 1, 0)))
+		e.business.Advance(time.Second)
+		other := confirmReply(t, second, "r2", "p1")
+		confirmReply(t, first, "r1", "p1")
+		post := e.current(t, "resolved", 1)
+		for i, key := range []string{"update", "again"} {
+			edit := e.startReply(t, e.accepted(t, e.slot(key, "resolved", "update", 1, int64(i+1))))
+			e.business.Advance(time.Second)
+			confirmReply(t, edit, "r1", "p1")
+		}
+		if p := e.current(t, "resolved", 1); p.ID != post.ID || p.Revision != 3 || !p.PublishedAt.Equal(post.PublishedAt) {
+			t.Fatalf("changed the edit address: %+v", p)
+		}
+		if r := e.accept(ctx, in); r.err != nil || r.added || r.op.ID != first.op.ID || r.op.State != "succeeded" {
+			t.Fatalf("original repeated after edits: %+v", r)
+		}
+		e.check(t, 1, 1, 3, e.business.Now())
+		state, err := e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || state.LastOperation == nil || state.LastOperation.Slot != "root" || len(state.ReplyOperations) != 2 ||
+			state.ReplyOperations[0].ID != other.ID || state.ReplyOperations[0].SlotRevision != 1 ||
+			state.ReplyOperations[1].Slot != "resolved" || state.ReplyOperations[1].SlotRevision != 3 {
+			t.Fatalf("wrong slot state: %+v, %v", state, err)
+		}
+		update := e.start(t, e.accepted(t, e.slot("edit-parent", "root", "update", 1, 1)))
+		if err := e.confirm(t, update, ""); err != nil {
+			t.Fatal(err)
+		}
+		e.check(t, 1, 2, 3, e.business.Now())
+		if e.current(t, "resolved", 1).ID != post.ID || e.current(t, "reminder", 1).MessageID != "r2" {
+			t.Fatal("editing a root discarded a reply")
+		}
+		lost := e.startReply(t, e.accepted(t, e.slot("lost", "reopened", "create", 1, 0)))
+		unknown, err := lost.finish(ctx, delivery.Outcome{Kind: delivery.OutcomeUnknown})
+		if err != nil || unknown.State != "unknown" || unknown.SlotRevision != 0 || !unknown.ReplacementAvailable {
+			t.Fatalf("unknown creation: %+v, %v", unknown, err)
+		}
+		if r := e.accept(ctx, e.slot("implicit", "reopened", "create", 1, 0)); !errors.Is(r.err, ErrSlotConflict) || r.added {
+			t.Fatalf("second create after unknown: %v", r.err)
+		}
+		e.replaceRoot(t, 1, "p2")
+		state, err = e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || len(state.ReplyOperations) != 0 || state.RootGeneration != 2 || state.KnownMessageCount != 4 {
+			t.Fatalf("new generation retained current slots: %+v, %v", state, err)
+		}
+		if r := e.accept(ctx, e.slot("late", "resolved", "update", 1, 3)); !errors.Is(r.err, ErrSlotConflict) {
+			t.Fatalf("stale generation: %v", r.err)
+		}
+		fresh := e.startReply(t, e.accepted(t, e.slot("fresh", "resolved", "create", 2, 0)))
+		if fresh.reply.parent != "p2" || fresh.post.ID != 0 {
+			t.Fatalf("reused earlier address: %+v", fresh.reply)
+		}
+		confirmReply(t, fresh, "r3", "p2")
+		another := e.startReply(t, e.accepted(t, e.slot("another", "reopened", "create", 2, 0)))
+		confirmReply(t, another, "r4", "p2")
+		late, err := lost.finish(ctx, delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "late", ThreadRef: "p1"})
+		if err != nil || late.State != "unknown" || late.ReplacementAvailable || e.current(t, "reopened", 2).MessageID != "r4" {
+			t.Fatalf("late answer under a new root: %+v, %v", late, err)
+		}
+		e.check(t, 2, 3, 6, e.business.Now())
+		old, err := e.svc.Operation(ctx, e.req, v.ID, first.op.PublicID)
+		if err != nil || old.RootGeneration != 1 || old.SlotRevision != 1 || old.ReplacementAvailable {
+			t.Fatalf("historical operation: %+v, %v", old, err)
+		}
+		var retained int
+		if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM message_test_posts WHERE org_id=$1 AND session_id=$2
+			AND root_generation=1 AND NOT is_current AND removal_state='pending' AND thread_ref='p1' AND message_id IN ('r1','r2')`,
+			e.svc.OrgID, e.session.ID).Scan(&retained); err != nil || retained != 2 {
+			t.Fatalf("lost former replies: %d, %v", retained, err)
+		}
+	})
+}
+
+func TestIntegrationMessageTestReplyCopies(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := newEditorDB(t, server)
+		ctx, org, other := t.Context(), e.svc.OrgID, e.session.ConnectionID
+		v := e.telegramRoot(t)
+		id := e.session.ConnectionID
+		// Even identical numeric IDs on the wrong Connection, channel,
+		// publication or discussion cannot supply the Thread address.
+		e.write(t, `INSERT INTO telegram_post_copies
+			(org_id,connection_id,channel_chat_id,channel_message_id,discussion_chat_id,copy_message_id,learned_from,received_at)
+			VALUES ($1,$2,-1001,45,-1003,81,'automatic_forward',$4),
+			       ($1,$2,-1009,45,-1002,82,'automatic_forward',$4),
+			       ($1,$2,-1001,44,-1002,83,'automatic_forward',$4),
+			       ($1,$3,-1001,45,-1002,84,'automatic_forward',$4)`, org, id, other, e.business.Now())
+		in := e.slot("one", "resolved", "create", 1, 0)
+		if r := e.accept(ctx, in); !errors.Is(r.err, ErrThreadUnavailable) || r.added {
+			t.Fatalf("used a different chat, post or Connection: %v", r.err)
+		}
+		e.write(t, `UPDATE telegram_post_copies SET discussion_chat_id=-1002,copy_message_id=45
+			WHERE org_id=$1 AND connection_id=$2 AND channel_chat_id=-1001 AND channel_message_id=45`, org, id)
+		e.business.Advance(3 * time.Second)
+		for range 2 {
+			state, err := e.svc.Session(ctx, e.req, v.ID)
+			if err != nil || !state.LastActivityAt.Equal(v.CreatedAt) || state.KnownMessageCount != 1 ||
+				state.RootRevision != 1 || len(state.ReplyOperations) != 0 {
+				t.Fatalf("copy changed the session: %+v, %v", state, err)
+			}
+		}
+		p, cp := e.current(t, "root", 1), e.current(t, "discussion_copy", 1)
+		if p.ID == cp.ID || p.MessageID != "45" || cp.MessageID != p.MessageID ||
+			p.InDiscussion || !cp.InDiscussion || cp.ThreadRef != text("45") {
+			t.Fatalf("collapsed two addresses: %+v, %+v", p, cp)
+		}
+		w := e.startReply(t, e.accepted(t, in))
+		if !w.reply.discussion || w.reply.parent != "45" || w.reply.thread != "45" {
+			t.Fatalf("wrong discussion: %+v", w.reply)
+		}
+		confirmReply(t, w, "46", "45")
+		e.replaceRoot(t, 1, "46")
+		if r := e.accept(ctx, e.slot("second", "resolved", "create", 2, 0)); !errors.Is(r.err, ErrThreadUnavailable) {
+			t.Fatalf("borrowed the previous discussion: %v", r.err)
+		}
+		e.replaceRoot(t, 2, "47")
+		e.write(t, `INSERT INTO telegram_post_copies
+			(org_id,connection_id,channel_chat_id,channel_message_id,discussion_chat_id,copy_message_id,learned_from,received_at)
+			VALUES ($1,$2,-1001,46,-1002,47,'comment',$3), ($1,$2,-1001,47,-1002,48,'automatic_forward',$3)`,
+			org, id, e.business.Now())
+		if _, err := e.svc.Session(ctx, e.req, v.ID); err != nil {
+			t.Fatal(err)
+		}
+		var former bool
+		if err := e.pool.QueryRow(ctx, `SELECT NOT is_current AND in_discussion AND message_id='47' AND thread_ref='46'
+			FROM message_test_posts WHERE org_id=$1 AND session_id=$2 AND root_generation=2 AND slot='discussion_copy'`,
+			org, e.session.ID).Scan(&former); err != nil || !former {
+			t.Fatalf("late copy did not stay with its own root: %v", err)
+		}
+		current := e.current(t, "discussion_copy", 3)
+		if !current.InDiscussion || current.MessageID != "48" || current.ThreadRef != text("47") {
+			t.Fatalf("late copy took over the Thread: %+v", current)
+		}
+		e.check(t, 3, 3, 4, e.business.Now())
+	})
+}
+
+func bridgeReplyDB(t *testing.T, server dbtest.Server) *editorDB {
+	t.Helper()
+	e := newEditorDB(t, server)
+	ctx := t.Context()
+	f := newFixture(t, "bridge")
+	f.svc.Pool, f.svc.Business, f.svc.Real, f.svc.ReplicaID = e.pool, e.business, e.real, e.svc.ReplicaID
+	f.req.Actor, f.req.SessionID, f.req.DestinationID = e.req.Actor, e.req.SessionID, "DSAAAAAAAAAAB1"
+	f.setupEditor()
+	f.fake.answer("GET /v1/info", bridgeEditorInfo)
+	f.fake.answer("POST /v1/channels/ops/check", `{"name":"Support"}`)
+	c := &f.db.c
+	if err := e.pool.QueryRow(ctx, `INSERT INTO connections (org_id,public_id,type,name,
+		bridge_base_url,bridge_event_delivery,bot_token_ciphertext,bot_token_key_id,
+		bot_token_updated_at,limiter_limit,limiter_per_seconds,created_at,updated_at)
+		VALUES ($1,'CNAAAAAAAAAAB1','bridge','bridge',$2,'poll',$3,$4,$5,100,1,$5,$5)
+		RETURNING id,version,public_id,name`, f.svc.OrgID, c.BridgeBaseUrl.String, c.BotTokenCiphertext,
+		c.BotTokenKeyID.String, e.business.Now()).Scan(&c.ID, &c.Version, &c.PublicID, &c.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.pool.QueryRow(ctx, `INSERT INTO destinations (org_id,public_id,type,name,connection_id,
+		bridge_channel_id,mentions,limiter_limit,limiter_per_seconds,health,created_at,updated_at)
+		VALUES ($1,$2,'bridge','bridge',$3,'ops','{}',100,1,'healthy',$4,$4)
+		RETURNING id,version,public_id,name,connection_id`, f.svc.OrgID, f.req.DestinationID, c.ID, e.business.Now()).
+		Scan(&f.db.d.ID, &f.db.d.Version, &f.db.d.PublicID, &f.db.d.Name, &f.db.d.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	e.fixture = f
+	v := f.open(t)
+	var err error
+	e.session, err = e.svc.lockSession(ctx, e.q, e.req, v.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.publishRoot(t, "p")
+	return e
+}
+
+func TestIntegrationMessageTestReplyBridge(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := bridgeReplyDB(t, server)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		owner := e.begin(t)
+		q := dbgen.New(owner)
+		s, err := e.svc.lockSession(ctx, q, e.req, e.session.PublicID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := e.slot("first", "reminder", "create", 1, 0)
+		first, added, err := e.svc.acceptOperation(ctx, q, s, in)
+		if err != nil || !added {
+			t.Fatalf("first creation: %v", err)
+		}
+		second := e.slot("second", "resolved", "create", 1, 0)
+		competing := make(chan acceptedOperation, 1)
+		go func() { competing <- e.accept(ctx, second) }()
+		for {
+			var waiting bool
+			if err := e.pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+				AND wait_event_type='Lock' AND $1::int4=ANY(pg_blocking_pids(pid))
+				AND strpos(query,'LockMessageTestSession')>0)`, int64(owner.Conn().PgConn().PID())).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+		}
+		if err := owner.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if r := <-competing; r.added || !errors.Is(r.err, ErrSlotConflict) {
+			t.Fatalf("competing creation: %+v", r)
+		}
+		w := e.startReply(t, first)
+		if w.reply.thread != "" || !w.reply.bridge {
+			t.Fatalf("invented first reference: %+v", w.reply)
+		}
+		if r := e.accept(ctx, second); r.added || !errors.Is(r.err, ErrSlotConflict) {
+			t.Fatalf("second creation while started: %+v", r)
+		}
+		confirmReply(t, w, "r1", "t1")
+		next := e.startReply(t, e.accepted(t, second))
+		if next.reply.thread != "t1" {
+			t.Fatalf("lost prior reference: %+v", next.reply)
+		}
+		confirmReply(t, next, "r2", "t2")
+		edit1 := e.startReply(t, e.accepted(t, e.slot("edit1", "reminder", "update", 1, 1)))
+		edit2 := e.startReply(t, e.accepted(t, e.slot("edit2", "resolved", "update", 1, 1)))
+		if edit1.reply.thread != "t1" || edit2.reply.thread != "t2" {
+			t.Fatalf("lost specific reply references: %+v, %+v", edit1.reply, edit2.reply)
+		}
+		confirmReply(t, edit2, "r2", "t2")
+		confirmReply(t, edit1, "r1", "t1")
+		if p := e.current(t, "root", 1); p.ThreadRef != text("t2") || p.Revision != 1 {
+			t.Fatalf("edit displaced last confirmed reference: %+v", p)
+		}
+		e.check(t, 1, 1, 3, e.business.Now())
+	})
+}
+
+func TestIntegrationMessageTestReplyCommitFailure(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		e := bridgeReplyDB(t, server)
+		other := e.startReply(t, e.accepted(t, e.slot("first", "reminder", "create", 1, 0)))
+		confirmReply(t, other, "r1", "t1")
+		initial := e.startReply(t, e.accepted(t, e.slot("second", "resolved", "create", 1, 0)))
+		confirmReply(t, initial, "r2", "t2")
+		edit := e.startReply(t, e.accepted(t, e.slot("edit", "resolved", "update", 1, 1)))
+		failed, err := edit.finish(ctx, delivery.Outcome{Kind: delivery.OutcomeEditWindowClosed})
+		if err != nil || !failed.ReplacementAvailable || failed.Reason != "edit_window_closed" {
+			t.Fatalf("edit: %+v, %v", failed, err)
+		}
+		in := e.slot("replace", "resolved", "replace", 1, 1)
+		in.replaces, in.acknowledged = failed.ID, true
+		replace := e.startReply(t, e.accepted(t, in))
+		e.write(t, `CREATE FUNCTION reject_reply() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'refuse reply at commit'; END; $$;
+			CREATE CONSTRAINT TRIGGER reject_reply AFTER UPDATE ON message_test_operations
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='succeeded' AND NEW.slot='resolved')
+			EXECUTE FUNCTION reject_reply()`)
+		e.business.Advance(time.Second)
+		late := delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "unconfirmed", ThreadRef: "unconfirmed-thread"}
+		_, err = replace.finish(ctx, late)
+		if pe, ok := errors.AsType[*pgconn.PgError](err); !ok || pe.Message != "refuse reply at commit" {
+			t.Fatalf("wrong failure at COMMIT: %v", err)
+		}
+		e.write(t, "DROP TRIGGER reject_reply ON message_test_operations")
+		e.check(t, 1, 1, 3, e.session.CreatedAt)
+		if r := e.accept(ctx, in); r.added || r.err != nil || r.op.State != "started" || r.op.PostID.Valid {
+			t.Fatalf("resumed after lost result: %+v", r)
+		}
+		if p := e.current(t, "root", 1); p.ThreadRef != text("t2") {
+			t.Fatalf("uncommitted Thread reference: %+v", p)
+		}
+		if p := e.current(t, "resolved", 1); p.MessageID != "r2" || p.Revision != 1 {
+			t.Fatalf("lost previous slot: %+v", p)
+		}
+		e.real.Set(replace.op.ClaimUntil.Time)
+		e.register(t, "one")
+		e.register(t, "two")
+		e.svc.ReplicaID = func() string { return "two" }
+		state, err := e.svc.Operation(ctx, e.req, e.session.PublicID, replace.op.PublicID)
+		if err != nil || state.State != "unknown" || !state.ReplacementAvailable || !state.DuplicateRisk {
+			t.Fatalf("other replica: %+v %v", state, err)
+		}
+		e.check(t, 1, 1, 3, e.session.CreatedAt)
+		in.key, in.replaces, in.acknowledged = "retry", state.ID, false
+		in.requestDigest = digest(in.key)
+		if r := e.accept(ctx, in); r.added || !errors.Is(r.err, ErrConfirmation) {
+			t.Fatalf("unconfirmed duplicate: %v", r.err)
+		}
+		in.acknowledged = true
+		retry := e.startReply(t, e.accepted(t, in))
+		if retry.reply.thread != "t2" {
+			t.Fatalf("reused unconfirmed reference: %+v", retry.reply)
+		}
+		confirmReply(t, retry, "r3", "t3")
+		e.svc.ReplicaID = func() string { return "one" }
+		e.business.Advance(time.Second)
+		out, err := replace.finish(ctx, late)
+		if err != nil || out.State != "unknown" || out.ReplacementAvailable {
+			t.Fatalf("late owner: %+v, %v", out, err)
+		}
+		if e.current(t, "resolved", 1).MessageID != "r3" || e.current(t, "reminder", 1).MessageID != "r1" ||
+			e.current(t, "root", 1).ThreadRef != text("t3") {
+			t.Fatal("late owner displaced a slot")
+		}
+		e.check(t, 1, 1, 4, e.business.Now().Add(-time.Second))
+		var retained bool
+		if err := e.pool.QueryRow(ctx, `SELECT NOT is_current AND thread_ref='t2' AND removal_state='pending'
+			FROM message_test_posts WHERE org_id=$1 AND session_id=$2 AND message_id='r2'`,
+			e.svc.OrgID, e.session.ID).Scan(&retained); err != nil || !retained {
+			t.Fatalf("forgot the earlier address: %v", err)
+		}
+	})
+}
+
+func TestIntegrationMessageTestReplySources(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		e, v := runningEditor(t, server)
+		e.publishRoot(t, "p")
+		org, tokenID := e.svc.OrgID, e.req.Actor.TokenID
+		const permission = "alerts:read"
+		e.req.Permissions = append(e.req.Permissions, permission)
+		grant := func() {
+			e.write(t, `INSERT INTO api_token_permissions(org_id,api_token_id,permission) VALUES ($1,$2,$3)`, org, tokenID, permission)
+		}
+		grant()
+		var source messageprofiles.DraftAccess
+		if err := json.Unmarshal(e.session.SourceAccess, &source); err != nil {
+			t.Fatal(err)
+		}
+		source.Required = append(source.Required, permission)
+		restricted, err := json.Marshal(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		original := e.slot("one", "reminder", "create", 1, 0)
+		original.sourceAccess = restricted
+		confirmReply(t, e.startReply(t, e.accepted(t, original)), "r1", "p")
+		other := e.startReply(t, e.accepted(t, e.slot("two", "resolved", "create", 1, 0)))
+		allowed := confirmReply(t, other, "r2", "p")
+		failed := func(in slotRequest) string {
+			t.Helper()
+			op := e.accepted(t, in)
+			if _, err := e.q.RefuseMessageTestOperation(ctx, dbgen.RefuseMessageTestOperationParams{
+				OrgID: org, SessionID: e.session.ID, OperationID: op.ID, Reason: "unavailable", Now: e.business.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return op.PublicID
+		}
+		id := failed(e.slot("edit", "reminder", "update", 1, 1))
+		repeat := replyOperation("edit", "reminder", "update", 1, 1)
+		deny := func() {
+			t.Helper()
+			e.write(t, `DELETE FROM api_token_permissions WHERE org_id=$1 AND api_token_id=$2 AND permission=$3`, org, tokenID, permission)
+			state, err := e.svc.Session(ctx, e.req, v.ID)
+			if !errors.Is(err, messageprofiles.Denied(permission)) || !reflect.DeepEqual(state, Session{}) {
+				t.Fatalf("session returned inaccessible sources: %+v, %v", state, err)
+			}
+			if op, err := e.svc.Operation(ctx, e.req, v.ID, id); !errors.Is(err, messageprofiles.Denied(permission)) || op != (Operation{}) {
+				t.Fatalf("operation returned inaccessible source: %+v, %v", op, err)
+			}
+			if op, err := e.svc.Run(ctx, e.req, v.ID, repeat, nil); !errors.Is(err, messageprofiles.Denied(permission)) || op != (Operation{}) {
+				t.Fatalf("duplicate returned inaccessible source: %+v, %v", op, err)
+			}
+			if op, err := e.svc.Operation(ctx, e.req, v.ID, allowed.ID); err != nil || op.ID != allowed.ID {
+				t.Fatalf("unrelated operation: %+v, %v", op, err)
+			}
+			grant()
+		}
+		deny() // The last failure must not hide the current reply's source.
+		latest := e.slot("third", "reopened", "create", 1, 0)
+		latest.sourceAccess = restricted
+		id = failed(latest)
+		repeat = replyOperation("third", "reopened", "create", 1, 0)
+		e.business.Advance(time.Second)
+		confirmReply(t, e.startReply(t, e.accepted(t, e.slot("changed", "reminder", "update", 1, 1))), "r1", "p")
+		deny() // Only the latest attempt of the third event needs this right.
+		state, err := e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || len(state.ReplyOperations) != 3 || state.ReplyOperations[1].ID != id ||
+			state.ReplyOperations[1].State != "failed" || state.ReplyOperations[1].SlotRevision != 0 {
+			t.Fatalf("authorized read: %+v, %v", state, err)
+		}
+		e.check(t, 1, 1, 3, e.business.Now())
+	})
+}
+
+func TestIntegrationMessageTestReplyDispatch(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		e, v := runningEditor(t, server)
+		e.req.Address = netip.MustParseAddr("192.0.2.29")
+		if op, err := e.svc.Run(ctx, e.req, v.ID, rootOperation("root", "create", 0, 0), e.render); err != nil || op.State != "succeeded" {
+			t.Fatalf("root: %+v, %v", op, err)
+		}
+		e.fake.answer(editorCreate, `{"id":"cdefghijklmnopqrstuvwxyzab","channel_id":"alerts","user_id":"bot-1","root_id":"`+editorPost+`"}`)
+		e.write(t, `CREATE FUNCTION deny_reply_success() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'refuse reply confirmation'; END; $$;
+			CREATE CONSTRAINT TRIGGER deny_reply_success AFTER UPDATE ON message_test_operations
+			DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.state='succeeded' AND NEW.slot='reminder')
+			EXECUTE FUNCTION deny_reply_success()`)
+		e.business.Advance(time.Second)
+		in := replyOperation("one", "reminder", "create", 1, 0)
+		render := e.replyDraft(in.Slot)
+		op, err := e.svc.Run(ctx, e.req, v.ID, in, render)
+		if err != nil || op.State != "unknown" || op.StartedAt == nil || !op.ReplacementAvailable || op.SlotRevision != 0 ||
+			op.Slot != in.Slot || e.callsTo(editorCreate) != 2 {
+			t.Fatalf("lost reply result: %+v, %v", op, err)
+		}
+		e.check(t, 1, 1, 1, v.CreatedAt)
+		e.assertUnknown(t, op.ID, in.Slot)
+		e.write(t, "DROP TRIGGER deny_reply_success ON message_test_operations")
+		e.svc.ReplicaID = func() string { return "two" }
+		if got, err := e.svc.Run(ctx, e.req, v.ID, in, nil); err != nil || got.ID != op.ID || got.State != "unknown" {
+			t.Fatalf("duplicate: %+v, %v", got, err)
+		}
+		if _, err := e.svc.Run(ctx, e.req, v.ID, replyOperation("new", in.Slot, "create", 1, 0), render); !errors.Is(err, ErrSlotConflict) {
+			t.Fatalf("new key after lost result: %v", err)
+		}
+		replacement := replyOperation("second", in.Slot, "replace", 1, 0)
+		replacement.Replaces = op.ID
+		if _, err := e.svc.Run(ctx, e.req, v.ID, replacement, render); !errors.Is(err, ErrConfirmation) || e.callsTo(editorCreate) != 2 {
+			t.Fatalf("unconfirmed send: %v", err)
+		}
+		e.replyAnswers()
+		replacement.Acknowledged = true
+		created, err := e.svc.Run(ctx, e.req, v.ID, replacement, render)
+		if err != nil || created.State != "succeeded" || created.StartedAt == nil || created.SlotRevision != 1 || e.callsTo(editorCreate) != 3 {
+			t.Fatalf("confirmed replacement: %+v, %v", created, err)
+		}
+		e.check(t, 1, 1, 2, e.business.Now())
+		e.business.Advance(time.Second)
+		last, err := e.svc.Run(ctx, e.req, v.ID, replyOperation("edit", in.Slot, "update", 1, 1), render)
+		if err != nil || last.State != "succeeded" || last.RootGeneration != 1 || last.SlotRevision != 2 ||
+			e.callsTo(replyPut) != 1 || e.callsTo(editorCreate) != 3 || e.callsTo(editorPut) != 0 {
+			t.Fatalf("edit: %+v, %v", last, err)
+		}
+		p := e.current(t, in.Slot, 1)
+		if p.MessageID != editorReplyID || p.ThreadRef != text(editorPost) || !p.PublishedAt.Equal(created.StartedAt.UTC()) {
+			t.Fatalf("changed confirmed address or publication time: %+v", p)
+		}
+		activity := e.business.Now()
+		e.business.Advance(time.Second)
+		got, err := e.svc.Session(ctx, e.req, v.ID)
+		if err != nil || len(got.ReplyOperations) != 1 || got.ReplyOperations[0].ID != last.ID ||
+			got.LastOperation == nil || got.LastOperation.Slot != "root" || got.KnownMessageCount != 2 {
+			t.Fatalf("session after edit: %+v, %v", got, err)
+		}
+		e.check(t, 1, 1, 2, activity)
+		e.replaceRoot(t, 1, "another")
+		for _, read := range []func() (Operation, error){
+			func() (Operation, error) { return e.svc.Operation(ctx, e.req, v.ID, op.ID) },
+			func() (Operation, error) { return e.svc.Run(ctx, e.req, v.ID, in, nil) },
+		} {
+			before, err := read()
+			if err != nil || before.ID != op.ID || before.State != "unknown" || before.ReplacementAvailable ||
+				before.RootGeneration != 1 || e.callsTo(editorCreate) != 3 {
+				t.Fatalf("former generation: %+v, %v", before, err)
+			}
+		}
+		e.assertUnknown(t, op.ID, in.Slot)
+	})
+}
+
+func TestIntegrationMessageTestReplyPermissionWait(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		ctx := t.Context()
+		e, v := runningEditor(t, server)
+		e.publishRoot(t, editorPost)
+		e.replyAnswers()
+		const permission = "alerts:read"
+		org, tokenID := e.svc.OrgID, e.req.Actor.TokenID
+		grant := func() {
+			e.write(t, `INSERT INTO api_token_permissions(org_id,api_token_id,permission) VALUES ($1,$2,$3)`, org, tokenID, permission)
+		}
+		grant()
+		e.req.Permissions = append(e.req.Permissions, permission)
+		in := replyOperation("protected", "resolved", "create", 1, 0)
+		render := func(ctx context.Context, destination string, info json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error) {
+			draft, source, err := e.replyDraft(in.Slot)(ctx, destination, info)
+			source.Required = append(source.Required, permission)
+			return draft, source, err
+		}
+		e.svc.Interactive = editorWait{e.path.TestPath, func() {
+			e.write(t, `DELETE FROM api_token_permissions WHERE org_id=$1 AND api_token_id=$2 AND permission=$3`, org, tokenID, permission)
+		}}
+		e.business.Advance(time.Second)
+		if got, err := e.svc.Run(ctx, e.req, v.ID, in, render); !errors.Is(err, messageprofiles.Denied(permission)) ||
+			got != (Operation{}) || e.writes() != 0 {
+			t.Fatalf("revoked permission: %+v, %v", got, err)
+		}
+		op, err := e.q.MessageTestOperationByKey(ctx, dbgen.MessageTestOperationByKeyParams{OrgID: org, SessionID: e.session.ID, OperationKey: in.Key})
+		if err != nil || op.State != "accepted" || op.StartedAt.Valid {
+			t.Fatalf("unexpected claim: %+v, %v", op, err)
+		}
+		e.check(t, 1, 1, 1, v.CreatedAt)
+		grant()
+		e.svc.Interactive = e.path.TestPath
+		if got, err := e.svc.Run(ctx, e.req, v.ID, in, render); err != nil || got.ID != op.PublicID || got.State != "succeeded" || e.writes() != 1 {
+			t.Fatalf("authorized continuation: %+v, %v", got, err)
+		}
+		e.check(t, 1, 1, 2, e.business.Now())
+	})
+}
+
+type discussionHold struct{ chat string }
+
+func (h *discussionHold) TelegramHold(_ context.Context, _ int64, chat string) (delivery.Outcome, error) {
+	h.chat = chat
+	return delivery.Outcome{Kind: delivery.OutcomeRetryAfter, Scope: delivery.ScopeDestination, RetryAfter: time.Minute, NotSent: true}, nil
+}
+
+func (*discussionHold) TelegramLimited(context.Context, int64, string, delivery.Outcome) (delivery.Outcome, error) {
+	return delivery.Outcome{}, errQuery
+}
+
+func TestIntegrationMessageTestReplyTelegram(t *testing.T) {
+	dbtest.ForEach(t, func(t *testing.T, server dbtest.Server) {
+		e := newEditorDB(t, server)
+		ctx, v := t.Context(), e.telegramRoot(t)
+		in := replyOperation("reply", "reminder", "create", 1, 0)
+		render := e.replyDraft(in.Slot)
+		if _, err := e.svc.Run(ctx, e.req, v.ID, in, render); !errors.Is(err, ErrThreadUnavailable) || e.callsTo("sendMessage -1001") != 1 {
+			t.Fatalf("without verified copy: %v", err)
+		}
+		e.write(t, `INSERT INTO telegram_post_copies
+			(org_id,connection_id,channel_chat_id,channel_message_id,discussion_chat_id,copy_message_id,learned_from,received_at)
+			VALUES ($1,$2,-1001,45,-1002,45,'automatic_forward',$3)`, e.svc.OrgID, e.session.ConnectionID, e.business.Now())
+		e.business.Advance(time.Second)
+		const chat = `getChat "@ops"`
+		e.svc.Interactive = editorWait{e.path.TestPath, func() {
+			e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1003}}`)
+		}}
+		if _, err := e.svc.Run(ctx, e.req, v.ID, in, render); !errors.Is(err, ErrChanged) || e.callsTo("sendMessage -1002") != 0 {
+			t.Fatalf("followed changed discussion: %v", err)
+		}
+		e.check(t, 1, 1, 1, v.CreatedAt)
+		e.svc.Interactive = e.path.TestPath
+		e.fake.answer(chat, `{"ok":true,"result":{"id":-1001,"type":"channel","title":"Ops","linked_chat_id":-1002}}`)
+		const child = `{"ok":true,"result":{"message_id":46,"message_thread_id":45,"chat":{"id":-1002}}}`
+		e.fake.answer("sendMessage -1002", child)
+		e.fake.answer("editMessageText -1002", child)
+		e.svc.ReplicaID = func() string { return "two" }
+		if got, err := e.svc.Run(ctx, e.req, v.ID, in, render); err != nil || got.State != "succeeded" ||
+			got.SlotRevision != 1 || e.callsTo("sendMessage -1002") != 1 {
+			t.Fatalf("original discussion: %+v, %v", got, err)
+		}
+		posted := e.business.Now()
+		e.business.Advance(time.Second)
+		hold := &discussionHold{}
+		e.svc.Holds = hold
+		if got, err := e.svc.Run(ctx, e.req, v.ID, replyOperation("hold", in.Slot, "update", 1, 1), render); err != nil ||
+			got.Reason != "rate_limited" || hold.chat != "-1002" || got.StartedAt != nil || e.callsTo("editMessageText -1002") != 0 {
+			t.Fatalf("discussion hold: %+v, %v, chat=%s", got, err, hold.chat)
+		}
+		e.check(t, 1, 1, 2, posted)
+		e.svc.Holds = nil
+		if got, err := e.svc.Run(ctx, e.req, v.ID, replyOperation("edit", in.Slot, "update", 1, 1), render); err != nil ||
+			got.State != "succeeded" || got.SlotRevision != 2 || e.callsTo("editMessageText -1002") != 1 || e.callsTo("sendMessage -1001") != 1 {
+			t.Fatalf("discussion edit: %+v, %v", got, err)
+		}
+		p := e.current(t, in.Slot, 1)
+		if p.MessageID != "46" || p.ThreadRef != text("45") || !p.InDiscussion || !p.PublishedAt.Equal(posted) {
+			t.Fatalf("wrong discussion post: %+v", p)
+		}
+		e.check(t, 1, 1, 2, e.business.Now())
 	})
 }

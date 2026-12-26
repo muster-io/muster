@@ -20,12 +20,15 @@ export interface MessageTestOperationInput {
   slot: MessageTestSlot;
   intent: MessageTestIntent;
   /**
-     * The expected generation from getMessageTestSession. Supply zero for the first publication.
+     * The expected generation from getMessageTestSession. Supply zero for the first root.
+     * A reply requires the current positive generation. Editing a root keeps its generation.
      * @minimum 0
      */
   root_generation: number;
   /**
-     * The expected root_revision for the root slot. Supply zero for an empty slot.
+     * The session's root_revision for root, or slot_revision from the matching entry in
+     * reply_operations for an event. Supply zero for an empty slot. Revision zero does not
+     * authorize a new create after an unknown publication.
      * @minimum 0
      */
   slot_revision: number;
@@ -33,6 +36,10 @@ export interface MessageTestOperationInput {
   replaces_operation_id?: PublicId;
   /** Required true for replace after accepting the risk that an earlier message may remain. */
   acknowledge_duplicate?: boolean;
-  /** The draft and source to render now. The channel and any explicit Destination must match this session. */
+  /**
+     * The draft and source to render now. The channel and any explicit Destination must
+     * match this session. A reply uses only the selected reply of an explicit preview
+     * with source and simulation.event. Never supply messenger IDs or Thread references.
+     */
   draft: MessageProfileDraft;
 }

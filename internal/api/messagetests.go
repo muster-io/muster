@@ -103,17 +103,41 @@ func (s *Server) editorDraftProblem(ctx context.Context, err error) error {
 	return &p
 }
 
-func (s *Server) editorRender(b *gen.MessageProfileDraft) messagetests.Render {
+// Only a selection from the explicit simulation can address a reply.
+func editorSelection(b *gen.MessageProfileDraft, slot string) error {
+	if slot == "root" {
+		return nil
+	}
+	if b.Source == nil {
+		return fieldProblem(http.StatusUnprocessableEntity, "/draft/source", fieldRequired, "Select the source for this reply.")
+	}
+	if b.Simulation == nil || b.Simulation.Event == nil {
+		return fieldProblem(http.StatusUnprocessableEntity, "/draft/simulation/event", fieldRequired, "Select the event for this reply.")
+	}
+	if string(*b.Simulation.Event) != slot {
+		return messagetests.ErrEventMismatch
+	}
+	return nil
+}
+
+func (s *Server) editorRender(b *gen.MessageProfileDraft, slot string) messagetests.Render {
 	return func(ctx context.Context, destination string, info json.RawMessage) (delivery.EditorRoot, messageprofiles.DraftAccess, error) {
-		d, err := s.renderProfileDraft(ctx, b, destination, true, info)
+		d, err := s.renderProfileDraft(ctx, b, destination, slot, info)
 		if err != nil {
 			return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, s.editorDraftProblem(ctx, err)
 		}
-		if !d.preview.Budget.Fits {
+		selected := &d.preview
+		if slot != "root" {
+			selected = d.preview.Reply
+			if selected == nil || selected.ThreadEvent == nil || selected.ThreadEvent.Kind != slot {
+				return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, messagetests.ErrEventMismatch
+			}
+		}
+		if !selected.Budget.Fits {
 			return delivery.EditorRoot{}, messageprofiles.DraftAccess{}, fieldProblem(http.StatusUnprocessableEntity,
 				"/draft", fieldInvalidFormat, "The required parts exceed the messenger limit.")
 		}
-		return delivery.EditorRoot{Message: d.preview.Message, Version: buildinfo.Version, PublicURL: s.publicURL}, d.access, nil
+		return delivery.EditorRoot{Message: selected.Message, Version: buildinfo.Version, PublicURL: s.publicURL}, d.access, nil
 	}
 }
 
@@ -124,6 +148,13 @@ func sessionView(v messagetests.Session) gen.MessageTestSession {
 	if v.LastOperation != nil {
 		op := operationView(*v.LastOperation)
 		out.LastOperation = &op
+	}
+	if len(v.ReplyOperations) != 0 {
+		replies := make([]gen.MessageTestOperation, len(v.ReplyOperations))
+		for i, reply := range v.ReplyOperations {
+			replies[i] = operationView(reply)
+		}
+		out.ReplyOperations = &replies
 	}
 	return out
 }
@@ -153,7 +184,7 @@ func (s *Server) CreateMessageTestSession(ctx context.Context, req gen.CreateMes
 		return nil, err
 	}
 	r.DestinationID, r.Confirmation = b.DestinationId, b.Confirmation
-	v, err := s.messageTests.Open(ctx, r, draftValue(b.AcknowledgeOrdinary), s.editorRender(&b.Draft))
+	v, err := s.messageTests.Open(ctx, r, draftValue(b.AcknowledgeOrdinary), s.editorRender(&b.Draft, "root"))
 	if err != nil {
 		return nil, err
 	}
@@ -186,8 +217,9 @@ func (s *Server) CreateMessageTestOperation(ctx context.Context, req gen.CreateM
 	if err != nil {
 		return nil, err
 	}
-	if b.Slot != "root" {
-		return nil, messagetests.ErrSlotConflict
+	slot := string(b.Slot)
+	if err := editorSelection(&b.Draft, slot); err != nil {
+		return nil, err
 	}
 	request, err := json.Marshal(b)
 	if err != nil {
@@ -197,10 +229,10 @@ func (s *Server) CreateMessageTestOperation(ctx context.Context, req gen.CreateM
 	if err != nil {
 		return nil, err
 	}
-	in := messagetests.Input{Key: b.OperationKey, Intent: string(b.Intent), Replaces: deref(b.ReplacesOperationId),
+	in := messagetests.Input{Key: b.OperationKey, Slot: slot, Intent: string(b.Intent), Replaces: deref(b.ReplacesOperationId),
 		Generation: b.RootGeneration, Revision: b.SlotRevision, Acknowledged: draftValue(b.AcknowledgeDuplicate),
 		RequestDigest: sha256.Sum256(request), ContentDigest: sha256.Sum256(content)}
-	v, err := s.messageTests.Run(ctx, r, req.SessionId, in, s.editorRender(&b.Draft))
+	v, err := s.messageTests.Run(ctx, r, req.SessionId, in, s.editorRender(&b.Draft, slot))
 	if err != nil {
 		return nil, err
 	}

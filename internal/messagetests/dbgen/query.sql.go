@@ -153,6 +153,97 @@ func (q *Queries) ActivateMessageTests(ctx context.Context, arg ActivateMessageT
 	return result.RowsAffected(), nil
 }
 
+const bindMessageTestDiscussionCopies = `-- name: BindMessageTestDiscussionCopies :execrows
+WITH parents AS MATERIALIZED (
+    SELECT p.org_id, p.session_id, p.root_generation, p.is_current, p.message_id, p.published_at,
+           s.connection_id, s.chat_id, s.discussion_chat_id
+    FROM message_test_posts p
+    JOIN message_test_sessions s ON s.org_id = p.org_id AND s.id = p.session_id
+    WHERE p.org_id = $1 AND p.session_id = $2 AND s.channel = 'telegram'
+      AND p.slot = 'root' AND p.removal_state = 'pending'
+      AND NOT EXISTS (
+          SELECT FROM message_test_posts d
+          WHERE d.org_id = p.org_id AND d.session_id = p.session_id
+            AND d.root_generation = p.root_generation AND d.slot = 'discussion_copy')
+)
+INSERT INTO message_test_posts (
+    org_id, session_id, root_generation, slot, revision, is_current,
+    in_discussion, message_id, thread_ref, published_at
+)
+SELECT p.org_id, p.session_id, p.root_generation, 'discussion_copy', 1, p.is_current,
+       true, c.copy_message_id::text, p.message_id, p.published_at
+FROM parents p
+JOIN telegram_post_copies c ON c.org_id = p.org_id AND c.connection_id = p.connection_id
+    AND c.channel_chat_id = p.chat_id::bigint AND c.channel_message_id = p.message_id::bigint
+    AND c.discussion_chat_id = p.discussion_chat_id::bigint
+WHERE c.org_id = $1 AND c.copy_message_id > 0
+ON CONFLICT DO NOTHING
+`
+
+type BindMessageTestDiscussionCopiesParams struct {
+	OrgID     int64
+	SessionID int64
+}
+
+// Learn only copies of confirmed publications. A copy may arrive before
+// the response or after a replacement. The latter stays non-current.
+// Materialize the Telegram parents before converting their numeric IDs.
+// The session lock serializes attachment with publication and retirement.
+func (q *Queries) BindMessageTestDiscussionCopies(ctx context.Context, arg BindMessageTestDiscussionCopiesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, bindMessageTestDiscussionCopies, arg.OrgID, arg.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const confirmMessageTestReply = `-- name: ConfirmMessageTestReply :execrows
+UPDATE message_test_sessions s
+SET last_activity_at = greatest(s.last_activity_at, $1::timestamptz)
+WHERE s.org_id = $2 AND s.id = $3 AND s.last_activity_at > $4::timestamptz
+  AND s.root_generation = $5::bigint AND $6::text NOT IN ('root', 'discussion_copy')
+  AND EXISTS (
+      SELECT FROM message_test_posts r
+      WHERE r.org_id = s.org_id AND r.session_id = s.id AND r.root_generation = s.root_generation
+        AND r.slot = 'root' AND r.is_current AND r.message_id = $7::text AND r.removal_state = 'pending')
+  AND coalesce((
+      SELECT p.revision FROM message_test_posts p
+      WHERE p.org_id = s.org_id AND p.session_id = s.id AND p.root_generation = s.root_generation
+        AND p.slot = $6 AND p.is_current
+  ), 0) = $8::bigint
+`
+
+type ConfirmMessageTestReplyParams struct {
+	Now                time.Time
+	OrgID              int64
+	SessionID          int64
+	IdleBefore         time.Time
+	ExpectedGeneration int64
+	Slot               string
+	RootMessageID      string
+	ExpectedRevision   int64
+}
+
+// A reply renews the session only in the generation it addressed. Leave
+// the root revision and its source alone. The operation holds the reply
+// source. The session lock covers this check and all post writes below.
+func (q *Queries) ConfirmMessageTestReply(ctx context.Context, arg ConfirmMessageTestReplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, confirmMessageTestReply,
+		arg.Now,
+		arg.OrgID,
+		arg.SessionID,
+		arg.IdleBefore,
+		arg.ExpectedGeneration,
+		arg.Slot,
+		arg.RootMessageID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const confirmMessageTestRoot = `-- name: ConfirmMessageTestRoot :one
 UPDATE message_test_sessions
 SET root_generation = root_generation + CASE WHEN $1::boolean THEN 1 ELSE 0 END,
@@ -218,7 +309,7 @@ func (q *Queries) ConfirmMessageTestRoot(ctx context.Context, arg ConfirmMessage
 const countMessageTestPosts = `-- name: CountMessageTestPosts :one
 SELECT count(*) FROM message_test_posts
 WHERE org_id = $1 AND session_id = $2
-  AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
+  AND slot <> 'discussion_copy' AND removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
 `
 
 type CountMessageTestPostsParams struct {
@@ -226,6 +317,8 @@ type CountMessageTestPostsParams struct {
 	SessionID int64
 }
 
+// An automatic copy is a separate address for cleanup, not a second
+// message sent by the editor.
 func (q *Queries) CountMessageTestPosts(ctx context.Context, arg CountMessageTestPostsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countMessageTestPosts, arg.OrgID, arg.SessionID)
 	var count int64
@@ -525,20 +618,27 @@ func (q *Queries) FinishMessageTestOperation(ctx context.Context, arg FinishMess
 
 const latestMessageTestOperation = `-- name: LatestMessageTestOperation :one
 SELECT id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
-WHERE org_id = $1 AND session_id = $2 AND slot = $3
+WHERE org_id = $1 AND session_id = $2 AND slot = $3 AND intent <> 'remove'
+  AND ($3::text = 'root' OR root_generation = $4)
 ORDER BY id DESC LIMIT 1
 `
 
 type LatestMessageTestOperationParams struct {
-	OrgID     int64
-	SessionID int64
-	Slot      string
+	OrgID          int64
+	SessionID      int64
+	Slot           string
+	RootGeneration int64
 }
 
 // The last attempt in a slot is the only one that can offer replacement.
 // Order by acceptance under the session lock, even at a frozen clock.
 func (q *Queries) LatestMessageTestOperation(ctx context.Context, arg LatestMessageTestOperationParams) (MessageTestOperation, error) {
-	row := q.db.QueryRow(ctx, latestMessageTestOperation, arg.OrgID, arg.SessionID, arg.Slot)
+	row := q.db.QueryRow(ctx, latestMessageTestOperation,
+		arg.OrgID,
+		arg.SessionID,
+		arg.Slot,
+		arg.RootGeneration,
+	)
 	var i MessageTestOperation
 	err := row.Scan(
 		&i.ID,
@@ -565,6 +665,109 @@ func (q *Queries) LatestMessageTestOperation(ctx context.Context, arg LatestMess
 		&i.Reason,
 	)
 	return i, err
+}
+
+const listMessageTestReplyOperations = `-- name: ListMessageTestReplyOperations :many
+SELECT DISTINCT ON (slot) id, org_id, session_id, public_id, operation_key, request_digest, content_digest, audit_context, source_access, intent, slot, root_generation, slot_revision, replaces_operation_id, post_id, state, accepted_at, started_at, started_by, claim_until, finished_at, reason FROM message_test_operations
+WHERE org_id = $1 AND session_id = $2 AND root_generation = $3
+  AND slot NOT IN ('root', 'discussion_copy') AND intent <> 'remove'
+ORDER BY slot, id DESC
+`
+
+type ListMessageTestReplyOperationsParams struct {
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+}
+
+// The last attempt carries the current revision even after a failed or
+// unknown send. Historical generations are visible only by operation ID.
+func (q *Queries) ListMessageTestReplyOperations(ctx context.Context, arg ListMessageTestReplyOperationsParams) ([]MessageTestOperation, error) {
+	rows, err := q.db.Query(ctx, listMessageTestReplyOperations, arg.OrgID, arg.SessionID, arg.RootGeneration)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MessageTestOperation{}
+	for rows.Next() {
+		var i MessageTestOperation
+		if err := rows.Scan(
+			&i.ID,
+			&i.OrgID,
+			&i.SessionID,
+			&i.PublicID,
+			&i.OperationKey,
+			&i.RequestDigest,
+			&i.ContentDigest,
+			&i.AuditContext,
+			&i.SourceAccess,
+			&i.Intent,
+			&i.Slot,
+			&i.RootGeneration,
+			&i.SlotRevision,
+			&i.ReplacesOperationID,
+			&i.PostID,
+			&i.State,
+			&i.AcceptedAt,
+			&i.StartedAt,
+			&i.StartedBy,
+			&i.ClaimUntil,
+			&i.FinishedAt,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMessageTestReplySources = `-- name: ListMessageTestReplySources :many
+SELECT DISTINCT ON (p.slot) o.source_access
+FROM message_test_posts p
+JOIN message_test_operations o
+  ON o.org_id = p.org_id AND o.session_id = p.session_id AND o.post_id = p.id
+WHERE p.org_id = $1 AND p.session_id = $2 AND p.root_generation = $3
+  AND p.is_current AND p.slot NOT IN ('root', 'discussion_copy') AND ($4::text = '' OR p.slot = $4)
+  AND o.slot = p.slot AND o.root_generation = p.root_generation AND o.state = 'succeeded' AND o.intent <> 'remove'
+ORDER BY p.slot, o.id DESC
+`
+
+type ListMessageTestReplySourcesParams struct {
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+	Slot           string
+}
+
+// A failed attempt can use a different source from the confirmed reply.
+// Recheck the current source too, for one slot or the entire session.
+func (q *Queries) ListMessageTestReplySources(ctx context.Context, arg ListMessageTestReplySourcesParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listMessageTestReplySources,
+		arg.OrgID,
+		arg.SessionID,
+		arg.RootGeneration,
+		arg.Slot,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var source_access []byte
+		if err := rows.Scan(&source_access); err != nil {
+			return nil, err
+		}
+		items = append(items, source_access)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockDevelopmentMessageTestGate = `-- name: LockDevelopmentMessageTestGate :one
@@ -877,20 +1080,28 @@ const messageTestSlotBusy = `-- name: MessageTestSlotBusy :one
 SELECT EXISTS (
     SELECT FROM message_test_operations
     WHERE org_id = $1 AND session_id = $2 AND state IN ('accepted', 'started')
-      AND ($3::text = 'root' OR slot IN ('root', $3) OR intent = 'remove')
+      AND ($3::text = 'root' OR slot IN ('root', $3) OR intent = 'remove'
+           OR ($4::boolean AND intent IN ('create', 'replace')))
 )::boolean
 `
 
 type MessageTestSlotBusyParams struct {
-	OrgID     int64
-	SessionID int64
-	Slot      string
+	OrgID        int64
+	SessionID    int64
+	Slot         string
+	BridgeCreate bool
 }
 
 // Root changes exclude work on any reply, including a reply already
-// claimed by another replica. Distinct event slots remain independent.
+// claimed by another replica. Only Bridge creations, including confirmed
+// replacements, share a mutable Thread reference across event slots.
 func (q *Queries) MessageTestSlotBusy(ctx context.Context, arg MessageTestSlotBusyParams) (bool, error) {
-	row := q.db.QueryRow(ctx, messageTestSlotBusy, arg.OrgID, arg.SessionID, arg.Slot)
+	row := q.db.QueryRow(ctx, messageTestSlotBusy,
+		arg.OrgID,
+		arg.SessionID,
+		arg.Slot,
+		arg.BridgeCreate,
+	)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -935,36 +1146,31 @@ func (q *Queries) PruneMessageTestSessions(ctx context.Context, arg PruneMessage
 	return result.RowsAffected(), nil
 }
 
-const recordMessageTestRoot = `-- name: RecordMessageTestRoot :one
-INSERT INTO message_test_posts (
-    org_id, session_id, root_generation, slot, revision, is_current,
-    in_discussion, message_id, thread_ref, published_at
-) VALUES (
-    $1, $2, $3, 'root', $4, true,
-    false, $5, $6, $7
-)
+const recordMessageTestEdit = `-- name: RecordMessageTestEdit :one
+UPDATE message_test_posts SET revision = revision + 1
+WHERE org_id = $1 AND session_id = $2 AND id = $3
+  AND slot = $4 AND is_current AND root_generation = $5 AND revision = $6
+  AND removal_state = 'pending'
 RETURNING id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at
 `
 
-type RecordMessageTestRootParams struct {
+type RecordMessageTestEditParams struct {
 	OrgID          int64
 	SessionID      int64
+	PostID         int64
+	Slot           string
 	RootGeneration int64
 	Revision       int64
-	MessageID      string
-	ThreadRef      pgtype.Text
-	PublishedAt    time.Time
 }
 
-func (q *Queries) RecordMessageTestRoot(ctx context.Context, arg RecordMessageTestRootParams) (MessageTestPost, error) {
-	row := q.db.QueryRow(ctx, recordMessageTestRoot,
+func (q *Queries) RecordMessageTestEdit(ctx context.Context, arg RecordMessageTestEditParams) (MessageTestPost, error) {
+	row := q.db.QueryRow(ctx, recordMessageTestEdit,
 		arg.OrgID,
 		arg.SessionID,
+		arg.PostID,
+		arg.Slot,
 		arg.RootGeneration,
 		arg.Revision,
-		arg.MessageID,
-		arg.ThreadRef,
-		arg.PublishedAt,
 	)
 	var i MessageTestPost
 	err := row.Scan(
@@ -985,29 +1191,40 @@ func (q *Queries) RecordMessageTestRoot(ctx context.Context, arg RecordMessageTe
 	return i, err
 }
 
-const recordMessageTestRootEdit = `-- name: RecordMessageTestRootEdit :one
-UPDATE message_test_posts SET revision = revision + 1
-WHERE org_id = $1 AND session_id = $2 AND id = $3
-  AND slot = 'root' AND is_current AND root_generation = $4 AND revision = $5
-  AND removal_state = 'pending'
+const recordMessageTestPost = `-- name: RecordMessageTestPost :one
+INSERT INTO message_test_posts (
+    org_id, session_id, root_generation, slot, revision, is_current,
+    in_discussion, message_id, thread_ref, published_at
+) VALUES (
+    $1, $2, $3, $4, $5, true,
+    $6, $7, $8, $9
+)
 RETURNING id, org_id, session_id, root_generation, slot, revision, is_current, in_discussion, message_id, thread_ref, published_at, removal_state, removal_checked_at
 `
 
-type RecordMessageTestRootEditParams struct {
+type RecordMessageTestPostParams struct {
 	OrgID          int64
 	SessionID      int64
-	PostID         int64
 	RootGeneration int64
+	Slot           string
 	Revision       int64
+	InDiscussion   bool
+	MessageID      string
+	ThreadRef      pgtype.Text
+	PublishedAt    time.Time
 }
 
-func (q *Queries) RecordMessageTestRootEdit(ctx context.Context, arg RecordMessageTestRootEditParams) (MessageTestPost, error) {
-	row := q.db.QueryRow(ctx, recordMessageTestRootEdit,
+func (q *Queries) RecordMessageTestPost(ctx context.Context, arg RecordMessageTestPostParams) (MessageTestPost, error) {
+	row := q.db.QueryRow(ctx, recordMessageTestPost,
 		arg.OrgID,
 		arg.SessionID,
-		arg.PostID,
 		arg.RootGeneration,
+		arg.Slot,
 		arg.Revision,
+		arg.InDiscussion,
+		arg.MessageID,
+		arg.ThreadRef,
+		arg.PublishedAt,
 	)
 	var i MessageTestPost
 	err := row.Scan(
@@ -1146,6 +1363,69 @@ type RetireMessageTestGenerationParams struct {
 // Preserve the exact earlier addresses for manual cleanup.
 func (q *Queries) RetireMessageTestGeneration(ctx context.Context, arg RetireMessageTestGenerationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, retireMessageTestGeneration, arg.OrgID, arg.SessionID, arg.RootGeneration)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const retireMessageTestReply = `-- name: RetireMessageTestReply :execrows
+UPDATE message_test_posts SET is_current = false
+WHERE org_id = $1 AND session_id = $2 AND root_generation = $3
+  AND slot = $4 AND slot NOT IN ('root', 'discussion_copy')
+  AND is_current AND revision = $5 AND removal_state = 'pending'
+`
+
+type RetireMessageTestReplyParams struct {
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+	Slot           string
+	Revision       int64
+}
+
+// A confirmed new reply retires only its own previous address.
+func (q *Queries) RetireMessageTestReply(ctx context.Context, arg RetireMessageTestReplyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retireMessageTestReply,
+		arg.OrgID,
+		arg.SessionID,
+		arg.RootGeneration,
+		arg.Slot,
+		arg.Revision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setMessageTestThreadRef = `-- name: SetMessageTestThreadRef :execrows
+UPDATE message_test_posts SET thread_ref = $1::text
+WHERE org_id = $2 AND session_id = $3 AND root_generation = $4
+  AND slot = 'root' AND is_current AND message_id = $5::text AND removal_state = 'pending'
+  AND thread_ref IS NOT DISTINCT FROM $6::text AND $1 <> ''
+`
+
+type SetMessageTestThreadRefParams struct {
+	NextRef        string
+	OrgID          int64
+	SessionID      int64
+	RootGeneration int64
+	RootMessageID  string
+	PreviousRef    pgtype.Text
+}
+
+// Only a confirmed Bridge creation advances the reference for subsequent
+// replies. Editing uses the reference stored on the reply itself.
+func (q *Queries) SetMessageTestThreadRef(ctx context.Context, arg SetMessageTestThreadRefParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setMessageTestThreadRef,
+		arg.NextRef,
+		arg.OrgID,
+		arg.SessionID,
+		arg.RootGeneration,
+		arg.RootMessageID,
+		arg.PreviousRef,
+	)
 	if err != nil {
 		return 0, err
 	}

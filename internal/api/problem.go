@@ -546,6 +546,12 @@ func (s *Server) problemFor(ctx context.Context, operation string, err error) *P
 		return problem(http.StatusNotFound, typeNotFound, "", "No such active Editor test session or operation.")
 	case errors.Is(err, messagetests.ErrKeyConflict):
 		return problem(http.StatusConflict, typeConflict, "message_test_key_conflict", "Use a new operation key for a different request.")
+	case errors.Is(err, messagetests.ErrEventMismatch):
+		return fieldProblem(http.StatusUnprocessableEntity, "/draft/simulation/event", fieldInvalidFormat, "Select the event of the requested reply slot.")
+	case errors.Is(err, messagetests.ErrRootRequired):
+		return problem(http.StatusConflict, typeConflict, "message_test_root_required", "Publish a test Root message before sending a reply.")
+	case errors.Is(err, messagetests.ErrThreadUnavailable):
+		return problem(http.StatusConflict, typeConflict, "message_test_thread_unavailable", "The discussion copy of this test Root message is unavailable.")
 	case errors.Is(err, messagetests.ErrSlotConflict):
 		return problem(http.StatusConflict, typeConflict, "message_test_slot_conflict", "Read the current slot and operation before continuing.")
 	case errors.Is(err, messagetests.ErrConfirmation):
