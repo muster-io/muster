@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/muster-io/muster/internal/delivery"
 	"github.com/muster-io/muster/internal/messages"
@@ -16,9 +17,10 @@ import (
 
 // Editor keeps the checked bot and the shared chat limits of its Connection.
 type Editor struct {
-	Client       *Client
-	ConnectionID int64
-	Holds        ChatHolds
+	Client        *Client
+	ConnectionID  int64
+	Holds         ChatHolds
+	CanDeleteCopy bool
 }
 
 // PublishEditorRoot posts in the checked channel, never in its discussion.
@@ -120,4 +122,46 @@ func (e Editor) writeEditor(ctx context.Context, id, thread int64, in delivery.E
 // Never wait on the database between committing started and dispatch.
 func (e Editor) CheckHold(ctx context.Context, chat string) *delivery.Outcome {
 	return heldChat(ctx, e.Holds, e.ConnectionID, chat)
+}
+
+// RemoveEditorMessage deletes from one chat only. An automatic copy
+// belongs to the discussion and requires its separate moderation right.
+func (e Editor) RemoveEditorMessage(ctx context.Context, in delivery.EditorRemoval) delivery.Outcome {
+	chat, id := in.ChatID, editorID(in.MessageID)
+	if editorID(chat) >= 0 || id <= 0 {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	if in.ParentID != "" {
+		chat = in.DiscussionChatID
+		if editorID(chat) >= 0 || chat == in.ChatID || editorID(in.ParentID) <= 0 || editorID(in.ThreadRef) <= 0 ||
+			in.DiscussionCopy && (!e.CanDeleteCopy || in.ThreadRef != in.ParentID) ||
+			!in.DiscussionCopy && in.MessageID == in.ThreadRef {
+			return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+		}
+	}
+	var removed bool
+	r := e.Client.call(requestlog.WithEditor(ctx), clientKey{class: outbound.ClassInteractive}, http.MethodPost,
+		"deleteMessage", map[string]int64{"chat_id": editorID(chat), "message_id": id}, &removed)
+	if r.OK() {
+		if !removed || r.Status != http.StatusOK {
+			return delivery.Outcome{Kind: delivery.OutcomeUnknown, Status: r.Status}
+		}
+		return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: in.MessageID, Status: r.Status}
+	}
+	o := r.Outcome
+	if o.Kind == delivery.OutcomeRetryAfter {
+		o.Scope = delivery.ScopeDestination
+		if e.Holds != nil {
+			return recordChatHold(ctx, e.Holds, e.ConnectionID, chat, o)
+		}
+	}
+	if r.Status == http.StatusBadRequest && r.Code == http.StatusBadRequest {
+		switch strings.ToLower(r.Description) {
+		case "bad request: message to delete not found":
+			o.Kind = delivery.OutcomeGone
+		case "bad request: message can't be deleted":
+			o.Kind = delivery.OutcomeFatal
+		}
+	}
+	return o
 }

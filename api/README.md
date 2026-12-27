@@ -408,8 +408,9 @@ or current rights. Never infer a message ID after an uncertain result.
 
 `GET /me` and `PUT /me` expose `message_tests_ready` separately from `message_profiles_ready`.
 Keep session actions disabled when the field is absent or false, or the server returns 501.
-Before activation the isolated development environment can exercise session operations against its
-local fakes. An ordinary installation returns 501.
+A session operation returns 501 until the installation has activated all editor operations.
+This applies in development too. The previous release can still update Destinations during the
+transition. If an incompatible replica returns, the server closes session access again.
 
 ### Editor test sessions
 
@@ -506,6 +507,61 @@ The Audit log records each operation and outcome without sample content. Expiry 
 started operation as `unknown` even if the editor never reads it again. Editor tests never change
 Broken or run Alert Group commands, page people or send live Mentions. The existing Destination tests
 below and their effects on Broken stay independent.
+
+### Manual cleanup of editor test messages
+
+Opening or reading a session returns an opaque `cleanup_revision`, even before the first send.
+It covers all confirmed addresses and their slot revisions in that session, including earlier
+generations, replaced posts and verified Telegram discussion copies. A send with no confirmed
+message ID adds no address. The revision grants no access.
+
+Only after an explicit choice, send `POST /message-test-sessions/{session_id}/cleanup` with
+the original `editor_id`, a new `operation_key` and the session's `cleanup_revision` unchanged.
+Never supply a messenger address.
+
+```json
+{"editor_id":"tab_1","operation_key":"cleanup_1","cleanup_revision":"f4m2W11oDLMJw0gWEfpW8i5FtLCnIfmSWtGjUl6tCKg"}
+```
+
+Use the active owner's current credential with all permissions for the target and affected sources.
+An editor or owner mismatch and expiry return 404. A changed binding, conflicting key or competing
+write returns 409. A stale source revision returns 412. If the response was lost, read the session.
+Its `cleanup` field appears after the first accepted removal attempt.
+
+For a new request the server checks the revision under the session lock. A change to the address
+set or a slot revision returns `409 message_test_slot_conflict` before acceptance. This also protects
+a request that found no work and recorded no key. Replaying that request after the first publication
+or after a Telegram copy arrives cannot delete anything. Read the session again and let the user
+review the updated selection before using a fresh key.
+
+For an accepted key, repeat the exact original request, including its original `cleanup_revision`.
+It can resume an accepted attempt or report progress. It cannot repeat a started call or select
+more addresses. Changing the revision under that key returns `409 message_test_key_conflict`.
+
+Read `items` by `root_generation`, `slot`, `slot_revision` and `discussion_copy`. The server
+tries earlier and current replies before their parents. Each Telegram publication and verified
+discussion copy has its own entry even when local IDs coincide. The copy needs separate deletion
+rights in the group. A live Mattermost root stays in place because deleting it can remove other
+people's replies. Individual replies by the bot can still be removed. Cleanup never selects live
+messages or posts of an ordinary Destination test.
+
+| State | Interpretation |
+|---|---|
+| `pending` | No attempt yet. The server can keep a parent to protect an unresolved child. |
+| `accepted`, `started` | An operation is in progress. Check the session again. |
+| `removed` | The messenger confirmed removal. |
+| `absent` | The message was already gone. |
+| `removed_or_absent` | Bridge v1 returned 204. It does not say which happened. |
+| `unsupported`, `inaccessible` | The channel, age limit or current access prevented removal. |
+| `retryable` | A temporary failure left work for another manual request. |
+| `unknown` | The call may have succeeded. Do not claim the message was removed. |
+
+`remaining_count` includes every unfinished known address, including copies. `unlocated_count`
+counts uncertain sends without an address separately. No request can delete those by guessing.
+A fresh cleanup skips all three completed states. Only a newly confirmed `removed` outcome renews
+activity. Neither `absent` nor `removed_or_absent` confirms a new removal. Neither renews activity.
+A session's send and edit history keeps its original revisions. Check cleanup status before offering
+to use a previous binding. There is no background cleanup, including after four idle hours.
 
 ### Send a draft to a Destination
 

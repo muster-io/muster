@@ -33,6 +33,7 @@ type Editor interface {
 	UpdateEditorRoot(context.Context, string, Message) error
 	PublishEditorReply(context.Context, Message) error
 	UpdateEditorReply(context.Context, string, Message) error
+	RemoveEditorMessage(context.Context, Message) error
 }
 
 type editorClient struct{}
@@ -42,6 +43,8 @@ func (editorClient) UpdateEditorRoot(context.Context, string, Message) error { r
 
 func (editorClient) PublishEditorReply(context.Context, Message) error        { return nil }
 func (editorClient) UpdateEditorReply(context.Context, string, Message) error { return nil }
+
+func (editorClient) RemoveEditorMessage(context.Context, Message) error { return nil }
 
 func bypass(ctx context.Context, e Editor, c editorClient, msg Message) {
 	_ = e.PublishEditorRoot(ctx, msg)     // want: 3
@@ -56,4 +59,10 @@ func bypass(ctx context.Context, e Editor, c editorClient, msg Message) {
 	update := c.UpdateEditorReply          // want: 3
 	_ = reply(ctx, msg)
 	_ = update(ctx, "2", msg)
+	_ = e.RemoveEditorMessage(ctx, msg) // want: 3
+	_ = c.RemoveEditorMessage(ctx, msg) // want: 3
+	remove := c.RemoveEditorMessage     // want: 3
+	other := e.RemoveEditorMessage      // want: 3
+	_ = remove(ctx, msg)
+	_ = other(ctx, msg)
 }

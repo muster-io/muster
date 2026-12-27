@@ -101,13 +101,14 @@ type Chat struct {
 // is_anonymous for an admin. With ErrorCode set getChatMember answers that error with Description instead, a failure
 // the scripted faults cannot aim at one person.
 type Member struct {
-	Status          string `json:"status"`
-	CanPostMessages bool   `json:"can_post_messages,omitempty"`
-	CanEditMessages bool   `json:"can_edit_messages,omitempty"`
-	IsMember        *bool  `json:"is_member,omitempty"`
-	IsAnonymous     bool   `json:"is_anonymous,omitempty"`
-	ErrorCode       int    `json:"error_code,omitempty"`
-	Description     string `json:"description,omitempty"`
+	Status            string `json:"status"`
+	CanPostMessages   bool   `json:"can_post_messages,omitempty"`
+	CanEditMessages   bool   `json:"can_edit_messages,omitempty"`
+	CanDeleteMessages bool   `json:"can_delete_messages,omitempty"`
+	IsMember          *bool  `json:"is_member,omitempty"`
+	IsAnonymous       bool   `json:"is_anonymous,omitempty"`
+	ErrorCode         int    `json:"error_code,omitempty"`
+	Description       string `json:"description,omitempty"`
 }
 
 // Message is a message of a chat, as GET /_fake/messages lists it: one the bot sent, the automatic copy of a channel
@@ -390,7 +391,7 @@ func (f *Fake) putChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // putMember sets a membership, which getChatMember answers at once: {"status", "can_post_messages",
-// "can_edit_messages", "is_member", "is_anonymous"}, or {"error_code", "description"} for an error to answer instead.
+// "can_edit_messages", "can_delete_messages", "is_member", "is_anonymous"}, or {"error_code", "description"} for an error to answer instead.
 func (f *Fake) putMember(w http.ResponseWriter, r *http.Request) {
 	var m Member
 	if err := decodeControl(w, r, &m); err != nil {
@@ -488,7 +489,7 @@ func (f *Fake) getChatMember(w http.ResponseWriter, p params, caller int64) {
 		u = User{ID: b.ID, IsBot: true, FirstName: b.FirstName, Username: b.Username}
 	}
 	if m.Status != StatusAdministrator {
-		m.CanPostMessages, m.CanEditMessages = false, false
+		m.CanPostMessages, m.CanEditMessages, m.CanDeleteMessages = false, false, false
 	}
 	if m.Status != StatusRestricted {
 		m.IsMember = nil
@@ -954,4 +955,32 @@ func (f *Fake) putPerson(w http.ResponseWriter, r *http.Request) {
 	c.members[id][p.Bot] = Member{Status: status}
 	c.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// remove checks the bot's current membership and the message in the same
+// chat. A discussion copy requires permission to delete others' messages.
+func (c *chats) remove(token string, p params) func(http.ResponseWriter) {
+	bot := botOf(token).ID
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch, ok := c.resolve(chatParam(p))
+	if !ok || ch.Type != TypeChannel && ch.Type != TypeSupergroup {
+		return failed(http.StatusBadRequest, DescriptionChatNotFound)
+	}
+	member := c.member(ch.ID, bot)
+	if member.Status != StatusCreator && (member.Status != StatusAdministrator || ch.Type == TypeChannel && !member.CanPostMessages) {
+		return failed(http.StatusForbidden, DescriptionNeedAdmin)
+	}
+	id, _, err := p.int("message_id")
+	m := c.find(ch.ID, id)
+	if err != nil || m == nil {
+		return failed(http.StatusBadRequest, "Bad Request: message to delete not found")
+	}
+	if m.token != token || c.now().Sub(time.Unix(m.Date, 0)) >= 48*time.Hour ||
+		m.IsAutomaticForward && member.Status != StatusCreator && !member.CanDeleteMessages ||
+		!m.IsAutomaticForward && (m.From == nil || m.From.ID != bot) {
+		return failed(http.StatusBadRequest, "Bad Request: message can't be deleted")
+	}
+	c.messages[ch.ID] = slices.DeleteFunc(c.messages[ch.ID], func(post *Message) bool { return post == m })
+	return func(w http.ResponseWriter) { writeOK(w, true) }
 }

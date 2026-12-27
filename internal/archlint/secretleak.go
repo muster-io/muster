@@ -7664,7 +7664,8 @@ func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		read := r.Method == http.MethodGet && (r.URL.Path == "/api/v4/posts/"+postID || r.URL.Path == "/api/v4/posts/"+replyID)
-		if !read && !bytes.Contains(body, []byte(strings.TrimSuffix(secrets[1], secretSuffix))) {
+		remove := r.Method == http.MethodDelete || r.URL.Path == "/chat.delete" || strings.HasSuffix(r.URL.Path, "/deleteMessage")
+		if !read && !remove && !bytes.Contains(body, []byte(strings.TrimSuffix(secrets[1], secretSuffix))) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -7679,6 +7680,13 @@ func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer
 		}
 		answer := map[string]any{"echo": echo}
 		switch {
+		case remove && r.URL.Path == "/v1/messages/reply":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case remove && r.URL.Path == "/api/v4/posts/"+replyID:
+			answer["status"] = "OK"
+		case strings.HasSuffix(r.URL.Path, "/deleteMessage"):
+			answer["ok"], answer["result"] = true, true
 		case strings.HasPrefix(r.URL.Path, "/api/v4/posts"):
 			answer["id"], answer["user_id"], answer["channel_id"] = postID, "bot", "ops"
 			answer["message"] = echo
@@ -7760,6 +7768,9 @@ func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer
 		return nil
 	}
 	be := bridge.Editor{Client: br}
+	if err := json.Unmarshal([]byte(`{"delete":{"max_age_seconds":null}}`), &be.Info.Capabilities); err != nil {
+		return errors.Join(&probeIncomplete{"editor Bridge capability"}, err)
+	}
 	be.Info.Capabilities.EditThreadReplies = new(true)
 	for _, channel := range []struct {
 		editor                              delivery.Editor
@@ -7791,6 +7802,11 @@ func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer
 					return err
 				}
 			}
+			address := delivery.EditorRemoval{ChatID: channel.chat, BotID: in.BotID, MessageID: channel.reply,
+				ParentID: channel.id, ThreadRef: channel.thread, DiscussionChatID: channel.discussion}
+			if err := check(delivery.RemoveEditorMessageOp(channel.editor, address), channel.reply, ""); err != nil {
+				return err
+			}
 		}
 	}
 	for _, fail := range []bool{false, true} {
@@ -7809,7 +7825,7 @@ func probeMessageTestEditor(ctx context.Context, secrets []string, log io.Writer
 		}
 	}
 	texts := records.texts()
-	if requests.Load() != 36 || len(texts) != 36 {
+	if requests.Load() != 44 || len(texts) != 44 {
 		return &probeIncomplete{"editor HTTP requests and records"}
 	}
 	for _, record := range texts {

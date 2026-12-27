@@ -93,3 +93,23 @@ func (e Editor) edit(ctx context.Context, id, parent, thread string, wire any) d
 	}
 	return delivery.Outcome{Kind: delivery.OutcomeOK, Status: res.Status, MessageID: id, ThreadRef: thread}
 }
+
+// RemoveEditorMessage uses only the confirmed bot-scoped ID. The v1
+// protocol returns 204 for both removal and an already absent message.
+func (e Editor) RemoveEditorMessage(ctx context.Context, in delivery.EditorRemoval) delivery.Outcome {
+	if e.Info.Capabilities.Delete == nil || !validID(in.MessageID) || !e.Client.editorAddress(in.MessageID) ||
+		!validID(in.ChatID) || !e.Client.editorAddress(in.ChatID) || in.DiscussionChatID != "" ||
+		in.ParentID != "" && (!validID(in.ParentID) || !e.Client.editorAddress(in.ParentID) ||
+			!validID(in.ThreadRef) || !e.Client.editorAddress(in.ThreadRef) || in.ParentID == in.MessageID) {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	ctx = requestlog.WithEditor(ctx, in.MessageID, Segment(in.MessageID), in.ParentID, in.ThreadRef)
+	r := e.Client.DeleteMessage(ctx, outbound.ClassInteractive, in.MessageID)
+	if r.Classification.Class == ClassGone || r.OK() && r.Status != http.StatusNoContent {
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Status: r.Status}
+	}
+	if !r.OK() {
+		return r.Outcome()
+	}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: in.MessageID, Status: r.Status}
+}

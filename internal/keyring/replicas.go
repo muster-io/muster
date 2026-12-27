@@ -24,8 +24,8 @@ const (
 	// during backfill and the transaction-local writer after activation.
 	MessageProfilePhase = 2
 
-	// MessageTestPhase is reserved for replicas supporting every Editor
-	// test session operation. Until then all registration paths advertise 2.
+	// MessageTestPhase adds every Editor test session operation to
+	// MessageProfilePhase. The transaction-local writer remains 2.
 	MessageTestPhase = 3
 
 	// KeyRecordRefresh is replica.key_record_refresh: how often a replica refreshes its record.
@@ -135,7 +135,7 @@ func (r *Recorder) record(ctx context.Context, now time.Time) error {
 		Version:     r.version,
 		KeyIds:      r.keyring.KeyIDs(),
 		StartedAt:   started,
-		RefreshedAt: now, MessageProfilePhase: MessageProfilePhase,
+		RefreshedAt: now, MessageProfilePhase: MessageTestPhase,
 	})
 	if err != nil {
 		return fmt.Errorf("record the keys of replica %s: %w", r.id, err)

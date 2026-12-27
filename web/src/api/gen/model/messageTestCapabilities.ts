@@ -13,8 +13,17 @@ export interface MessageTestCapabilities {
   reply: boolean;
   edit_root: boolean;
   edit_reply: boolean;
+  /**
+     * False for Mattermost because deletion can also affect other people's replies.
+     * A Telegram discussion copy needs separate rights in the linked group.
+     */
   delete_root: boolean;
   delete_reply: boolean;
+  /**
+     * Telegram only. The bot may delete the automatic copy in the linked group.
+     * Cleanup also requires a verified association with the original channel post.
+     */
+  delete_discussion_copy?: boolean;
   /**
      * Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
      * @minimum 0

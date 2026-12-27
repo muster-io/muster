@@ -63,10 +63,11 @@ func TestMarkTestDestinations(t *testing.T) {
 	r := h.Replicas[0]
 	c, ids := newCompact(t, h, r)
 	m := markSaves{t: t, api: c.api}
+	waitForEditor(c)
 	admin := newAgentSignedIn(t, r)
 	me := admin.json(http.MethodGet, "/api/v1/me", "", http.StatusOK)
-	if me["message_profiles_ready"] != true || me["message_tests_ready"] != false {
-		t.Fatal("the profile and editor gates must be independent")
+	if me["message_profiles_ready"] != true || me["message_tests_ready"] != true {
+		t.Fatal("the fresh installation did not activate both gates")
 	}
 	p := &layoutPreview{compact: c, h: h}
 	sends := p.sends()
@@ -100,7 +101,7 @@ func TestMarkTestDestinations(t *testing.T) {
 			t.Fatalf("%s: ordinary warning does not identify the saved target", tc.channel)
 		}
 		caps := target["capabilities"].(map[string]any)
-		if caps["publish"] != true || caps["reply"] != true || caps["edit_root"] != true || caps["delete_root"] != true ||
+		if caps["publish"] != true || caps["reply"] != true || caps["edit_root"] != true || caps["delete_root"] != (tc.channel != "mattermost") ||
 			caps["delete_reply"] != true || caps["edit_reply"] != (tc.channel != "bridge") {
 			t.Fatalf("%s: capabilities %v", tc.channel, caps)
 		}
@@ -172,7 +173,8 @@ func TestMarkTestDestinations(t *testing.T) {
 		h.count(t, `SELECT count(*) FROM message_test_sessions`) != 0 ||
 		h.count(t, `SELECT count(*) FROM message_test_operations`) != 0 ||
 		h.count(t, `SELECT count(*) FROM message_test_posts`) != 0 ||
-		h.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active' AND NOT editor_ready`) != 1 {
+		h.count(t, `SELECT count(*) FROM replicas WHERE message_profile_phase=3`) != int64(len(h.Replicas)) ||
+		h.count(t, `SELECT count(*) FROM message_profile_upgrade WHERE phase='active' AND editor_ready`) != 1 {
 		t.Fatal("target checks changed delivery, counters or editor availability")
 	}
 	t.Logf("interactive reads increased, messenger writes=%d deliveries=0 editor operations=0", p.sends()-sends)

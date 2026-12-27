@@ -469,11 +469,12 @@ func TestInteractiveNotify(t *testing.T) {
 }
 
 type recordingEditor struct {
-	published, updated int
-	id                 string
-	root               delivery.EditorRoot
-	reply              delivery.EditorReply
-	answer             delivery.Outcome
+	published, updated, removed int
+	removal                     delivery.EditorRemoval
+	id                          string
+	root                        delivery.EditorRoot
+	reply                       delivery.EditorReply
+	answer                      delivery.Outcome
 }
 
 func (r *recordingEditor) PublishEditorRoot(_ context.Context, root delivery.EditorRoot) delivery.Outcome {
@@ -497,6 +498,12 @@ func (r *recordingEditor) PublishEditorReply(_ context.Context, reply delivery.E
 func (r *recordingEditor) UpdateEditorReply(_ context.Context, id string, reply delivery.EditorReply) delivery.Outcome {
 	r.updated++
 	r.reply, r.id = reply, id
+	return r.answer
+}
+
+func (r *recordingEditor) RemoveEditorMessage(_ context.Context, address delivery.EditorRemoval) delivery.Outcome {
+	r.removed++
+	r.removal = address
 	return r.answer
 }
 
@@ -699,5 +706,55 @@ func TestInteractiveEditorReplyRefusals(t *testing.T) {
 	var limited *delivery.LimitedError
 	if !errors.As(err, &limited) || r.published+r.updated != 0 {
 		t.Fatalf("unexpected calls after refusal or hold: %v, %+v", err, r)
+	}
+}
+
+func TestInteractiveEditorRemoval(t *testing.T) {
+	root := delivery.EditorRemoval{ChatID: "channel", BotID: "bot", MessageID: "1"}
+	reply := root
+	reply.ParentID, reply.ThreadRef = "2", "thread"
+	copyAddress := root
+	copyAddress.ParentID, copyAddress.ThreadRef, copyAddress.DiscussionChatID, copyAddress.DiscussionCopy = "1", "1", "group", true
+	comment := copyAddress
+	comment.ThreadRef, comment.DiscussionCopy = "2", false
+	for _, a := range []delivery.EditorRemoval{root, reply, copyAddress, comment} {
+		e := newEnv(t)
+		e.breakDest(destMM, "offline")
+		before := *e.db.dests[destMM]
+		subject := delivery.Subject{Destination: &delivery.Destination{ID: destMM, Type: delivery.TypeMattermost}}
+		r := &recordingEditor{answer: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: a.MessageID,
+			Error: "private", ThreadRef: "private", MessageURL: "private"}}
+		got, err := e.interactive().Do(t.Context(), subject, delivery.RemoveEditorMessageOp(r, a))
+		if err != nil || got.Kind != delivery.OutcomeOK || got.MessageID != a.MessageID ||
+			got.Error != "" || got.ThreadRef != "" || got.MessageURL != "" ||
+			r.removal != a || r.removed != 1 || r.published+r.updated != 0 || e.db.calls["TakeTokens"] != 1 ||
+			!reflect.DeepEqual(before, *e.db.dests[destMM]) || len(e.db.deliveries)+len(e.db.replies)+len(e.db.events) != 0 {
+			t.Fatalf("removing %+v: %+v, %v, calls %+v", a, got, err, r)
+		}
+	}
+	r := &recordingEditor{answer: delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: "different"}}
+	path, subject := new(delivery.Interactive), delivery.Subject{NoLimiter: true}
+	for _, a := range []delivery.EditorRemoval{
+		{}, {ChatID: "chat", MessageID: "1"}, {ChatID: "chat", BotID: "bot"},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ThreadRef: "2"},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "2"},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "1", ThreadRef: "thread"},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "2", ThreadRef: "2", DiscussionCopy: true},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "2", ThreadRef: "3", DiscussionChatID: "group", DiscussionCopy: true},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "2", ThreadRef: "1", DiscussionChatID: "group"},
+		{ChatID: "chat", BotID: "bot", MessageID: "1", ParentID: "2", ThreadRef: "3", DiscussionChatID: "chat"},
+	} {
+		out, err := path.Do(t.Context(), subject, delivery.RemoveEditorMessageOp(r, a))
+		if err != nil || out.Kind != delivery.OutcomeFatal || !out.NotSent || r.removed != 0 {
+			t.Fatalf("invalid removal %+v: %+v, %v", a, out, err)
+		}
+	}
+	op := delivery.RemoveEditorMessageOp(r, root)
+	guard := delivery.ProfileTest{Check: func(context.Context) error { return errBoom }}
+	if _, err := guard.Guard(path).Do(t.Context(), subject, op); !errors.Is(err, errBoom) || r.removed != 0 {
+		t.Fatalf("guard: %v, calls %d", err, r.removed)
+	}
+	if got, err := path.Do(t.Context(), subject, op); err != nil || got.Kind != delivery.OutcomeUnknown || got.MessageID != "" || r.removed != 1 {
+		t.Fatalf("wrong confirmation: %+v, %v", got, err)
 	}
 }

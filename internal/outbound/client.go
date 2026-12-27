@@ -357,10 +357,24 @@ func (e *Error) Unwrap() error { return e.cause }
 
 type singleAttempt struct{}
 
-// WithSingleAttempt marks a write with a non-empty body which must never be replayed.
+// WithSingleAttempt marks a write which must never be replayed.
+// A bodyless DELETE is safe only without a key that makes net/http
+// consider the request replayable on a reused connection.
 // The mask replaces the usual per-request mask on this call only.
 func WithSingleAttempt(ctx context.Context, mask func(*Record)) context.Context {
 	return context.WithValue(ctx, singleAttempt{}, mask)
+}
+
+func singleAttemptAllowed(req Request) bool {
+	if req.Method != http.MethodDelete {
+		return len(req.Body) > 0
+	}
+	for key := range req.Header {
+		if strings.EqualFold(key, "Idempotency-Key") || strings.EqualFold(key, "X-Idempotency-Key") {
+			return false
+		}
+	}
+	return len(req.Body) == 0
 }
 
 // Do sends req and makes further attempts as the client's class allows. The returned error is an *Error whenever the
@@ -369,8 +383,8 @@ func WithSingleAttempt(ctx context.Context, mask func(*Record)) context.Context 
 func (c *Client) Do(ctx context.Context, req Request) (Result, error) {
 	mask, once := ctx.Value(singleAttempt{}).(func(*Record))
 	if once {
-		if len(req.Body) == 0 {
-			return Result{Outcome: OutcomeFatal}, &Error{Outcome: OutcomeFatal, msg: "single attempt requires a body"}
+		if !singleAttemptAllowed(req) {
+			return Result{Outcome: OutcomeFatal}, &Error{Outcome: OutcomeFatal, msg: "invalid single-attempt request"}
 		}
 		if mask != nil {
 			req.MaskRecord = mask

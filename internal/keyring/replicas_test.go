@@ -172,7 +172,7 @@ func TestIntegrationReplicaRecords(t *testing.T) {
 // registrations. Recovery after a record is lost must advertise support again.
 func TestIntegrationProfileRegistration(t *testing.T) {
 	if MessageProfilePhase != 2 || MessageTestPhase != 3 {
-		t.Fatal("only profile support may be advertised before all editor operations are available")
+		t.Fatal("profile and editor support must remain distinct")
 	}
 	dbtest.ForEach(t, func(t *testing.T, s dbtest.Server) {
 		ctx := t.Context()
@@ -200,12 +200,13 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 		if err := r.Start(ctx); err != nil {
 			t.Fatal(err)
 		}
+		legacyAt := realClock.Now()
 		checkHistory := func() {
 			t.Helper()
 			var last time.Time
 			err := d.Pool.QueryRow(ctx, `SELECT editor_legacy_at FROM message_profile_drain
 				WHERE registered AND EXISTS (SELECT FROM message_profile_upgrade WHERE NOT editor_ready AND phase='backfill')`).Scan(&last)
-			if err != nil || !last.Equal(realClock.Now()) {
+			if err != nil || !last.Equal(legacyAt) {
 				t.Fatalf("last registration without editor support = %v, %v", last, err)
 			}
 		}
@@ -214,7 +215,7 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 			checkHistory()
 			rows, err := LiveReplicas(ctx, store, realClock.Now())
 			if err != nil || len(rows) != 2 || rows[0].Version != rows[1].Version || rows[0].MessageProfilePhase != 0 ||
-				rows[1].MessageProfilePhase != MessageProfilePhase || !rows[1].RefreshedAt.Equal(realClock.Now()) {
+				rows[1].MessageProfilePhase != MessageTestPhase || !rows[1].RefreshedAt.Equal(realClock.Now()) {
 				t.Fatalf("live %+v, %v", rows, err)
 			}
 		}
@@ -230,6 +231,7 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 		// A silent 0.2.5 refresh can be newer than either replacement.
 		// Keep this exact timestamp even after its graceful removal.
 		oldRefresh := realClock.Now()
+		legacyAt = oldRefresh
 		exec("UPDATE replicas SET refreshed_at=$1 WHERE replica_id='legacy'", oldRefresh)
 		exec("DELETE FROM replicas WHERE replica_id='legacy'")
 		var remembered time.Time
@@ -241,7 +243,7 @@ func TestIntegrationProfileRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		rows, err := LiveReplicas(ctx, store, realClock.Now())
-		if err != nil || len(rows) != 1 || !rows[0].StartedAt.Equal(realClock.Now()) || rows[0].MessageProfilePhase != MessageProfilePhase {
+		if err != nil || len(rows) != 1 || !rows[0].StartedAt.Equal(realClock.Now()) || rows[0].MessageProfilePhase != MessageTestPhase {
 			t.Fatalf("registration after outage %+v: %v", rows, err)
 		}
 		checkHistory()

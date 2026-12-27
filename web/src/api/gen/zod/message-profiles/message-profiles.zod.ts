@@ -1123,8 +1123,9 @@ export const PreviewMessageTestTargetResponse = zod.object({
   "reply": zod.boolean(),
   "edit_root": zod.boolean(),
   "edit_reply": zod.boolean(),
-  "delete_root": zod.boolean(),
+  "delete_root": zod.boolean().describe('False for Mattermost because deletion can also affect other people\'s replies.\nA Telegram discussion copy needs separate rights in the linked group.\n'),
   "delete_reply": zod.boolean(),
+  "delete_discussion_copy": zod.boolean().optional().describe('Telegram only. The bot may delete the automatic copy in the linked group.\nCleanup also requires a verified association with the original channel post.\n'),
   "edit_max_age_seconds": zod.int().min(previewMessageTestTargetResponseCapabilitiesEditMaxAgeSecondsMin).optional().describe('Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.'),
   "delete_max_age_seconds": zod.int().min(previewMessageTestTargetResponseCapabilitiesDeleteMaxAgeSecondsMin).optional().describe('Upper age bound for removal when known. Omission gives no guarantee of removal.')
 }).describe('Eligibility at the time of the target check. Each operation checks current rights, age and\nthe exact address again. A reply needs a confirmed root and, on Telegram, the corresponding\ndiscussion copy. No channel guarantees recovery of an unknown message by a local key.\n')
@@ -1136,7 +1137,8 @@ export const PreviewMessageTestTargetResponse = zod.object({
  * from previewMessageTestTarget for this editor. An ordinary Destination also requires
  * acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
  * source. No draft content is saved. Opening does not edit, publish or change Broken.
- * Before activation only isolated development with the local fakes can exercise this path.
+ * All installations return 501 until the editor gate opens. A return to an incompatible
+ * registration closes access again. Recheck message_tests_ready before continuing.
  * Field errors in the supplied draft use JSON pointers under /draft.
  * @summary Open an Editor test session without publishing
  */
@@ -1349,6 +1351,17 @@ export const createMessageTestSessionResponseReplyOperationsItemSlotRevisionMin 
 
 export const createMessageTestSessionResponseReplyOperationsMax = 18;
 
+export const createMessageTestSessionResponseCleanupRevisionMax = 128;
+
+
+export const createMessageTestSessionResponseCleanupRevisionRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+export const createMessageTestSessionResponseCleanupSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const createMessageTestSessionResponseCleanupRemainingCountMin = 0;
+
+export const createMessageTestSessionResponseCleanupUnlocatedCountMin = 0;
+
 
 
 export const CreateMessageTestSessionResponse = zod.object({
@@ -1372,14 +1385,15 @@ export const CreateMessageTestSessionResponse = zod.object({
   "reply": zod.boolean(),
   "edit_root": zod.boolean(),
   "edit_reply": zod.boolean(),
-  "delete_root": zod.boolean(),
+  "delete_root": zod.boolean().describe('False for Mattermost because deletion can also affect other people\'s replies.\nA Telegram discussion copy needs separate rights in the linked group.\n'),
   "delete_reply": zod.boolean(),
+  "delete_discussion_copy": zod.boolean().optional().describe('Telegram only. The bot may delete the automatic copy in the linked group.\nCleanup also requires a verified association with the original channel post.\n'),
   "edit_max_age_seconds": zod.int().min(createMessageTestSessionResponseTargetCapabilitiesEditMaxAgeSecondsMin).optional().describe('Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.'),
   "delete_max_age_seconds": zod.int().min(createMessageTestSessionResponseTargetCapabilitiesDeleteMaxAgeSecondsMin).optional().describe('Upper age bound for removal when known. Omission gives no guarantee of removal.')
 }).describe('Eligibility at the time of the target check. Each operation checks current rights, age and\nthe exact address again. A reply needs a confirmed root and, on Telegram, the corresponding\ndiscussion copy. No channel guarantees recovery of an unknown message by a local key.\n')
 }),
   "created_at": zod.iso.datetime({"offset":true}),
-  "last_activity_at": zod.iso.datetime({"offset":true}).describe('Opening or the most recent newly confirmed success, on the business clock.'),
+  "last_activity_at": zod.iso.datetime({"offset":true}).describe('Opening or the most recent newly confirmed send, edit or removal, on the business\nclock. An absent or removed_or_absent result never renews this time.\n'),
   "expires_at": zod.iso.datetime({"offset":true}).describe('Inaccessible at or after this instant, four idle hours after last_activity_at.'),
   "remaining_seconds": zod.int().min(createMessageTestSessionResponseRemainingSecondsMin),
   "known_message_count": zod.int().min(createMessageTestSessionResponseKnownMessageCountMin).describe('Current and earlier confirmed editor sends still known to this session. A Telegram\ndiscussion copy is a separate address for cleanup and adds no second send.\n'),
@@ -1414,7 +1428,21 @@ export const CreateMessageTestSessionResponse = zod.object({
   "reason": zod.enum(['unsupported', 'edit_window_closed', 'gone', 'target_changed', 'access_denied', 'unavailable', 'rate_limited', 'refused', 'outcome_unknown']).optional().describe('A stable reason for a failure or uncertain result. Contains no provider response text.'),
   "replacement_available": zod.boolean().describe('The server can offer Send new or Cancel for this result. Recheck the current slot before replacing.'),
   "duplicate_risk": zod.boolean().describe('A message may already exist, possibly without a known address for later cleanup.')
-})).max(createMessageTestSessionResponseReplyOperationsMax).optional().describe('The last operation in each attempted event slot of the current root generation,\nordered by slot. An unattempted slot has revision zero. A failed or unknown attempt\nkeeps the previous revision, even when that revision is zero. Omitted when empty.\n')
+})).max(createMessageTestSessionResponseReplyOperationsMax).optional().describe('The last operation in each attempted event slot of the current root generation,\nordered by slot. An unattempted slot has revision zero. A failed or unknown attempt\nkeeps the previous revision, even when that revision is zero. Omitted when empty.\n'),
+  "cleanup_revision": zod.string().min(1).max(createMessageTestSessionResponseCleanupRevisionMax).regex(createMessageTestSessionResponseCleanupRevisionRegExp).describe('Opaque revision of this session\'s confirmed addresses and their slot revisions,\nincluding earlier generations, replaced posts and verified Telegram discussion copies.\nPresent even for an empty session. A publication with no confirmed ID adds no address.\nPass the value unchanged to cleanupMessageTests. It confers no authority.\n'),
+  "cleanup": zod.object({
+  "session_id": zod.string().regex(createMessageTestSessionResponseCleanupSessionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "items": zod.array(zod.object({
+  "root_generation": zod.int().min(1).describe('The generation of the original Root message.'),
+  "slot": zod.enum(['root', 'alerts_added', 'alert_replaced', 'ack_timeout', 'unacknowledged', 'notices_missed', 'maintenance_ended', 'reminder', 'attached', 'detached', 'reopened', 'takeover', 'snooze_ended', 'urgency_raised', 'resolved', 'unclaimed', 'auto_unacknowledged', 'paged', 'republication']).describe('The original event, or root for a publication and its Telegram discussion copy.'),
+  "slot_revision": zod.int().min(1).describe('The last confirmed revision of this address. An automatic copy has revision one.'),
+  "discussion_copy": zod.boolean().describe('True only for a verified Telegram copy in the linked discussion chat.'),
+  "current": zod.boolean().describe('This address belongs to the latest binding of the slot. Check state before offering any action.'),
+  "state": zod.enum(['pending', 'accepted', 'started', 'removed', 'absent', 'removed_or_absent', 'unsupported', 'inaccessible', 'retryable', 'unknown']).describe('Pending means no attempt yet, including a parent kept to protect its children.\nAccepted and started are in progress. Removed confirms deletion. Absent means\nthe message was already gone. Bridge v1 returns removed_or_absent on 204 and\ncannot distinguish these cases. All three outcomes finish work at that address.\nUnsupported includes a closed window and a live Mattermost root whose deletion\nwould affect the whole Thread. Inaccessible indicates a rights or ownership\nrefusal. Retryable requires a new manual request. Unknown means that the result\nof an attempted removal could not be confirmed. Never infer success from it.\n')
+})).describe('One result per confirmed address in this session, including previous posts.\nReplies precede Telegram discussion copies and Root messages.\n'),
+  "remaining_count": zod.int().min(createMessageTestSessionResponseCleanupRemainingCountMin).describe('Unfinished known addresses, including unsupported or inaccessible ones.\nA Telegram discussion copy counts separately here.\n'),
+  "unlocated_count": zod.int().min(createMessageTestSessionResponseCleanupUnlocatedCountMin).describe('Uncertain publications with no confirmed address. These may have left messages\nbehind. They are never part of items or remaining_count.\n')
+}).optional().describe('Present after the first accepted cleanup attempt. Does not change the send and edit history.')
 })
 
 /**
@@ -1423,6 +1451,7 @@ export const CreateMessageTestSessionResponse = zod.object({
  * Read the latest root operation and the latest operation per attempted Thread event of
  * the current generation. The server can associate a verified Telegram discussion copy
  * with an already confirmed channel post. This does not change a message slot.
+ * After a cleanup request, read cleanup for the current removal state of all known addresses.
  * Reading or restoring a session never renews it or triggers a messenger write.
  * A stale source revision returns 412 even when the messenger target is unchanged.
  * @summary Read the active editor's target, Root message and current reply slots
@@ -1475,6 +1504,17 @@ export const getMessageTestSessionResponseReplyOperationsItemSlotRevisionMin = 0
 
 export const getMessageTestSessionResponseReplyOperationsMax = 18;
 
+export const getMessageTestSessionResponseCleanupRevisionMax = 128;
+
+
+export const getMessageTestSessionResponseCleanupRevisionRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+export const getMessageTestSessionResponseCleanupSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const getMessageTestSessionResponseCleanupRemainingCountMin = 0;
+
+export const getMessageTestSessionResponseCleanupUnlocatedCountMin = 0;
+
 
 
 export const GetMessageTestSessionResponse = zod.object({
@@ -1498,14 +1538,15 @@ export const GetMessageTestSessionResponse = zod.object({
   "reply": zod.boolean(),
   "edit_root": zod.boolean(),
   "edit_reply": zod.boolean(),
-  "delete_root": zod.boolean(),
+  "delete_root": zod.boolean().describe('False for Mattermost because deletion can also affect other people\'s replies.\nA Telegram discussion copy needs separate rights in the linked group.\n'),
   "delete_reply": zod.boolean(),
+  "delete_discussion_copy": zod.boolean().optional().describe('Telegram only. The bot may delete the automatic copy in the linked group.\nCleanup also requires a verified association with the original channel post.\n'),
   "edit_max_age_seconds": zod.int().min(getMessageTestSessionResponseTargetCapabilitiesEditMaxAgeSecondsMin).optional().describe('Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.'),
   "delete_max_age_seconds": zod.int().min(getMessageTestSessionResponseTargetCapabilitiesDeleteMaxAgeSecondsMin).optional().describe('Upper age bound for removal when known. Omission gives no guarantee of removal.')
 }).describe('Eligibility at the time of the target check. Each operation checks current rights, age and\nthe exact address again. A reply needs a confirmed root and, on Telegram, the corresponding\ndiscussion copy. No channel guarantees recovery of an unknown message by a local key.\n')
 }),
   "created_at": zod.iso.datetime({"offset":true}),
-  "last_activity_at": zod.iso.datetime({"offset":true}).describe('Opening or the most recent newly confirmed success, on the business clock.'),
+  "last_activity_at": zod.iso.datetime({"offset":true}).describe('Opening or the most recent newly confirmed send, edit or removal, on the business\nclock. An absent or removed_or_absent result never renews this time.\n'),
   "expires_at": zod.iso.datetime({"offset":true}).describe('Inaccessible at or after this instant, four idle hours after last_activity_at.'),
   "remaining_seconds": zod.int().min(getMessageTestSessionResponseRemainingSecondsMin),
   "known_message_count": zod.int().min(getMessageTestSessionResponseKnownMessageCountMin).describe('Current and earlier confirmed editor sends still known to this session. A Telegram\ndiscussion copy is a separate address for cleanup and adds no second send.\n'),
@@ -1540,7 +1581,94 @@ export const GetMessageTestSessionResponse = zod.object({
   "reason": zod.enum(['unsupported', 'edit_window_closed', 'gone', 'target_changed', 'access_denied', 'unavailable', 'rate_limited', 'refused', 'outcome_unknown']).optional().describe('A stable reason for a failure or uncertain result. Contains no provider response text.'),
   "replacement_available": zod.boolean().describe('The server can offer Send new or Cancel for this result. Recheck the current slot before replacing.'),
   "duplicate_risk": zod.boolean().describe('A message may already exist, possibly without a known address for later cleanup.')
-})).max(getMessageTestSessionResponseReplyOperationsMax).optional().describe('The last operation in each attempted event slot of the current root generation,\nordered by slot. An unattempted slot has revision zero. A failed or unknown attempt\nkeeps the previous revision, even when that revision is zero. Omitted when empty.\n')
+})).max(getMessageTestSessionResponseReplyOperationsMax).optional().describe('The last operation in each attempted event slot of the current root generation,\nordered by slot. An unattempted slot has revision zero. A failed or unknown attempt\nkeeps the previous revision, even when that revision is zero. Omitted when empty.\n'),
+  "cleanup_revision": zod.string().min(1).max(getMessageTestSessionResponseCleanupRevisionMax).regex(getMessageTestSessionResponseCleanupRevisionRegExp).describe('Opaque revision of this session\'s confirmed addresses and their slot revisions,\nincluding earlier generations, replaced posts and verified Telegram discussion copies.\nPresent even for an empty session. A publication with no confirmed ID adds no address.\nPass the value unchanged to cleanupMessageTests. It confers no authority.\n'),
+  "cleanup": zod.object({
+  "session_id": zod.string().regex(getMessageTestSessionResponseCleanupSessionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "items": zod.array(zod.object({
+  "root_generation": zod.int().min(1).describe('The generation of the original Root message.'),
+  "slot": zod.enum(['root', 'alerts_added', 'alert_replaced', 'ack_timeout', 'unacknowledged', 'notices_missed', 'maintenance_ended', 'reminder', 'attached', 'detached', 'reopened', 'takeover', 'snooze_ended', 'urgency_raised', 'resolved', 'unclaimed', 'auto_unacknowledged', 'paged', 'republication']).describe('The original event, or root for a publication and its Telegram discussion copy.'),
+  "slot_revision": zod.int().min(1).describe('The last confirmed revision of this address. An automatic copy has revision one.'),
+  "discussion_copy": zod.boolean().describe('True only for a verified Telegram copy in the linked discussion chat.'),
+  "current": zod.boolean().describe('This address belongs to the latest binding of the slot. Check state before offering any action.'),
+  "state": zod.enum(['pending', 'accepted', 'started', 'removed', 'absent', 'removed_or_absent', 'unsupported', 'inaccessible', 'retryable', 'unknown']).describe('Pending means no attempt yet, including a parent kept to protect its children.\nAccepted and started are in progress. Removed confirms deletion. Absent means\nthe message was already gone. Bridge v1 returns removed_or_absent on 204 and\ncannot distinguish these cases. All three outcomes finish work at that address.\nUnsupported includes a closed window and a live Mattermost root whose deletion\nwould affect the whole Thread. Inaccessible indicates a rights or ownership\nrefusal. Retryable requires a new manual request. Unknown means that the result\nof an attempted removal could not be confirmed. Never infer success from it.\n')
+})).describe('One result per confirmed address in this session, including previous posts.\nReplies precede Telegram discussion copies and Root messages.\n'),
+  "remaining_count": zod.int().min(getMessageTestSessionResponseCleanupRemainingCountMin).describe('Unfinished known addresses, including unsupported or inaccessible ones.\nA Telegram discussion copy counts separately here.\n'),
+  "unlocated_count": zod.int().min(getMessageTestSessionResponseCleanupUnlocatedCountMin).describe('Uncertain publications with no confirmed address. These may have left messages\nbehind. They are never part of items or remaining_count.\n')
+}).optional().describe('Present after the first accepted cleanup attempt. Does not change the send and edit history.')
+})
+
+/**
+ * Requires the active owner and editor, destinations:test, destinations:read,
+ * templates:preview and current read access to the affected sources, including token
+ * scopes. The server selects only confirmed addresses of this session. It checks the
+ * actual target and permissions again at dispatch. Never supply a messenger address.
+ * Attempt replies across all generations before discussion copies and Root messages.
+ * Keep a parent if removing it could also remove a foreign or unresolved reply.
+ * For a new request, pass cleanup_revision from the session. The server checks the
+ * confirmed addresses and their revisions under the session lock before accepting
+ * work. A changed set, including a late Telegram copy, or an edit returns
+ * 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+ * after such a change cannot start a removal.
+ * An exact repeat of an accepted request reports current progress and can resume only
+ * an already accepted attempt. It never adds addresses or repeats a started call.
+ * Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+ * For another deliberate cleanup, read the session again and use a fresh key.
+ * Only a newly confirmed removal (removed) renews the session.
+ * Neither absent nor the combined Bridge result removed_or_absent renews it.
+ * A missing, foreign or expired session returns 404. A changed target, conflicting key
+ * or concurrent session write returns 409. A stale source revision returns 412.
+ * An inactive editor gate returns 501. No expiry action removes messenger messages.
+ * @summary Manually remove known messages of this editor session
+ */
+export const cleanupMessageTestsPathSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const CleanupMessageTestsParams = zod.object({
+  "session_id": zod.string().regex(cleanupMessageTestsPathSessionIdRegExp).describe('The MS public ID of an active Editor test session.')
+})
+
+export const cleanupMessageTestsBodyEditorIdMax = 128;
+
+
+export const cleanupMessageTestsBodyEditorIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+export const cleanupMessageTestsBodyCleanupRevisionMax = 128;
+
+
+export const cleanupMessageTestsBodyCleanupRevisionRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+export const cleanupMessageTestsBodyOperationKeyMax = 128;
+
+
+export const cleanupMessageTestsBodyOperationKeyRegExp = new RegExp('^[a-zA-Z0-9_-]+$');
+
+
+export const CleanupMessageTestsBody = zod.object({
+  "editor_id": zod.string().min(1).max(cleanupMessageTestsBodyEditorIdMax).regex(cleanupMessageTestsBodyEditorIdRegExp).describe('The editor instance from previewMessageTestTarget. Confers no permissions.'),
+  "cleanup_revision": zod.string().min(1).max(cleanupMessageTestsBodyCleanupRevisionMax).regex(cleanupMessageTestsBodyCleanupRevisionRegExp).describe('Opaque revision of this session\'s confirmed addresses and their slot revisions,\nincluding earlier generations, replaced posts and verified Telegram discussion copies.\nPresent even for an empty session. A publication with no confirmed ID adds no address.\nPass the value unchanged to cleanupMessageTests. It confers no authority.\n'),
+  "operation_key": zod.string().min(1).max(cleanupMessageTestsBodyOperationKeyMax).regex(cleanupMessageTestsBodyOperationKeyRegExp).describe('A fresh key for this manual cleanup in the same namespace as sends and edits.')
+})
+
+export const cleanupMessageTestsResponseSessionIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+
+
+export const cleanupMessageTestsResponseRemainingCountMin = 0;
+
+export const cleanupMessageTestsResponseUnlocatedCountMin = 0;
+
+
+
+export const CleanupMessageTestsResponse = zod.object({
+  "session_id": zod.string().regex(cleanupMessageTestsResponseSessionIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "items": zod.array(zod.object({
+  "root_generation": zod.int().min(1).describe('The generation of the original Root message.'),
+  "slot": zod.enum(['root', 'alerts_added', 'alert_replaced', 'ack_timeout', 'unacknowledged', 'notices_missed', 'maintenance_ended', 'reminder', 'attached', 'detached', 'reopened', 'takeover', 'snooze_ended', 'urgency_raised', 'resolved', 'unclaimed', 'auto_unacknowledged', 'paged', 'republication']).describe('The original event, or root for a publication and its Telegram discussion copy.'),
+  "slot_revision": zod.int().min(1).describe('The last confirmed revision of this address. An automatic copy has revision one.'),
+  "discussion_copy": zod.boolean().describe('True only for a verified Telegram copy in the linked discussion chat.'),
+  "current": zod.boolean().describe('This address belongs to the latest binding of the slot. Check state before offering any action.'),
+  "state": zod.enum(['pending', 'accepted', 'started', 'removed', 'absent', 'removed_or_absent', 'unsupported', 'inaccessible', 'retryable', 'unknown']).describe('Pending means no attempt yet, including a parent kept to protect its children.\nAccepted and started are in progress. Removed confirms deletion. Absent means\nthe message was already gone. Bridge v1 returns removed_or_absent on 204 and\ncannot distinguish these cases. All three outcomes finish work at that address.\nUnsupported includes a closed window and a live Mattermost root whose deletion\nwould affect the whole Thread. Inaccessible indicates a rights or ownership\nrefusal. Retryable requires a new manual request. Unknown means that the result\nof an attempted removal could not be confirmed. Never infer success from it.\n')
+})).describe('One result per confirmed address in this session, including previous posts.\nReplies precede Telegram discussion copies and Root messages.\n'),
+  "remaining_count": zod.int().min(cleanupMessageTestsResponseRemainingCountMin).describe('Unfinished known addresses, including unsupported or inaccessible ones.\nA Telegram discussion copy counts separately here.\n'),
+  "unlocated_count": zod.int().min(cleanupMessageTestsResponseUnlocatedCountMin).describe('Uncertain publications with no confirmed address. These may have left messages\nbehind. They are never part of items or remaining_count.\n')
 })
 
 /**

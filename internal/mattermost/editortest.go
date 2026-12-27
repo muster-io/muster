@@ -122,3 +122,28 @@ func (c *Client) checkEditorPost(ctx context.Context, class outbound.Class, id, 
 	}
 	return delivery.Outcome{Kind: delivery.OutcomeOK}
 }
+
+// RemoveEditorMessage can only remove an individually checked reply.
+// Deleting a Mattermost root would also remove other people's replies.
+func (c *Client) RemoveEditorMessage(ctx context.Context, in delivery.EditorRemoval) delivery.Outcome {
+	if !editorPostID.MatchString(in.MessageID) || !editorPostID.MatchString(in.ParentID) ||
+		in.ThreadRef != in.ParentID || in.MessageID == in.ParentID || in.DiscussionChatID != "" {
+		return delivery.Outcome{Kind: delivery.OutcomeFatal, NotSent: true}
+	}
+	var answer struct {
+		Status string `json:"status"`
+	}
+	r := c.send(requestlog.WithEditor(ctx, in.MessageID, in.ParentID), outbound.ClassInteractive,
+		"deletePost", http.MethodDelete, "/api/v4/posts/"+in.MessageID, nil, &answer)
+	if !r.OK() {
+		// Only a plain GET can establish absence here.
+		if r.Status == http.StatusNotFound {
+			return delivery.Outcome{Kind: delivery.OutcomeUnknown, Status: r.Status}
+		}
+		return r.Outcome
+	}
+	if r.Status != http.StatusOK || answer.Status != "OK" {
+		return delivery.Outcome{Kind: delivery.OutcomeUnknown, Status: r.Status}
+	}
+	return delivery.Outcome{Kind: delivery.OutcomeOK, MessageID: in.MessageID, Status: r.Status}
+}

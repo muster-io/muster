@@ -664,7 +664,7 @@ func DirectMask(ctx context.Context) func(*outbound.Record) {
 
 const privateBody = `"[redacted]"`
 
-// WithEditor marks one interactive write of an unsaved draft. Its URL may
+// WithEditor marks one interactive write or removal of a test post. Its URL may
 // carry a message ID, its headers the operation key and either body may
 // include any part of the draft or a provider's echo of private data.
 func WithEditor(ctx context.Context, ids ...string) context.Context {

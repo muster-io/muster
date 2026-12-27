@@ -68,13 +68,13 @@ type Target struct {
 // Capabilities apply to a new message. A known address, current permissions
 // and the age at the operation are still required for an edit or removal.
 type Capabilities struct {
-	Publish, Reply, EditRoot, EditReply    bool
-	DeleteRoot, DeleteReply                bool
-	EditMaxAgeSeconds, DeleteMaxAgeSeconds *int64
+	Publish, Reply, EditRoot, EditReply           bool
+	DeleteRoot, DeleteReply, DeleteDiscussionCopy bool
+	EditMaxAgeSeconds, DeleteMaxAgeSeconds        *int64
 }
 
 // Service uses the same clocks, interactive path and clients as a Destination
-// check. Before activation only muster dev supplies an allowed route.
+// check. In development Allow restricts the route to local fakes.
 type Service struct {
 	OrgID       int64
 	Pool        messages.Pool
@@ -191,13 +191,6 @@ func (w *work) load(ctx context.Context, build bool, act func(pgx.Tx) error) err
 		// after recording acceptance, regardless of the operation state.
 		if len(w.entries) > 0 {
 			w.beforeCommit = func() error { return w.check(ctx, tx) }
-		}
-		// A session, credential or operation row may have waited. For a
-		// new claim, repeat the gate and check both clocks at commit.
-		if w.claimed {
-			if err := s.lockGate(ctx, tx); err != nil {
-				return err
-			}
 		}
 		if err := w.check(ctx, tx); err != nil {
 			return err
@@ -392,6 +385,9 @@ func (p *probe) mattermost(ctx context.Context, c *mattermost.Client) error {
 	p.bot.ID = me.ID
 	p.target.ChatID, p.target.TeamID, p.target.ChatName = ch.ID, ch.TeamID, cmp.Or(ch.DisplayName, ch.Name)
 	p.target.Capabilities = ownMessages()
+	// A Mattermost root deletion also removes replies. There is no
+	// conditional delete that excludes a concurrent reply.
+	p.target.Capabilities.DeleteRoot = false
 	return nil
 }
 
@@ -496,6 +492,7 @@ func (p *probe) telegram(ctx context.Context, c *telegram.Client) error {
 	}
 	p.target.Capabilities = ownMessages()
 	p.target.Capabilities.EditRoot = creator || post.CanEditMessages
+	p.target.Capabilities.DeleteDiscussionCopy = reply.Status == telegram.StatusCreator || reply.CanDeleteMessages
 	p.target.Capabilities.DeleteMaxAgeSeconds = new(int64(48 * time.Hour / time.Second))
 	return nil
 }

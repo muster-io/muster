@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -29,13 +30,17 @@ const (
 )
 
 type testTargets struct {
-	operation messagetests.Input
-	rendered  delivery.EditorRoot
-	ordinary  bool
-	requests  []messagetests.Request
-	marked    bool
-	err       error
+	operation                   messagetests.Input
+	cleanup                     *messagetests.Cleanup
+	cleanupKey, cleanupRevision string
+	rendered                    delivery.EditorRoot
+	ordinary                    bool
+	requests                    []messagetests.Request
+	marked, ready               bool
+	err                         error
 }
+
+func (f *testTargets) Ready(context.Context) bool { return f.ready }
 
 func (f *testTargets) Preview(_ context.Context, r messagetests.Request) (messagetests.Target, error) {
 	f.requests = append(f.requests, r)
@@ -101,6 +106,17 @@ func TestMessageTestTargetAPI(t *testing.T) {
 		a.json(t)["message_profiles_ready"] != true || a.json(t)["message_tests_ready"] != false {
 		t.Fatalf("editor readiness: %d %s", a.status, a.body)
 	}
+	targets.ready = true
+	if a := x.call(t, http.MethodGet, "/api/v1/me", "", "Cookie", "admin-cookie"); a.status != http.StatusOK ||
+		a.json(t)["message_profiles_ready"] != true || a.json(t)["message_tests_ready"] != true {
+		t.Fatalf("active editor readiness: %d %s", a.status, a.body)
+	}
+	x.srv.messageProfiles = &fakeProfiles{backfill: true}
+	if a := x.call(t, http.MethodGet, "/api/v1/me", "", "Cookie", "admin-cookie"); a.status != http.StatusOK ||
+		a.json(t)["message_profiles_ready"] != false || a.json(t)["message_tests_ready"] != false {
+		t.Fatalf("profile backfill: %d %s", a.status, a.body)
+	}
+	x.srv.messageProfiles = &fakeProfiles{}
 	if a := post(`{"destination_id":"` + mattermostID + `","editor_id":"x","chat_id":"forged"}`); a.status != http.StatusBadRequest ||
 		len(targets.requests) != 0 {
 		t.Fatalf("client-selected address: %d %s", a.status, a.body)
@@ -146,14 +162,14 @@ func (f *testTargets) Open(ctx context.Context, r messagetests.Request, ordinary
 		return messagetests.Session{}, err
 	}
 	_, _, err = render(ctx, r.DestinationID, nil)
-	return messagetests.Session{ID: editorSessionID, Target: t, RemainingSeconds: 14400}, err
+	return messagetests.Session{ID: editorSessionID, Target: t, RemainingSeconds: 14400, CleanupRevision: "empty"}, err
 }
 
 func (f *testTargets) Session(ctx context.Context, r messagetests.Request, id string) (messagetests.Session, error) {
 	t, err := f.Preview(ctx, r)
 	t.DestinationID = mattermostID
 	last := messagetests.Operation{ID: editorOperationID, SessionID: id, Slot: "root", Intent: "create", State: "started"}
-	state := messagetests.Session{ID: id, Target: t, LastOperation: &last}
+	state := messagetests.Session{ID: id, Target: t, LastOperation: &last, Cleanup: f.cleanup, CleanupRevision: "current"}
 	if slot := f.operation.Slot; slot != "" && slot != "root" {
 		state.ReplyOperations = []messagetests.Operation{{ID: "MT0000000000AB", SessionID: id, Slot: slot,
 			Intent: "update", State: "succeeded", RootGeneration: 3, SlotRevision: 2}}
@@ -203,7 +219,7 @@ func TestMessageTestSessionsAPI(t *testing.T) {
 			t.Fatalf("source rights: %d %s", a.status, a.body)
 		}
 	}
-	if a := post(editorSessionsURL, open); a.status != http.StatusCreated || a.json(t)["id"] != editorSessionID ||
+	if a := post(editorSessionsURL, open); a.status != http.StatusCreated || a.json(t)["id"] != editorSessionID || a.json(t)["cleanup_revision"] != "empty" ||
 		!f.ordinary || f.requests[0].Confirmation != "proof" || f.requests[0].Actor != id.Actor() {
 		t.Fatalf("open: %d %s", a.status, a.body)
 	}
@@ -367,5 +383,87 @@ func TestMessageTestReplyAPI(t *testing.T) {
 		if a := send(fields); a.status != http.StatusConflict || a.code(t) != code || strings.Contains(string(a.body), "never-show") {
 			t.Fatalf("want %s: %d %s", code, a.status, a.body)
 		}
+	}
+}
+
+func (f *testTargets) Cleanup(_ context.Context, r messagetests.Request, session, key, revision string) (messagetests.Cleanup, error) {
+	f.requests = append(f.requests, r)
+	f.cleanupKey, f.cleanupRevision = key, revision
+	f.cleanup = &messagetests.Cleanup{SessionID: session, RemainingCount: 1, UnlocatedCount: 2, Items: []messagetests.Removal{
+		{Slot: "reminder", State: "removed", RootGeneration: 1, SlotRevision: 2},
+		{Slot: "root", State: "unknown", RootGeneration: 2, SlotRevision: 1, DiscussionCopy: true, Current: true},
+	}}
+	return *f.cleanup, f.err
+}
+
+func TestMessageTestCleanupAPI(t *testing.T) {
+	x, fd, _ := newDestinationsAPI(t)
+	id := x.srv.tokens.(*fakeTokens).idents[fullToken]
+	grants := []auth.Permission{"destinations:test", "destinations:read", "templates:preview"}
+	id.Permissions = grants
+	const session = editorSessionsURL + "/" + editorSessionID
+	const body = `{"editor_id":"one","operation_key":"cleanup_1","cleanup_revision":"current"}`
+	post := func(in string) answer { return x.as(t, fullToken, http.MethodPost, session+"/cleanup", in) }
+	if a := post(body); a.status != http.StatusNotImplemented {
+		t.Fatalf("missing service: %d %s", a.status, a.body)
+	}
+	f := &testTargets{}
+	x.srv.messageTests = f
+	for _, invalid := range []string{
+		`{"editor_id":"one","operation_key":"cleanup_1"}`,
+		`{"editor_id":"one","cleanup_revision":"current"}`,
+		`{"operation_key":"cleanup_1","cleanup_revision":"current"}`,
+		strings.Replace(body, "current", "", 1),
+		strings.Replace(body, "current", "bad/revision", 1),
+		strings.Replace(body, "cleanup_1", "bad/key", 1),
+		strings.Replace(body, "}", `,"message_id":"foreign"}`, 1),
+		strings.Replace(body, "}", `,"slot":"root"}`, 1),
+	} {
+		if a := post(invalid); a.status != http.StatusBadRequest || len(f.requests) != 0 {
+			t.Fatalf("invalid cleanup: %d %s", a.status, a.body)
+		}
+	}
+	for _, permission := range grants {
+		id.Permissions = slices.DeleteFunc(slices.Clone(grants), func(p auth.Permission) bool { return p == permission })
+		if a := post(body); a.status != http.StatusForbidden || len(f.requests) != 0 {
+			t.Fatalf("cleanup without %s: %d %s", permission, a.status, a.body)
+		}
+	}
+	id.Permissions = grants
+	a := post(body)
+	data := a.json(t)
+	if a.status != http.StatusOK || len(f.requests) != 1 || f.requests[0].Actor != id.Actor() ||
+		f.requests[0].EditorID != "one" || f.cleanupKey != "cleanup_1" || f.cleanupRevision != "current" || data["session_id"] != editorSessionID ||
+		data["remaining_count"] != float64(1) || data["unlocated_count"] != float64(2) || len(fd.sources) != 0 ||
+		bytes.Contains(a.body, []byte("operation_key")) || bytes.Contains(a.body, []byte("message_id")) {
+		t.Fatalf("cleanup: %d %s", a.status, a.body)
+	}
+	items := data["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["slot_revision"] != float64(2) ||
+		items[1].(map[string]any)["discussion_copy"] != true || items[1].(map[string]any)["state"] != "unknown" {
+		t.Fatalf("addresses %v", items)
+	}
+	read := x.as(t, fullToken, http.MethodGet, session+"?editor_id=one", "")
+	if read.status != http.StatusOK || read.json(t)["cleanup_revision"] != "current" || !reflect.DeepEqual(data, read.json(t)["cleanup"]) {
+		t.Fatalf("different cleanup on GET: %d %s", read.status, read.body)
+	}
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{messagetests.ErrClosed, 501}, {messagetests.ErrSession, 404}, {messagetests.ErrChanged, 409},
+		{messagetests.ErrSlotConflict, 409}, {messagetests.ErrKeyConflict, 409},
+		{messageprofiles.ErrVersionMismatch, 412}, {messageprofiles.Denied("alerts:read"), 403},
+	} {
+		f.err = tc.err
+		if a := post(body); a.status != tc.status || bytes.Contains(a.body, []byte("remaining_count")) {
+			t.Fatalf("%v: %d %s", tc.err, a.status, a.body)
+		}
+	}
+	if v := targetView(messagetests.Target{Channel: "telegram"}); v.Capabilities.DeleteDiscussionCopy == nil || *v.Capabilities.DeleteDiscussionCopy {
+		t.Fatal("missing explicit Telegram copy right")
+	}
+	if v := targetView(messagetests.Target{Channel: "slack"}); v.Capabilities.DeleteDiscussionCopy != nil {
+		t.Fatal("copy rights on Slack")
 	}
 }

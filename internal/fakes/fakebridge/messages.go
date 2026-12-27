@@ -238,8 +238,18 @@ func (f *Fake) deleteMessage(w http.ResponseWriter, r *http.Request) {
 func (f *Fake) deleteBotMessage(w http.ResponseWriter, r *http.Request) {
 	id, b := r.PathValue("message_id"), botFrom(r)
 	f.mu.Lock()
-	if i := slices.IndexFunc(f.messages, func(m *Message) bool { return m.ID == id && m.Bot == b.n }); i >= 0 {
-		f.messages[i].Deleted = true
+	for _, m := range f.messages {
+		if m.Bot != b.n {
+			continue
+		}
+		if m.ID == id {
+			m.Deleted = true
+			break
+		}
+		if i := slices.IndexFunc(m.Replies, func(reply Reply) bool { return reply.ID == id }); i >= 0 {
+			m.Replies = slices.Delete(m.Replies, i, i+1)
+			break
+		}
 	}
 	f.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)

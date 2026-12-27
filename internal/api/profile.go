@@ -34,10 +34,10 @@ func (s *Server) GetMe(ctx context.Context, _ gen.GetMeRequestObject) (gen.GetMe
 func (s *Server) meOf(ctx context.Context, u users.User, perms []auth.Permission) gen.Me {
 	// Keep an independent login or profile save usable if the optional
 	// readiness check is unavailable. Each profile action checks again.
+	profiles := s.requireProfiles(ctx) == nil
+	tests := profiles && s.messageTests != nil && s.messageTests.Ready(ctx)
 	return gen.Me{User: userOf(u), Permissions: permissionsOf(perms), Theme: gen.Theme(u.Theme),
-		MessageProfilesReady: new(s.requireProfiles(ctx) == nil),
-		// This binary still advertises writer 2, including in development.
-		MessageTestsReady: new(false)}
+		MessageProfilesReady: new(profiles), MessageTestsReady: new(tests)}
 }
 
 // UpdateMe is updateMe: the name, the time zone, the language and the theme. An omitted time zone or language keeps

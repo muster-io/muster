@@ -32,15 +32,18 @@ SELECT (phase = 'active' AND editor_ready)::boolean
 FROM message_profile_upgrade WHERE org_id = @org_id
 FOR SHARE;
 
--- Only isolated development can use local fakes before activation. Both
--- supported upgrades predate 0096 and lack this fresh Organization cutoff.
--- Recheck the caller, live registrations and C-44 claims after the wait.
--- The shared lock permits an ordinary C-44 writer while excluding activation.
--- name: LockDevelopmentMessageTestGate :one
-SELECT (phase = 'active' AND NOT preexisting AND NOT editor_ready
-        AND editor_since IS NOT DISTINCT FROM '-infinity'::timestamptz)::boolean AS fresh
-FROM message_profile_upgrade WHERE org_id = @org_id
-FOR SHARE;
+-- After the gate lock, take a fresh real-clock cutoff. A missing caller
+-- cannot exercise an open gate. Neither a display version nor readiness
+-- on a different replica establishes this process's support.
+-- name: MessageTestCallerReady :one
+SELECT EXISTS (
+    SELECT FROM replicas r
+    WHERE r.replica_id = @replica_id::text AND r.replica_id <> ''
+      AND r.refreshed_at > @live_since::timestamptz AND r.message_profile_phase >= 3
+      AND NOT EXISTS (
+          SELECT FROM replicas other
+          WHERE other.refreshed_at > @live_since AND other.message_profile_phase < 3)
+)::boolean;
 
 -- Check liveness and both drains before doing work or waiting for a
 -- writer. A caller must identify its own live registration.
@@ -172,7 +175,7 @@ WITH parents AS MATERIALIZED (
     FROM message_test_posts p
     JOIN message_test_sessions s ON s.org_id = p.org_id AND s.id = p.session_id
     WHERE p.org_id = @org_id AND p.session_id = @session_id AND s.channel = 'telegram'
-      AND p.slot = 'root' AND p.removal_state = 'pending'
+      AND p.slot = 'root' AND p.removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
       AND NOT EXISTS (
           SELECT FROM message_test_posts d
           WHERE d.org_id = p.org_id AND d.session_id = p.session_id
@@ -380,6 +383,79 @@ WHERE org_id = @org_id AND session_id = @session_id AND id = @post_id
   AND slot = @slot AND is_current AND root_generation = @root_generation AND revision = @revision
   AND removal_state = 'pending'
 RETURNING *;
+
+-- Select only the locked session's confirmed addresses. Multiple posts
+-- can occupy the same event across replacements, including in a single
+-- generation. The session lock serializes writes between these reads.
+-- name: ListMessageTestCleanupPosts :many
+SELECT * FROM message_test_posts
+WHERE org_id = @org_id AND session_id = @session_id
+ORDER BY CASE slot WHEN 'root' THEN 2 WHEN 'discussion_copy' THEN 1 ELSE 0 END,
+         root_generation, id;
+
+-- A later edit with an unknown outcome may have changed the content
+-- at the same address. Keep every such source until a confirmed write
+-- supersedes it. The session lock orders writes to each post by ID.
+-- Unlocated publications stay distinct and confer no delete address.
+-- name: ListMessageTestCleanupSources :many
+WITH writes AS (
+    SELECT id, post_id, intent, slot, root_generation, slot_revision, state, source_access,
+           max(id) FILTER (WHERE state = 'succeeded') OVER (PARTITION BY post_id) AS confirmed_id
+    FROM message_test_operations
+    WHERE org_id = @org_id AND session_id = @session_id
+      AND ((state = 'succeeded' AND intent <> 'remove' AND post_id IS NOT NULL)
+        OR (state = 'unknown' AND intent = 'update' AND post_id IS NOT NULL)
+        OR (state = 'unknown' AND intent IN ('create', 'replace') AND post_id IS NULL))
+)
+SELECT post_id, intent, slot, root_generation, slot_revision, state, source_access
+FROM writes
+WHERE post_id IS NULL OR id >= confirmed_id;
+
+-- At most one pending removal per session. A duplicate request can resume
+-- that accepted attempt only under the original request digest. Reads
+-- expose progress separately from the publication and edit history.
+-- name: LastMessageTestRemoval :one
+SELECT * FROM message_test_operations
+WHERE org_id = @org_id AND session_id = @session_id AND intent = 'remove'
+ORDER BY id DESC LIMIT 1;
+
+-- Between two removals a different request can win the session lock.
+-- End the pass on any intervening operation, even one already finished.
+-- name: MessageTestCleanupSuperseded :one
+SELECT EXISTS (
+    SELECT FROM message_test_operations
+    WHERE org_id = @org_id AND session_id = @session_id AND id > @after_operation_id::bigint
+)::boolean;
+
+-- Record the checked outcome in the transaction finishing this exact
+-- operation, including an expired claim discovered by an active read.
+-- Never change the message revision, address or publication history.
+-- name: RecordMessageTestRemoval :execrows
+UPDATE message_test_posts p
+SET removal_state = @removal_state, removal_checked_at = o.finished_at
+FROM message_test_operations o
+WHERE p.org_id = @org_id AND p.session_id = @session_id AND p.id = @post_id
+  AND o.org_id = @org_id AND o.session_id = p.session_id AND o.post_id = p.id
+  AND o.id = @operation_id::bigint AND o.intent = 'remove'
+  AND o.root_generation = p.root_generation AND o.slot = p.slot AND o.slot_revision = p.revision
+  AND p.removal_state NOT IN ('removed', 'absent', 'removed_or_absent')
+  AND ((o.state = 'succeeded' AND @removal_state IN ('removed', 'absent', 'removed_or_absent'))
+    OR (o.state = 'failed' AND @removal_state IN ('absent', 'unsupported', 'inaccessible', 'retryable'))
+    OR (o.state = 'unknown' AND @removal_state = 'unknown'));
+
+-- Only a newly confirmed deletion advances activity. Absence and Bridge
+-- v1's combined 204 result settle the address without advancing the clock.
+-- Use the same original idle deadline and owner checks as for a send.
+-- name: RenewMessageTestCleanup :execrows
+UPDATE message_test_sessions s
+SET last_activity_at = greatest(s.last_activity_at, @now::timestamptz)
+WHERE s.org_id = @org_id AND s.id = @session_id::bigint
+  AND s.last_activity_at > @idle_before::timestamptz
+  AND EXISTS (
+      SELECT FROM message_test_posts p
+      WHERE p.org_id = s.org_id AND p.session_id = s.id AND p.id = @post_id::bigint
+        AND p.removal_state = 'removed' AND p.removal_checked_at = @now
+  );
 
 -- Keep the original target while recording the outcomes of abandoned
 -- operations, even if the Destination has since changed or been removed.

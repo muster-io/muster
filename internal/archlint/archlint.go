@@ -109,7 +109,7 @@ func DefaultConfig() Config {
 		Editor: MessengerConfig{
 			Package:      "internal/delivery",
 			Interface:    "Editor",
-			Methods:      []string{"PublishEditorRoot", "UpdateEditorRoot", "PublishEditorReply", "UpdateEditorReply"},
+			Methods:      []string{"PublishEditorRoot", "UpdateEditorRoot", "PublishEditorReply", "UpdateEditorReply", "RemoveEditorMessage"},
 			AllowedFiles: []string{"internal/delivery/interactive.go"},
 			Does:         "writes an editor test message", Belongs: "the interactive path",
 		},

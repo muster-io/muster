@@ -20,11 +20,13 @@ import (
 
 // MessageTests checks a Destination independently of the simulated preview.
 type MessageTests interface {
+	Ready(context.Context) bool
 	Preview(context.Context, messagetests.Request) (messagetests.Target, error)
 	Open(context.Context, messagetests.Request, bool, messagetests.Render) (messagetests.Session, error)
 	Session(context.Context, messagetests.Request, string) (messagetests.Session, error)
 	Run(context.Context, messagetests.Request, string, messagetests.Input, messagetests.Render) (messagetests.Operation, error)
 	Operation(context.Context, messagetests.Request, string, string) (messagetests.Operation, error)
+	Cleanup(context.Context, messagetests.Request, string, string, string) (messagetests.Cleanup, error)
 }
 
 // PreviewMessageTestTarget verifies all permissions before looking up a target.
@@ -54,6 +56,10 @@ func (s *Server) PreviewMessageTestTarget(ctx context.Context, req gen.PreviewMe
 
 func targetView(t messagetests.Target) gen.MessageTestTarget {
 	c := t.Capabilities
+	var copyRight *bool
+	if t.Channel == "telegram" {
+		copyRight = &c.DeleteDiscussionCopy
+	}
 	return gen.MessageTestTarget{
 		DestinationId: t.DestinationID, DestinationName: t.DestinationName, DestinationEtag: etag(t.DestinationVersion),
 		ConnectionId: t.ConnectionID, Channel: gen.MessageTestTargetChannel(t.Channel), TeamId: optional(t.TeamID),
@@ -61,7 +67,7 @@ func targetView(t messagetests.Target) gen.MessageTestTarget {
 		DiscussionName: optional(t.DiscussionName), IsTest: t.IsTest, ConfirmationRequired: !t.IsTest,
 		Confirmation: t.Confirmation, Capabilities: gen.MessageTestCapabilities{
 			Publish: c.Publish, Reply: c.Reply, EditRoot: c.EditRoot, EditReply: c.EditReply,
-			DeleteRoot: c.DeleteRoot, DeleteReply: c.DeleteReply,
+			DeleteRoot: c.DeleteRoot, DeleteReply: c.DeleteReply, DeleteDiscussionCopy: copyRight,
 			EditMaxAgeSeconds: c.EditMaxAgeSeconds, DeleteMaxAgeSeconds: c.DeleteMaxAgeSeconds,
 		},
 	}
@@ -142,9 +148,13 @@ func (s *Server) editorRender(b *gen.MessageProfileDraft, slot string) messagete
 }
 
 func sessionView(v messagetests.Session) gen.MessageTestSession {
-	out := gen.MessageTestSession{Id: v.ID, Target: targetView(v.Target), CreatedAt: v.CreatedAt,
+	out := gen.MessageTestSession{Id: v.ID, Target: targetView(v.Target), CreatedAt: v.CreatedAt, CleanupRevision: v.CleanupRevision,
 		LastActivityAt: v.LastActivityAt, ExpiresAt: v.ExpiresAt, RemainingSeconds: v.RemainingSeconds,
 		KnownMessageCount: v.KnownMessageCount, RootGeneration: v.RootGeneration, RootRevision: v.RootRevision}
+	if v.Cleanup != nil {
+		cleanup := cleanupView(*v.Cleanup)
+		out.Cleanup = &cleanup
+	}
 	if v.LastOperation != nil {
 		op := operationView(*v.LastOperation)
 		out.LastOperation = &op
@@ -251,4 +261,33 @@ func (s *Server) GetMessageTestOperation(ctx context.Context, req gen.GetMessage
 		return nil, err
 	}
 	return gen.GetMessageTestOperation200JSONResponse(operationView(v)), nil
+}
+
+func cleanupView(v messagetests.Cleanup) gen.MessageTestCleanup {
+	out := gen.MessageTestCleanup{SessionId: v.SessionID, RemainingCount: v.RemainingCount, UnlocatedCount: v.UnlocatedCount,
+		Items: make([]gen.MessageTestRemoval, len(v.Items))}
+	for i, item := range v.Items {
+		out.Items[i] = gen.MessageTestRemoval{Slot: gen.MessageTestSlot(item.Slot), State: gen.MessageTestRemovalState(item.State),
+			RootGeneration: item.RootGeneration, SlotRevision: item.SlotRevision, Current: item.Current, DiscussionCopy: item.DiscussionCopy}
+	}
+	return out
+}
+
+// CleanupMessageTests selects all addresses on the server, after checking
+// the caller's editor and access to the session and its sources.
+func (s *Server) CleanupMessageTests(ctx context.Context, req gen.CleanupMessageTestsRequestObject) (
+	gen.CleanupMessageTestsResponseObject, error) {
+	b := req.Body
+	if b == nil {
+		return nil, fieldProblem(http.StatusBadRequest, "", fieldRequired, "The request body is missing.")
+	}
+	r, err := s.editorRequest(ctx, b.EditorId, nil)
+	if err != nil {
+		return nil, err
+	}
+	v, err := s.messageTests.Cleanup(ctx, r, req.SessionId, b.OperationKey, b.CleanupRevision)
+	if err != nil {
+		return nil, err
+	}
+	return gen.CleanupMessageTests200JSONResponse(cleanupView(v)), nil
 }

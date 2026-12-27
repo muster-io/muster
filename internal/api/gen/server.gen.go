@@ -2900,6 +2900,48 @@ func (e MessageTestOperationState) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestRemovalState.
+const (
+	MessageTestRemovalStateAbsent          MessageTestRemovalState = "absent"
+	MessageTestRemovalStateAccepted        MessageTestRemovalState = "accepted"
+	MessageTestRemovalStateInaccessible    MessageTestRemovalState = "inaccessible"
+	MessageTestRemovalStatePending         MessageTestRemovalState = "pending"
+	MessageTestRemovalStateRemoved         MessageTestRemovalState = "removed"
+	MessageTestRemovalStateRemovedOrAbsent MessageTestRemovalState = "removed_or_absent"
+	MessageTestRemovalStateRetryable       MessageTestRemovalState = "retryable"
+	MessageTestRemovalStateStarted         MessageTestRemovalState = "started"
+	MessageTestRemovalStateUnknown         MessageTestRemovalState = "unknown"
+	MessageTestRemovalStateUnsupported     MessageTestRemovalState = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestRemovalState enum.
+func (e MessageTestRemovalState) Valid() bool {
+	switch e {
+	case MessageTestRemovalStateAbsent:
+		return true
+	case MessageTestRemovalStateAccepted:
+		return true
+	case MessageTestRemovalStateInaccessible:
+		return true
+	case MessageTestRemovalStatePending:
+		return true
+	case MessageTestRemovalStateRemoved:
+		return true
+	case MessageTestRemovalStateRemovedOrAbsent:
+		return true
+	case MessageTestRemovalStateRetryable:
+		return true
+	case MessageTestRemovalStateStarted:
+		return true
+	case MessageTestRemovalStateUnknown:
+		return true
+	case MessageTestRemovalStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageTestSlot.
 const (
 	MessageTestSlotAckTimeout         MessageTestSlot = "ack_timeout"
@@ -10391,10 +10433,17 @@ type MessageStatusStylesInput struct {
 // the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
 // discussion copy. No channel guarantees recovery of an unknown message by a local key.
 type MessageTestCapabilities struct {
+	// DeleteDiscussionCopy Telegram only. The bot may delete the automatic copy in the linked group.
+	// Cleanup also requires a verified association with the original channel post.
+	DeleteDiscussionCopy *bool `json:"delete_discussion_copy,omitempty"`
+
 	// DeleteMaxAgeSeconds Upper age bound for removal when known. Omission gives no guarantee of removal.
 	DeleteMaxAgeSeconds *int64 `json:"delete_max_age_seconds,omitempty"`
 	DeleteReply         bool   `json:"delete_reply"`
-	DeleteRoot          bool   `json:"delete_root"`
+
+	// DeleteRoot False for Mattermost because deletion can also affect other people's replies.
+	// A Telegram discussion copy needs separate rights in the linked group.
+	DeleteRoot bool `json:"delete_root"`
 
 	// EditMaxAgeSeconds Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
 	EditMaxAgeSeconds *int64 `json:"edit_max_age_seconds,omitempty"`
@@ -10403,6 +10452,45 @@ type MessageTestCapabilities struct {
 	Publish           bool   `json:"publish"`
 	Reply             bool   `json:"reply"`
 }
+
+// MessageTestCleanup defines model for MessageTestCleanup.
+type MessageTestCleanup struct {
+	// Items One result per confirmed address in this session, including previous posts.
+	// Replies precede Telegram discussion copies and Root messages.
+	Items []MessageTestRemoval `json:"items"`
+
+	// RemainingCount Unfinished known addresses, including unsupported or inaccessible ones.
+	// A Telegram discussion copy counts separately here.
+	RemainingCount int64 `json:"remaining_count"`
+
+	// SessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	SessionId PublicId `json:"session_id"`
+
+	// UnlocatedCount Uncertain publications with no confirmed address. These may have left messages
+	// behind. They are never part of items or remaining_count.
+	UnlocatedCount int64 `json:"unlocated_count"`
+}
+
+// MessageTestCleanupInput defines model for MessageTestCleanupInput.
+type MessageTestCleanupInput struct {
+	// CleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+	// including earlier generations, replaced posts and verified Telegram discussion copies.
+	// Present even for an empty session. A publication with no confirmed ID adds no address.
+	// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+	CleanupRevision MessageTestCleanupRevision `json:"cleanup_revision"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+
+	// OperationKey A fresh key for this manual cleanup in the same namespace as sends and edits.
+	OperationKey string `json:"operation_key"`
+}
+
+// MessageTestCleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+// including earlier generations, replaced posts and verified Telegram discussion copies.
+// Present even for an empty session. A publication with no confirmed ID adds no address.
+// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+type MessageTestCleanupRevision = string
 
 // MessageTestEditorId The editor instance from previewMessageTestTarget. Confers no permissions.
 type MessageTestEditorId = string
@@ -10494,9 +10582,55 @@ type MessageTestOperationInput struct {
 	SlotRevision int64 `json:"slot_revision"`
 }
 
+// MessageTestRemoval defines model for MessageTestRemoval.
+type MessageTestRemoval struct {
+	// Current This address belongs to the latest binding of the slot. Check state before offering any action.
+	Current bool `json:"current"`
+
+	// DiscussionCopy True only for a verified Telegram copy in the linked discussion chat.
+	DiscussionCopy bool `json:"discussion_copy"`
+
+	// RootGeneration The generation of the original Root message.
+	RootGeneration int64 `json:"root_generation"`
+
+	// Slot The original event, or root for a publication and its Telegram discussion copy.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision The last confirmed revision of this address. An automatic copy has revision one.
+	SlotRevision int64 `json:"slot_revision"`
+
+	// State Pending means no attempt yet, including a parent kept to protect its children.
+	// Accepted and started are in progress. Removed confirms deletion. Absent means
+	// the message was already gone. Bridge v1 returns removed_or_absent on 204 and
+	// cannot distinguish these cases. All three outcomes finish work at that address.
+	// Unsupported includes a closed window and a live Mattermost root whose deletion
+	// would affect the whole Thread. Inaccessible indicates a rights or ownership
+	// refusal. Retryable requires a new manual request. Unknown means that the result
+	// of an attempted removal could not be confirmed. Never infer success from it.
+	State MessageTestRemovalState `json:"state"`
+}
+
+// MessageTestRemovalState Pending means no attempt yet, including a parent kept to protect its children.
+// Accepted and started are in progress. Removed confirms deletion. Absent means
+// the message was already gone. Bridge v1 returns removed_or_absent on 204 and
+// cannot distinguish these cases. All three outcomes finish work at that address.
+// Unsupported includes a closed window and a live Mattermost root whose deletion
+// would affect the whole Thread. Inaccessible indicates a rights or ownership
+// refusal. Retryable requires a new manual request. Unknown means that the result
+// of an attempted removal could not be confirmed. Never infer success from it.
+type MessageTestRemovalState string
+
 // MessageTestSession defines model for MessageTestSession.
 type MessageTestSession struct {
-	CreatedAt time.Time `json:"created_at"`
+	// Cleanup Present after the first accepted cleanup attempt. Does not change the send and edit history.
+	Cleanup *MessageTestCleanup `json:"cleanup,omitempty"`
+
+	// CleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+	// including earlier generations, replaced posts and verified Telegram discussion copies.
+	// Present even for an empty session. A publication with no confirmed ID adds no address.
+	// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+	CleanupRevision MessageTestCleanupRevision `json:"cleanup_revision"`
+	CreatedAt       time.Time                  `json:"created_at"`
 
 	// ExpiresAt Inaccessible at or after this instant, four idle hours after last_activity_at.
 	ExpiresAt time.Time `json:"expires_at"`
@@ -10508,7 +10642,8 @@ type MessageTestSession struct {
 	// discussion copy is a separate address for cleanup and adds no second send.
 	KnownMessageCount int64 `json:"known_message_count"`
 
-	// LastActivityAt Opening or the most recent newly confirmed success, on the business clock.
+	// LastActivityAt Opening or the most recent newly confirmed send, edit or removal, on the business
+	// clock. An absent or removed_or_absent result never renews this time.
 	LastActivityAt time.Time `json:"last_activity_at"`
 
 	// LastOperation The most recently accepted root operation, if any.
@@ -16553,6 +16688,9 @@ type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
 // CreateMessageTestSessionJSONRequestBody defines body for CreateMessageTestSession for application/json ContentType.
 type CreateMessageTestSessionJSONRequestBody = MessageTestSessionInput
 
+// CleanupMessageTestsJSONRequestBody defines body for CleanupMessageTests for application/json ContentType.
+type CleanupMessageTestsJSONRequestBody = MessageTestCleanupInput
+
 // CreateMessageTestOperationJSONRequestBody defines body for CreateMessageTestOperation for application/json ContentType.
 type CreateMessageTestOperationJSONRequestBody = MessageTestOperationInput
 
@@ -19246,6 +19384,9 @@ type ServerInterface interface {
 	// GetMessageTestSession Read the active editor's target, Root message and current reply slots
 	// (GET /message-test-sessions/{session_id})
 	GetMessageTestSession(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId, params GetMessageTestSessionParams)
+	// CleanupMessageTests Manually remove known messages of this editor session
+	// (POST /message-test-sessions/{session_id}/cleanup)
+	CleanupMessageTests(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId)
 	// CreateMessageTestOperation Send or update a test Root message or Thread reply
 	// (POST /message-test-sessions/{session_id}/operations)
 	CreateMessageTestOperation(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId)
@@ -25172,6 +25313,32 @@ func (siw *ServerInterfaceWrapper) GetMessageTestSession(w http.ResponseWriter, 
 	handler.ServeHTTP(w, r)
 }
 
+// CleanupMessageTests operation middleware
+func (siw *ServerInterfaceWrapper) CleanupMessageTests(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "session_id" -------------
+	var sessionId MessageTestSessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "session_id", r.PathValue("session_id"), &sessionId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "session_id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CleanupMessageTests(w, r, sessionId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateMessageTestOperation operation middleware
 func (siw *ServerInterfaceWrapper) CreateMessageTestOperation(w http.ResponseWriter, r *http.Request) {
 
@@ -28724,6 +28891,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-targets/preview", wrapper.PreviewMessageTestTarget)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-sessions", wrapper.CreateMessageTestSession)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-test-sessions/{session_id}", wrapper.GetMessageTestSession)
+	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-sessions/{session_id}/cleanup", wrapper.CleanupMessageTests)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-test-sessions/{session_id}/operations", wrapper.CreateMessageTestOperation)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/message-test-sessions/{session_id}/operations/{operation_id}", wrapper.GetMessageTestOperation)
 	m.HandleFunc(http.MethodPost+" "+options.BaseURL+"/message-profile-previews", wrapper.PreviewMessageProfile)
@@ -44916,6 +45084,211 @@ func (response GetMessageTestSession503ApplicationProblemPlusJSONResponse) Visit
 	return err
 }
 
+type CleanupMessageTestsRequestObject struct {
+	SessionId MessageTestSessionId `json:"session_id"`
+	Body      *CleanupMessageTestsJSONRequestBody
+}
+
+type CleanupMessageTestsResponseObject interface {
+	VisitCleanupMessageTestsResponse(w http.ResponseWriter) error
+}
+
+type CleanupMessageTests200JSONResponse MessageTestCleanup
+
+func (response CleanupMessageTests200JSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests400ApplicationProblemPlusJSONResponse struct {
+	BadRequestApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests400ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests401ApplicationProblemPlusJSONResponse struct {
+	UnauthorizedApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests401ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests403ApplicationProblemPlusJSONResponse struct {
+	ForbiddenApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests403ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests404ApplicationProblemPlusJSONResponse struct {
+	NotFoundApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests404ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests409ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests412ApplicationProblemPlusJSONResponse struct {
+	PreconditionFailedApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests412ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests413ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests422ApplicationProblemPlusJSONResponse struct {
+	UnprocessableApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests422ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(422)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests429ApplicationProblemPlusJSONResponse struct {
+	TooManyRequestsApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests429ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(429)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests501ApplicationProblemPlusJSONResponse struct {
+	NotImplementedApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests501ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CleanupMessageTests503ApplicationProblemPlusJSONResponse struct {
+	LimitedApplicationProblemPlusJSONResponse
+}
+
+func (response CleanupMessageTests503ApplicationProblemPlusJSONResponse) VisitCleanupMessageTestsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.RetryAfter != nil {
+		w.Header().Set("Retry-After", fmt.Sprint(*response.Headers.RetryAfter))
+	}
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateMessageTestOperationRequestObject struct {
 	SessionId MessageTestSessionId `json:"session_id"`
 	Body      *CreateMessageTestOperationJSONRequestBody
@@ -55307,6 +55680,9 @@ type StrictServerInterface interface {
 	// GetMessageTestSession Read the active editor's target, Root message and current reply slots
 	// (GET /message-test-sessions/{session_id})
 	GetMessageTestSession(ctx context.Context, request GetMessageTestSessionRequestObject) (GetMessageTestSessionResponseObject, error)
+	// CleanupMessageTests Manually remove known messages of this editor session
+	// (POST /message-test-sessions/{session_id}/cleanup)
+	CleanupMessageTests(ctx context.Context, request CleanupMessageTestsRequestObject) (CleanupMessageTestsResponseObject, error)
 	// CreateMessageTestOperation Send or update a test Root message or Thread reply
 	// (POST /message-test-sessions/{session_id}/operations)
 	CreateMessageTestOperation(ctx context.Context, request CreateMessageTestOperationRequestObject) (CreateMessageTestOperationResponseObject, error)
@@ -59679,6 +60055,39 @@ func (sh *strictHandler) GetMessageTestSession(w http.ResponseWriter, r *http.Re
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetMessageTestSessionResponseObject); ok {
 		if err := validResponse.VisitGetMessageTestSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CleanupMessageTests operation middleware
+func (sh *strictHandler) CleanupMessageTests(w http.ResponseWriter, r *http.Request, sessionId MessageTestSessionId) {
+	var request CleanupMessageTestsRequestObject
+
+	request.SessionId = sessionId
+
+	var body CleanupMessageTestsJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error) {
+		return sh.ssi.CleanupMessageTests(ctx, request.(CleanupMessageTestsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CleanupMessageTests")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CleanupMessageTestsResponseObject); ok {
+		if err := validResponse.VisitCleanupMessageTestsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -36,6 +36,8 @@ import type {
   MessageProfileList,
   MessageProfilePreview,
   MessageProfileUpgradeStatus,
+  MessageTestCleanup,
+  MessageTestCleanupInput,
   MessageTestOperation,
   MessageTestOperationInput,
   MessageTestSession,
@@ -887,7 +889,8 @@ export const usePreviewMessageTestTarget = <TError = BadRequestResponse | Unauth
  * from previewMessageTestTarget for this editor. An ordinary Destination also requires
  * acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
  * source. No draft content is saved. Opening does not edit, publish or change Broken.
- * Before activation only isolated development with the local fakes can exercise this path.
+ * All installations return 501 until the editor gate opens. A return to an incompatible
+ * registration closes access again. Recheck message_tests_ready before continuing.
  * Field errors in the supplied draft use JSON pointers under /draft.
  * @summary Open an Editor test session without publishing
  */
@@ -989,6 +992,7 @@ export const useCreateMessageTestSession = <TError = BadRequestResponse | Unauth
  * Read the latest root operation and the latest operation per attempted Thread event of
  * the current generation. The server can associate a verified Telegram discussion copy
  * with an already confirmed channel post. This does not change a message slot.
+ * After a cleanup request, read cleanup for the current removal state of all known addresses.
  * Reading or restoring a session never renews it or triggers a messenger write.
  * A stale source revision returns 412 even when the messenger target is unchanged.
  * @summary Read the active editor's target, Root message and current reply slots
@@ -1089,7 +1093,115 @@ export function useGetMessageTestSession<TData = Awaited<ReturnType<typeof getMe
 
 
 
-export const getCreateMessageTestOperationUrl = (sessionId: string,) => {
+export const getCleanupMessageTestsUrl = (sessionId: string,) => {
+
+
+
+
+  return `/api/v1/message-test-sessions/${sessionId}/cleanup`
+}
+
+/**
+ * Requires the active owner and editor, destinations:test, destinations:read,
+ * templates:preview and current read access to the affected sources, including token
+ * scopes. The server selects only confirmed addresses of this session. It checks the
+ * actual target and permissions again at dispatch. Never supply a messenger address.
+ * Attempt replies across all generations before discussion copies and Root messages.
+ * Keep a parent if removing it could also remove a foreign or unresolved reply.
+ * For a new request, pass cleanup_revision from the session. The server checks the
+ * confirmed addresses and their revisions under the session lock before accepting
+ * work. A changed set, including a late Telegram copy, or an edit returns
+ * 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+ * after such a change cannot start a removal.
+ * An exact repeat of an accepted request reports current progress and can resume only
+ * an already accepted attempt. It never adds addresses or repeats a started call.
+ * Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+ * For another deliberate cleanup, read the session again and use a fresh key.
+ * Only a newly confirmed removal (removed) renews the session.
+ * Neither absent nor the combined Bridge result removed_or_absent renews it.
+ * A missing, foreign or expired session returns 404. A changed target, conflicting key
+ * or concurrent session write returns 409. A stale source revision returns 412.
+ * An inactive editor gate returns 501. No expiry action removes messenger messages.
+ * @summary Manually remove known messages of this editor session
+ */
+export const cleanupMessageTests = async (sessionId: string,
+    messageTestCleanupInput: MessageTestCleanupInput, options?: Parameters<typeof apiFetch>[1]): Promise<MessageTestCleanup> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return apiFetch<MessageTestCleanup>(getCleanupMessageTestsUrl(sessionId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(messageTestCleanupInput)
+  }
+);}
+
+
+
+
+
+export const getCleanupMessageTestsMutationKey = () => ['cleanupMessageTests'] as const;
+
+export const getCleanupMessageTestsMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cleanupMessageTests>>, TError,CleanupMessageTestsMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof cleanupMessageTests>>, TError,CleanupMessageTestsMutationVariables, TContext> => {
+
+const mutationKey = getCleanupMessageTestsMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof cleanupMessageTests>>, CleanupMessageTestsMutationVariables> = (props) => {
+          const {sessionId,data} = props ?? {};
+
+          return  cleanupMessageTests(sessionId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CleanupMessageTestsMutationResult = NonNullable<Awaited<ReturnType<typeof cleanupMessageTests>>>
+    export type CleanupMessageTestsMutationBody = MessageTestCleanupInput
+    export type CleanupMessageTestsMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse
+    export type CleanupMessageTestsMutationVariables = {sessionId: string;data: MessageTestCleanupInput}
+
+    /**
+ * @summary Manually remove known messages of this editor session
+ */
+export const useCleanupMessageTests = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | ConflictResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse | LimitedResponse,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof cleanupMessageTests>>, TError,CleanupMessageTestsMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof cleanupMessageTests>>,
+        TError,
+        CleanupMessageTestsMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCleanupMessageTestsMutationOptions(options), queryClient);
+    }
+    export const getCreateMessageTestOperationUrl = (sessionId: string,) => {
 
 
 

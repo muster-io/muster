@@ -2902,6 +2902,48 @@ func (e MessageTestOperationState) Valid() bool {
 	}
 }
 
+// Defines values for MessageTestRemovalState.
+const (
+	MessageTestRemovalStateAbsent          MessageTestRemovalState = "absent"
+	MessageTestRemovalStateAccepted        MessageTestRemovalState = "accepted"
+	MessageTestRemovalStateInaccessible    MessageTestRemovalState = "inaccessible"
+	MessageTestRemovalStatePending         MessageTestRemovalState = "pending"
+	MessageTestRemovalStateRemoved         MessageTestRemovalState = "removed"
+	MessageTestRemovalStateRemovedOrAbsent MessageTestRemovalState = "removed_or_absent"
+	MessageTestRemovalStateRetryable       MessageTestRemovalState = "retryable"
+	MessageTestRemovalStateStarted         MessageTestRemovalState = "started"
+	MessageTestRemovalStateUnknown         MessageTestRemovalState = "unknown"
+	MessageTestRemovalStateUnsupported     MessageTestRemovalState = "unsupported"
+)
+
+// Valid indicates whether the value is a known member of the MessageTestRemovalState enum.
+func (e MessageTestRemovalState) Valid() bool {
+	switch e {
+	case MessageTestRemovalStateAbsent:
+		return true
+	case MessageTestRemovalStateAccepted:
+		return true
+	case MessageTestRemovalStateInaccessible:
+		return true
+	case MessageTestRemovalStatePending:
+		return true
+	case MessageTestRemovalStateRemoved:
+		return true
+	case MessageTestRemovalStateRemovedOrAbsent:
+		return true
+	case MessageTestRemovalStateRetryable:
+		return true
+	case MessageTestRemovalStateStarted:
+		return true
+	case MessageTestRemovalStateUnknown:
+		return true
+	case MessageTestRemovalStateUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageTestSlot.
 const (
 	MessageTestSlotAckTimeout         MessageTestSlot = "ack_timeout"
@@ -10393,10 +10435,17 @@ type MessageStatusStylesInput struct {
 // the exact address again. A reply needs a confirmed root and, on Telegram, the corresponding
 // discussion copy. No channel guarantees recovery of an unknown message by a local key.
 type MessageTestCapabilities struct {
+	// DeleteDiscussionCopy Telegram only. The bot may delete the automatic copy in the linked group.
+	// Cleanup also requires a verified association with the original channel post.
+	DeleteDiscussionCopy *bool `json:"delete_discussion_copy,omitempty"`
+
 	// DeleteMaxAgeSeconds Upper age bound for removal when known. Omission gives no guarantee of removal.
 	DeleteMaxAgeSeconds *int64 `json:"delete_max_age_seconds,omitempty"`
 	DeleteReply         bool   `json:"delete_reply"`
-	DeleteRoot          bool   `json:"delete_root"`
+
+	// DeleteRoot False for Mattermost because deletion can also affect other people's replies.
+	// A Telegram discussion copy needs separate rights in the linked group.
+	DeleteRoot bool `json:"delete_root"`
 
 	// EditMaxAgeSeconds Effective upper age bound for edits, allowing for any safety margin. Omitted if unknown or unlimited.
 	EditMaxAgeSeconds *int64 `json:"edit_max_age_seconds,omitempty"`
@@ -10405,6 +10454,45 @@ type MessageTestCapabilities struct {
 	Publish           bool   `json:"publish"`
 	Reply             bool   `json:"reply"`
 }
+
+// MessageTestCleanup defines model for MessageTestCleanup.
+type MessageTestCleanup struct {
+	// Items One result per confirmed address in this session, including previous posts.
+	// Replies precede Telegram discussion copies and Root messages.
+	Items []MessageTestRemoval `json:"items"`
+
+	// RemainingCount Unfinished known addresses, including unsupported or inaccessible ones.
+	// A Telegram discussion copy counts separately here.
+	RemainingCount int64 `json:"remaining_count"`
+
+	// SessionId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	SessionId PublicId `json:"session_id"`
+
+	// UnlocatedCount Uncertain publications with no confirmed address. These may have left messages
+	// behind. They are never part of items or remaining_count.
+	UnlocatedCount int64 `json:"unlocated_count"`
+}
+
+// MessageTestCleanupInput defines model for MessageTestCleanupInput.
+type MessageTestCleanupInput struct {
+	// CleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+	// including earlier generations, replaced posts and verified Telegram discussion copies.
+	// Present even for an empty session. A publication with no confirmed ID adds no address.
+	// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+	CleanupRevision MessageTestCleanupRevision `json:"cleanup_revision"`
+
+	// EditorId The editor instance from previewMessageTestTarget. Confers no permissions.
+	EditorId MessageTestEditorId `json:"editor_id"`
+
+	// OperationKey A fresh key for this manual cleanup in the same namespace as sends and edits.
+	OperationKey string `json:"operation_key"`
+}
+
+// MessageTestCleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+// including earlier generations, replaced posts and verified Telegram discussion copies.
+// Present even for an empty session. A publication with no confirmed ID adds no address.
+// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+type MessageTestCleanupRevision = string
 
 // MessageTestEditorId The editor instance from previewMessageTestTarget. Confers no permissions.
 type MessageTestEditorId = string
@@ -10496,9 +10584,55 @@ type MessageTestOperationInput struct {
 	SlotRevision int64 `json:"slot_revision"`
 }
 
+// MessageTestRemoval defines model for MessageTestRemoval.
+type MessageTestRemoval struct {
+	// Current This address belongs to the latest binding of the slot. Check state before offering any action.
+	Current bool `json:"current"`
+
+	// DiscussionCopy True only for a verified Telegram copy in the linked discussion chat.
+	DiscussionCopy bool `json:"discussion_copy"`
+
+	// RootGeneration The generation of the original Root message.
+	RootGeneration int64 `json:"root_generation"`
+
+	// Slot The original event, or root for a publication and its Telegram discussion copy.
+	Slot MessageTestSlot `json:"slot"`
+
+	// SlotRevision The last confirmed revision of this address. An automatic copy has revision one.
+	SlotRevision int64 `json:"slot_revision"`
+
+	// State Pending means no attempt yet, including a parent kept to protect its children.
+	// Accepted and started are in progress. Removed confirms deletion. Absent means
+	// the message was already gone. Bridge v1 returns removed_or_absent on 204 and
+	// cannot distinguish these cases. All three outcomes finish work at that address.
+	// Unsupported includes a closed window and a live Mattermost root whose deletion
+	// would affect the whole Thread. Inaccessible indicates a rights or ownership
+	// refusal. Retryable requires a new manual request. Unknown means that the result
+	// of an attempted removal could not be confirmed. Never infer success from it.
+	State MessageTestRemovalState `json:"state"`
+}
+
+// MessageTestRemovalState Pending means no attempt yet, including a parent kept to protect its children.
+// Accepted and started are in progress. Removed confirms deletion. Absent means
+// the message was already gone. Bridge v1 returns removed_or_absent on 204 and
+// cannot distinguish these cases. All three outcomes finish work at that address.
+// Unsupported includes a closed window and a live Mattermost root whose deletion
+// would affect the whole Thread. Inaccessible indicates a rights or ownership
+// refusal. Retryable requires a new manual request. Unknown means that the result
+// of an attempted removal could not be confirmed. Never infer success from it.
+type MessageTestRemovalState string
+
 // MessageTestSession defines model for MessageTestSession.
 type MessageTestSession struct {
-	CreatedAt time.Time `json:"created_at"`
+	// Cleanup Present after the first accepted cleanup attempt. Does not change the send and edit history.
+	Cleanup *MessageTestCleanup `json:"cleanup,omitempty"`
+
+	// CleanupRevision Opaque revision of this session's confirmed addresses and their slot revisions,
+	// including earlier generations, replaced posts and verified Telegram discussion copies.
+	// Present even for an empty session. A publication with no confirmed ID adds no address.
+	// Pass the value unchanged to cleanupMessageTests. It confers no authority.
+	CleanupRevision MessageTestCleanupRevision `json:"cleanup_revision"`
+	CreatedAt       time.Time                  `json:"created_at"`
 
 	// ExpiresAt Inaccessible at or after this instant, four idle hours after last_activity_at.
 	ExpiresAt time.Time `json:"expires_at"`
@@ -10510,7 +10644,8 @@ type MessageTestSession struct {
 	// discussion copy is a separate address for cleanup and adds no second send.
 	KnownMessageCount int64 `json:"known_message_count"`
 
-	// LastActivityAt Opening or the most recent newly confirmed success, on the business clock.
+	// LastActivityAt Opening or the most recent newly confirmed send, edit or removal, on the business
+	// clock. An absent or removed_or_absent result never renews this time.
 	LastActivityAt time.Time `json:"last_activity_at"`
 
 	// LastOperation The most recently accepted root operation, if any.
@@ -16555,6 +16690,9 @@ type UpdateMessageProfileJSONRequestBody = UpdateMessageProfileInput
 // CreateMessageTestSessionJSONRequestBody defines body for CreateMessageTestSession for application/json ContentType.
 type CreateMessageTestSessionJSONRequestBody = MessageTestSessionInput
 
+// CleanupMessageTestsJSONRequestBody defines body for CleanupMessageTests for application/json ContentType.
+type CleanupMessageTestsJSONRequestBody = MessageTestCleanupInput
+
 // CreateMessageTestOperationJSONRequestBody defines body for CreateMessageTestOperation for application/json ContentType.
 type CreateMessageTestOperationJSONRequestBody = MessageTestOperationInput
 
@@ -20593,7 +20731,8 @@ type ClientInterface interface {
 	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
-	// Before activation only isolated development with the local fakes can exercise this path.
+	// All installations return 501 until the editor gate opens. A return to an incompatible
+	// registration closes access again. Recheck message_tests_ready before continuing.
 	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type.
@@ -20608,7 +20747,8 @@ type ClientInterface interface {
 	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
-	// Before activation only isolated development with the local fakes can exercise this path.
+	// All installations return 501 until the editor gate opens. A return to an incompatible
+	// registration closes access again. Recheck message_tests_ready before continuing.
 	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type.
@@ -20623,11 +20763,68 @@ type ClientInterface interface {
 	// Read the latest root operation and the latest operation per attempted Thread event of
 	// the current generation. The server can associate a verified Telegram discussion copy
 	// with an already confirmed channel post. This does not change a message slot.
+	// After a cleanup request, read cleanup for the current removal state of all known addresses.
 	// Reading or restoring a session never renews it or triggers a messenger write.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
 	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 	GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CleanupMessageTestsWithBody Manually remove known messages of this editor session
+	//
+	// Requires the active owner and editor, destinations:test, destinations:read,
+	// templates:preview and current read access to the affected sources, including token
+	// scopes. The server selects only confirmed addresses of this session. It checks the
+	// actual target and permissions again at dispatch. Never supply a messenger address.
+	// Attempt replies across all generations before discussion copies and Root messages.
+	// Keep a parent if removing it could also remove a foreign or unresolved reply.
+	// For a new request, pass cleanup_revision from the session. The server checks the
+	// confirmed addresses and their revisions under the session lock before accepting
+	// work. A changed set, including a late Telegram copy, or an edit returns
+	// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+	// after such a change cannot start a removal.
+	// An exact repeat of an accepted request reports current progress and can resume only
+	// an already accepted attempt. It never adds addresses or repeats a started call.
+	// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+	// For another deliberate cleanup, read the session again and use a fresh key.
+	// Only a newly confirmed removal (removed) renews the session.
+	// Neither absent nor the combined Bridge result removed_or_absent renews it.
+	// A missing, foreign or expired session returns 404. A changed target, conflicting key
+	// or concurrent session write returns 409. A stale source revision returns 412.
+	// An inactive editor gate returns 501. No expiry action removes messenger messages.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+	CleanupMessageTestsWithBody(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// CleanupMessageTests Manually remove known messages of this editor session
+	//
+	// Requires the active owner and editor, destinations:test, destinations:read,
+	// templates:preview and current read access to the affected sources, including token
+	// scopes. The server selects only confirmed addresses of this session. It checks the
+	// actual target and permissions again at dispatch. Never supply a messenger address.
+	// Attempt replies across all generations before discussion copies and Root messages.
+	// Keep a parent if removing it could also remove a foreign or unresolved reply.
+	// For a new request, pass cleanup_revision from the session. The server checks the
+	// confirmed addresses and their revisions under the session lock before accepting
+	// work. A changed set, including a late Telegram copy, or an edit returns
+	// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+	// after such a change cannot start a removal.
+	// An exact repeat of an accepted request reports current progress and can resume only
+	// an already accepted attempt. It never adds addresses or repeats a started call.
+	// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+	// For another deliberate cleanup, read the session again and use a fresh key.
+	// Only a newly confirmed removal (removed) renews the session.
+	// Neither absent nor the combined Bridge result removed_or_absent renews it.
+	// A missing, foreign or expired session returns 404. A changed target, conflicting key
+	// or concurrent session write returns 409. A stale source revision returns 412.
+	// An inactive editor gate returns 501. No expiry action removes messenger messages.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+	CleanupMessageTests(ctx context.Context, sessionId MessageTestSessionId, body CleanupMessageTestsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateMessageTestOperationWithBody Send or update a test Root message or Thread reply
 	//
@@ -25253,7 +25450,8 @@ func (c *Client) UpdateMessageProfile(ctx context.Context, profileId MessageProf
 // from previewMessageTestTarget for this editor. An ordinary Destination also requires
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
-// Before activation only isolated development with the local fakes can exercise this path.
+// All installations return 501 until the editor gate opens. A return to an incompatible
+// registration closes access again. Recheck message_tests_ready before continuing.
 // Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type.
@@ -25278,7 +25476,8 @@ func (c *Client) CreateMessageTestSessionWithBody(ctx context.Context, contentTy
 // from previewMessageTestTarget for this editor. An ordinary Destination also requires
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
-// Before activation only isolated development with the local fakes can exercise this path.
+// All installations return 501 until the editor gate opens. A return to an incompatible
+// registration closes access again. Recheck message_tests_ready before continuing.
 // Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type.
@@ -25303,12 +25502,89 @@ func (c *Client) CreateMessageTestSession(ctx context.Context, body CreateMessag
 // Read the latest root operation and the latest operation per attempted Thread event of
 // the current generation. The server can associate a verified Telegram discussion copy
 // with an already confirmed channel post. This does not change a message slot.
+// After a cleanup request, read cleanup for the current removal state of all known addresses.
 // Reading or restoring a session never renews it or triggers a messenger write.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
 // Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 func (c *Client) GetMessageTestSession(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewGetMessageTestSessionRequest(c.Server, sessionId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CleanupMessageTestsWithBody Manually remove known messages of this editor session
+//
+// Requires the active owner and editor, destinations:test, destinations:read,
+// templates:preview and current read access to the affected sources, including token
+// scopes. The server selects only confirmed addresses of this session. It checks the
+// actual target and permissions again at dispatch. Never supply a messenger address.
+// Attempt replies across all generations before discussion copies and Root messages.
+// Keep a parent if removing it could also remove a foreign or unresolved reply.
+// For a new request, pass cleanup_revision from the session. The server checks the
+// confirmed addresses and their revisions under the session lock before accepting
+// work. A changed set, including a late Telegram copy, or an edit returns
+// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+// after such a change cannot start a removal.
+// An exact repeat of an accepted request reports current progress and can resume only
+// an already accepted attempt. It never adds addresses or repeats a started call.
+// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+// For another deliberate cleanup, read the session again and use a fresh key.
+// Only a newly confirmed removal (removed) renews the session.
+// Neither absent nor the combined Bridge result removed_or_absent renews it.
+// A missing, foreign or expired session returns 404. A changed target, conflicting key
+// or concurrent session write returns 409. A stale source revision returns 412.
+// An inactive editor gate returns 501. No expiry action removes messenger messages.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+func (c *Client) CleanupMessageTestsWithBody(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCleanupMessageTestsRequestWithBody(c.Server, sessionId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// CleanupMessageTests Manually remove known messages of this editor session
+//
+// Requires the active owner and editor, destinations:test, destinations:read,
+// templates:preview and current read access to the affected sources, including token
+// scopes. The server selects only confirmed addresses of this session. It checks the
+// actual target and permissions again at dispatch. Never supply a messenger address.
+// Attempt replies across all generations before discussion copies and Root messages.
+// Keep a parent if removing it could also remove a foreign or unresolved reply.
+// For a new request, pass cleanup_revision from the session. The server checks the
+// confirmed addresses and their revisions under the session lock before accepting
+// work. A changed set, including a late Telegram copy, or an edit returns
+// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+// after such a change cannot start a removal.
+// An exact repeat of an accepted request reports current progress and can resume only
+// an already accepted attempt. It never adds addresses or repeats a started call.
+// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+// For another deliberate cleanup, read the session again and use a fresh key.
+// Only a newly confirmed removal (removed) renews the session.
+// Neither absent nor the combined Bridge result removed_or_absent renews it.
+// A missing, foreign or expired session returns 404. A changed target, conflicting key
+// or concurrent session write returns 409. A stale source revision returns 412.
+// An inactive editor gate returns 501. No expiry action removes messenger messages.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+func (c *Client) CleanupMessageTests(ctx context.Context, sessionId MessageTestSessionId, body CleanupMessageTestsJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCleanupMessageTestsRequest(c.Server, sessionId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -35077,6 +35353,53 @@ func NewGetMessageTestSessionRequest(server string, sessionId MessageTestSession
 	return req, nil
 }
 
+// NewCleanupMessageTestsRequest calls the generic CleanupMessageTests builder with application/json body
+func NewCleanupMessageTestsRequest(server string, sessionId MessageTestSessionId, body CleanupMessageTestsJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCleanupMessageTestsRequestWithBody(server, sessionId, "application/json", bodyReader)
+}
+
+// NewCleanupMessageTestsRequestWithBody constructs an http.Request for the CleanupMessageTests method, with any body, and a specified content type
+func NewCleanupMessageTestsRequestWithBody(server string, sessionId MessageTestSessionId, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/message-test-sessions/%s/cleanup", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewCreateMessageTestOperationRequest calls the generic CreateMessageTestOperation builder with application/json body
 func NewCreateMessageTestOperationRequest(server string, sessionId MessageTestSessionId, body CreateMessageTestOperationJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -41369,7 +41692,8 @@ type ClientWithResponsesInterface interface {
 	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
-	// Before activation only isolated development with the local fakes can exercise this path.
+	// All installations return 501 until the editor gate opens. A return to an incompatible
+	// registration closes access again. Recheck message_tests_ready before continuing.
 	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -41384,7 +41708,8 @@ type ClientWithResponsesInterface interface {
 	// from previewMessageTestTarget for this editor. An ordinary Destination also requires
 	// acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 	// source. No draft content is saved. Opening does not edit, publish or change Broken.
-	// Before activation only isolated development with the local fakes can exercise this path.
+	// All installations return 501 until the editor gate opens. A return to an incompatible
+	// registration closes access again. Recheck message_tests_ready before continuing.
 	// Field errors in the supplied draft use JSON pointers under /draft.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
@@ -41399,6 +41724,7 @@ type ClientWithResponsesInterface interface {
 	// Read the latest root operation and the latest operation per attempted Thread event of
 	// the current generation. The server can associate a verified Telegram discussion copy
 	// with an already confirmed channel post. This does not change a message slot.
+	// After a cleanup request, read cleanup for the current removal state of all known addresses.
 	// Reading or restoring a session never renews it or triggers a messenger write.
 	// A stale source revision returns 412 even when the messenger target is unchanged.
 	//
@@ -41406,6 +41732,62 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /message-test-sessions/{session_id} (the `GetMessageTestSession` operationId).
 	GetMessageTestSessionWithResponse(ctx context.Context, sessionId MessageTestSessionId, params *GetMessageTestSessionParams, reqEditors ...RequestEditorFn) (*GetMessageTestSessionResponse, error)
+
+	// CleanupMessageTestsWithBodyWithResponse Manually remove known messages of this editor session
+	//
+	// Requires the active owner and editor, destinations:test, destinations:read,
+	// templates:preview and current read access to the affected sources, including token
+	// scopes. The server selects only confirmed addresses of this session. It checks the
+	// actual target and permissions again at dispatch. Never supply a messenger address.
+	// Attempt replies across all generations before discussion copies and Root messages.
+	// Keep a parent if removing it could also remove a foreign or unresolved reply.
+	// For a new request, pass cleanup_revision from the session. The server checks the
+	// confirmed addresses and their revisions under the session lock before accepting
+	// work. A changed set, including a late Telegram copy, or an edit returns
+	// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+	// after such a change cannot start a removal.
+	// An exact repeat of an accepted request reports current progress and can resume only
+	// an already accepted attempt. It never adds addresses or repeats a started call.
+	// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+	// For another deliberate cleanup, read the session again and use a fresh key.
+	// Only a newly confirmed removal (removed) renews the session.
+	// Neither absent nor the combined Bridge result removed_or_absent renews it.
+	// A missing, foreign or expired session returns 404. A changed target, conflicting key
+	// or concurrent session write returns 409. A stale source revision returns 412.
+	// An inactive editor gate returns 501. No expiry action removes messenger messages.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+	CleanupMessageTestsWithBodyWithResponse(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CleanupMessageTestsResponse, error)
+
+	// CleanupMessageTestsWithResponse Manually remove known messages of this editor session
+	//
+	// Requires the active owner and editor, destinations:test, destinations:read,
+	// templates:preview and current read access to the affected sources, including token
+	// scopes. The server selects only confirmed addresses of this session. It checks the
+	// actual target and permissions again at dispatch. Never supply a messenger address.
+	// Attempt replies across all generations before discussion copies and Root messages.
+	// Keep a parent if removing it could also remove a foreign or unresolved reply.
+	// For a new request, pass cleanup_revision from the session. The server checks the
+	// confirmed addresses and their revisions under the session lock before accepting
+	// work. A changed set, including a late Telegram copy, or an edit returns
+	// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+	// after such a change cannot start a removal.
+	// An exact repeat of an accepted request reports current progress and can resume only
+	// an already accepted attempt. It never adds addresses or repeats a started call.
+	// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+	// For another deliberate cleanup, read the session again and use a fresh key.
+	// Only a newly confirmed removal (removed) renews the session.
+	// Neither absent nor the combined Bridge result removed_or_absent renews it.
+	// A missing, foreign or expired session returns 404. A changed target, conflicting key
+	// or concurrent session write returns 409. A stale source revision returns 412.
+	// An inactive editor gate returns 501. No expiry action removes messenger messages.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+	CleanupMessageTestsWithResponse(ctx context.Context, sessionId MessageTestSessionId, body CleanupMessageTestsJSONRequestBody, reqEditors ...RequestEditorFn) (*CleanupMessageTestsResponse, error)
 
 	// CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message or Thread reply
 	//
@@ -54764,6 +55146,138 @@ func (r GetMessageTestSessionResponse) ContentType() string {
 	return ""
 }
 
+// CleanupMessageTestsResponse429Headers the declared response headers of an HTTP 429 response for CleanupMessageTests
+type CleanupMessageTestsResponse429Headers struct {
+	RetryAfter *int
+}
+
+// CleanupMessageTestsResponse503Headers the declared response headers of an HTTP 503 response for CleanupMessageTests
+type CleanupMessageTestsResponse503Headers struct {
+	RetryAfter *int
+}
+
+type CleanupMessageTestsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MessageTestCleanup
+	// ApplicationproblemJSON400 the response for an HTTP 400 `application/problem+json` response
+	ApplicationproblemJSON400 *BadRequest
+	// ApplicationproblemJSON401 the response for an HTTP 401 `application/problem+json` response
+	ApplicationproblemJSON401 *Unauthorized
+	// ApplicationproblemJSON403 the response for an HTTP 403 `application/problem+json` response
+	ApplicationproblemJSON403 *Forbidden
+	// ApplicationproblemJSON404 the response for an HTTP 404 `application/problem+json` response
+	ApplicationproblemJSON404 *NotFound
+	// ApplicationproblemJSON409 the response for an HTTP 409 `application/problem+json` response
+	ApplicationproblemJSON409 *Conflict
+	// ApplicationproblemJSON412 the response for an HTTP 412 `application/problem+json` response
+	ApplicationproblemJSON412 *PreconditionFailed
+	// ApplicationproblemJSON413 the response for an HTTP 413 `application/problem+json` response
+	ApplicationproblemJSON413 *PayloadTooLarge
+	// ApplicationproblemJSON422 the response for an HTTP 422 `application/problem+json` response
+	ApplicationproblemJSON422 *Unprocessable
+	// ApplicationproblemJSON429 the response for an HTTP 429 `application/problem+json` response
+	ApplicationproblemJSON429 *TooManyRequests
+	// ApplicationproblemJSON501 the response for an HTTP 501 `application/problem+json` response
+	ApplicationproblemJSON501 *NotImplemented
+	// ApplicationproblemJSON503 the response for an HTTP 503 `application/problem+json` response
+	ApplicationproblemJSON503 *Limited
+	// Headers429 the parsed response headers for an HTTP 429 response
+	Headers429 *CleanupMessageTestsResponse429Headers
+	// Headers503 the parsed response headers for an HTTP 503 response
+	Headers503 *CleanupMessageTestsResponse503Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r CleanupMessageTestsResponse) GetJSON200() *MessageTestCleanup {
+	return r.JSON200
+}
+
+// GetApplicationproblemJSON400 returns the response for an HTTP 400 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON400() *BadRequest {
+	return r.ApplicationproblemJSON400
+}
+
+// GetApplicationproblemJSON401 returns the response for an HTTP 401 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON401() *Unauthorized {
+	return r.ApplicationproblemJSON401
+}
+
+// GetApplicationproblemJSON403 returns the response for an HTTP 403 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON403() *Forbidden {
+	return r.ApplicationproblemJSON403
+}
+
+// GetApplicationproblemJSON404 returns the response for an HTTP 404 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON404() *NotFound {
+	return r.ApplicationproblemJSON404
+}
+
+// GetApplicationproblemJSON409 returns the response for an HTTP 409 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON409() *Conflict {
+	return r.ApplicationproblemJSON409
+}
+
+// GetApplicationproblemJSON412 returns the response for an HTTP 412 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON412() *PreconditionFailed {
+	return r.ApplicationproblemJSON412
+}
+
+// GetApplicationproblemJSON413 returns the response for an HTTP 413 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON413() *PayloadTooLarge {
+	return r.ApplicationproblemJSON413
+}
+
+// GetApplicationproblemJSON422 returns the response for an HTTP 422 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON422() *Unprocessable {
+	return r.ApplicationproblemJSON422
+}
+
+// GetApplicationproblemJSON429 returns the response for an HTTP 429 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON429() *TooManyRequests {
+	return r.ApplicationproblemJSON429
+}
+
+// GetApplicationproblemJSON501 returns the response for an HTTP 501 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON501() *NotImplemented {
+	return r.ApplicationproblemJSON501
+}
+
+// GetApplicationproblemJSON503 returns the response for an HTTP 503 `application/problem+json` response
+func (r CleanupMessageTestsResponse) GetApplicationproblemJSON503() *Limited {
+	return r.ApplicationproblemJSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r CleanupMessageTestsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r CleanupMessageTestsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CleanupMessageTestsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r CleanupMessageTestsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 // CreateMessageTestOperationResponse429Headers the declared response headers of an HTTP 429 response for CreateMessageTestOperation
 type CreateMessageTestOperationResponse429Headers struct {
 	RetryAfter *int
@@ -65575,7 +66089,8 @@ func (c *ClientWithResponses) UpdateMessageProfileWithResponse(ctx context.Conte
 // from previewMessageTestTarget for this editor. An ordinary Destination also requires
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
-// Before activation only isolated development with the local fakes can exercise this path.
+// All installations return 501 until the editor gate opens. A return to an incompatible
+// registration closes access again. Recheck message_tests_ready before continuing.
 // Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -65596,7 +66111,8 @@ func (c *ClientWithResponses) CreateMessageTestSessionWithBodyWithResponse(ctx c
 // from previewMessageTestTarget for this editor. An ordinary Destination also requires
 // acknowledge_ordinary=true after the warning. Recheck the actual target and the draft's
 // source. No draft content is saved. Opening does not edit, publish or change Broken.
-// Before activation only isolated development with the local fakes can exercise this path.
+// All installations return 501 until the editor gate opens. A return to an incompatible
+// registration closes access again. Recheck message_tests_ready before continuing.
 // Field errors in the supplied draft use JSON pointers under /draft.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
@@ -65617,6 +66133,7 @@ func (c *ClientWithResponses) CreateMessageTestSessionWithResponse(ctx context.C
 // Read the latest root operation and the latest operation per attempted Thread event of
 // the current generation. The server can associate a verified Telegram discussion copy
 // with an already confirmed channel post. This does not change a message slot.
+// After a cleanup request, read cleanup for the current removal state of all known addresses.
 // Reading or restoring a session never renews it or triggers a messenger write.
 // A stale source revision returns 412 even when the messenger target is unchanged.
 //
@@ -65629,6 +66146,74 @@ func (c *ClientWithResponses) GetMessageTestSessionWithResponse(ctx context.Cont
 		return nil, err
 	}
 	return ParseGetMessageTestSessionResponse(rsp)
+}
+
+// CleanupMessageTestsWithBodyWithResponse Manually remove known messages of this editor session
+//
+// Requires the active owner and editor, destinations:test, destinations:read,
+// templates:preview and current read access to the affected sources, including token
+// scopes. The server selects only confirmed addresses of this session. It checks the
+// actual target and permissions again at dispatch. Never supply a messenger address.
+// Attempt replies across all generations before discussion copies and Root messages.
+// Keep a parent if removing it could also remove a foreign or unresolved reply.
+// For a new request, pass cleanup_revision from the session. The server checks the
+// confirmed addresses and their revisions under the session lock before accepting
+// work. A changed set, including a late Telegram copy, or an edit returns
+// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+// after such a change cannot start a removal.
+// An exact repeat of an accepted request reports current progress and can resume only
+// an already accepted attempt. It never adds addresses or repeats a started call.
+// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+// For another deliberate cleanup, read the session again and use a fresh key.
+// Only a newly confirmed removal (removed) renews the session.
+// Neither absent nor the combined Bridge result removed_or_absent renews it.
+// A missing, foreign or expired session returns 404. A changed target, conflicting key
+// or concurrent session write returns 409. A stale source revision returns 412.
+// An inactive editor gate returns 501. No expiry action removes messenger messages.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+func (c *ClientWithResponses) CleanupMessageTestsWithBodyWithResponse(ctx context.Context, sessionId MessageTestSessionId, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CleanupMessageTestsResponse, error) {
+	rsp, err := c.CleanupMessageTestsWithBody(ctx, sessionId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCleanupMessageTestsResponse(rsp)
+}
+
+// CleanupMessageTestsWithResponse Manually remove known messages of this editor session
+//
+// Requires the active owner and editor, destinations:test, destinations:read,
+// templates:preview and current read access to the affected sources, including token
+// scopes. The server selects only confirmed addresses of this session. It checks the
+// actual target and permissions again at dispatch. Never supply a messenger address.
+// Attempt replies across all generations before discussion copies and Root messages.
+// Keep a parent if removing it could also remove a foreign or unresolved reply.
+// For a new request, pass cleanup_revision from the session. The server checks the
+// confirmed addresses and their revisions under the session lock before accepting
+// work. A changed set, including a late Telegram copy, or an edit returns
+// 409 message_test_slot_conflict. A request with no work records no key. Replaying it
+// after such a change cannot start a removal.
+// An exact repeat of an accepted request reports current progress and can resume only
+// an already accepted attempt. It never adds addresses or repeats a started call.
+// Reusing an accepted key with a different revision returns 409 message_test_key_conflict.
+// For another deliberate cleanup, read the session again and use a fresh key.
+// Only a newly confirmed removal (removed) renews the session.
+// Neither absent nor the combined Bridge result removed_or_absent renews it.
+// A missing, foreign or expired session returns 404. A changed target, conflicting key
+// or concurrent session write returns 409. A stale source revision returns 412.
+// An inactive editor gate returns 501. No expiry action removes messenger messages.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /message-test-sessions/{session_id}/cleanup (the `CleanupMessageTests` operationId).
+func (c *ClientWithResponses) CleanupMessageTestsWithResponse(ctx context.Context, sessionId MessageTestSessionId, body CleanupMessageTestsJSONRequestBody, reqEditors ...RequestEditorFn) (*CleanupMessageTestsResponse, error) {
+	rsp, err := c.CleanupMessageTests(ctx, sessionId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCleanupMessageTestsResponse(rsp)
 }
 
 // CreateMessageTestOperationWithBodyWithResponse Send or update a test Root message or Thread reply
@@ -78620,6 +79205,132 @@ func ParseGetMessageTestSessionResponse(rsp *http.Response) (*GetMessageTestSess
 		response.Headers429 = &headers
 	case rsp.StatusCode == 503:
 		var headers GetMessageTestSessionResponse503Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers503 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseCleanupMessageTestsResponse parses an HTTP response from a CleanupMessageTestsWithResponse call
+func ParseCleanupMessageTestsResponse(rsp *http.Response) (*CleanupMessageTestsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CleanupMessageTestsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MessageTestCleanup
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 412:
+		var dest PreconditionFailed
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON412 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest PayloadTooLarge
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest Unprocessable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest TooManyRequests
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 501:
+		var dest NotImplemented
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON501 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Limited
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.ApplicationproblemJSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 429:
+		var headers CleanupMessageTestsResponse429Headers
+		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
+			var value int
+			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.RetryAfter = &value
+		}
+		response.Headers429 = &headers
+	case rsp.StatusCode == 503:
+		var headers CleanupMessageTestsResponse503Headers
 		if values := rsp.Header.Values("Retry-After"); len(values) > 0 {
 			var value int
 			if err := runtime.BindStyledParameterWithOptions("simple", "Retry-After", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: ""}); err != nil {
