@@ -3,6 +3,9 @@
  * Do not edit manually.
  */
 
+/**
+ * Only an explicit source can return alertmanager.
+ */
 export type MessageProfilePreviewSample = typeof MessageProfilePreviewSample[keyof typeof MessageProfilePreviewSample];
 
 
@@ -10,4 +13,5 @@ export const MessageProfilePreviewSample = {
   example: 'example',
   alert_group: 'alert_group',
   stored_snapshot: 'stored_snapshot',
+  alertmanager: 'alertmanager',
 } as const;

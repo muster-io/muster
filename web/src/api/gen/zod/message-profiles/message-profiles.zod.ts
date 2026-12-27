@@ -1071,7 +1071,15 @@ export const ApplyMessageProfileChangeResponse = zod.object({
  * Requires templates:preview and the read permission of each referenced Message profile, Route,
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
  * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
- * Without either sample ID the input is the built-in example, even if the Route has recent data.
+ * Check the combined permissions, including token scopes, before reading referenced data.
+ * With source, choose exactly one built-in example, Alert Group or Alertmanager webhook.
+ * Optional simulation changes only this preview. The source contributes data, even from a
+ * different Route. The draft, its Route context, language and selected Destination determine
+ * presentation and constraints. Use a matching messenger Destination when specifying one.
+ * Return the Root message and, for simulation.event, one independently fitted reply from the
+ * same simulated state. Each includes a sanitized payload. No sample is stored or ingested.
+ * Without source, omit simulation and use the original sample and Thread selectors below.
+ * Without either sample ID this selects the built-in example, even if the Route has recent data.
  * For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
  * resolved Alerts before computing common and distinct values. A missing key differs from an
  * empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
@@ -1084,15 +1092,19 @@ export const ApplyMessageProfileChangeResponse = zod.object({
  * link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
  * omits that rule and reports link_rule_failed on the Links section only. A preview never
  * records a live template result, error or duration.
- * A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
+ * Without source a Thread preview uses event and returns the reply alone. To read one queued
+ * event set timeline_entry_id and alert_group_id.
  * Only a matching event in this Alert Group is available. A missing event returns 404.
  * Expired or ambiguous Alert details give a safe notice. A republication pointer uses
  * republication alone instead of event and timeline_entry_id. A captured Page requires
  * destinations:read even when destination_id is omitted. Only replies to a Destination in the
  * requested channel are eligible. For multiple matches select one with destination_id (422).
- * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
- * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
- * and its RouteMessageLayout remain independent.
+ * An invalid request shape returns 400. A conflicting selector, invalid sample value, duplicate ID
+ * or singleton, bad setting, invalid placement or cycle returns 422. Find the offending field in
+ * errors by JSON Pointer, including nested Alertmanager fields. A body over 1 MiB returns 413.
+ * A missing or foreign Alert Group returns 404. Details past retention return 422 unknown_id.
+ * A stale parent revision returns 412. The old template preview and its RouteMessageLayout
+ * remain independent.
  * @summary Resolve and preview a Message profile draft
  */
 export const previewMessageProfileBodyDocumentBlocksItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1118,6 +1130,13 @@ export const previewMessageProfileBodyRouteChannelsChangesItemIdRegExp = new Reg
 export const previewMessageProfileBodyRouteChannelsChangesItemAfterRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileBodyRouteChannelsChangesItemBeforeRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileBodyRouteChannelsOrderItemRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileBodySourceAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileBodySimulationAlertCountMax = 1000;
+
+export const previewMessageProfileBodySimulationResolvedCountMin = 0;
+
+export const previewMessageProfileBodySimulationResolvedIndicesItemMin = 0;
+
 export const previewMessageProfileBodyAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileBodyStoredSnapshotIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileBodyDestinationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1209,6 +1228,41 @@ export const PreviewMessageProfileBody = zod.object({
   "reset_thread": zod.array(zod.string()).optional()
 }).describe('Add blocks with fresh IDs, then apply changes. Order lists middle blocks by ID in their retained\nlocal order. An inherited block absent from this list follows its nearest surviving predecessor\nin the parent, otherwise precedes its nearest surviving successor or goes last. Explicit moves\nfollow this merge. Omit order to keep the parent order. Heading stays first and service and\nbuttons stay last. Thread settings use the same sparse precedence.\n')).optional().describe('Overrides keyed by mattermost, slack, telegram or bridge.'),
   "language": zod.enum(['en', 'ru']).optional(),
+  "source": zod.object({
+  "example": zod.enum(['single_alert', 'mixed_statuses', 'long_content', 'unavailable_link']).optional(),
+  "alert_group_id": zod.string().regex(previewMessageProfileBodySourceAlertGroupIdRegExp).optional().describe('An accessible Alert Group of any Route with details still within retention.'),
+  "alertmanager": zod.object({
+  "version": zod.string().optional().describe('`"4"` from Alertmanager, `"1"` from Grafana\'s webhook contact point. Not read.'),
+  "groupKey": zod.string(),
+  "truncatedAlerts": zod.int().optional().describe('Number of alerts left out because of Alertmanager\'s `max_alerts`, or because of Max alerts of Grafana\'s webhook contact point.'),
+  "orgId": zod.int().optional().describe('The id of the Grafana organization. Only Grafana\'s webhook contact point sends it, and a Snapshot whose `orgId` is present and not null is a Snapshot from Grafana. Grafana computes `status` from the alerts it lists, so a truncated Snapshot from Grafana with `status: resolved` resolves only the Alerts it lists as resolved, and the Alerts it leaves out stay firing; an untruncated one, like Alertmanager\'s, resolves its whole Alertmanager group.'),
+  "status": zod.enum(['firing', 'resolved']),
+  "receiver": zod.string().optional(),
+  "groupLabels": zod.record(zod.string(), zod.string()).optional().describe('Label names and values.'),
+  "commonLabels": zod.record(zod.string(), zod.string()).optional().describe('Label names and values.'),
+  "commonAnnotations": zod.record(zod.string(), zod.string()).optional().describe('Label names and values.'),
+  "externalURL": zod.string().optional(),
+  "notification_reason": zod.string().optional().describe('Present in newer Alertmanager versions; one value marks a repeat. Grafana does not send it, and its repeats are learned from identical Snapshots.'),
+  "alerts": zod.array(zod.object({
+  "status": zod.enum(['firing', 'resolved']),
+  "labels": zod.record(zod.string(), zod.string()).describe('Label names and values.'),
+  "annotations": zod.record(zod.string(), zod.string()).optional().describe('Label names and values.'),
+  "startsAt": zod.iso.datetime({"offset":true}),
+  "endsAt": zod.string().optional().describe('RFC 3339; Alertmanager sends `0001-01-01T00:00:00Z` for firing alerts.'),
+  "generatorURL": zod.string().optional(),
+  "fingerprint": zod.string().optional()
+}))
+}).optional().describe('An object with at least one Alert. Each Alert needs nonempty labels. Label and annotation\nnames must be nonblank and their values strings. Supply RFC 3339 timestamps. A nonzero\nendsAt cannot precede startsAt. The zero endsAt of a firing Alert is allowed.\n')
+}).optional().describe('Supply exactly one field. Select data independently of the Route and Destination of the\ndraft. Examples and supplied JSON need no permission to read stored Alert data.\n'),
+  "simulation": zod.object({
+  "status": zod.enum(['firing', 'acknowledged', 'snoozed', 'resolved']).optional(),
+  "started_at": zod.iso.datetime({"offset":true}).optional().describe('Start of the simulated Alert Group.'),
+  "resolved_at": zod.iso.datetime({"offset":true}).optional().describe('Only for a Resolved Alert Group. Must be at or after started_at. A simulated resolution\nwithout a resolution time uses the business clock when the source has no resolution time.\n'),
+  "alert_count": zod.int().min(1).max(previewMessageProfileBodySimulationAlertCountMax).optional().describe('Explicitly resize the sample. Keep the first entries or repeat in order. Extra copies\ntogether may contain at most 1 MiB of Alert data (422 at /simulation/alert_count).\nWithout this field keep the complete source, even above 1000 Alerts.\n'),
+  "resolved_count": zod.int().min(previewMessageProfileBodySimulationResolvedCountMin).optional().describe('Mark the last N entries resolved and the others firing. At most the effective total.\nUse source order for examples and JSON and stable Alert ID order for real membership.\n'),
+  "resolved_indices": zod.array(zod.int().min(previewMessageProfileBodySimulationResolvedIndicesItemMin)).optional().describe('Zero-based positions in the same order as resolved_count, after any resize.\nEach must be below the effective total. All other entries are firing.\nAn empty list marks every entry firing.\n'),
+  "event": zod.enum(['alerts_added', 'alert_replaced', 'ack_timeout', 'unacknowledged', 'notices_missed', 'maintenance_ended', 'reminder', 'attached', 'detached', 'reopened', 'takeover', 'snooze_ended', 'urgency_raised', 'resolved', 'unclaimed', 'auto_unacknowledged', 'paged', 'republication']).optional().describe('Include this simulated reply alongside the Root message. Omit for the root alone.')
+}).optional().describe('Optional changes to a private copy of the source. Status belongs to the Alert Group.\nAlert membership is independent of status. Omit a setting to preserve the source value.\nChoose resolved_count or resolved_indices, never both. Apply changes to membership\nbefore the draft\'s visibility, sorting and display limits.\n'),
   "alert_group_id": zod.string().regex(previewMessageProfileBodyAlertGroupIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "stored_snapshot_id": zod.string().regex(previewMessageProfileBodyStoredSnapshotIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
   "destination_id": zod.string().regex(previewMessageProfileBodyDestinationIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
@@ -1216,8 +1270,22 @@ export const PreviewMessageProfileBody = zod.object({
   "event": zod.enum(['created', 'alerts_added', 'alert_replaced', 'alert_resolved', 'alert_continued', 'annotations_changed', 'severity_raised', 'urgency_raised', 'reopened', 'snooze_ended', 'resolved', 'moved_to_default_route', 'acknowledged', 'takeover', 'unacknowledged', 'unresolved', 'snoozed', 'unsnoozed', 'note_added', 'ack_timeout', 'unclaimed', 'reminder', 'reminder_answered', 'auto_unacknowledged', 'notices_missed', 'team_joined', 'unknown_team_value', 'destination_joined', 'paged', 'page_not_delivered', 'escalation_step_skipped', 'escalation_webhook', 'assignees_changed', 'maintenance_started', 'maintenance_ended', 'attached', 'alert_group_attached', 'status_followed', 'detached', 'alert_group_detached']).optional().describe('Lifecycle event names, exactly as in the lifecycle event tables (every row is one Timeline entry with the row\'s kind, loudness and Mentions).\nThe Timeline kind of each event is given in `x-event-kinds`.\n'),
   "timeline_entry_id": zod.string().regex(previewMessageProfileBodyTimelineEntryIdRegExp).optional().describe('The TE identifier of the matching lifecycle entry in this Alert Group\'s Timeline, even in a batch.'),
   "republication": zod.boolean().optional().describe('Preview the pointer to a newer Publication. Excludes event and timeline_entry_id.')
-}).describe('Supply document, profile_id or both. A document replaces the saved presentation for this preview only.\nExplicit draft thread and profile_channels replace the corresponding document fields.\nA draft based on a saved profile with changed common blocks must include its profile_etag.\nA Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted\nvalues returned by the individual reads. Omit event and republication to preview the Root message.\nA Thread inherits the Alerts settings. Its optional placement and links_enabled override\nhow the selected Links appear without changing which Link rules are selected.\n')
+}).describe('Supply document, profile_id or both. A document replaces the saved presentation for this preview only.\nExplicit draft thread and profile_channels replace the corresponding document fields.\nA draft based on a saved profile with changed common blocks must include its profile_etag.\nA Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted\nvalues returned by the individual reads.\nFor an explicit preview choose source and optionally simulation. Omit the legacy selectors\nalert_group_id, stored_snapshot_id, event, timeline_entry_id and republication in this case.\nOtherwise omit both source and simulation. The original selectors choose a single result,\nthe Root message by default or the reply for event or republication.\nA Thread inherits the Alerts settings. Its optional placement and links_enabled override\nhow the selected Links appear without changing which Link rules are selected.\n')
 
+export const previewMessageProfileResponseStateAlertGroupIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileResponseReplyThreadEventTimelineEntryIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileResponseReplySectionsItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileResponseReplySectionsItemAlertsRowsItemRowIndexMin = 0;
+
+export const previewMessageProfileResponseReplySectionsItemLinksItemsItemLinkRuleIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileResponseReplySectionsItemLinksItemsItemBlockIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
+export const previewMessageProfileResponseReplySectionsItemLinksItemsItemRowIndexMin = 0;
+
+export const previewMessageProfileResponseReplySectionsItemLinksItemsItemLabelIndexMin = 0;
+
+export const previewMessageProfileResponseReplySectionsItemLinksItemsItemValueIndexMin = 0;
+
+export const previewMessageProfileResponseReplySectionsItemRowsItemIntegrationIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileResponseThreadEventTimelineEntryIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileResponseBlocksItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
 export const previewMessageProfileResponseSourcesItemIdRegExp = new RegExp('^[A-HJKMNP-TV-Za-hjkmnp-tv-z]{1,2}[0-9A-TV-Za-tv-z]{12}$');
@@ -1236,6 +1304,152 @@ export const previewMessageProfileResponseSectionsItemRowsItemIntegrationIdRegEx
 
 
 export const PreviewMessageProfileResponse = zod.object({
+  "state": zod.object({
+  "example": zod.enum(['single_alert', 'mixed_statuses', 'long_content', 'unavailable_link']).optional(),
+  "alert_group_id": zod.string().regex(previewMessageProfileResponseStateAlertGroupIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "language": zod.enum(['en', 'ru']),
+  "status": zod.enum(['firing', 'acknowledged', 'snoozed', 'resolved']),
+  "started_at": zod.iso.datetime({"offset":true}),
+  "resolved_at": zod.iso.datetime({"offset":true}).optional(),
+  "firing_count": zod.int(),
+  "resolved_count": zod.int()
+}).optional().describe('Effective input of both messages, before the presentation\'s display limits. The example key\nor public Alert Group ID identifies that source. Supplied Alertmanager JSON is never echoed.\n'),
+  "technical": zod.object({
+  "payload": zod.record(zod.string(), zod.unknown()).describe('The adapter\'s final JSON request body for display and export only. Mattermost post,\nTelegram message, Slack chat.postMessage or Bridge postMessage or replyInThread.\nDynamic message IDs use placeholders. No credentials, signatures, callback data,\nworking actions or sensitive link parameters, including in text and nested Layout.\nFor Bridge read Body and optional Layout directly from body and layout in this object.\n'),
+  "assumed_limits": zod.boolean().describe('True when using the Bridge protocol minimum without usable cached information.'),
+  "layout_unavailable_reason": zod.enum(['no_cached_info', 'structured_blocks_unsupported', 'no_visible_blocks']).optional().describe('Present only for a Bridge payload without layout.')
+}).optional(),
+  "reply": zod.object({
+  "thread_event": zod.object({
+  "kind": zod.string().describe('The event name or republication for a pointer.'),
+  "timeline_entry_id": zod.string().regex(previewMessageProfileResponseReplyThreadEventTimelineEntryIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "notice": zod.string(),
+  "degraded": zod.boolean().describe('Original Alert details were unavailable or could not be attributed safely.'),
+  "buttons": zod.object({
+  "items": zod.array(zod.object({
+  "command": zod.string(),
+  "argument": zod.int(),
+  "label": zod.string()
+}))
+}).optional().describe('Inert preview of the effective buttons for the current status. Contains no action IDs.')
+}).describe('A Thread reply without a Root heading. The notice carries the mandatory event text.\nThe complete rendered body is in output. Optional rows and links use the corresponding\nsections. Buttons are inert. No private event input or internal identifier is returned.\n'),
+  "sections": zod.array(zod.object({
+  "id": zod.string().regex(previewMessageProfileResponseReplySectionsItemIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "status": zod.enum(['rendered', 'hidden', 'empty', 'unavailable']),
+  "output": zod.string(),
+  "diagnostic": zod.string().optional(),
+  "template": zod.object({
+  "slot": zod.string(),
+  "substituted": zod.boolean()
+}).optional().describe('Result of one sandbox slot. A substitute never counts as a successful render.'),
+  "heading": zod.object({
+  "text": zod.string(),
+  "url": zod.string(),
+  "show_number": zod.boolean(),
+  "show_title": zod.boolean(),
+  "status": zod.string(),
+  "status_word": zod.string(),
+  "emoji": zod.string(),
+  "color": zod.string()
+}).optional().describe('The composed plain heading. The emoji is outside the link and the status word is data only.'),
+  "text": zod.object({
+  "source": zod.string(),
+  "bold": zod.boolean(),
+  "values": zod.array(zod.string())
+}).optional().describe('Summary or Description. Per-Alert values are in the section\'s rows instead of the shared values.'),
+  "information": zod.object({
+  "caption": zod.string(),
+  "fields": zod.array(zod.object({
+  "field": zod.string(),
+  "caption": zod.string(),
+  "icon": zod.string(),
+  "value": zod.string()
+}))
+}).optional(),
+  "service": zod.object({
+  "items": zod.array(zod.object({
+  "field": zod.string(),
+  "text": zod.string(),
+  "icon": zod.string(),
+  "required": zod.boolean()
+}))
+}).optional(),
+  "buttons": zod.object({
+  "items": zod.array(zod.object({
+  "command": zod.string(),
+  "argument": zod.int(),
+  "label": zod.string()
+}))
+}).optional().describe('Inert preview of the effective buttons for the current status. Contains no action IDs.'),
+  "labels": zod.object({
+  "source": zod.string(),
+  "items": zod.array(zod.object({
+  "key": zod.string(),
+  "alias": zod.string().optional(),
+  "values": zod.array(zod.string()),
+  "count": zod.int().optional(),
+  "remaining": zod.int().optional()
+}).describe('The source key and visible, unescaped text. Treat as data in the receiving markup.\nAn empty string is present. A count alone has no values. A shortened unique list\ngives the number left out in remaining.\n'))
+}).optional(),
+  "annotations": zod.object({
+  "items": zod.array(zod.object({
+  "key": zod.string(),
+  "alias": zod.string().optional(),
+  "values": zod.array(zod.string()),
+  "count": zod.int().optional(),
+  "remaining": zod.int().optional()
+}).describe('The source key and visible, unescaped text. Treat as data in the receiving markup.\nAn empty string is present. A count alone has no values. A shortened unique list\ngives the number left out in remaining.\n'))
+}).optional().describe('Shared, first or unique annotations. Per-Alert annotations are in the section\'s rows.'),
+  "alerts": zod.object({
+  "format": zod.string(),
+  "resolved_style": zod.string(),
+  "resolved_emoji": zod.string(),
+  "rows": zod.array(zod.object({
+  "row_index": zod.int().min(previewMessageProfileResponseReplySectionsItemAlertsRowsItemRowIndexMin),
+  "output": zod.string()
+}).describe('A visible row in the preview markup. Its zero-based index identifies the section\'s source row.')),
+  "more_firing": zod.int(),
+  "more_resolved": zod.int(),
+  "more_url": zod.string().optional()
+}).optional().describe('The visible list after selection. The two remaining counts share a single link.\nA hidden single Alert has no display row and no remainder.\n'),
+  "links": zod.object({
+  "placement": zod.enum(['shared', 'beside_alert', 'label']),
+  "items": zod.array(zod.object({
+  "kind": zod.enum(['link_rule', 'runbook', 'dashboard', 'source']),
+  "name": zod.string(),
+  "href": zod.url(),
+  "link_rule_id": zod.string().regex(previewMessageProfileResponseReplySectionsItemLinksItemsItemLinkRuleIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "block_id": zod.string().regex(previewMessageProfileResponseReplySectionsItemLinksItemsItemBlockIdRegExp).describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "row_index": zod.int().min(previewMessageProfileResponseReplySectionsItemLinksItemsItemRowIndexMin).optional(),
+  "label_index": zod.int().min(previewMessageProfileResponseReplySectionsItemLinksItemsItemLabelIndexMin).optional(),
+  "value_index": zod.int().min(previewMessageProfileResponseReplySectionsItemLinksItemsItemValueIndexMin).optional(),
+  "inline": zod.boolean()
+}).describe('A visible link. The target block is Links for a shared link, Labels for an aggregate\nvalue or Alerts for a row. Indices are zero-based within the target section, before\nskipping empty rows. label_index addresses labels.items or rows[row_index].labels.\nvalue_index selects a displayed value. Only the first link on a value is inline.\n'))
+}).optional().describe('All visible links after URL deduplication, including links rendered in other sections.\nGroup rules always use the shared list. The section output contains shared links only.\n'),
+  "rows": zod.array(zod.object({
+  "integration_id": zod.string().regex(previewMessageProfileResponseReplySectionsItemRowsItemIntegrationIdRegExp).optional().describe('Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.'),
+  "fingerprint": zod.string(),
+  "episode": zod.int().optional(),
+  "resolved": zod.boolean(),
+  "labels": zod.array(zod.object({
+  "key": zod.string(),
+  "alias": zod.string().optional(),
+  "values": zod.array(zod.string()),
+  "count": zod.int().optional(),
+  "remaining": zod.int().optional()
+}).describe('The source key and visible, unescaped text. Treat as data in the receiving markup.\nAn empty string is present. A count alone has no values. A shortened unique list\ngives the number left out in remaining.\n')).optional(),
+  "annotations": zod.array(zod.object({
+  "key": zod.string(),
+  "alias": zod.string().optional(),
+  "values": zod.array(zod.string()),
+  "count": zod.int().optional(),
+  "remaining": zod.int().optional()
+}).describe('The source key and visible, unescaped text. Treat as data in the receiving markup.\nAn empty string is present. A count alone has no values. A shortened unique list\ngives the number left out in remaining.\n')).optional()
+}).describe('One eligible Alert. Only an Alert Group sample has an Integration ID and membership\nepisode. Examples and Stored Snapshots retain their own fingerprints.\n')).optional(),
+  "firing_count": zod.int().optional(),
+  "resolved_count": zod.int().optional()
+}).describe('One result per occurrence. An unavailable renderer returns a diagnostic code and no output.\nIn an Alerts section, rows and exact eligible counts describe the sorted input. The alerts\nobject refers to the rows that produced visible content.\n')),
+  "output": zod.string(),
   "budget": zod.object({
   "basis": zod.string().describe('sections, bridge_cached, bridge_floor or payload.'),
   "unit": zod.string().describe('code_points, utf16_after_html or longest_section.'),
@@ -1246,7 +1460,29 @@ export const PreviewMessageProfileResponse = zod.object({
   "blocks": zod.int().optional().describe('Number of Slack blocks, up to 50.'),
   "request_bytes": zod.int().optional().describe('Encoded Bridge size including escaping. Before native assembly, this measures\nthe editor\'s envelope with CommonMark fallback and visible sections.\n'),
   "title_length": zod.int().optional().describe('Bridge title code points without the status emoji, up to 512.')
-}).describe('Measurement of the final single message. Limits are selected by Muster. The editor\ncounts rendered sections, with Bridge information from the selected Destination\'s\ncached Connection or the protocol minimum when unavailable. A native adapter can\nmeasure its final envelope including address, actions and Mentions.\n'),
+}).describe('Measurement of one message. Limits are selected by Muster, using cached Bridge information\nor the protocol minimum when unavailable. The payload basis measures the adapter request\nbefore masking it for export. Older previews can also report measurements of sections.\n'),
+  "diagnostics": zod.array(zod.object({
+  "block_id": zod.string(),
+  "stage": zod.string().describe('render, optional, links, assignees, notices, title or minimum.'),
+  "reason": zod.string().describe('Stable code without source values, template text or executable actions.')
+}).describe('A rendering problem or a reduction, in occurrence order for rendering and in decision\norder for fitting. block_id is the original occurrence ID or thread_event or\nrequired_service for mandatory content outside a configured occurrence.\n')),
+  "technical": zod.object({
+  "payload": zod.record(zod.string(), zod.unknown()).describe('The adapter\'s final JSON request body for display and export only. Mattermost post,\nTelegram message, Slack chat.postMessage or Bridge postMessage or replyInThread.\nDynamic message IDs use placeholders. No credentials, signatures, callback data,\nworking actions or sensitive link parameters, including in text and nested Layout.\nFor Bridge read Body and optional Layout directly from body and layout in this object.\n'),
+  "assumed_limits": zod.boolean().describe('True when using the Bridge protocol minimum without usable cached information.'),
+  "layout_unavailable_reason": zod.enum(['no_cached_info', 'structured_blocks_unsupported', 'no_visible_blocks']).optional().describe('Present only for a Bridge payload without layout.')
+})
+}).optional().describe('One Thread reply for the simulated event, using the same blocks, sources and format as the root.'),
+  "budget": zod.object({
+  "basis": zod.string().describe('sections, bridge_cached, bridge_floor or payload.'),
+  "unit": zod.string().describe('code_points, utf16_after_html or longest_section.'),
+  "limit": zod.int(),
+  "used": zod.int(),
+  "minimum": zod.boolean().describe('Only the independently protected minimum remained.'),
+  "fits": zod.boolean().describe('All measured limits hold, including the block count and encoded size when applicable.'),
+  "blocks": zod.int().optional().describe('Number of Slack blocks, up to 50.'),
+  "request_bytes": zod.int().optional().describe('Encoded Bridge size including escaping. Before native assembly, this measures\nthe editor\'s envelope with CommonMark fallback and visible sections.\n'),
+  "title_length": zod.int().optional().describe('Bridge title code points without the status emoji, up to 512.')
+}).describe('Measurement of one message. Limits are selected by Muster, using cached Bridge information\nor the protocol minimum when unavailable. The payload basis measures the adapter request\nbefore masking it for export. Older previews can also report measurements of sections.\n'),
   "diagnostics": zod.array(zod.object({
   "block_id": zod.string(),
   "stage": zod.string().describe('render, optional, links, assignees, notices, title or minimum.'),
@@ -1402,10 +1638,10 @@ export const PreviewMessageProfileResponse = zod.object({
   "firing_count": zod.int().optional(),
   "resolved_count": zod.int().optional()
 }).describe('One result per occurrence. An unavailable renderer returns a diagnostic code and no output.\nIn an Alerts section, rows and exact eligible counts describe the sorted input. The alerts\nobject refers to the rows that produced visible content.\n')),
-  "sample": zod.enum(['example', 'alert_group', 'stored_snapshot']),
+  "sample": zod.enum(['example', 'alert_group', 'stored_snapshot', 'alertmanager']).describe('Only an explicit source can return alertmanager.'),
   "format": zod.enum(['markdown', 'mrkdwn', 'html', 'commonmark']),
   "output": zod.string().describe('The available parts in effective order, escaped for this messenger.'),
   "profile_etag": zod.string().optional(),
   "route_etag": zod.string().optional()
-})
+}).describe('An explicit source returns the Root message here, always with state and technical.\nOnly simulation.event adds reply. Without source the original single message is returned\nwith thread_event for a Thread reply and without state, technical or reply.\n')
 

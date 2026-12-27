@@ -62,3 +62,30 @@ func cachedInfo(info json.RawMessage) (Info, bool) {
 	i, err := DecodeInfo(info)
 	return i, err == nil
 }
+
+// SimulationPayload uses the cached capabilities for both messages.
+// The body budget enforces the protocol minimum when info is absent.
+func SimulationPayload(raw json.RawMessage, channel string) func(messages.ProfilePreview) messages.ProfilePayload {
+	info, _ := cachedInfo(raw)
+	target := profileTarget{info: info, channel: channel, threadRef: "preview"}
+	return func(p messages.ProfilePreview) messages.ProfilePayload {
+		_, payload := target.render(unsignedPreview(p.Message))
+		return payload
+	}
+}
+
+// PreviewLayout reports why the exact wire body lacks Layout. Even a
+// capable bridge receives no Layout when every visible part is the title.
+func PreviewLayout(raw json.RawMessage, payload map[string]any) (assumed bool, reason string) {
+	info, ok := cachedInfo(raw)
+	switch {
+	case !ok || info.Limits.MaxBodyLength < 500:
+		return true, "no_cached_info"
+	case !info.structured():
+		return false, "structured_blocks_unsupported"
+	case payload["layout"] == nil:
+		return false, "no_visible_blocks"
+	default:
+		return false, ""
+	}
+}

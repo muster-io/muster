@@ -447,11 +447,11 @@ func (r *Renderer) previewThread(ctx context.Context, db DBTX, src *Source, in P
 		}
 	} else if in.Event == EventAckTimeout || threadRows(in.Event) {
 		input.current = src.ID != 0
-		if src.ID != 0 && (in.Event == EventAckTimeout || linkBlock(in.Blocks) >= 0) {
+		if src.ID != 0 && in.Simulation == nil && (in.Event == EventAckTimeout || linkBlock(in.Blocks) >= 0) {
 			if err := r.readRenderAlerts(ctx, db, src, true); err != nil {
 				return res, err
 			}
-		} else if in.Event == EventAckTimeout {
+		} else if src.ID == 0 && in.Event == EventAckTimeout {
 			legacySnapshotOrder(src)
 			src.Alerts = src.Alerts[:min(len(src.Alerts), ReadAlerts)]
 		}

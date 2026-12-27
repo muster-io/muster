@@ -62,7 +62,7 @@ type ownerPair struct {
 
 // Resolve each pair only once. Keep all the owner's original labels for
 // .Labels, but never let another scope key use it as an incidental match.
-func (p *profileLinks) resolveOwners(ctx context.Context, q queries, orgID, groupID int64, showResolved bool, tail []SourceAlert, missing map[profilePair]bool) (map[string][]links.LabelOwner, error) {
+func (p *profileLinks) resolveOwners(ctx context.Context, q queries, orgID int64, src *Source, showResolved bool, tail []SourceAlert, missing map[profilePair]bool) (map[string][]links.LabelOwner, error) {
 	if len(missing) == 0 {
 		return nil, nil
 	}
@@ -80,7 +80,7 @@ func (p *profileLinks) resolveOwners(ctx context.Context, q queries, orgID, grou
 		}
 		out[key] = append(out[key], links.LabelOwner{Index: index, Labels: labels})
 	}
-	if groupID == 0 {
+	if src.ID == 0 {
 		// Snapshot tail is already in stable C-12 order. Keep its original
 		// ordinals through the separate display sort, even for equal labels.
 		for _, a := range tail {
@@ -103,7 +103,8 @@ func (p *profileLinks) resolveOwners(ctx context.Context, q queries, orgID, grou
 	}
 	raw, _ := json.Marshal(pairs) // strings only
 	owners, err := q.ListProfileLinkOwners(ctx, dbgen.ListProfileLinkOwnersParams{
-		OrgID: orgID, AlertGroupID: groupID, Pairs: raw, ShowResolved: showResolved,
+		OrgID: orgID, AlertGroupID: src.ID, Pairs: raw, ShowResolved: showResolved,
+		PreviewResolvedFrom: src.selection.from, PreviewResolvedIds: src.selection.ids,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read Message profile Link rule owners: %w", err)

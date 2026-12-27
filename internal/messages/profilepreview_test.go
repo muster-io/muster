@@ -320,3 +320,36 @@ func TestProfileStoredSnapshotTies(t *testing.T) {
 		t.Errorf("legacy order: %+v, %v", old, err)
 	}
 }
+
+func TestSimulationRouteContext(t *testing.T) {
+	g := linkSample()
+	g.Route.Language = "ru"
+	f := &fakeQueries{group: g, other: &RouteRef{ID: 8, PublicID: "RTAAAAAAAAAAA2", Name: "Destination route", Language: "en"}}
+	r := withFake(t, f)
+	in := ProfileRequest{PreviewRequest: PreviewRequest{AlertGroupID: g.PublicID, RouteID: f.other.PublicID, Format: MarkupPlain},
+		Blocks:     []messageprofiles.Block{{ID: "a", Kind: "heading"}, {ID: "b", Kind: "information", Settings: map[string]any{"fields": []string{"route", "firing_total"}}}},
+		Simulation: &Simulation{Status: ColourResolved, ResolvedCount: new(int64(1))}}
+	out := mustLinkPreview(t, r, in)
+	if out.State.AlertGroupID != g.PublicID || out.State.Language != "en" || !out.State.ResolvedAt.Equal(t0) ||
+		!strings.Contains(out.Output, g.Title) || !strings.Contains(out.Output, f.other.Name) || !strings.Contains(out.Output, "1 / 2") ||
+		g.Status != ColourFiring || !g.Alerts[1].Firing {
+		t.Fatalf("wrong context: %+v %s", out.State, out.Output)
+	}
+	in.Language = "ru"
+	if got := mustLinkPreview(t, r, in); got.State.Language != "ru" || got.Message.Language != "ru" {
+		t.Fatal("explicit language lost")
+	}
+	in.Language, in.RouteID = "", ""
+	if got := mustLinkPreview(t, r, in); got.State.Language != "en" || !strings.Contains(got.Output, "Default") {
+		t.Fatalf("profile only inherited sample Route: %s", got.Output)
+	}
+	in.Simulation = nil
+	if got := mustLinkPreview(t, r, in); got.State != nil || got.Reply != nil || got.Message.Language != "ru" {
+		t.Fatal("legacy sample changed")
+	}
+	f.resolvedAt = new(t0.AddDate(0, 0, -91))
+	in.Simulation = &Simulation{Status: ColourFiring}
+	if _, err := r.PreviewProfile(t.Context(), in); !errors.Is(err, ErrDetailsRemoved) {
+		t.Fatalf("expired before simulation: %v", err)
+	}
+}

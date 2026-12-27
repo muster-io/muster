@@ -143,6 +143,7 @@ var registry = []Probe{
 	{Name: "outgoing_heartbeat", Run: probeOutgoingHeartbeat},
 	{Name: "key_rotation", Run: probeKeyRotation},
 	{Name: "request_log", Run: probeRequestLog},
+	{Name: "message_preview", Run: probeMessagePreview},
 	{Name: "request_log_inbound", Run: probeRequestLogInbound},
 }
 
@@ -7483,4 +7484,20 @@ func (p *probeSlackPeople) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		answer(http.StatusOK, map[string]any{"ok": false, "error": "unknown_method", "warning": echo})
 	}
+}
+
+func probeMessagePreview(_ context.Context, secrets []string, log io.Writer) error {
+	raw, err := json.Marshal(map[string]any{
+		"layout":        map[string]any{"blocks": []any{map[string]string{"text": "https://example.org/?signature=" + url.QueryEscape(secrets[0])}}},
+		"caption":       "https://example.org/?visible=1&amp;access_token=" + secrets[1],
+		"callback_data": secrets[2],
+	})
+	if err != nil {
+		return err
+	}
+	safe, err := requestlog.Preview(raw)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(log).Encode(safe)
 }

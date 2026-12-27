@@ -4,11 +4,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/muster-io/muster/internal/api/gen"
@@ -20,6 +24,7 @@ import (
 	"github.com/muster-io/muster/internal/messageprofiles"
 	"github.com/muster-io/muster/internal/messages"
 	"github.com/muster-io/muster/internal/publicid"
+	"github.com/muster-io/muster/internal/requestlog"
 	"github.com/muster-io/muster/internal/slack"
 	"github.com/muster-io/muster/internal/telegram"
 	"github.com/muster-io/muster/internal/templates"
@@ -268,6 +273,39 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		return nil, err
 	}
 	out, resolved, preview, format := draft.out, draft.resolved, draft.preview, draft.format
+	out.Thread, out.ThreadSources = resolved.Thread, profileSources(resolved.ThreadSources)
+	for _, block := range resolved.Blocks {
+		out.Blocks = append(out.Blocks, gen.MessageBlock{Id: block.ID, Kind: block.Kind, Settings: block.Settings})
+		src := resolved.Sources[block.ID]
+		out.Sources = append(out.Sources, gen.BlockSource{Id: block.ID, Presence: gen.ProfileLayer(src.Presence),
+			Position: gen.ProfileLayer(src.Position), Settings: profileSources(src.Settings)})
+	}
+	profileResult(&out, preview, format)
+	if out.Technical == nil {
+		return gen.PreviewMessageProfile200JSONResponse(out), nil
+	}
+	// The same URL may appear in the body, a structured section, the
+	// draft settings and both outgoing requests. Mask the entire response.
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return nil, err
+	}
+	safe, err := requestlog.Preview(raw)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = json.Marshal(safe)
+	if err != nil {
+		return nil, err
+	}
+	var response gen.PreviewMessageProfile200JSONResponse
+	if err := json.Unmarshal(raw, &response); err != nil {
+		return nil, err
+	}
+	return response, nil
+}
+
+func profileResult(out *gen.MessageProfilePreview, preview messages.ProfilePreview, format messages.Markup) {
 	out.Output, out.Format, out.Sample = preview.Output, gen.MessageProfilePreviewFormat(format), gen.MessageProfilePreviewSample(preview.Sample)
 	budget := preview.Budget
 	out.Budget = gen.ProfileRenderBudget{Basis: budget.Basis, Limit: budget.Limit, Used: budget.Used, Unit: budget.Unit,
@@ -294,13 +332,6 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 			out.ThreadEvent.TimelineEntryId = &t.TimelineEntryID
 		}
 	}
-	out.Thread, out.ThreadSources = resolved.Thread, profileSources(resolved.ThreadSources)
-	for _, block := range resolved.Blocks {
-		out.Blocks = append(out.Blocks, gen.MessageBlock{Id: block.ID, Kind: block.Kind, Settings: block.Settings})
-		src := resolved.Sources[block.ID]
-		out.Sources = append(out.Sources, gen.BlockSource{Id: block.ID, Presence: gen.ProfileLayer(src.Presence),
-			Position: gen.ProfileLayer(src.Position), Settings: profileSources(src.Settings)})
-	}
 	for _, section := range preview.Sections {
 		item := gen.ProfilePreviewSection{Id: section.ID, Status: gen.ProfilePreviewSectionStatus(section.Status), Output: section.Output}
 		setProfileContent(&item, section.Block)
@@ -318,7 +349,6 @@ func (s *Server) PreviewMessageProfile(ctx context.Context, req gen.PreviewMessa
 		}
 		out.Sections = append(out.Sections, item)
 	}
-	return gen.PreviewMessageProfile200JSONResponse(out), nil
 }
 
 type renderedDraft struct {
@@ -343,9 +373,22 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		return nil, err
 	}
 	send := sendTo != ""
+	simulation, err := previewSimulation(b)
+	if err != nil {
+		return nil, err
+	}
+	groupID := b.AlertGroupId
+	if b.Source != nil {
+		groupID = b.Source.AlertGroupId
+	}
 	access := messageprofiles.DraftAccess{Actor: id.Actor(), SessionID: id.Session.ID, Channel: string(b.Channel),
-		AlertGroup: publicid.Normalize(deref(b.AlertGroupId)), Snapshot: publicid.Normalize(deref(b.StoredSnapshotId)), Rules: map[string]int64{}}
-	realSample := b.AlertGroupId != nil || b.StoredSnapshotId != nil
+		AlertGroup: publicid.Normalize(deref(groupID)), Snapshot: publicid.Normalize(deref(b.StoredSnapshotId)), Rules: map[string]int64{}}
+	realSample := groupID != nil || b.StoredSnapshotId != nil
+	supplied := messageprofiles.Draft{Thread: draftValue(b.Thread), Route: profileOverride(draftValue(b.RouteOverride)),
+		ProfileChannels: profileChannels(b.ProfileChannels), RouteChannels: profileChannels(b.RouteChannels)}
+	if b.Document != nil {
+		supplied.Document = *documentInput(b.Document)
+	}
 	for _, check := range []struct {
 		needed     bool
 		permission gen.Permission
@@ -358,6 +401,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		{realSample, gen.AlertGroupsRead},
 		{realSample, gen.AlertsRead},
 		{b.StoredSnapshotId != nil, gen.StoredSnapshotsRead},
+		{len(supplied.RuleIDs()) > 0, gen.LinkRulesRead},
 	} {
 		if !check.needed {
 			continue
@@ -396,7 +440,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 	var out gen.MessageProfilePreview
-	draft, err := s.profileDraft(ctx, b, &out, &access)
+	draft, err := s.profileDraft(ctx, b, supplied, &out, &access)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +452,7 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	if len(rules) > 0 && !id.Can(auth.Permission(gen.LinkRulesRead)) {
 		return nil, forbidden(gen.LinkRulesRead)
 	}
-	if len(rules) > 0 {
+	if len(rules) > 0 && !slices.Contains(access.Required, string(gen.LinkRulesRead)) {
 		access.Required = append(access.Required, string(gen.LinkRulesRead))
 	}
 	for _, rule := range rules {
@@ -421,35 +465,47 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 	destination := deref(b.DestinationId)
 	if send {
 		destination = sendTo
+	}
+	if b.DestinationEtag != nil && destination == "" {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldRequired, "Select a Destination.")
+	}
+	// Read the Organization version before any inherited buttons. They
+	// must agree with the styles and exclusions in the render snapshot.
+	var target previewTarget
+	if send || simulation != nil {
 		organization, err := s.organization.Get(ctx)
 		if err != nil {
 			return nil, err
 		}
 		access.OrganizationVersion = organization.Version
+		target.buttons = organization.Buttons
 	}
-	if b.DestinationEtag != nil && destination == "" {
-		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldRequired, "Select a Destination.")
-	}
-	target, err := s.previewTarget(ctx, destination, b.Channel == "bridge")
-	if err != nil {
-		return nil, err
+	if destination != "" || simulation == nil {
+		target, err = s.previewTarget(ctx, destination, b.Channel == "bridge")
+		if err != nil {
+			return nil, err
+		}
 	}
 	// The channel can change without a Route edit. Bind the browser's choice
 	// to the same version that DraftAccess checks again before dispatch.
 	if b.DestinationEtag != nil && *b.DestinationEtag != etag(target.destination.Version) {
 		return nil, errPreconditionFailed
 	}
+	if simulation != nil && destination != "" && target.destination.Type != string(b.Channel) {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select a Destination of this messenger.")
+	}
 	format := map[gen.MessageProfileDraftChannel]messages.Markup{
 		"telegram": messages.MarkupHTML, "mattermost": messages.MarkupMarkdown,
 		"slack": messages.MarkupMrkdwn, "bridge": messages.MarkupCommonMark,
 	}[b.Channel]
 	input := messages.ProfileRequest{
-		BridgeLimit: bridge.PreviewBodyLimit(target.info),
-		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(b.AlertGroupId),
+		BridgeLimit: bridge.PreviewBodyLimit(target.info), Simulation: simulation,
+		PreviewRequest: messages.PreviewRequest{RouteID: deref(b.RouteId), AlertGroupID: deref(groupID),
 			SnapshotID: deref(b.StoredSnapshotId), Language: string(draftValue(b.Language)), Format: format, Buttons: &target.buttons},
 		Blocks: resolved.Blocks, Event: event, TimelineEntryID: entry, DestinationID: publicid.Normalize(destination), Test: send, Thread: resolved.Thread, AckTimeoutNotice: draft.Document.AckTimeoutNotice, Draft: &draft,
 	}
 	d := target.destination
+	originalInfo := target.info
 	if send {
 		access.Chat, access.Discussion = d.ProfileAddress()
 		if d.Type != access.Channel || d.Connection == nil || access.Chat == "" {
@@ -465,19 +521,34 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		access.ConnectionID, access.ConnectionVersion = connection.ID, connection.Version
 		access.DestinationID, access.DestinationVersion = d.ID, d.Version
 	}
-	if b.Channel == "mattermost" && event == "" {
+	switch {
+	case simulation != nil:
+		switch b.Channel {
+		case gen.MessageProfileDraftChannelMattermost:
+			input.NativePayload = mattermost.SimulationPayload(buildinfo.Version, s.publicURL, deref(d.MattermostChannelID))
+		case gen.MessageProfileDraftChannelTelegram:
+			input.NativePayload = telegram.SimulationPayload(deref(d.TelegramChannelChatID), deref(d.TelegramDiscussionGroupID))
+		case gen.MessageProfileDraftChannelBridge:
+			if input.BridgeLimit < 500 {
+				target.info, input.BridgeLimit = nil, 0
+			}
+			input.NativePayload = bridge.SimulationPayload(target.info, deref(d.BridgeChannelID))
+		case gen.MessageProfileDraftChannelSlack:
+			input.NativePayload = slack.SimulationPayload(buildinfo.Version, deref(d.SlackChannelID))
+		}
+	case b.Channel == "mattermost" && event == "":
 		input.NativePayload = mattermost.ProfilePayload(buildinfo.Version, s.publicURL, deref(d.MattermostChannelID), send)
-	}
-	if b.Channel == "telegram" {
+	case b.Channel == "telegram":
 		input.NativePayload = telegram.ProfilePayload(deref(d.TelegramChannelChatID), send)
-	}
-	if b.Channel == "bridge" && d.BridgeChannelID != nil {
+	case b.Channel == "bridge" && d.BridgeChannelID != nil:
 		input.NativePayload = bridge.ProfilePayload(target.info, *d.BridgeChannelID, send)
-	}
-	if b.Channel == "slack" {
+	case b.Channel == "slack":
 		input.NativePayload = slack.ProfilePayload(buildinfo.Version, deref(d.SlackChannelID), send)
 	}
 	preview, err := s.templates.PreviewProfile(ctx, input)
+	if simulation != nil && errors.Is(err, messages.ErrDetailsRemoved) {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/source/alert_group_id", fieldUnknownID, "The Alert Group details are past retention.")
+	}
 	if errors.Is(err, messages.ErrThreadDestination) {
 		return nil, fieldProblem(http.StatusUnprocessableEntity, "/destination_id", fieldInvalidFormat, "Select one Destination for this Page.")
 	}
@@ -499,7 +570,36 @@ func (s *Server) renderDraft(ctx context.Context, b *gen.MessageProfileDraft, se
 		}
 	}
 
-	if (b.Channel == "telegram" || b.Channel == "slack" || b.Channel == "bridge") && !send && input.NativePayload != nil {
+	if simulation != nil {
+		if b.ProfileId != nil {
+			current, err := s.messageProfiles.Get(ctx, *b.ProfileId)
+			if err != nil {
+				return nil, err
+			}
+			if current.Version != access.ProfileVersion {
+				return nil, errPreconditionFailed
+			}
+		}
+		if destination != "" {
+			current, err := s.previewTarget(ctx, destination, b.Channel == "bridge")
+			if err != nil {
+				return nil, err
+			}
+			if current.destination.Version != d.Version || !bytes.Equal(current.info, originalInfo) {
+				return nil, errPreconditionFailed
+			}
+		}
+		current, err := s.organization.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if current.Version != access.OrganizationVersion {
+			return nil, errPreconditionFailed
+		}
+		if err := simulationResults(&out, &preview, input, target.info); err != nil {
+			return nil, err
+		}
+	} else if (b.Channel == "telegram" || b.Channel == "slack" || b.Channel == "bridge") && !send && input.NativePayload != nil {
 		if b.Channel == "bridge" {
 			bridge.ProfilePreviewButtons(target.info, &preview)
 		}
@@ -626,9 +726,7 @@ func profileValues(in []messages.ProfileValue) []gen.ProfileDisplayValue {
 
 // profileDraft reads only explicit parents. Their validators remain independent
 // of each other and of the draft.
-func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, out *gen.MessageProfilePreview, access *messageprofiles.DraftAccess) (messageprofiles.Draft, error) {
-	d := messageprofiles.Draft{Thread: draftValue(b.Thread), Route: profileOverride(draftValue(b.RouteOverride)),
-		ProfileChannels: profileChannels(b.ProfileChannels), RouteChannels: profileChannels(b.RouteChannels)}
+func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, d messageprofiles.Draft, out *gen.MessageProfilePreview, access *messageprofiles.DraftAccess) (messageprofiles.Draft, error) {
 	switch {
 	case b.ProfileId == nil && b.ProfileEtag != nil:
 		return d, fieldProblem(http.StatusUnprocessableEntity, "/profile_id", fieldRequired, "Name the parent Message profile.")
@@ -650,7 +748,9 @@ func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, o
 		}
 		access.Profile, access.ProfileVersion = p.PublicID, p.Version
 		out.ProfileEtag = &tag
-		d.Document = p.Document
+		if b.Document == nil {
+			d.Document = p.Document
+		}
 	}
 	if b.RouteId != nil {
 		rt, err := s.routes.Get(ctx, *b.RouteId)
@@ -663,9 +763,6 @@ func (s *Server) profileDraft(ctx context.Context, b *gen.MessageProfileDraft, o
 		}
 		access.Route, access.RouteVersion = rt.PublicID, rt.Version
 		out.RouteEtag = &tag
-	}
-	if b.Document != nil {
-		d.Document = *documentInput(b.Document)
 	}
 	return d, nil
 }
@@ -817,4 +914,228 @@ func (s *Server) GetMessageProfileUpgradeStatus(ctx context.Context, _ gen.GetMe
 		AlertGroups: status.Total, MissingPresentations: status.Missing, DirtySources: status.DirtySources,
 		LegacyReplicas: status.LegacyReplicas, Draining: status.Draining, LegacyLeases: status.LegacyLeases,
 	}, nil
+}
+
+// previewSimulation leaves the legacy default, sample and event selection untouched.
+func previewSimulation(b *gen.MessageProfileDraft) (*messages.Simulation, error) {
+	if b.Source == nil {
+		if b.Simulation != nil {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, "/simulation", fieldInvalidFormat, "Choose a source before simulating.")
+		}
+		return nil, nil
+	}
+	// The schema sees the last repeated JSON member. encoding/json can
+	// merge several source objects, so enforce one choice after decoding.
+	choices := 0
+	for _, set := range []bool{b.Source.Example != nil, b.Source.AlertGroupId != nil, b.Source.Alertmanager != nil} {
+		if set {
+			choices++
+		}
+	}
+	if choices != 1 {
+		return nil, fieldProblem(http.StatusBadRequest, "/source", fieldInvalidFormat, "Choose exactly one preview source.")
+	}
+	for _, selector := range []struct {
+		path string
+		set  bool
+	}{
+		{"/alert_group_id", b.AlertGroupId != nil},
+		{"/stored_snapshot_id", b.StoredSnapshotId != nil},
+		{"/event", b.Event != nil},
+		{"/timeline_entry_id", b.TimelineEntryId != nil},
+		{"/republication", b.Republication != nil},
+	} {
+		if selector.set {
+			return nil, fieldProblem(http.StatusUnprocessableEntity, selector.path, fieldInvalidFormat, "Use only source and simulation to select the sample and event.")
+		}
+	}
+	v := draftValue(b.Simulation)
+	if v.ResolvedCount != nil && v.ResolvedIndices != nil {
+		return nil, fieldProblem(http.StatusUnprocessableEntity, "/simulation/resolved_indices", fieldInvalidFormat, "Choose resolved_count or resolved_indices.")
+	}
+	in := &messages.Simulation{Example: string(draftValue(b.Source.Example)), Event: string(draftValue(v.Event)),
+		StartedAt: v.StartedAt, ResolvedAt: v.ResolvedAt, Status: string(draftValue(v.Status)), AlertCount: v.AlertCount,
+		ResolvedCount: v.ResolvedCount, ResolvedIndices: draftValue(v.ResolvedIndices)}
+	if w := b.Source.Alertmanager; w != nil {
+		data, err := previewWebhook(w)
+		if err != nil {
+			return nil, err
+		}
+		in.Webhook = data
+	}
+	return in, nil
+}
+
+// endsAt is a string in the shared webhook schema. time.Parse alone also
+// accepts single-digit hours, comma fractions and out-of-range offsets.
+var previewEndTime = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
+
+// Use the generated webhook types and the shared template data. Ingestion,
+// routing and Stored Snapshots are deliberately absent from this path.
+func previewWebhook(w *gen.AlertmanagerWebhook) (*templates.Data, error) {
+	const root = "/source/alertmanager"
+	invalid := func(path, detail string) error {
+		return fieldProblem(http.StatusUnprocessableEntity, root+path, fieldInvalidFormat, detail)
+	}
+	if strings.TrimSpace(w.GroupKey) == "" {
+		return nil, invalid("/groupKey", "Supply a group key.")
+	}
+	if len(w.Alerts) == 0 {
+		return nil, invalid("/alerts", "Supply at least one Alert.")
+	}
+	names := func(path string, values gen.Labels) error {
+		for name := range values {
+			if strings.TrimSpace(name) == "" {
+				return invalid(path+"/"+name, "Supply a nonblank name.")
+			}
+		}
+		return nil
+	}
+	for _, field := range []struct {
+		path string
+		data *gen.Labels
+	}{
+		{"/groupLabels", w.GroupLabels}, {"/commonLabels", w.CommonLabels}, {"/commonAnnotations", w.CommonAnnotations},
+	} {
+		if err := names(field.path, draftValue(field.data)); err != nil {
+			return nil, err
+		}
+	}
+	data := &templates.Data{Status: string(w.Status), Receiver: deref(w.Receiver), ExternalURL: deref(w.ExternalURL),
+		GroupLabels: templates.KV(draftValue(w.GroupLabels)), CommonLabels: templates.KV(draftValue(w.CommonLabels)),
+		CommonAnnotations: templates.KV(draftValue(w.CommonAnnotations))}
+	for i, a := range w.Alerts {
+		path := fmt.Sprintf("/alerts/%d/", i)
+		if len(a.Labels) == 0 {
+			return nil, invalid(path+"labels", "Supply at least one label.")
+		}
+		if err := names(path+"labels", a.Labels); err != nil {
+			return nil, err
+		}
+		if err := names(path+"annotations", draftValue(a.Annotations)); err != nil {
+			return nil, err
+		}
+		if a.StartsAt.IsZero() {
+			return nil, invalid(path+"startsAt", "Supply the Alert start time.")
+		}
+		var end time.Time
+		if a.EndsAt != nil {
+			var err error
+			end, err = time.Parse(time.RFC3339, *a.EndsAt)
+			if err != nil || !previewEndTime.MatchString(*a.EndsAt) ||
+				end.Before(a.StartsAt) && (a.Status != "firing" || !end.IsZero()) {
+				return nil, invalid(path+"endsAt", "Supply an RFC 3339 timestamp at or after startsAt, or a zero end for a firing Alert.")
+			}
+		}
+		data.Alerts = append(data.Alerts, templates.Alert{Status: string(a.Status), Labels: templates.KV(a.Labels),
+			Annotations: templates.KV(draftValue(a.Annotations)), StartsAt: a.StartsAt.UTC(), EndsAt: end.UTC(),
+			GeneratorURL: deref(a.GeneratorURL), Fingerprint: deref(a.Fingerprint)})
+	}
+	return data, nil
+}
+
+func simulationResults(out *gen.MessageProfilePreview, root *messages.ProfilePreview, in messages.ProfileRequest, info json.RawMessage) error {
+	state := root.State
+	if state == nil || in.NativePayload == nil {
+		return errors.New("missing message preview state or adapter")
+	}
+	out.State = &gen.MessagePreviewState{Language: gen.Language(state.Language), Status: gen.AlertGroupStatus(state.Status),
+		FiringCount: state.Firing, ResolvedCount: state.Resolved, StartedAt: state.StartedAt, ResolvedAt: state.ResolvedAt}
+	if state.Example != "" {
+		out.State.Example = new(gen.MessagePreviewExample(state.Example))
+	}
+	if state.AlertGroupID != "" {
+		out.State.AlertGroupId = &state.AlertGroupID
+	}
+	technical, err := simulationPayload(root, in, info)
+	if err != nil {
+		return err
+	}
+	out.Technical = &technical
+	if reply := root.Reply; reply != nil {
+		technical, err := simulationPayload(reply, in, info)
+		if err != nil {
+			return err
+		}
+		var result gen.MessageProfilePreview
+		profileResult(&result, *reply, in.Format)
+		out.Reply = &gen.MessagePreviewReply{Output: result.Output, Sections: result.Sections, Diagnostics: result.Diagnostics,
+			Budget: result.Budget, ThreadEvent: *result.ThreadEvent, Technical: technical}
+	}
+	return nil
+}
+
+// Measure before masking. For Mattermost the attachment title is outside
+// the body. Keep the composed preview, including that title.
+func simulationPayload(result *messages.ProfilePreview, in messages.ProfileRequest, info json.RawMessage) (gen.MessagePreviewTechnical, error) {
+	var technical gen.MessagePreviewTechnical
+	payload := in.NativePayload(*result)
+	if err := json.Unmarshal(payload.Request, &technical.Payload); err != nil {
+		return technical, errors.New("invalid message preview payload")
+	}
+	if in.Format != messages.MarkupMarkdown || result.ThreadEvent != nil {
+		result.Output = payload.Body
+	}
+	if in.Format == messages.MarkupCommonMark {
+		bridge.ProfilePreviewButtons(info, result)
+		assumed, reason := bridge.PreviewLayout(info, technical.Payload)
+		technical.AssumedLimits = assumed
+		if reason != "" {
+			technical.LayoutUnavailableReason = new(gen.MessagePreviewTechnicalLayoutUnavailableReason(reason))
+		}
+		if result.ThreadEvent == nil {
+			title := result.Message.ProfileText(result.Message.Blocks[0], in.Format)
+			if result.Output != "" {
+				title += "\n\n" + result.Output
+			}
+			result.Output = title
+		}
+	}
+	return technical, nil
+}
+
+// A syntactically valid date-time may name a day that does not exist.
+// After a strict decoding error only, revisit the bounded body retained
+// by the OpenAPI validator. Use the same time decoder as the generated
+// request and report the field without echoing the supplied value.
+func previewTimeError(r *http.Request) string {
+	if r.GetBody == nil {
+		return ""
+	}
+	body, err := r.GetBody()
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = body.Close() }()
+	var fields struct {
+		Source struct {
+			Alertmanager struct {
+				Alerts []struct {
+					StartsAt json.RawMessage `json:"startsAt"`
+				} `json:"alerts"`
+			} `json:"alertmanager"`
+		} `json:"source"`
+		Simulation struct {
+			StartedAt  json.RawMessage `json:"started_at"`
+			ResolvedAt json.RawMessage `json:"resolved_at"`
+		} `json:"simulation"`
+	}
+	if json.NewDecoder(body).Decode(&fields) != nil {
+		return ""
+	}
+	invalid := func(raw json.RawMessage) bool {
+		return len(raw) != 0 && json.Unmarshal(raw, new(time.Time)) != nil
+	}
+	for i, a := range fields.Source.Alertmanager.Alerts {
+		if invalid(a.StartsAt) {
+			return fmt.Sprintf("/source/alertmanager/alerts/%d/startsAt", i)
+		}
+	}
+	if invalid(fields.Simulation.StartedAt) {
+		return "/simulation/started_at"
+	}
+	if invalid(fields.Simulation.ResolvedAt) {
+		return "/simulation/resolved_at"
+	}
+	return ""
 }

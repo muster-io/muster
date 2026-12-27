@@ -4,10 +4,9 @@
  */
 
 /**
- * Measurement of the final single message. Limits are selected by Muster. The editor
- * counts rendered sections, with Bridge information from the selected Destination's
- * cached Connection or the protocol minimum when unavailable. A native adapter can
- * measure its final envelope including address, actions and Mentions.
+ * Measurement of one message. Limits are selected by Muster, using cached Bridge information
+ * or the protocol minimum when unavailable. The payload basis measures the adapter request
+ * before masking it for export. Older previews can also report measurements of sections.
  */
 export interface ProfileRenderBudget {
   /** sections, bridge_cached, bridge_floor or payload. */

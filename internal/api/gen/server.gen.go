@@ -2678,6 +2678,51 @@ func (e MessageLayoutStatusKey) Valid() bool {
 	}
 }
 
+// Defines values for MessagePreviewExample.
+const (
+	LongContent     MessagePreviewExample = "long_content"
+	MixedStatuses   MessagePreviewExample = "mixed_statuses"
+	SingleAlert     MessagePreviewExample = "single_alert"
+	UnavailableLink MessagePreviewExample = "unavailable_link"
+)
+
+// Valid indicates whether the value is a known member of the MessagePreviewExample enum.
+func (e MessagePreviewExample) Valid() bool {
+	switch e {
+	case LongContent:
+		return true
+	case MixedStatuses:
+		return true
+	case SingleAlert:
+		return true
+	case UnavailableLink:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MessagePreviewTechnicalLayoutUnavailableReason.
+const (
+	NoCachedInfo                MessagePreviewTechnicalLayoutUnavailableReason = "no_cached_info"
+	NoVisibleBlocks             MessagePreviewTechnicalLayoutUnavailableReason = "no_visible_blocks"
+	StructuredBlocksUnsupported MessagePreviewTechnicalLayoutUnavailableReason = "structured_blocks_unsupported"
+)
+
+// Valid indicates whether the value is a known member of the MessagePreviewTechnicalLayoutUnavailableReason enum.
+func (e MessagePreviewTechnicalLayoutUnavailableReason) Valid() bool {
+	switch e {
+	case NoCachedInfo:
+		return true
+	case NoVisibleBlocks:
+		return true
+	case StructuredBlocksUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for MessageProfileDraftChannel.
 const (
 	MessageProfileDraftChannelBridge     MessageProfileDraftChannel = "bridge"
@@ -2729,6 +2774,7 @@ func (e MessageProfilePreviewFormat) Valid() bool {
 // Defines values for MessageProfilePreviewSample.
 const (
 	MessageProfilePreviewSampleAlertGroup     MessageProfilePreviewSample = "alert_group"
+	MessageProfilePreviewSampleAlertmanager   MessageProfilePreviewSample = "alertmanager"
 	MessageProfilePreviewSampleExample        MessageProfilePreviewSample = "example"
 	MessageProfilePreviewSampleStoredSnapshot MessageProfilePreviewSample = "stored_snapshot"
 )
@@ -2737,6 +2783,8 @@ const (
 func (e MessageProfilePreviewSample) Valid() bool {
 	switch e {
 	case MessageProfilePreviewSampleAlertGroup:
+		return true
+	case MessageProfilePreviewSampleAlertmanager:
 		return true
 	case MessageProfilePreviewSampleExample:
 		return true
@@ -3785,6 +3833,72 @@ func (e Permission) Valid() bool {
 	case UsersRead:
 		return true
 	case UsersWrite:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PreviewThreadEvent.
+const (
+	PreviewThreadEventAckTimeout         PreviewThreadEvent = "ack_timeout"
+	PreviewThreadEventAlertReplaced      PreviewThreadEvent = "alert_replaced"
+	PreviewThreadEventAlertsAdded        PreviewThreadEvent = "alerts_added"
+	PreviewThreadEventAttached           PreviewThreadEvent = "attached"
+	PreviewThreadEventAutoUnacknowledged PreviewThreadEvent = "auto_unacknowledged"
+	PreviewThreadEventDetached           PreviewThreadEvent = "detached"
+	PreviewThreadEventMaintenanceEnded   PreviewThreadEvent = "maintenance_ended"
+	PreviewThreadEventNoticesMissed      PreviewThreadEvent = "notices_missed"
+	PreviewThreadEventPaged              PreviewThreadEvent = "paged"
+	PreviewThreadEventReminder           PreviewThreadEvent = "reminder"
+	PreviewThreadEventReopened           PreviewThreadEvent = "reopened"
+	PreviewThreadEventRepublication      PreviewThreadEvent = "republication"
+	PreviewThreadEventResolved           PreviewThreadEvent = "resolved"
+	PreviewThreadEventSnoozeEnded        PreviewThreadEvent = "snooze_ended"
+	PreviewThreadEventTakeover           PreviewThreadEvent = "takeover"
+	PreviewThreadEventUnacknowledged     PreviewThreadEvent = "unacknowledged"
+	PreviewThreadEventUnclaimed          PreviewThreadEvent = "unclaimed"
+	PreviewThreadEventUrgencyRaised      PreviewThreadEvent = "urgency_raised"
+)
+
+// Valid indicates whether the value is a known member of the PreviewThreadEvent enum.
+func (e PreviewThreadEvent) Valid() bool {
+	switch e {
+	case PreviewThreadEventAckTimeout:
+		return true
+	case PreviewThreadEventAlertReplaced:
+		return true
+	case PreviewThreadEventAlertsAdded:
+		return true
+	case PreviewThreadEventAttached:
+		return true
+	case PreviewThreadEventAutoUnacknowledged:
+		return true
+	case PreviewThreadEventDetached:
+		return true
+	case PreviewThreadEventMaintenanceEnded:
+		return true
+	case PreviewThreadEventNoticesMissed:
+		return true
+	case PreviewThreadEventPaged:
+		return true
+	case PreviewThreadEventReminder:
+		return true
+	case PreviewThreadEventReopened:
+		return true
+	case PreviewThreadEventRepublication:
+		return true
+	case PreviewThreadEventResolved:
+		return true
+	case PreviewThreadEventSnoozeEnded:
+		return true
+	case PreviewThreadEventTakeover:
+		return true
+	case PreviewThreadEventUnacknowledged:
+		return true
+	case PreviewThreadEventUnclaimed:
+		return true
+	case PreviewThreadEventUrgencyRaised:
 		return true
 	default:
 		return false
@@ -6513,7 +6627,7 @@ type AlertmanagerRouteList struct {
 	Items []AlertmanagerRoute `json:"items"`
 }
 
-// AlertmanagerWebhook Alertmanager webhook payload, a Snapshot, as Muster expects to read it during processing: the payload of Alertmanager (version 4), and the payload of the webhook contact point of Grafana Alerting (version `"1"`), whose built-in Alertmanager sends the same format with additions. Fields this schema does not name are ignored, Grafana's `title`, `message`, `state` and `appVersion` and its per-alert fields included. It documents the payload only: the ingestion endpoints do not validate against it and store the body as received, so a payload that differs in details, or is not JSON at all, is a processing error of that Snapshot, never a rejected request.
+// AlertmanagerWebhook Alertmanager webhook payload, a Snapshot, as Muster expects to read it during processing: the payload of Alertmanager (version 4), and the payload of the webhook contact point of Grafana Alerting (version `"1"`), whose built-in Alertmanager sends the same format with additions. Fields this schema does not name are ignored, Grafana's `title`, `message`, `state` and `appVersion` and its per-alert fields included. Message profile previews validate the supplied JSON. The ingestion endpoints do not validate against this schema and store the body as received, so a payload that differs in details, or is not JSON at all, is a processing error of that Snapshot, never a rejected ingestion request.
 type AlertmanagerWebhook struct {
 	Alerts []AlertmanagerAlert `json:"alerts"`
 
@@ -7749,9 +7863,10 @@ type DestinationPreviewRequest struct {
 
 // DestinationProfileTest defines model for DestinationProfileTest.
 type DestinationProfileTest struct {
-	// ProfileDraft Unsaved Root message input as in previewMessageProfile. Omit event, timeline_entry_id
-	// and republication. If supplied, destination_id must match the path. The same sample
-	// and parent ETag checks apply. Incompatible input returns 422.
+	// ProfileDraft Unsaved Root message input as in previewMessageProfile. Omit source, simulation, event,
+	// timeline_entry_id and republication. Use the original sample IDs or omit both for the
+	// built-in example. If supplied, destination_id must match the path. The same sample and
+	// parent ETag checks apply. Incompatible input returns 422 before dispatch.
 	ProfileDraft MessageProfileDraft `json:"profile_draft"`
 }
 
@@ -9754,6 +9869,72 @@ type MessageLayoutTeam struct {
 	Name string `json:"name"`
 }
 
+// MessagePreviewExample defines model for MessagePreviewExample.
+type MessagePreviewExample string
+
+// MessagePreviewReply One Thread reply for the simulated event, using the same blocks, sources and format as the root.
+type MessagePreviewReply struct {
+	// Budget Measurement of one message. Limits are selected by Muster, using cached Bridge information
+	// or the protocol minimum when unavailable. The payload basis measures the adapter request
+	// before masking it for export. Older previews can also report measurements of sections.
+	Budget      ProfileRenderBudget     `json:"budget"`
+	Diagnostics []BlockDiagnostic       `json:"diagnostics"`
+	Output      string                  `json:"output"`
+	Sections    []ProfilePreviewSection `json:"sections"`
+	Technical   MessagePreviewTechnical `json:"technical"`
+
+	// ThreadEvent A Thread reply without a Root heading. The notice carries the mandatory event text.
+	// The complete rendered body is in output. Optional rows and links use the corresponding
+	// sections. Buttons are inert. No private event input or internal identifier is returned.
+	ThreadEvent ThreadPresentation `json:"thread_event"`
+}
+
+// MessagePreviewSource Supply exactly one field. Select data independently of the Route and Destination of the
+// draft. Examples and supplied JSON need no permission to read stored Alert data.
+type MessagePreviewSource struct {
+	// AlertGroupId An accessible Alert Group of any Route with details still within retention.
+	AlertGroupId *PublicId `json:"alert_group_id,omitempty"`
+
+	// Alertmanager An object with at least one Alert. Each Alert needs nonempty labels. Label and annotation
+	// names must be nonblank and their values strings. Supply RFC 3339 timestamps. A nonzero
+	// endsAt cannot precede startsAt. The zero endsAt of a firing Alert is allowed.
+	Alertmanager *AlertmanagerWebhook   `json:"alertmanager,omitempty"`
+	Example      *MessagePreviewExample `json:"example,omitempty"`
+}
+
+// MessagePreviewState Effective input of both messages, before the presentation's display limits. The example key
+// or public Alert Group ID identifies that source. Supplied Alertmanager JSON is never echoed.
+type MessagePreviewState struct {
+	// AlertGroupId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
+	AlertGroupId  *PublicId              `json:"alert_group_id,omitempty"`
+	Example       *MessagePreviewExample `json:"example,omitempty"`
+	FiringCount   int64                  `json:"firing_count"`
+	Language      Language               `json:"language"`
+	ResolvedAt    *time.Time             `json:"resolved_at,omitempty"`
+	ResolvedCount int64                  `json:"resolved_count"`
+	StartedAt     time.Time              `json:"started_at"`
+	Status        AlertGroupStatus       `json:"status"`
+}
+
+// MessagePreviewTechnical defines model for MessagePreviewTechnical.
+type MessagePreviewTechnical struct {
+	// AssumedLimits True when using the Bridge protocol minimum without usable cached information.
+	AssumedLimits bool `json:"assumed_limits"`
+
+	// LayoutUnavailableReason Present only for a Bridge payload without layout.
+	LayoutUnavailableReason *MessagePreviewTechnicalLayoutUnavailableReason `json:"layout_unavailable_reason,omitempty"`
+
+	// Payload The adapter's final JSON request body for display and export only. Mattermost post,
+	// Telegram message, Slack chat.postMessage or Bridge postMessage or replyInThread.
+	// Dynamic message IDs use placeholders. No credentials, signatures, callback data,
+	// working actions or sensitive link parameters, including in text and nested Layout.
+	// For Bridge read Body and optional Layout directly from body and layout in this object.
+	Payload map[string]interface{} `json:"payload"`
+}
+
+// MessagePreviewTechnicalLayoutUnavailableReason Present only for a Bridge payload without layout.
+type MessagePreviewTechnicalLayoutUnavailableReason string
+
 // MessageProfile defines model for MessageProfile.
 type MessageProfile struct {
 	// ContentRevision Revision of the saved content, independent of the name and owner.
@@ -9812,7 +9993,11 @@ type MessageProfileDocument struct {
 // Explicit draft thread and profile_channels replace the corresponding document fields.
 // A draft based on a saved profile with changed common blocks must include its profile_etag.
 // A Route supplies sample settings, never a saved legacy layout. Parent ETags are the quoted
-// values returned by the individual reads. Omit event and republication to preview the Root message.
+// values returned by the individual reads.
+// For an explicit preview choose source and optionally simulation. Omit the legacy selectors
+// alert_group_id, stored_snapshot_id, event, timeline_entry_id and republication in this case.
+// Otherwise omit both source and simulation. The original selectors choose a single result,
+// the Root message by default or the reply for event or republication.
 // A Thread inherits the Alerts settings. Its optional placement and links_enabled override
 // how the selected Links appear without changing which Link rules are selected.
 type MessageProfileDraft struct {
@@ -9865,6 +10050,16 @@ type MessageProfileDraft struct {
 	// buttons stay last. Thread settings use the same sparse precedence.
 	RouteOverride *ProfileOverride `json:"route_override,omitempty"`
 
+	// Simulation Optional changes to a private copy of the source. Status belongs to the Alert Group.
+	// Alert membership is independent of status. Omit a setting to preserve the source value.
+	// Choose resolved_count or resolved_indices, never both. Apply changes to membership
+	// before the draft's visibility, sorting and display limits.
+	Simulation *PreviewSimulation `json:"simulation,omitempty"`
+
+	// Source Supply exactly one field. Select data independently of the Route and Destination of the
+	// draft. Examples and supplied JSON need no permission to read stored Alert data.
+	Source *MessagePreviewSource `json:"source,omitempty"`
+
 	// StoredSnapshotId Opaque public identifier (`public_id`): a type prefix of one or two letters followed by 12 random characters of Crockford base32 (`0`–`9` and `A`–`Z` without `I`, `L`, `O` and `U`; 60 bits), such as `AGK7M3QX9P2RTA` for an Alert Group. Prefixes use the same letters and differ per type: `AG` Alert Group, `AE` Audit log entry, `AK` Account link, `AR` Account link request, `CA` call through a Notification gateway, `CN` Connection, `CR` check run, `DE` delivery event, `DM` direct message, `DS` Destination, `DT` step-by-step test of a Destination, `EC` Escalation chain, `ER` run of an Escalation chain, `GC` contact at a Notification gateway, `KR` Link rule, `MB` Message block, `MP` Message profile, `MW` Maintenance window, `NE` Note, `NK` Integration token, `NT` Integration, `PT` Personal access token, `RG` Organization, `RQ` record of the Request log, `RT` Route, `RY` Rotation layer, `SA` Service account, `SC` Schedule, `SN` session, `SR` User, `SS` Stored Snapshot, `ST` Service account token, `TB` Lookup table, `TE` Timeline entry, `TM` Team, `VR` Override. Responses always carry the canonical upper-case form. Input is case-insensitive and normalized before lookup — `O` reads as `0`, `I` and `L` as `1` — so the pattern also admits lower case and those letters. People refer to Alert Groups by `#N`, never by `public_id`.
 	StoredSnapshotId *PublicId               `json:"stored_snapshot_id,omitempty"`
 	Thread           *map[string]interface{} `json:"thread,omitempty"`
@@ -9886,14 +10081,15 @@ type MessageProfileList struct {
 	NextCursor              nullable.Nullable[string] `json:"next_cursor"`
 }
 
-// MessageProfilePreview defines model for MessageProfilePreview.
+// MessageProfilePreview An explicit source returns the Root message here, always with state and technical.
+// Only simulation.event adds reply. Without source the original single message is returned
+// with thread_event for a Thread reply and without state, technical or reply.
 type MessageProfilePreview struct {
 	Blocks []MessageBlock `json:"blocks"`
 
-	// Budget Measurement of the final single message. Limits are selected by Muster. The editor
-	// counts rendered sections, with Bridge information from the selected Destination's
-	// cached Connection or the protocol minimum when unavailable. A native adapter can
-	// measure its final envelope including address, actions and Mentions.
+	// Budget Measurement of one message. Limits are selected by Muster, using cached Bridge information
+	// or the protocol minimum when unavailable. The payload basis measures the adapter request
+	// before masking it for export. Older previews can also report measurements of sections.
 	Budget      ProfileRenderBudget         `json:"budget"`
 	Diagnostics []BlockDiagnostic           `json:"diagnostics"`
 	Format      MessageProfilePreviewFormat `json:"format"`
@@ -9902,13 +10098,23 @@ type MessageProfilePreview struct {
 	Output      string  `json:"output"`
 	ProfileEtag *string `json:"profile_etag,omitempty"`
 
+	// Reply One Thread reply for the simulated event, using the same blocks, sources and format as the root.
+	Reply *MessagePreviewReply `json:"reply,omitempty"`
+
 	// RequiredService Mandatory notices before the buttons when the Service block is absent or hidden.
-	RequiredService *ServiceBlock               `json:"required_service,omitempty"`
-	RouteEtag       *string                     `json:"route_etag,omitempty"`
-	Sample          MessageProfilePreviewSample `json:"sample"`
-	Sections        []ProfilePreviewSection     `json:"sections"`
-	Sources         []BlockSource               `json:"sources"`
-	Thread          map[string]interface{}      `json:"thread"`
+	RequiredService *ServiceBlock `json:"required_service,omitempty"`
+	RouteEtag       *string       `json:"route_etag,omitempty"`
+
+	// Sample Only an explicit source can return alertmanager.
+	Sample   MessageProfilePreviewSample `json:"sample"`
+	Sections []ProfilePreviewSection     `json:"sections"`
+	Sources  []BlockSource               `json:"sources"`
+
+	// State Effective input of both messages, before the presentation's display limits. The example key
+	// or public Alert Group ID identifies that source. Supplied Alertmanager JSON is never echoed.
+	State     *MessagePreviewState     `json:"state,omitempty"`
+	Technical *MessagePreviewTechnical `json:"technical,omitempty"`
+	Thread    map[string]interface{}   `json:"thread"`
 
 	// ThreadEvent A Thread reply without a Root heading. The notice carries the mandatory event text.
 	// The complete rendered body is in output. Optional rows and links use the corresponding
@@ -9920,7 +10126,7 @@ type MessageProfilePreview struct {
 // MessageProfilePreviewFormat defines model for MessageProfilePreview.Format.
 type MessageProfilePreviewFormat string
 
-// MessageProfilePreviewSample defines model for MessageProfilePreview.Sample.
+// MessageProfilePreviewSample Only an explicit source can return alertmanager.
 type MessageProfilePreviewSample string
 
 // MessageProfileSummary defines model for MessageProfileSummary.
@@ -10841,6 +11047,40 @@ type PersonalAccessTokenList struct {
 	Items []PersonalAccessToken `json:"items"`
 }
 
+// PreviewSimulation Optional changes to a private copy of the source. Status belongs to the Alert Group.
+// Alert membership is independent of status. Omit a setting to preserve the source value.
+// Choose resolved_count or resolved_indices, never both. Apply changes to membership
+// before the draft's visibility, sorting and display limits.
+type PreviewSimulation struct {
+	// AlertCount Explicitly resize the sample. Keep the first entries or repeat in order. Extra copies
+	// together may contain at most 1 MiB of Alert data (422 at /simulation/alert_count).
+	// Without this field keep the complete source, even above 1000 Alerts.
+	AlertCount *int `json:"alert_count,omitempty"`
+
+	// Event Include this simulated reply alongside the Root message. Omit for the root alone.
+	Event *PreviewThreadEvent `json:"event,omitempty"`
+
+	// ResolvedAt Only for a Resolved Alert Group. Must be at or after started_at. A simulated resolution
+	// without a resolution time uses the business clock when the source has no resolution time.
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+
+	// ResolvedCount Mark the last N entries resolved and the others firing. At most the effective total.
+	// Use source order for examples and JSON and stable Alert ID order for real membership.
+	ResolvedCount *int64 `json:"resolved_count,omitempty"`
+
+	// ResolvedIndices Zero-based positions in the same order as resolved_count, after any resize.
+	// Each must be below the effective total. All other entries are firing.
+	// An empty list marks every entry firing.
+	ResolvedIndices *[]int64 `json:"resolved_indices,omitempty"`
+
+	// StartedAt Start of the simulated Alert Group.
+	StartedAt *time.Time        `json:"started_at,omitempty"`
+	Status    *AlertGroupStatus `json:"status,omitempty"`
+}
+
+// PreviewThreadEvent A supported Thread reply or the pointer to a newer Publication.
+type PreviewThreadEvent string
+
 // Problem RFC 9457 problem details, served as `application/problem+json`. `type` is a stable URI under `https://muster-io.github.io/muster/problems/`; clients branch on `type`, `code` and `errors[].code`, never on `title` or `detail`. Validation errors raised by the request-validation middleware and by the strict server are mapped to this schema by one function. Every `code` is listed in `x-problem-codes`.
 type Problem struct {
 	// AttemptsRemaining Set on the `link_code_invalid` refusal of `confirmMattermostLink`, `confirmBridgeLink` and `confirmSlackLink`; the attempts left for the code of the link request, 0 once it can no longer be used (void, used or expired, or after the last wrong code). Set on the `contact_code_invalid` refusal of `confirmMyGatewayContact` too, with the attempts left for the code of the contact, 0 once it is void.
@@ -11138,10 +11378,9 @@ type ProfilePreviewSection struct {
 // ProfilePreviewSectionStatus defines model for ProfilePreviewSection.Status.
 type ProfilePreviewSectionStatus string
 
-// ProfileRenderBudget Measurement of the final single message. Limits are selected by Muster. The editor
-// counts rendered sections, with Bridge information from the selected Destination's
-// cached Connection or the protocol minimum when unavailable. A native adapter can
-// measure its final envelope including address, actions and Mentions.
+// ProfileRenderBudget Measurement of one message. Limits are selected by Muster, using cached Bridge information
+// or the protocol minimum when unavailable. The payload basis measures the adapter request
+// before masking it for export. Older previews can also report measurements of sections.
 type ProfileRenderBudget struct {
 	// Basis sections, bridge_cached, bridge_floor or payload.
 	Basis string `json:"basis"`
@@ -42900,6 +43139,22 @@ func (response PreviewMessageProfile412ApplicationProblemPlusJSONResponse) Visit
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(412)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type PreviewMessageProfile413ApplicationProblemPlusJSONResponse struct {
+	PayloadTooLargeApplicationProblemPlusJSONResponse
+}
+
+func (response PreviewMessageProfile413ApplicationProblemPlusJSONResponse) VisitPreviewMessageProfileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(413)
 	_, err := buf.WriteTo(w)
 	return err
 }

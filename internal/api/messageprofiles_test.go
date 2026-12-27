@@ -11,8 +11,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/muster-io/muster/internal/auth"
+	"github.com/muster-io/muster/internal/buttons"
 	"github.com/muster-io/muster/internal/connections"
 	"github.com/muster-io/muster/internal/destinations"
 	"github.com/muster-io/muster/internal/messageprofiles"
@@ -544,4 +546,270 @@ func TestMessageProfileBudgetPreviewAPI(t *testing.T) {
 func (f *fakeProfiles) CheckDraft(_ context.Context, a messageprofiles.DraftAccess) error {
 	f.access = &a
 	return f.writeErr
+}
+
+func TestSimulationPermissionsBeforeReads(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	profiles, render := &fakeProfiles{}, &fakeTemplates{}
+	x.srv.messageProfiles, x.srv.templates = profiles, render
+	const body = `{"channel":"telegram","source":{"alert_group_id":"AG0000000000AA"},
+		"profile_id":"MP0000000000AA","route_id":"RT0000000000AA","destination_id":"DS0000000000AA",
+		"route_channels":{"bridge":{"blocks":[{"id":"MB0000000000AB","kind":"links","settings":{"rules":["KRAAAAAAAAAAAA"]}}]}}}`
+	all := []auth.Permission{"templates:preview", "alerts:read", "alert-groups:read", "routes:read",
+		"message-profiles:read", "destinations:read", "link-rules:read"}
+	for _, token := range []string{fullToken, serviceToken} {
+		for i, skipped := range all {
+			tokens.idents[token].Permissions = append(append([]auth.Permission{}, all[:i]...), all[i+1:]...)
+			a := x.as(t, token, http.MethodPost, draftPreviewURL, body)
+			if a.status != http.StatusForbidden || !strings.Contains(string(a.body), string(skipped)) ||
+				strings.Contains(string(a.body), "0000000000AA") || profiles.reads != 0 || len(render.profiles) != 0 {
+				t.Fatalf("missing %s: %d %s", skipped, a.status, a.body)
+			}
+		}
+	}
+}
+
+const simulationJSON = `"source":{"alertmanager":{"groupKey":"sample","status":"firing","alerts":[
+	{"status":"firing","labels":{"pod":"a"},"annotations":{"summary":"up"},"startsAt":"2026-10-12T03:00:00Z","endsAt":"0001-01-01T00:00:00Z"}]}}`
+
+func TestSimulationProblems(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &fakeTemplates{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "alert-groups:read", "alerts:read", "destinations:read"}
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DS0000000000AA", Type: destinations.TypeBridge, Version: 2}}}
+	post := func(fields string) answer {
+		return x.as(t, fullToken, http.MethodPost, draftPreviewURL, strings.TrimSuffix(minimalDraft, "}")+","+fields+"}")
+	}
+	const example = `"source":{"example":"single_alert"}`
+	const prefix = "/source/alertmanager/alerts/0/"
+	for _, c := range []struct {
+		fields string
+		status int
+		path   string
+	}{
+		{`"source":{}`, 400, "/source"},
+		{example + "," + simulationJSON, 400, "/source"},
+		{simulationJSON + "," + example, 400, "/source"},
+		{example + `,"source":{"alert_group_id":"AG0000000000AA"}`, 400, "/source"},
+		{`"source":{"example":"single_alert","alert_group_id":"AG0000000000AA"}`, 400, "/source"},
+		{`"simulation":{}`, 422, "/simulation"},
+		{example + `,"alert_group_id":"AG0000000000AA"`, 422, "/alert_group_id"},
+		{example + `,"stored_snapshot_id":"SS0000000000AA"`, 422, "/stored_snapshot_id"},
+		{example + `,"event":"reminder"`, 422, "/event"},
+		{example + `,"timeline_entry_id":"TE0000000000AA"`, 422, "/timeline_entry_id"},
+		{example + `,"republication":false`, 422, "/republication"},
+		{example + `,"simulation":{"resolved_indices":[],"resolved_count":0}`, 422, "/simulation/resolved_indices"},
+		{example + `,"simulation":{"alert_count":1001}`, 400, "/simulation/alert_count"},
+		{example + `,"destination_id":"DS0000000000AA"`, 422, "/destination_id"},
+		{example + `,"destination_id":"DS0000000000AA","destination_etag":"\"1\""`, 412, ""},
+		{`"source":{"alertmanager":{"groupKey":"a","status":"firing","alerts":[]}}`, 422, "/source/alertmanager/alerts"},
+		{strings.Replace(simulationJSON, `"sample"`, `""`, 1), 422, "/source/alertmanager/groupKey"},
+		{strings.Replace(simulationJSON, `"pod":"a"`, "", 1), 422, prefix + "labels"},
+		{strings.Replace(simulationJSON, `"pod"`, `" "`, 1), 422, prefix + "labels/"},
+		{strings.Replace(simulationJSON, `"pod":"a"`, `"pod":false`, 1), 400, prefix + "labels"},
+		{strings.Replace(simulationJSON, `"summary"`, `""`, 1), 422, prefix + "annotations/"},
+		{strings.Replace(simulationJSON, `"up"`, "123", 1), 400, prefix + "annotations"},
+		{strings.Replace(simulationJSON, `"alerts"`, `"groupLabels":{" ":"x"},"alerts"`, 1), 422, "/source/alertmanager/groupLabels/"},
+		{strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", "0001-01-01T00:00:00Z", 1), 422, prefix + "startsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "bad", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T4:00:00Z", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00,1Z", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00-24:00", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2026-10-12T04:00:00-00:60", 1), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", "2025-01-01T00:00:00Z", 1), 422, prefix + "endsAt"},
+		{strings.ReplaceAll(simulationJSON, "firing", "resolved"), 422, prefix + "endsAt"},
+		{strings.Replace(simulationJSON, `"up"`, `"`+strings.Repeat("x", 1<<20)+`"`, 1), 413, ""},
+	} {
+		a := post(c.fields)
+		want := c.path
+		if want == "/source" || want == prefix+"endsAt" {
+			want = `"pointer":"` + want + `"`
+		}
+		if a.status != c.status || !strings.Contains(string(a.body), want) || len(f.profiles) != 0 {
+			t.Errorf("want %d at %s: %d %s", c.status, c.path, a.status, a.body)
+		}
+	}
+	f.profileErr = messages.ErrDetailsRemoved
+	if a := post(`"source":{"alert_group_id":"AG0000000000AA"}`); a.status != 422 || !strings.Contains(string(a.body), "/source/alert_group_id") {
+		t.Fatalf("expired: %d %s", a.status, a.body)
+	}
+	f.profileErr = messages.ErrNotFound
+	if a := post(`"source":{"alert_group_id":"AG0000000000AA"}`); a.status != 404 || strings.Contains(string(a.body), "AG0000000000AA") {
+		t.Fatalf("foreign: %d %s", a.status, a.body)
+	}
+}
+
+type simulationRenderer struct {
+	fakeTemplates
+	duringRender func()
+	link         string
+}
+
+func (f *simulationRenderer) PreviewProfile(_ context.Context, in messages.ProfileRequest) (messages.ProfilePreview, error) {
+	f.profiles = append(f.profiles, in)
+	if f.duringRender != nil {
+		f.duringRender()
+	}
+	s := in.Simulation
+	const text = "sample https://example.org/?secret=never-show"
+	head := &messages.HeaderBlock{Text: text, Emoji: "🟢", Color: "#009900", Status: "firing", URL: "https://example.org"}
+	part := messages.ProfileBlock{ID: "MB0000000000AA", Kind: "heading", Header: head}
+	root := messages.ProfilePreview{Sample: "alertmanager", State: &messages.PreviewState{Status: s.Status, Language: "en", Firing: 1, StartedAt: s.Webhook.Alerts[0].StartsAt},
+		Output: text, Sections: []messages.ProfileSection{{ID: part.ID, Block: part, Output: text, Status: "rendered"}},
+		Message: messages.Message{Kind: messages.KindRoot, Language: "en", Blocks: []messages.ProfileBlock{part}}}
+	reply := messages.ProfilePreview{ThreadEvent: &messages.ThreadPresentation{Kind: s.Event, Notice: text},
+		Sections: []messages.ProfileSection{{ID: part.ID, Status: "hidden"}},
+		Message:  messages.Message{Kind: messages.KindReply, Language: "en", Blocks: []messages.ProfileBlock{{Kind: "thread_event", Text: text}}}}
+	if f.link != "" {
+		link := messages.ProfileLink{Kind: "source", Name: "Source", Href: f.link}
+		block := messages.ProfileBlock{ID: "MB0000000000AB", Kind: "links", Links: []messages.ProfileLink{link}}
+		section := messages.ProfileSection{ID: block.ID, Block: block, Status: "rendered",
+			Links: &messages.ProfileLinkBlock{Placement: "shared", Items: []messages.ProfileLinkTarget{{ProfileLink: link, BlockID: block.ID}}}}
+		root.Message.Blocks = append(root.Message.Blocks, block)
+		reply.Message.Blocks[0].Links = block.Links
+		root.Sections = append(root.Sections, section)
+		reply.Sections = append(reply.Sections, section)
+	}
+	root.Budget = messages.MeasureProfile(in.Format, in.BridgeLimit, in.NativePayload(root))
+	reply.Budget = messages.MeasureProfile(in.Format, in.BridgeLimit, in.NativePayload(reply))
+	root.Reply = &reply
+	return root, nil
+}
+
+func TestSimulationPayloadAPI(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &simulationRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	for i, channel := range []string{"telegram", "bridge", "slack", "mattermost"} {
+		body := strings.TrimSuffix(strings.Replace(minimalDraft, "telegram", channel, 1), "}") + "," + simulationJSON +
+			`,"simulation":{"status":"firing","resolved_indices":[],"event":"reminder"}}`
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusOK || len(f.profiles) != i+1 || strings.Contains(string(a.body), "never-show") {
+			t.Fatalf("%s: %d %s", channel, a.status, a.body)
+		}
+		in := f.profiles[i]
+		if in.Test || in.Event != "" || in.Simulation.ResolvedIndices == nil || in.Simulation.Webhook.Alerts[0].Labels["pod"] != "a" {
+			t.Fatalf("wrong input %+v", in)
+		}
+		root := a.json(t)
+		reply := root["reply"].(map[string]any)
+		if root["sample"] != "alertmanager" || root["state"].(map[string]any)["firing_count"] != float64(1) ||
+			root["thread_event"] != nil || reply["thread_event"].(map[string]any)["kind"] != "reminder" {
+			t.Fatalf("wrong result %s", a.body)
+		}
+		for _, result := range []map[string]any{root, reply} {
+			tech := result["technical"].(map[string]any)
+			if tech["assumed_limits"] != (channel == "bridge") || len(tech["payload"].(map[string]any)) == 0 ||
+				result["budget"].(map[string]any)["basis"] != "payload" || result["diagnostics"] == nil {
+				t.Fatalf("bad payload %s", a.body)
+			}
+		}
+	}
+}
+
+func TestSimulationWebhookEndTimes(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &simulationRenderer{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	for i, tc := range []struct {
+		end  string
+		want time.Time
+	}{
+		{"0001-01-01T00:00:00Z", time.Time{}},
+		{"2026-10-12T09:15:00.123400+05:30", time.Date(2026, 10, 12, 3, 45, 0, 123400000, time.UTC)},
+	} {
+		source := strings.Replace(simulationJSON, "0001-01-01T00:00:00Z", tc.end, 1)
+		body := strings.TrimSuffix(minimalDraft, "}") + "," + source + `,"simulation":{"status":"firing","event":"reminder"}}`
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusOK || len(f.profiles) != i+1 {
+			t.Fatalf("valid endsAt %s: %d %s", tc.end, a.status, a.body)
+		}
+		if got := f.profiles[i].Simulation.Webhook.Alerts[0].EndsAt; got != tc.want {
+			t.Fatalf("endsAt %s: got %v, want %v", tc.end, got, tc.want)
+		}
+	}
+}
+
+func TestSimulationCalendarErrors(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	f := &fakeTemplates{}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview"}
+	const impossible = "2026-02-30T03:00:00Z"
+	second := `,{"status":"firing","labels":{"pod":"b"},"startsAt":"` + impossible + `"}]`
+	for path, fields := range map[string]string{
+		"/source/alertmanager/alerts/0/startsAt": strings.Replace(simulationJSON, "2026-10-12T03:00:00Z", impossible, 1),
+		"/source/alertmanager/alerts/1/startsAt": strings.Replace(simulationJSON, "]", second, 1),
+		"/simulation/started_at":                 simulationJSON + `,"simulation":{"started_at":"` + impossible + `"}`,
+		"/simulation/resolved_at":                simulationJSON + `,"simulation":{"status":"resolved","resolved_at":"` + impossible + `"}`,
+	} {
+		body := strings.TrimSuffix(minimalDraft, "}") + "," + fields + "}"
+		a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+		if a.status != http.StatusBadRequest || !strings.Contains(string(a.body), `"pointer":"`+path+`"`) ||
+			strings.Contains(string(a.body), impossible) || len(f.profiles) != 0 {
+			t.Fatalf("expected 400 at %s before rendering, got %d %s", path, a.status, a.body)
+		}
+	}
+}
+
+func TestSimulationOrganizationVersion(t *testing.T) {
+	for _, destination := range []string{"", `,"destination_id":"DS0000000000AA"`} {
+		x, tokens, _, _ := newTokensAPI(t)
+		f, org := &simulationRenderer{}, newFakeOrganization()
+		dests := &fakeDestinations{list: []destinations.Destination{{PublicID: "DS0000000000AA", Type: destinations.TypeTelegram,
+			Version: 2, OrganizationButtons: org.org.Buttons}}}
+		x.srv.templates, x.srv.messageProfiles, x.srv.organization, x.srv.destinations = f, &fakeProfiles{}, org, dests
+		tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "destinations:read"}
+		body := strings.TrimSuffix(minimalDraft, "}") + "," + simulationJSON + destination + `,"simulation":{"status":"firing","event":"reminder"}}`
+		f.duringRender = func() {
+			// A single Organization edit changes both the inherited
+			// buttons and the settings visible in the render transaction.
+			org.org.Version++
+			org.org.Buttons = buttons.Set{}
+			org.org.MessageLabelExclusions = []string{"private"}
+			dests.list[0].OrganizationButtons = org.org.Buttons
+		}
+		post := func() answer { return x.as(t, fullToken, http.MethodPost, draftPreviewURL, body) }
+		if a := post(); a.status != http.StatusPreconditionFailed || len(f.profiles) != 1 || !f.profiles[0].Buttons.All ||
+			strings.Contains(string(a.body), "technical") || strings.Contains(string(a.body), "never-show") {
+			t.Fatalf("mixed Organization versions: %d %s", a.status, a.body)
+		}
+		f.duringRender = nil
+		if a := post(); a.status != http.StatusOK || len(f.profiles) != 2 || f.profiles[1].Buttons.All {
+			t.Fatalf("retry: %d %s", a.status, a.body)
+		}
+	}
+}
+
+func TestSimulationBridgeMasksBothLayouts(t *testing.T) {
+	x, tokens, _, _ := newTokensAPI(t)
+	tokens.idents[fullToken].Permissions = []auth.Permission{"templates:preview", "destinations:read"}
+	f := &simulationRenderer{link: "https://example.org/runbook?token=sample(part)synthetic-tail&panel=42"}
+	x.srv.templates, x.srv.messageProfiles, x.srv.organization = f, &fakeProfiles{}, newFakeOrganization()
+	x.srv.destinations = &fakeDestinations{list: []destinations.Destination{{PublicID: "DSAAAAAAAAAAA2", Version: 2,
+		Type: destinations.TypeBridge, Connection: new("CNAAAAAAAAAAA2"), BridgeChannelID: new("channel")}}}
+	x.srv.connections = &fakeConnections{list: []connections.Connection{{PublicID: "CNAAAAAAAAAAA2", Type: connections.TypeBridge,
+		BridgeInfo: json.RawMessage(`{"capabilities":{"structured_blocks":true},"limits":{"max_body_length":1500,"edit_max_age_seconds":null}}`)}}}
+	body := `{"channel":"bridge","destination_id":"DSAAAAAAAAAAA2","document":{"blocks":[
+		{"id":"MB0000000000AA","kind":"heading","settings":{}},{"id":"MB0000000000AB","kind":"links","settings":{}}]},` +
+		simulationJSON + `,"simulation":{"status":"firing","event":"ack_timeout"}}`
+	a := x.as(t, fullToken, http.MethodPost, draftPreviewURL, body)
+	if a.status != http.StatusOK || strings.Contains(string(a.body), "synthetic-tail") || strings.Contains(string(a.body), "never-show") {
+		t.Fatalf("unsafe Bridge response: %d %s", a.status, a.body)
+	}
+	type obj = map[string]any
+	root := a.json(t)
+	const masked = "https://example.org/runbook?token=[redacted]&panel=42"
+	for _, result := range []obj{root, root["reply"].(obj)} {
+		section := result["sections"].([]any)[1].(obj)
+		href := section["links"].(obj)["items"].([]any)[0].(obj)["href"]
+		wire := result["technical"].(obj)["payload"].(obj)
+		block := wire["layout"].(obj)["blocks"].([]any)[0].(obj)
+		if href != masked || block["links"].([]any)[0].(obj)["url"] != masked || !strings.Contains(wire["body"].(string), "panel=42") {
+			t.Fatalf("Bridge URL and visible text: %v / %v", href, wire)
+		}
+	}
 }

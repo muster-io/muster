@@ -35,6 +35,7 @@ import type {
   MessageProfileUpgradeStatus,
   NotFoundResponse,
   NotImplementedResponse,
+  PayloadTooLargeResponse,
   PreconditionFailedResponse,
   PreconditionRequiredResponse,
   ProfileChange,
@@ -779,7 +780,15 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
  * Requires templates:preview and the read permission of each referenced Message profile, Route,
  * Destination and explicit Link rule. An Alert Group or a Stored Snapshot also requires both
  * alert-groups:read and alerts:read. A Stored Snapshot additionally requires stored-snapshots:read.
- * Without either sample ID the input is the built-in example, even if the Route has recent data.
+ * Check the combined permissions, including token scopes, before reading referenced data.
+ * With source, choose exactly one built-in example, Alert Group or Alertmanager webhook.
+ * Optional simulation changes only this preview. The source contributes data, even from a
+ * different Route. The draft, its Route context, language and selected Destination determine
+ * presentation and constraints. Use a matching messenger Destination when specifying one.
+ * Return the Root message and, for simulation.event, one independently fitted reply from the
+ * same simulated state. Each includes a sanitized payload. No sample is stored or ingested.
+ * Without source, omit simulation and use the original sample and Thread selectors below.
+ * Without either sample ID this selects the built-in example, even if the Route has recent data.
  * For an Alert Group, compare the latest membership of each Alert, skipping moves and hidden
  * resolved Alerts before computing common and distinct values. A missing key differs from an
  * empty value. The Alert limit applies only to the rows. Identify an Alert by the public ID
@@ -792,15 +801,19 @@ export const useApplyMessageProfileChange = <TError = BadRequestResponse | Unaut
  * link-rules:read (403), and an unknown explicit ID returns 404. A rule execution failure
  * omits that rule and reports link_rule_failed on the Links section only. A preview never
  * records a live template result, error or duration.
- * A Thread preview uses event. To read one queued event set timeline_entry_id and alert_group_id.
+ * Without source a Thread preview uses event and returns the reply alone. To read one queued
+ * event set timeline_entry_id and alert_group_id.
  * Only a matching event in this Alert Group is available. A missing event returns 404.
  * Expired or ambiguous Alert details give a safe notice. A republication pointer uses
  * republication alone instead of event and timeline_entry_id. A captured Page requires
  * destinations:read even when destination_id is omitted. Only replies to a Destination in the
  * requested channel are eligible. For multiple matches select one with destination_id (422).
- * A conflicting sample, duplicate ID or singleton, bad setting, invalid placement or cycle returns
- * 422 with a JSON Pointer in errors. A stale parent revision returns 412. The old template preview
- * and its RouteMessageLayout remain independent.
+ * An invalid request shape returns 400. A conflicting selector, invalid sample value, duplicate ID
+ * or singleton, bad setting, invalid placement or cycle returns 422. Find the offending field in
+ * errors by JSON Pointer, including nested Alertmanager fields. A body over 1 MiB returns 413.
+ * A missing or foreign Alert Group returns 404. Details past retention return 422 unknown_id.
+ * A stale parent revision returns 412. The old template preview and its RouteMessageLayout
+ * remain independent.
  * @summary Resolve and preview a Message profile draft
  */
 export const previewMessageProfile = async (messageProfileDraft: MessageProfileDraft, options?: Parameters<typeof apiFetch>[1]): Promise<MessageProfilePreview> => {
@@ -834,7 +847,7 @@ return apiFetch<MessageProfilePreview>(getPreviewMessageProfileUrl(),
 
 export const getPreviewMessageProfileMutationKey = () => ['previewMessageProfile'] as const;
 
-export const getPreviewMessageProfileMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const getPreviewMessageProfileMutationOptions = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
 ): UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext> => {
 
@@ -863,13 +876,13 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
 
     export type PreviewMessageProfileMutationResult = NonNullable<Awaited<ReturnType<typeof previewMessageProfile>>>
     export type PreviewMessageProfileMutationBody = MessageProfileDraft
-    export type PreviewMessageProfileMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
+    export type PreviewMessageProfileMutationError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse
     export type PreviewMessageProfileMutationVariables = {data: MessageProfileDraft}
 
     /**
  * @summary Resolve and preview a Message profile draft
  */
-export const usePreviewMessageProfile = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
+export const usePreviewMessageProfile = <TError = BadRequestResponse | UnauthorizedResponse | ForbiddenResponse | NotFoundResponse | PreconditionFailedResponse | PayloadTooLargeResponse | UnprocessableResponse | TooManyRequestsResponse | NotImplementedResponse,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof previewMessageProfile>>, TError,PreviewMessageProfileMutationVariables, TContext>, request?: SecondParameter<typeof apiFetch>}
  , queryClient?: QueryClient): UseMutationResult<
         Awaited<ReturnType<typeof previewMessageProfile>>,

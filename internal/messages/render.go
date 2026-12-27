@@ -94,6 +94,8 @@ type queries interface {
 	GetGroupIDByPublicID(ctx context.Context, arg dbgen.GetGroupIDByPublicIDParams) (dbgen.GetGroupIDByPublicIDRow,
 		error)
 	ListRenderAlerts(ctx context.Context, arg dbgen.ListRenderAlertsParams) ([]dbgen.ListRenderAlertsRow, error)
+	GetPreviewMembership(ctx context.Context, arg dbgen.GetPreviewMembershipParams) (dbgen.GetPreviewMembershipRow, error)
+	ListPreviewAlerts(ctx context.Context, arg dbgen.ListPreviewAlertsParams) ([]dbgen.ListPreviewAlertsRow, error)
 	ListProfileLinkOwners(ctx context.Context, arg dbgen.ListProfileLinkOwnersParams) ([]dbgen.ListProfileLinkOwnersRow, error)
 	GetProfileAlerts(ctx context.Context, arg dbgen.GetProfileAlertsParams) (dbgen.GetProfileAlertsRow, error)
 	ListAlertsByFingerprint(ctx context.Context, arg dbgen.ListAlertsByFingerprintParams) (
@@ -163,6 +165,7 @@ const ReadAlerts = 1000
 // button set of the Destination a test message or a preview is for, which TestRoot applies (C-16.FR-4); nil shows
 // every button. Delivery applies each Destination's set to the Root messages it stores (ShownButtons).
 type Source struct {
+	selection previewSelection
 	// Retain the live Route and Organization settings for outgoing webhooks.
 	requestZone, requestLanguage string
 

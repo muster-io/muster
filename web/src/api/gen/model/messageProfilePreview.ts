@@ -5,6 +5,9 @@
 import type { BlockDiagnostic } from './blockDiagnostic';
 import type { BlockSource } from './blockSource';
 import type { MessageBlock } from './messageBlock';
+import type { MessagePreviewReply } from './messagePreviewReply';
+import type { MessagePreviewState } from './messagePreviewState';
+import type { MessagePreviewTechnical } from './messagePreviewTechnical';
 import type { MessageProfilePreviewFormat } from './messageProfilePreviewFormat';
 import type { MessageProfilePreviewSample } from './messageProfilePreviewSample';
 import type { MessageProfilePreviewThread } from './messageProfilePreviewThread';
@@ -14,7 +17,15 @@ import type { ProfileSources } from './profileSources';
 import type { ServiceBlock } from './serviceBlock';
 import type { ThreadPresentation } from './threadPresentation';
 
+/**
+ * An explicit source returns the Root message here, always with state and technical.
+ * Only simulation.event adds reply. Without source the original single message is returned
+ * with thread_event for a Thread reply and without state, technical or reply.
+ */
 export interface MessageProfilePreview {
+  state?: MessagePreviewState;
+  technical?: MessagePreviewTechnical;
+  reply?: MessagePreviewReply;
   budget: ProfileRenderBudget;
   diagnostics: BlockDiagnostic[];
   thread_event?: ThreadPresentation;
@@ -25,6 +36,7 @@ export interface MessageProfilePreview {
   thread: MessageProfilePreviewThread;
   thread_sources: ProfileSources;
   sections: ProfilePreviewSection[];
+  /** Only an explicit source can return alertmanager. */
   sample: MessageProfilePreviewSample;
   format: MessageProfilePreviewFormat;
   /** The available parts in effective order, escaped for this messenger. */

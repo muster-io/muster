@@ -6,9 +6,10 @@ import type { MessageProfileDraft } from './messageProfileDraft';
 
 export interface DestinationProfileTest {
   /**
-     * Unsaved Root message input as in previewMessageProfile. Omit event, timeline_entry_id
-     * and republication. If supplied, destination_id must match the path. The same sample
-     * and parent ETag checks apply. Incompatible input returns 422.
+     * Unsaved Root message input as in previewMessageProfile. Omit source, simulation, event,
+     * timeline_entry_id and republication. Use the original sample IDs or omit both for the
+     * built-in example. If supplied, destination_id must match the path. The same sample and
+     * parent ETag checks apply. Incompatible input returns 422 before dispatch.
      */
   profile_draft: MessageProfileDraft;
 }
